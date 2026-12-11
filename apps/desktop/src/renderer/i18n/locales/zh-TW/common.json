@@ -81,7 +81,7 @@
       "connect": "連接百煉",
       "disconnect": "中斷百煉連線",
       "cliMissing": "請先安裝百煉官方 CLI（bl），再連接。",
-      "note": "顯示已登入的百煉帳號餘量，不驗證模型 Key 歸屬。退出應用程式後需重新授權。",
+      "note": "顯示為此連線授權的百煉帳號餘量，不驗證模型 Key 歸屬。退出應用程式後需重新授權。",
       "error": {
         "no-credentials": "請先連接百煉帳號以查看餘量。",
         "auth": "百煉官方 CLI 授權失敗，請重新連接百煉帳號。",
@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未切換：正在整理目前任務的上下文。請等待完成後再試",
     "SESSION_RUNNING": "目前任務正在執行，請稍後再試。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "目前 Pi 模型未啟用圖片輸入。請切換到支援圖片的模型；如果這是自訂模型，請在供應商設定中開啟「支援圖片輸入」，然後新建 Pi 任務。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "目前模型不支援圖片輸入。請切換到支援圖片的模型，或在模型設定中開啟「支援圖片輸入」後重試。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 正在其他任務中執行，本次來源切換未生效（本任務仍使用原來源）。等它結束後再試。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目錄重新載入未確認，已終止本任務。請重新開啟任務後再切換模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目標模型或來源需要不同的遠端路由，請關閉並重新建立遠端任務後生效。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID 鍵和 ⌃⌘Q 也會先開啟隱私畫面，再按一次才鎖定。",
           "change": "變更",
           "set": "設定快速鍵",
-          "permissionMissing": "隱私畫面需要輔助使用權限。",
+          "permissionMissing": "隱私畫面需要輔助使用權限",
           "grant": "前往授權",
-          "inactive": "開啟「用隱私畫面取代鎖定」後生效。"
+          "inactive": "開啟「用隱私畫面取代鎖定」後生效"
         }
       }
     },
@@ -4167,6 +4168,7 @@
     "providers": {
       "imagesOnly": "僅生圖",
       "tasksInUse": {
+        "nextTurnTarget": "下一輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",
@@ -7457,6 +7459,7 @@
         "description": "把 Slack、Telegram、飛書 / Lark 等渠道接入同一個 Cindy：訊息都會派發到這臺裝置，共用這裡的專案清單和任務；每個專案的模型和權限所有渠道共用一份，帳號繫結按渠道分開保存。",
         "slackDescription": "繫結 Slack workspace，在 Slack 裡 @Cindy 派發任務。",
         "slackDisabledHint": "開啟開關即發起 Slack 授權，繫結完成後即可在 Slack 裡派活。",
+        "slackPluginHint": "如只需在多台電腦搜尋、閱讀或傳送 Slack 訊息而不接管 Bot 對話，可在「插件」中安裝獨立的 Slack 插件。",
         "slackBoundHint": "已完成繫結。關閉開關將解除繫結，重新開啟需再次授權。",
         "lifecycleAnnouncement": {
           "label": "上下線通知",
@@ -9145,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "開啟隱私畫面",
-          "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定。"
+          "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -9680,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "開啟夥伴對話",
-        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框。"
+        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框"
       },
       "quickSwitchRange": {
         "label": "快速切換至第 1–9 個可見任務",
@@ -16309,6 +16312,7 @@
           "awaitingPlan": "等待審閱 · 需要你確認計劃",
           "awaitingFallback": "等待你的確認",
           "cancelledBeforeRun": "任務已被使用者喊停，本則訊息沒有執行。",
+          "sessionBusyUndelivered": "這個任務一直在處理其他內容，這則訊息沒能送出，請稍後重新傳送。",
           "liveSessionDirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把該目錄新增為專案，或在桌面端關掉這個任務後重發。",
           "interactionExpired": "任務已結束，此互動已失效",
           "telegramOfficialBot": "Telegram 官方 bot"
@@ -19194,6 +19198,10 @@
         "labelNeutral": "重新連線",
         "labelUsageReset": "用量已恢復，已自動繼續",
         "labelNetworkRecovered": "網路已恢復，已自動繼續",
+        "labelStreamInterrupted": "回覆中途中斷，已自動繼續",
+        "labelNoResponse": "長時間沒有回覆，已自動繼續",
+        "labelServerError": "服務暫時出錯，已自動繼續",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中斷原因",
           "attempt": "本次重試 {{attempt}}/{{total}}",
@@ -20485,7 +20493,6 @@
         "dirtyWorktreeWarning": "目前的任務有尚未提交的檔案變更。歸檔時預設會儲存這些變更，之後可在任務中還原。",
         "unmergedWorktreeWarning": "目前的任務存在未解決的 Git 合併衝突。歸檔時會保留該 worktree 目錄以便後續處理，也可以勾選下方選項捨棄未提交變更。",
         "gitOperationWorktreeWarning": "目前的任務有進行中的 Git 操作或未解決的衝突。歸檔時預設會儲存這些狀態，之後可在任務中還原。",
-        "timedOutWorktreeWarning": "未能及時確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
         "unknownWorktreeWarning": "無法確認該任務的 worktree 狀態。歸檔時預設會保留工作內容，之後可在任務中還原。",
         "discardChanges": "捨棄未提交的變更",
         "discardWarning": "未提交的變更和新檔案將無法復原。",
@@ -21459,6 +21466,8 @@
       "tipProjectTotal": "使用中 worktree {{size}}（{{count}} 個）",
       "tipReclaimable": "可清理 {{size}}（{{count}} 個）",
       "tipDiskLow": "磁碟僅剩 {{free}}（{{percent}}%）",
+      "footerReclaimable": "可清理 {{size}}",
+      "footerDiskLow": "磁碟僅剩 {{free}}",
       "riskLinkedTask": "關聯任務「{{title}}」",
       "lockClickForceHint": "點擊可強制刪除",
       "forceConfirmTitle": "強制刪除 · {{name}}",
@@ -23992,6 +24001,17 @@
       "team": "團隊",
       "newHint": "新功能：一次編排多位成員，分到多台電腦"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "寫給 Lead 的話",
+      "createTogether": "傳送第一句話時，任務和團隊一起建立",
+      "recheckTeam": "任務電腦已更換，請先核對團隊成員的設定。",
+      "recheckMember": "請在任務電腦上核對這位成員的設定。",
+      "teamCount_other": "團隊 · {{count}} 人",
+      "members": "已設定成員：{{names}}",
+      "sendAndEnable": "傳送並開啟協同",
+      "firstMessageSent": "第一句話已傳給 Lead"
+    },
     "teamProgress": {
       "title": "團隊建立進度",
       "summary": "已建立 {{created}} 位，共 {{total}} 位",
@@ -24045,6 +24065,38 @@
       "retryFailed": "重試未建成的成員"
     },
     "teamView": {
+      "favorites": {
+        "title": "收藏",
+        "navigation": "收藏和通用範本",
+        "new": "新的收藏",
+        "empty": "還沒有收藏。",
+        "unavailable": "這台任務電腦暫不能儲存收藏。",
+        "customized": "已自訂",
+        "save": "存為收藏",
+        "saved": "已收藏",
+        "remove": "取消收藏",
+        "removeNamed": "取消收藏「{{name}}」",
+        "rename": "重新命名",
+        "renameNamed": "重新命名「{{name}}」",
+        "name": "收藏名稱",
+        "limit": "最多儲存 50 個收藏。先取消一個，再儲存新的。",
+        "invalid": "有設定需要修正。",
+        "writeFailed": "無法儲存收藏的變更。",
+        "fix": {
+          "executionDevice": "請檢查這個成員的執行裝置。",
+          "companion": "請檢查選中的夥伴。",
+          "model": "請檢查模型與權限。",
+          "project": "請選擇可用的專案目錄。",
+          "directoryUnchecked": "尚未驗證目錄。電腦連線後，請重新套用收藏。",
+          "worktree": "請選擇可用的 worktree 分支。"
+        },
+        "blank": "空白編排",
+        "modified": "已修改",
+        "saveChanges": "儲存修改",
+        "restore": "還原為收藏原樣",
+        "removeModifiedWarning": "這條收藏還有未儲存的修改，取消收藏後修改也會一起丟掉。",
+        "keepFavorite": "先不"
+      },
       "templates": "通用範本",
       "developmentReview": "開發 + 審查",
       "developmentTest": "開發 + 測試",
@@ -27216,6 +27268,8 @@
       "only": "現在只有它能用",
       "soonest": "所有來源的配額都用完了，它最早恢復",
       "soonestUntil": "所有來源的配額都用完了，它最早恢復（{{reset}}）",
+      "creditsFallback": "訂閱配額都用完了，改用 credits 繼續",
+      "creditsFallbackSource": "訂閱配額都用完了，用 {{source}} 的 credits 繼續",
       "standby": "這次沒輪到",
       "standbyQuota": "還剩 {{left}}% 配額，{{reset}} 才重設，先留著",
       "off": "已在這個路由裡停用",
@@ -27295,6 +27349,8 @@
       "coveredByMerged": "已包含在智慧供應商 {{name}} 裡，只算一次",
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
+      "allowCredits": "配額用完後用 credits 繼續",
+      "poolCreditsNote": "帳號群組依群組內的規則使用 credits，無法在這裡單獨設定",
       "useSource": "讓這個路由使用 {{name}}",
       "sourceOffHint": "關掉後，新任務不再用它；正在用它的任務不會被打斷，從下一則訊息起自動換到別的來源。",
       "sourceOffHintNoAlternative": "現在沒有別的來源能接替它。關掉後，正在用它的任務會先繼續用它，等有別的來源可用了再自動換走；新任務會用你原來選的模型。",
@@ -27373,6 +27429,8 @@
         "off": "沒在用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未啟用",
+        "creditsDisabledHint": "智慧路由不會使用這些 credits，可在路由中勾選啟用",
         "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的選擇",
@@ -27437,6 +27495,7 @@
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
+      "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },

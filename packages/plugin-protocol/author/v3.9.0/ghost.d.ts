@@ -81,9 +81,6 @@ export type GhostManifest = {
   /** 本插件是一个 IM 入口，使用 IM 共用的项目与模型（需同时声明 agent.tasks 与 agent.targets）。
    * 只影响宿主展示：「IM 机器人」设置页列出它并显示「项目与模型」；不授予任何能力。 */
   imEntrance?: false | true;
-  imEntranceMetadata?: {
-    name: string;
-  };
   /** Optional GitHub.com owner/repository for local plugin updates. */
   githubRelease?: string;
   slots?: never;
@@ -616,6 +613,7 @@ export type GhostUiResource = {
   uri: string;
   file: string;
   assetRoot?: string;
+  localOnly?: false | true;
   csp?: {
     connectDomains?: Array<string>;
     resourceDomains?: Array<string>;

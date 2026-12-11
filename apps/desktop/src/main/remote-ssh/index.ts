@@ -1328,6 +1328,29 @@ function startNetworkRecovery(): void {
   };
 }
 
+let installCommandRegistered = false;
+
+export function registerRemoteSshInstallCommandIpc(): void {
+  if (installCommandRegistered) return;
+  installCommandRegistered = true;
+  ipcMain.handle(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE, async (event, args: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const obj = requireObject(args);
+    const user = requireString(obj.user, 'user').trim();
+    const hostname = requireString(obj.hostname, 'hostname').trim();
+    const pubkeyPath = requireString(obj.pubkeyPath, 'pubkeyPath');
+    const portRaw = obj.port;
+    const port = typeof portRaw === 'number' && Number.isInteger(portRaw)
+      && portRaw > 0 && portRaw < 65536
+      ? portRaw
+      : 22;
+    return {
+      command: buildInstallCommand(user, hostname, port, pubkeyPath, process.platform),
+      platform: process.platform,
+    };
+  });
+}
+
 export function registerRemoteSshIpc(): void {
   if (registered) return;
   registered = true;
@@ -1679,22 +1702,6 @@ export function registerRemoteSshIpc(): void {
     const cfg = host.config;
     return {
       command: buildInstallCommand(cfg.user, cfg.hostname, cfg.port, pubkeyPath, process.platform),
-      platform: process.platform,
-    };
-  });
-
-  ipcMain.handle(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE, async (_event, args: unknown) => {
-    const obj = requireObject(args);
-    const user = requireString(obj.user, 'user').trim();
-    const hostname = requireString(obj.hostname, 'hostname').trim();
-    const pubkeyPath = requireString(obj.pubkeyPath, 'pubkeyPath');
-    const portRaw = obj.port;
-    const port = typeof portRaw === 'number' && Number.isInteger(portRaw)
-      && portRaw > 0 && portRaw < 65536
-      ? portRaw
-      : 22;
-    return {
-      command: buildInstallCommand(user, hostname, port, pubkeyPath, process.platform),
       platform: process.platform,
     };
   });

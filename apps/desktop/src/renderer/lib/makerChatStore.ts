@@ -11,7 +11,7 @@ import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
 import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
 import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import {
-  asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay,
+  asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, codexImportUserContentForDisplay, formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
   type AskQuestionResponder,
@@ -885,6 +885,8 @@ interface RemoteOptimisticSendRecord {
   materializationPending: boolean;
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
+  onRemoteAccepted?: SendMessageOpts['onRemoteAccepted'];
+  onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
@@ -1416,6 +1418,8 @@ function registerRemoteOptimisticSend(
     materializationPending,
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
+    onRemoteAccepted: opts?.onRemoteAccepted,
+    onRemoteInputRejected: opts?.onRemoteInputRejected,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
     attachmentUrls: [
       ...new Set([
@@ -1619,6 +1623,9 @@ function markRemoteOptimisticSendAccepted(
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
   removeRemoteOutboxMessage(sessionId, clientId);
+  const onAccepted = record.onRemoteAccepted;
+  record.onRemoteAccepted = undefined;
+  onAccepted?.();
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -2799,6 +2806,7 @@ function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatSt
     prev.queueInteractionLocks !== next.queueInteractionLocks ||
     prev.queueAbortPending !== next.queueAbortPending ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev.agentSwitchIntent !== next.agentSwitchIntent ||
     prev._authRetryInFlight !== next._authRetryInFlight ||
     prev.pendingTaskWake !== next.pendingTaskWake ||
     prev.taskUpdates !== next.taskUpdates ||
@@ -11237,6 +11245,11 @@ async function dispatchRemoteOptimisticSend(
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
+    && isDataOwnerGenerationCurrent(record.dataOwner)
+    && extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') {
+    record.onRemoteInputRejected();
+  }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
     try {
       record.onRemoteOptimisticFailure?.(clientId, error);
@@ -14313,6 +14326,9 @@ type SendMessageOpts = {
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   beforeEnqueue?: () => Promise<boolean>;
   onInputCreated?: (clientId: string) => void;
+  onLocalInputRejected?: () => void;
+  onRemoteAccepted?: () => void;
+  onRemoteInputRejected?: () => void;
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
   annotationBurnFailure?: 'abort';
 };
@@ -14505,6 +14521,7 @@ function sendMessage(
             clearGenerationAtStart,
             remoteScopeAtStart,
             files,
+            opts?.firstMessageIdentity,
           ),
       );
     },
@@ -14612,6 +14629,7 @@ async function sendMessageCore(
             (message) => !(message.clientId === queued.clientId && message.isPendingPersist),
           ),
         }));
+        opts.onLocalInputRejected?.();
         return false;
       }
     } catch (err) {
@@ -14706,6 +14724,12 @@ async function sendMessageCore(
         recoverableError: null,
         errorRetryText: null,
       }));
+      if (opts?.onLocalInputRejected && !operation.origin) {
+        const code = extractIpcError(err)?.code;
+        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+          opts.onLocalInputRejected();
+        }
+      }
       return false;
     });
 }
@@ -17327,12 +17351,7 @@ function noteAgentSwitchIntent(
 }
 
 function clearAgentSwitchIntent(sessionId: string): void {
-  if (!sessionId) return;
-  setState(sessionId, (s) =>
-    s.agentSwitchIntent === null
-      ? s
-      : { ...s, agentSwitchIntent: null, agentSwitchIntentRev: s.agentSwitchIntentRev + 1 },
-  );
+  mirrorAgentSwitchIntent(sessionId, null);
 }
 
 function getAgentSwitchIntent(sessionId: string): AgentSwitchIntentRecord | null {
@@ -17392,17 +17411,16 @@ function agentSwitchIntentEquals(
   );
 }
 
-function mirrorAgentSwitchIntent(sessionId: string, value: unknown): void {
+function mirrorAgentSwitchIntent(sessionId: string, value: unknown, options?: { invalidatePendingRead: true }): void {
   if (!sessionId) return;
   const next = normalizeAgentSwitchIntent(value);
-  if (agentSwitchIntentEquals(sessions.get(sessionId)?.agentSwitchIntent ?? null, next)) return;
-  if (!next) {
-    clearAgentSwitchIntent(sessionId);
-    return;
-  }
+  const current = getAgentSwitchIntent(sessionId);
+  const unchanged = agentSwitchIntentEquals(current, next);
+  const supersedesRead = options?.invalidatePendingRead && (next !== null || value === null);
+  if (unchanged && !supersedesRead) return;
   setState(sessionId, (s) => ({
     ...s,
-    agentSwitchIntent: next,
+    agentSwitchIntent: unchanged ? current : next,
     agentSwitchIntentRev: s.agentSwitchIntentRev + 1,
   }));
 }
@@ -18574,7 +18592,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           },
         };
       }
-      const parsed = parseUserContent(m.content);
+      const parsed = parseUserContent(codexImportUserContentForDisplay(m.clientId, m.content));
       if (isAsyncQuestionReplyClientId(m.clientId)) parsed.text = asyncQuestionReplyDisplayText(parsed.text);
       const automationOrigin = toMessageAutomationOrigin(m.agentMeta?.origin);
       const delivery = m.agentMeta?.delivery;

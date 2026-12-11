@@ -95,7 +95,7 @@
       "maxLength": 64
     },
     "locales": {
-      "description": "宿主语言到包内 locale JSON 的映射。声明时必须提供英文资源作为固定\r\n回退；路径须唯一，且不能与其它 manifest 文件声明冲突。",
+      "description": "宿主语言到包内 locale JSON 的映射。声明时必须提供英文资源作为固定\n回退；路径须唯一，且不能与其它 manifest 文件声明冲突。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostManifestLocales"
@@ -260,7 +260,7 @@
       "maxLength": 300
     },
     "readme": {
-      "description": "详细介绍(仅展示用):语言到包内 Markdown 文件的映射,必须提供 en。插件详情页\r\n在简短的 description 之下展示;图片只能引用包内文件,不进模型上下文。\r\n解析与读取规则见 readme.ts。",
+      "description": "详细介绍(仅展示用):语言到包内 Markdown 文件的映射,必须提供 en。插件详情页\n在简短的 description 之下展示;图片只能引用包内文件,不进模型上下文。\n解析与读取规则见 readme.ts。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostManifestLocales"
@@ -428,7 +428,7 @@
       ]
     },
     "kind": {
-      "description": "意识形态,恒 'chip'(2026-07-12 单形态定案)。清单里可省略(同日晚间\r\n定案:单形态后纯冗余),校验归一化补齐——消费方永远拿到 'chip'。",
+      "description": "意识形态,恒 'chip'(2026-07-12 单形态定案)。清单里可省略(同日晚间\n定案:单形态后纯冗余),校验归一化补齐——消费方永远拿到 'chip'。",
       "const": "chip"
     },
     "entry": {
@@ -515,7 +515,7 @@
       ]
     },
     "imEntrance": {
-      "description": "本插件是一个 IM 入口，使用 IM 共用的项目与模型（需同时声明 agent.tasks 与 agent.targets）。\r\n只影响宿主展示：「IM 机器人」设置页列出它并显示「项目与模型」；不授予任何能力。",
+      "description": "本插件是一个 IM 入口，使用 IM 共用的项目与模型（需同时声明 agent.tasks 与 agent.targets）。\n只影响宿主展示：「IM 机器人」设置页列出它并显示「项目与模型」；不授予任何能力。",
       "anyOf": [
         {
           "const": false
@@ -525,27 +525,13 @@
         }
       ]
     },
-    "imEntranceMetadata": {
-      "type": "object",
-      "required": [
-        "name"
-      ],
-      "properties": {
-        "name": {
-          "type": "string",
-          "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$",
-          "maxLength": 80
-        }
-      },
-      "additionalProperties": false
-    },
     "githubRelease": {
       "description": "Optional GitHub.com owner/repository for local plugin updates.",
       "type": "string"
     },
     "slots": false,
     "card": {
-      "description": "card 能力；v3 空对象表示仅渲染、无外链。\r\nexternalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。",
+      "description": "card 能力；v3 空对象表示仅渲染、无外链。\nexternalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostCardNeeds"
@@ -576,7 +562,7 @@
       ]
     },
     "subscribe": {
-      "description": "订阅能力与事件范围。\r\nhooks 非空时 launch 必须为 'resident'(校验强制)。",
+      "description": "订阅能力与事件范围。\nhooks 非空时 launch 必须为 'resident'(校验强制)。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostSubscribeNeeds"
@@ -601,14 +587,14 @@
       ]
     },
     "harnesses": {
-      "description": "Task engines this plugin provides (v3 only). Each names a `node.entries` file Cindy starts in\r\nraw stdio mode; availability is published at runtime through `PUT /harnesses`.",
+      "description": "Task engines this plugin provides (v3 only). Each names a `node.entries` file Cindy starts in\nraw stdio mode; availability is published at runtime through `PUT /harnesses`.",
       "type": "array",
       "items": {
         "$ref": "#/definitions/GhostHarnessDecl"
       }
     },
     "fileOpener": {
-      "description": "File types the plugin opens for the user instead of the system default app (v3 only;\r\nrequires `node`). See `pluginFileOpener.ts`.",
+      "description": "File types the plugin opens for the user instead of the system default app (v3 only;\nrequires `node`). See `pluginFileOpener.ts`.",
       "allOf": [
         {
           "$ref": "#/definitions/GhostFileOpenerDecl"
@@ -616,7 +602,7 @@
       ]
     },
     "network": {
-      "description": "network 能力与访问范围。\r\n域名白名单 + 凭证声明由插件详情逐项展示,运行期主机代发并守门。",
+      "description": "network 能力与访问范围。\n域名白名单 + 凭证声明由插件详情逐项展示,运行期主机代发并守门。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostNetworkNeeds"
@@ -660,7 +646,7 @@
       ]
     },
     "preview": {
-      "description": "preview 能力详单；v2 与 'preview' slot 成对。可在右侧栏内置浏览器\r\n打开预览标签页的域名白名单。",
+      "description": "preview 能力详单；v2 与 'preview' slot 成对。可在右侧栏内置浏览器\n打开预览标签页的域名白名单。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostPreviewNeeds"
@@ -668,7 +654,7 @@
       ]
     },
     "skill": {
-      "description": "skill 能力详单；v2 与 'skill' slot 成对。随包捆绑的 Agent Skills 清单。\r\n启用时由 Cindy 私有入口加载到本地 Claude Code、Codex 与 Pi,不写用户共享目录;字段不参与\r\n本地化(必须与 SKILL.md 逐字一致,见 GhostSkillItem)。",
+      "description": "skill 能力详单；v2 与 'skill' slot 成对。随包捆绑的 Agent Skills 清单。\n启用时由 Cindy 私有入口加载到本地 Claude Code、Codex 与 Pi,不写用户共享目录;字段不参与\n本地化(必须与 SKILL.md 逐字一致,见 GhostSkillItem)。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostSkillNeeds"
@@ -712,11 +698,11 @@
       "const": true
     },
     "liveScreen": {
-      "description": "Device screens the plugin's Node worker serves for viewing on the owner's\r\nphone over remote desktop. Requires `node`; Cindy calls only the fixed\r\n`liveScreen.*` worker methods.",
+      "description": "Device screens the plugin's Node worker serves for viewing on the owner's\nphone over remote desktop. Requires `node`; Cindy calls only the fixed\n`liveScreen.*` worker methods.",
       "const": true
     },
     "manual": {
-      "description": "随包渐进披露手册。它不是能力 slot 或授权项；Host 只把索引投影给模型，\r\n正文经 ghost_manual 按需读取。旧客户端忽略这一可选顶层字段。",
+      "description": "随包渐进披露手册。它不是能力 slot 或授权项；Host 只把索引投影给模型，\n正文经 ghost_manual 按需读取。旧客户端忽略这一可选顶层字段。",
       "allOf": [
         {
           "$ref": "#/definitions/GhostManualNeeds"
@@ -985,14 +971,14 @@
           "type": "number"
         },
         "entries": {
-          "description": "额外工作进程入口(2026-07-23,能力 5 窄版):仍只能是包内申报过的 JS 文件,\r\nnode-request 带 entry 字段指名调用;每个入口一个独立进程,协议/生命周期/\r\n空闲策略与主入口共用同一份声明。不是任意命令执行——包外文件、未申报\r\n入口一律拒。",
+          "description": "额外工作进程入口(2026-07-23,能力 5 窄版):仍只能是包内申报过的 JS 文件,\nnode-request 带 entry 字段指名调用;每个入口一个独立进程,协议/生命周期/\n空闲策略与主入口共用同一份声明。不是任意命令执行——包外文件、未申报\n入口一律拒。",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "childSpawn": {
-          "description": "宿主代启子进程开关(2026-07-23,缺口 1):worker 可经引导层窄接口\r\n(spawnEntry)请求宿主再启动一个**已申报入口**(entry / entries 之内)的\r\n原样 stdio 子进程,并把子进程 stdio 字节中继回 worker。给 Maker Runtime\r\n这类\"自己 spawn process.execPath\"的库改道用——正式包关 RunAsNode,\r\n那条路生出来的不是 Node。默认关;开了会在插件详情中单列一行。\r\n权限本质不变:仍只能跑包内申报过的 JS,node 槽本就是用户级执行权。",
+          "description": "宿主代启子进程开关(2026-07-23,缺口 1):worker 可经引导层窄接口\n(spawnEntry)请求宿主再启动一个**已申报入口**(entry / entries 之内)的\n原样 stdio 子进程,并把子进程 stdio 字节中继回 worker。给 Maker Runtime\n这类\"自己 spawn process.execPath\"的库改道用——正式包关 RunAsNode,\n那条路生出来的不是 Node。默认关;开了会在插件详情中单列一行。\n权限本质不变:仍只能跑包内申报过的 JS,node 槽本就是用户级执行权。",
           "anyOf": [
             {
               "const": false
@@ -1014,7 +1000,7 @@
           ]
         },
         "secretBindings": {
-          "description": "由主机 safeStorage 持久化、按声明的方法临时注入 Worker 的凭证。\r\n这是 Node 高风险能力的一部分，插件详情会逐条披露。",
+          "description": "由主机 safeStorage 持久化、按声明的方法临时注入 Worker 的凭证。\n这是 Node 高风险能力的一部分，插件详情会逐条披露。",
           "type": "array",
           "items": {
             "$ref": "#/definitions/GhostNodeSecretBinding"
@@ -1220,7 +1206,7 @@
           "uniqueItems": true
         },
         "oneshotModel": {
-          "description": "快问快答偏好模型(目录模型 id,如 \"codex/gpt-5.5\";须与 text 含 \"oneshot\"\r\n成对)。主机能从当前供应商目录解析到(且用户未停用)就用它,解析不到按\r\n未声明处理;用户在详情页的钉档永远优先于本声明。\r\n未实现本字段的兼容宿主保留声明但不使用它；插件仍需处理旧宿主差异。",
+          "description": "快问快答偏好模型(目录模型 id,如 \"codex/gpt-5.5\";须与 text 含 \"oneshot\"\n成对)。主机能从当前供应商目录解析到(且用户未停用)就用它,解析不到按\n未声明处理;用户在详情页的钉档永远优先于本声明。\n未实现本字段的兼容宿主保留声明但不使用它；插件仍需处理旧宿主差异。",
           "type": "string"
         }
       },
@@ -1248,7 +1234,7 @@
           "uniqueItems": true
         },
         "defaultOn": {
-          "description": "纯优化插件默认生效:hooks 只声明优化节点、失败即原样放行的插件,安装确认通过后对本机所有任务\r\n生效,不需要逐任务选择;任务里显式选择时以任务为准。旧 Host 保留该字段但不启用。",
+          "description": "纯优化插件默认生效:hooks 只声明优化节点、失败即原样放行的插件,安装确认通过后对本机所有任务\n生效,不需要逐任务选择;任务里显式选择时以任务为准。旧 Host 保留该字段但不启用。",
           "const": true
         }
       },
@@ -1358,7 +1344,7 @@
           }
         },
         "hostModelRouting": {
-          "description": "Optional static declaration that this harness pairs with Cindy's own model providers via\r\nhost model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in.",
+          "description": "Optional static declaration that this harness pairs with Cindy's own model providers via\nhost model routing (`CINDY_HOST_MODEL_PROXY_*`) rather than managing its own sign-in.",
           "allOf": [
             {
               "$ref": "#/definitions/GhostHarnessHostModelRouting"
@@ -1428,7 +1414,7 @@
           }
         },
         "providers": {
-          "description": "Optional provider family allowlist (e.g. `['xai']`). Absent = any Cindy provider whose model\r\nspeaks one of `protocols`.",
+          "description": "Optional provider family allowlist (e.g. `['xai']`). Absent = any Cindy provider whose model\nspeaks one of `protocols`.",
           "type": "array",
           "items": {
             "type": "string"
@@ -1459,7 +1445,7 @@
       "type": "object",
       "properties": {
         "hosts": {
-          "description": "静态域名白名单(装入时钉死;运行期主机逐请求校验)。常规必填 1–8 条;\r\n声明了 connections(动态连接地址)时可缺省/空数组——静态域名与动态\r\n连接至少有其一(校验保证),归一化后恒为数组(可能为空)。",
+          "description": "静态域名白名单(装入时钉死;运行期主机逐请求校验)。常规必填 1–8 条;\n声明了 connections(动态连接地址)时可缺省/空数组——静态域名与动态\n连接至少有其一(校验保证),归一化后恒为数组(可能为空)。",
           "type": "array",
           "items": {
             "type": "string"
@@ -1545,7 +1531,7 @@
           "type": "string"
         },
         "url": {
-          "description": "可选:该凭证的控制台/申请页地址(仅 https)。settingsHtml 里可用\r\n`<a href>` 逐字引用本地址——主机外链闸(GhostExternalLinkGate)只放行\r\n身份卡声明过的地址,点击转系统浏览器打开;也供确认框等宿主 UI 引用。",
+          "description": "可选:该凭证的控制台/申请页地址(仅 https)。settingsHtml 里可用\n`<a href>` 逐字引用本地址——主机外链闸(GhostExternalLinkGate)只放行\n身份卡声明过的地址,点击转系统浏览器打开;也供确认框等宿主 UI 引用。",
           "type": "string"
         },
         "inject": {
@@ -1593,7 +1579,7 @@
       ],
       "properties": {
         "hosts": {
-          "description": "注入范围(manifest.network.hosts 的子集,逐字匹配声明条目);\r\n缺省 = 详单里的全部域名。",
+          "description": "注入范围(manifest.network.hosts 的子集,逐字匹配声明条目);\n缺省 = 详单里的全部域名。",
           "type": "array",
           "items": {
             "type": "string"
@@ -1622,7 +1608,7 @@
           "type": "string"
         },
         "bodyFormat": {
-          "description": "POST 请求体模板:恰含一个 `{value}` 占位(原始凭证落点)。注入时按\r\ncontentType 转义:json → JSON 字符串转义;form → percent 编码。",
+          "description": "POST 请求体模板:恰含一个 `{value}` 占位(原始凭证落点)。注入时按\ncontentType 转义:json → JSON 字符串转义;form → percent 编码。",
           "type": "string"
         },
         "contentType": {
@@ -1711,11 +1697,11 @@
           "type": "string"
         },
         "deviceAuthorizationUrl": {
-          "description": "可选:设备码授权端点(RFC 8628 Device Authorization Grant,https;域名必须命中\r\nhosts)。声明后主机改走「设备码登录」:申请 user_code 与确认页、拉起确认页,\r\n再轮询 tokenUrl(grant_type=urn:ietf:params:oauth:grant-type:device_code),\r\n无需 loopback 回调与重定向 URL 登记。authorizeUrl 仍必填:不认识本字段的旧\r\n主机忽略它并退回授权码流程。与 tokenBroker / brokerBounce 互斥。",
+          "description": "可选:设备码授权端点(RFC 8628 Device Authorization Grant,https;域名必须命中\nhosts)。声明后主机改走「设备码登录」:申请 user_code 与确认页、拉起确认页,\n再轮询 tokenUrl(grant_type=urn:ietf:params:oauth:grant-type:device_code),\n无需 loopback 回调与重定向 URL 登记。authorizeUrl 仍必填:不认识本字段的旧\n主机忽略它并退回授权码流程。与 tokenBroker / brokerBounce 互斥。",
           "type": "string"
         },
         "clientId": {
-          "description": "可选:作者内置的 OAuth 客户端 ID(2026-07-13 定案,开箱即用前置)。\r\n声明后用户零配置即可点\"连接账号\";用户在设置页自填的\r\nclient 凭证**覆盖**内置值(清除自填 = 回落内置)。桌面应用的 client\r\n凭证按 Google 官方口径本非机密(installed-app),写进包里不引入新泄露面;\r\n授权仍需用户在浏览器里亲自同意,凭证本身访问不了任何数据。",
+          "description": "可选:作者内置的 OAuth 客户端 ID(2026-07-13 定案,开箱即用前置)。\n声明后用户零配置即可点\"连接账号\";用户在设置页自填的\nclient 凭证**覆盖**内置值(清除自填 = 回落内置)。桌面应用的 client\n凭证按 Google 官方口径本非机密(installed-app),写进包里不引入新泄露面;\n授权仍需用户在浏览器里亲自同意,凭证本身访问不了任何数据。",
           "type": "string"
         },
         "clientIdAlternatives": {
@@ -1737,7 +1723,7 @@
           }
         },
         "scopeDelimiter": {
-          "description": "可选:authorize URL 里 scope 参数的拼接分隔符。OAuth 标准是空格(缺省),\r\nSlack 这类逗号分隔的服务商声明 \",\"(目前只认这一个值)。",
+          "description": "可选:authorize URL 里 scope 参数的拼接分隔符。OAuth 标准是空格(缺省),\nSlack 这类逗号分隔的服务商声明 \",\"(目前只认这一个值)。",
           "const": ","
         },
         "pkce": {
@@ -1752,14 +1738,14 @@
           ]
         },
         "extraAuthorizeParams": {
-          "description": "服务商特有的授权页附加参数(如 Google 的 access_type=offline +\r\nprompt=consent、Atlassian 的 audience=api.atlassian.com);协议保留参数\r\n(GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS)不许声明。",
+          "description": "服务商特有的授权页附加参数(如 Google 的 access_type=offline +\nprompt=consent、Atlassian 的 audience=api.atlassian.com);协议保留参数\n(GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS)不许声明。",
           "type": "object",
           "additionalProperties": {
             "type": "string"
           }
         },
         "identity": {
-          "description": "可选:授权成功后拉一次身份端点给账号打展示标签(设置页\"已连接为 xxx\");\r\nurl 仅 https 且域名须命中 hosts;labelPath 为响应 JSON 的点分路径\r\n(与 exchange.tokenPath 同规则)。拉取失败不阻断授权(标签降级为空)。\r\n\r\ndisplayTemplate(可选,2026-07-15 增补):人类可读的展示名\r\n模板,`{点分路径}` 占位符从同一份身份响应取值(如 Slack auth.test 的\r\n`\"{team} · {user}\"`)。与 labelPath 分工:labelPath 指向**稳定且唯一**的\r\n身份键(user_id / 邮箱),是重复授权时同身份合并的判定键;displayTemplate\r\n只管展示(设置页 / 账号工具看到的名字),任一占位符取不到值时整体降级\r\n为空(回落显示 labelPath 标签)。不声明 = 展示名就用 labelPath 的值\r\n(邮箱这类本身可读的服务商不需要它)。",
+          "description": "可选:授权成功后拉一次身份端点给账号打展示标签(设置页\"已连接为 xxx\");\nurl 仅 https 且域名须命中 hosts;labelPath 为响应 JSON 的点分路径\n(与 exchange.tokenPath 同规则)。拉取失败不阻断授权(标签降级为空)。\n\ndisplayTemplate(可选,2026-07-15 增补):人类可读的展示名\n模板,`{点分路径}` 占位符从同一份身份响应取值(如 Slack auth.test 的\n`\"{team} · {user}\"`)。与 labelPath 分工:labelPath 指向**稳定且唯一**的\n身份键(user_id / 邮箱),是重复授权时同身份合并的判定键;displayTemplate\n只管展示(设置页 / 账号工具看到的名字),任一占位符取不到值时整体降级\n为空(回落显示 labelPath 标签)。不声明 = 展示名就用 labelPath 的值\n(邮箱这类本身可读的服务商不需要它)。",
           "type": "object",
           "required": [
             "url",
@@ -1781,15 +1767,15 @@
           }
         },
         "redirectPort": {
-          "description": "可选:loopback 回调固定端口(1024–65535)。Atlassian 这类服务商要求回调\r\nURI 与应用注册值精确匹配(含端口),声明后主机授权引擎钉死\r\n`http://127.0.0.1:<port>/callback`(端口被占用时结构化报错引导重试);\r\n缺省 = 随机端口(Google 等允许任意 loopback 端口的服务商)。",
+          "description": "可选:loopback 回调固定端口(1024–65535)。Atlassian 这类服务商要求回调\nURI 与应用注册值精确匹配(含端口),声明后主机授权引擎钉死\n`http://127.0.0.1:<port>/callback`(端口被占用时结构化报错引导重试);\n缺省 = 随机端口(Google 等允许任意 loopback 端口的服务商)。",
           "type": "number"
         },
         "tokenBroker": {
-          "description": "可选:服务端 token broker 的 provider slug(2026-07-14 增补)。\r\n声明后 code 换 token 与 refresh 不直连 tokenUrl,改经主机\r\n调服务端的授权 broker(带登录 JWT;client secret 在服务端,不随包\r\n分发)。与 clientSecret 互斥。静态官方前缀照旧放行；其余资格由可信组织市场\r\n来源、批准包字节与当前组织事实共同判定。校验层保持纯函数不感知装入语境，\r\n门控在装入闸与连接闸。",
+          "description": "可选:服务端 token broker 的 provider slug(2026-07-14 增补)。\n声明后 code 换 token 与 refresh 不直连 tokenUrl,改经主机\n调服务端的授权 broker(带登录 JWT;client secret 在服务端,不随包\n分发)。与 clientSecret 互斥。静态官方前缀照旧放行；其余资格由可信组织市场\n来源、批准包字节与当前组织事实共同判定。校验层保持纯函数不感知装入语境，\n门控在装入闸与连接闸。",
           "type": "string"
         },
         "brokerBounce": {
-          "description": "可选:broker 弹跳回调(双地址模型,2026-07-15 增补)。\r\nSlack 这类服务商后台只收 https redirect,不收 http loopback——声明后\r\n报给服务商的 redirect_uri 变成「授权 broker 服务的 https 弹跳路由」\r\n(主机运行时用 broker 基地址 + `path` 拼出,清单不落域名字面量),浏览器\r\n授权后落弹跳路由,由其 302 回本机 `http://127.0.0.1:<redirectPort><callbackPath>`。\r\n约束:必须与 tokenBroker、redirectPort 同时声明(弹跳路由的 302 目标\r\n端口与路径在 broker 服务端写死,三者是一套约定);两个路径都必须是\r\n`/` 开头的站内绝对路径。",
+          "description": "可选:broker 弹跳回调(双地址模型,2026-07-15 增补)。\nSlack 这类服务商后台只收 https redirect,不收 http loopback——声明后\n报给服务商的 redirect_uri 变成「授权 broker 服务的 https 弹跳路由」\n(主机运行时用 broker 基地址 + `path` 拼出,清单不落域名字面量),浏览器\n授权后落弹跳路由,由其 302 回本机 `http://127.0.0.1:<redirectPort><callbackPath>`。\n约束:必须与 tokenBroker、redirectPort 同时声明(弹跳路由的 302 目标\n端口与路径在 broker 服务端写死,三者是一套约定);两个路径都必须是\n`/` 开头的站内绝对路径。",
           "type": "object",
           "required": [
             "path",
@@ -1838,7 +1824,7 @@
           "type": "string"
         },
         "inject": {
-          "description": "凭证注入形态(header + format,校验同 GhostSecretInjectDecl;**禁止**\r\n声明 hosts——注入范围恒等于各连接自身地址,不接受作者收窄/扩张)。",
+          "description": "凭证注入形态(header + format,校验同 GhostSecretInjectDecl;**禁止**\n声明 hosts——注入范围恒等于各连接自身地址,不接受作者收窄/扩张)。",
           "type": "object",
           "required": [
             "header",
@@ -2033,7 +2019,7 @@
           }
         },
         "remote": {
-          "description": "任务在本账号的另一台电脑上时也显示这个任务页（只接受字面量 true，且需同时声明\r\n`liveScreen`）。页面此时多一个查询参数 `device`（那台电脑的设备 ID），逻辑页经\r\n`cindy.liveScreenView()` 查看并操作那台电脑上同一插件的设备画面。",
+          "description": "任务在本账号的另一台电脑上时也显示这个任务页（只接受字面量 true，且需同时声明\n`liveScreen`）。页面此时多一个查询参数 `device`（那台电脑的设备 ID），逻辑页经\n`cindy.liveScreenView()` 查看并操作那台电脑上同一插件的设备画面。",
           "const": true
         }
       }
@@ -2079,7 +2065,7 @@
           "type": "string"
         },
         "name": {
-          "description": "技能名。必须与 SKILL.md frontmatter 的 name 逐字一致(打包与装入双侧\r\n强制)——详情里用户看到的,必须就是 Agent 实际读到的。",
+          "description": "技能名。必须与 SKILL.md frontmatter 的 name 逐字一致(打包与装入双侧\n强制)——详情里用户看到的,必须就是 Agent 实际读到的。",
           "type": "string"
         },
         "description": {
@@ -2243,6 +2229,16 @@
               "not": {
                 "pattern": "\\.(?:/|$)"
               }
+            }
+          ]
+        },
+        "localOnly": {
+          "anyOf": [
+            {
+              "const": false
+            },
+            {
+              "const": true
             }
           ]
         },
@@ -3043,23 +3039,6 @@
         "required": [
           "node"
         ]
-      }
-    },
-    {
-      "if": {
-        "required": [
-          "imEntranceMetadata"
-        ]
-      },
-      "then": {
-        "required": [
-          "imEntrance"
-        ],
-        "properties": {
-          "imEntrance": {
-            "const": true
-          }
-        }
       }
     },
     {

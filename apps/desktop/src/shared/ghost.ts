@@ -213,7 +213,7 @@ export function parseGhostNodeChildToHostMessage(raw: unknown): GhostNodeChildTo
   if (m.type === 'network-request') {
     if (Object.keys(m).sort().join(',') !== 'reqId,request,type' || !isChildId(m.reqId) ||
         !m.request || typeof m.request !== 'object' || Array.isArray(m.request)) return null;
-    try { if (JSON.stringify(m.request).length > GHOST_NODE_NETWORK_REQUEST_MAX_CHARS) return null; } catch { return null; }
+    if (!isGhostNodeNetworkRequestWithinLimit(m.request as Record<string, unknown>)) return null;
     return { type: m.type, reqId: m.reqId, request: m.request as Record<string, unknown> };
   }
   if (m.type === 'host-tool-request') {
@@ -607,6 +607,9 @@ export const GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS: readonly string[] = [
   'code_challenge_method',
 ];
 
+export const GHOST_OAUTH_SCOPE_PARAMS = ['scope', 'user_scope'] as const;
+export type GhostOauthScopeParam = (typeof GHOST_OAUTH_SCOPE_PARAMS)[number];
+
 export interface GhostSecretOauthDecl {
   authorizeUrl: string;
   tokenUrl: string;
@@ -616,6 +619,7 @@ export interface GhostSecretOauthDecl {
   clientSecret?: string;
   scopes?: string[];
   scopeDelimiter?: ',';
+  scopeParam?: GhostOauthScopeParam;
   pkce?: boolean;
   extraAuthorizeParams?: Record<string, string>;
   identity?: { url: string; labelPath: string; displayTemplate?: string; avatarPath?: string };
@@ -5231,6 +5235,18 @@ function validateGhostManifestInput(
               reason: 'network.secrets[].oauth.scopeDelimiter 目前只支持 ","(缺省 = 空格拼接)',
             };
           }
+          if (
+            oa.scopeParam !== undefined &&
+            !GHOST_OAUTH_SCOPE_PARAMS.includes(oa.scopeParam as GhostOauthScopeParam)
+          ) {
+            return {
+              ok: false,
+              reason:
+                'network.secrets[].oauth.scopeParam 目前只支持 "scope" | "user_scope"(缺省 = "scope")',
+            };
+          }
+          const resolvedScopeParam: GhostOauthScopeParam =
+            (oa.scopeParam as GhostOauthScopeParam | undefined) ?? 'scope';
           let oaExtra: Record<string, string> | undefined;
           if (oa.extraAuthorizeParams !== undefined) {
             if (!isPlainObject(oa.extraAuthorizeParams)) {
@@ -5254,7 +5270,7 @@ function validateGhostManifestInput(
                   reason: `network.secrets[].oauth.extraAuthorizeParams 键 ${JSON.stringify(pk)} 必须是小写字母开头的 1–32 位小写/数字/下划线`,
                 };
               }
-              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk)) {
+              if (GHOST_OAUTH_RESERVED_AUTHORIZE_PARAMS.includes(pk) || pk === resolvedScopeParam) {
                 return {
                   ok: false,
                   reason: `network.secrets[].oauth.extraAuthorizeParams 不允许声明协议保留参数 ${JSON.stringify(pk)}`,
@@ -5419,6 +5435,9 @@ function validateGhostManifestInput(
             ...(oaScopes !== undefined ? { scopes: oaScopes } : {}),
             ...(oa.scopeDelimiter !== undefined
               ? { scopeDelimiter: oa.scopeDelimiter as ',' }
+              : {}),
+            ...(oa.scopeParam !== undefined
+              ? { scopeParam: oa.scopeParam as GhostOauthScopeParam }
               : {}),
             ...(oa.pkce !== undefined ? { pkce: oa.pkce as boolean } : {}),
             ...(oaExtra !== undefined ? { extraAuthorizeParams: oaExtra } : {}),
@@ -7373,8 +7392,54 @@ export interface GhostPipeEventVerdict {
 export const GHOST_FETCH_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export type GhostFetchMethod = (typeof GHOST_FETCH_METHODS)[number];
 
-export const GHOST_FETCH_BODY_MAX_BYTES = 256 * 1024;
+export const GHOST_FETCH_BODY_MAX_BYTES = 5 * 1024 * 1024;
 export const GHOST_NODE_NETWORK_REQUEST_MAX_CHARS = 2 * 1024 * 1024;
+export const GHOST_FETCH_RAW_FILE_MAX_BYTES = 16 * 1024 * 1024;
+
+function utf8ByteLengthExceeds(value: string, maxBytes: number): boolean {
+  if (value.length > maxBytes) return true;
+  if (value.length * 3 <= maxBytes) return false;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) return true;
+  }
+  return false;
+}
+
+export function isGhostNodeNetworkRequestWithinLimit(request: Record<string, unknown>): boolean {
+  const body = request.body;
+  if (typeof body === 'string') {
+    if (utf8ByteLengthExceeds(body, GHOST_FETCH_BODY_MAX_BYTES)) return false;
+    const { body: _ignored, ...envelope } = request;
+    void _ignored;
+    try {
+      return JSON.stringify(envelope).length <= GHOST_NODE_NETWORK_REQUEST_MAX_CHARS;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    return JSON.stringify(request).length <= GHOST_NODE_NETWORK_REQUEST_MAX_CHARS;
+  } catch {
+    return false;
+  }
+}
 export const GHOST_FETCH_RESPONSE_MAX_BYTES = 50 * 1024 * 1024;
 export const GHOST_FETCH_TIMEOUT_DEFAULT_MS = 30_000;
 export const GHOST_FETCH_TIMEOUT_MIN_MS = 1_000;
@@ -7776,6 +7841,8 @@ export interface GhostPipeFetchRequest {
   method?: GhostFetchMethod;
   headers?: Record<string, string>;
   body?: string;
+  rawFile?: { ref: string; offset?: number; length?: number };
+  auth?: 'auto' | 'none';
   upload?: { hashes?: string[]; library?: string[]; handoff?: string[]; field?: string; fields?: Record<string, string> };
   uploadDir?: {
     token: string;

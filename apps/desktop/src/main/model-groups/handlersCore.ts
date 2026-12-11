@@ -42,6 +42,7 @@ export interface ModelGroupHandlersPorts {
   isDeviceLink(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
   readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
+  readTaskAccount(sessionId: string, providerId: string): string | undefined;
   readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
   markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
   withSelectionLock?<T>(sessionId: string, work: (assertCurrent: () => void) => Promise<T>): Promise<T>;
@@ -119,7 +120,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const edits = 'sourceRouteEdits' in raw ? raw.sourceRouteEdits : undefined;
       if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
         edit && typeof edit.id === 'string' && (['metadata', 'members', 'remove', 'order'].includes(edit.change)
-          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier'].includes(edit.field)))
+          || (edit.change === 'setting' && typeof edit.key === 'string' && ['off', 'weight', 'tier', 'allowCredits'].includes(edit.field)))
         && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
           && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
         throwIpcError('INVALID_PARAMS', 'invalid source route edits');
@@ -280,6 +281,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
         deferredFastMode: saved?.choice.kind === 'route' ? saved.choice.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current,
+        readTaskAccount: (providerId) => ports.readTaskAccount(sessionId, providerId),
         pending,
       });
     },

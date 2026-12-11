@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/4dde209b964746812f7879d63738228da65d48cd0906fe9de82ac07e54a59efb",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/69d17042fd4c68fafdf7a68a1bc47dd56b328c842d40f0cbd426cb0baa2a7dd4",
   "creationInfo": {
-    "created": "2026-12-11T00:09:25Z",
+    "created": "2026-12-11T01:05:57Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -10320,8 +10320,8 @@
     },
     {
       "name": "zod",
-      "SPDXID": "SPDXRef-Package-db999faf406e0717",
-      "versionInfo": "4.3.6",
+      "SPDXID": "SPDXRef-Package-2ea309b5513a378c",
+      "versionInfo": "4.6.7",
       "downloadLocation": "https://github.com/colinhacks/zod",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10331,7 +10331,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/zod@4.3.6"
+          "referenceLocator": "pkg:npm/zod@4.6.7"
         }
       ]
     },
@@ -13407,7 +13407,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-db999faf406e0717"
+      "relatedSpdxElement": "SPDXRef-Package-2ea309b5513a378c"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

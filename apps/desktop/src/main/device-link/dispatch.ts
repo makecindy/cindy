@@ -150,6 +150,7 @@ import {
   type PushOwnerStamp,
   type Topic,
 } from '@cindy/device-link';
+import { projectDaemonWorkerCatalog, workerCatalogReferencesShare, workerCatalogShareId } from '@cindy/device-link';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -3797,12 +3798,13 @@ async function handleInvoke(
   if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
-  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context');
-  const assertMemberOrigin = member && ports.captureMemberAccess?.(src, false);
+  const catalog = payload?.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
+  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context' || (catalog && !!workerCatalogShareId(payload.args?.[0])));
+  const assertMemberOrigin = (member || catalog) && ports.captureMemberAccess?.(src, false);
   const assertMemberWrite = member && isOrcaMemberWrite(payload.channel) && ports.captureMemberAccess?.(src, true);
-  const link = member && captureInboundController(src);
-  const epoch = member && remoteInvokeEpoch(src);
-  const owner = member && broadcastTap.captureDataOwnerBroadcastScope();
+  const link = (member || catalog) && captureInboundController(src);
+  const epoch = (member || catalog) && remoteInvokeEpoch(src);
+  const owner = (member || catalog) && broadcastTap.captureDataOwnerBroadcastScope();
   const isMemberLinkCurrent = (): boolean =>
     activeClient === client
     && (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch
@@ -3819,13 +3821,14 @@ async function handleInvoke(
   let prepareMemberReply: (() => Promise<() => void>) | undefined;
   let successfulWrite = false;
   let checkProject: (() => void) | undefined;
-  const memberGuard: MemberReplyGuard | undefined = member ? {
+  const replyGuard: MemberReplyGuard = {
     isLinkCurrent: isMemberLinkCurrent,
     isAuthorized: () => {
       try { assertMemberAccess(); if (successfulWrite && assertMemberWrite) assertMemberWrite(); checkProject?.(); return true; }
       catch { return false; }
     },
-  } : undefined;
+  };
+  let memberGuard = member ? replyGuard : undefined;
   const payloadJson = JSON.stringify(payload) ?? '';
   const fingerprint =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -4086,16 +4089,21 @@ async function handleInvoke(
   const invokeTerminalAuth =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL ? captureRemoteTerminalAuth(src) : undefined;
   const executionPromise = Promise.resolve()
-    .then(() => member ? runDeviceLinkInvokeContext({
+    .then(() => (member || catalog) && payload ? runDeviceLinkInvokeContext({
       channel: payload.channel, controllerDeviceId: src, assertOrcaMemberAccess: () => { assertMemberAccess(); if (assertMemberWrite) assertMemberWrite(); },
       prepareMemberReply: prepare => { prepareMemberReply = prepare; },
     }, async () => {
-      assertMemberAccess();
+      if (member) assertMemberAccess();
       const execute = () => executeInvoke(src, payload, timing);
       if (assertMemberWrite) assertMemberWrite();
       const result = await (assertMemberWrite && assertMemberWrite.fence ? memberWriter.run(assertMemberWrite.fence, execute) : execute());
       if (result.ok && assertMemberWrite) { assertMemberWrite(); successfulWrite = true; }
-      if (result.ok && prepareMemberReply) {
+      if (catalog && result.ok && (member || workerCatalogReferencesShare(result.result))) {
+        memberGuard = replyGuard;
+        if (!prepareMemberReply) return MEMBER_ACCESS_REVOKED_RESULT;
+        assertMemberAccess();
+      }
+      if (result.ok && memberGuard && prepareMemberReply) {
         checkProject = await prepareMemberReply();
         checkProject();
       }
@@ -4133,7 +4141,7 @@ async function handleInvoke(
     bytes: invokeBytes,
     fingerprint,
     linkEpoch: invokeLinkEpoch,
-    memberGuard,
+    get memberGuard() { return memberGuard; },
     ...(invokeTerminalAuth !== undefined ? { remoteTerminalAuth: invokeTerminalAuth } : {}),
   };
   inFlightRemoteInvokeResults.set(cacheKey, inFlightEntry);
@@ -5731,6 +5739,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
   }
+  if (channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL) projectDaemonWorkerCatalog(args[0]);
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
     throw new Error('[REMOTE_TERMINAL_UNAVAILABLE] remote terminal is not available in remote daemon mode');
   }
@@ -5806,7 +5815,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
       const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
       throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
     }
-    return reply.result;
+    return channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL ? projectDaemonWorkerCatalog(args[0], reply.result) : reply.result;
   } finally {
     releaseAdmission();
     releaseBusyLease();

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.9.0';
+const revision = 'v3.11.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
@@ -81,8 +81,8 @@ function shape(type, useName = true, publishedType) {
         return [property.name, {
           shape: shape(propertyType, true, previousType),
           optional: (property.flags & ts.SymbolFlags.Optional) !== 0,
-          description: ts.displayPartsToString(property.getDocumentationComment(checker))
-            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : ''),
+          description: (ts.displayPartsToString(property.getDocumentationComment(checker))
+            || (publishedProperty ? ts.displayPartsToString(publishedProperty.getDocumentationComment(checker)) : '')).replaceAll('\r\n', '\n'),
         }];
       })),
       index: type.getStringIndexType() ? shape(type.getStringIndexType()) : undefined,
@@ -284,7 +284,7 @@ if (write) mkdirSync(output, { recursive: true });
 for (const [file, content] of Object.entries(generated)) {
   const destination = new URL(file, output);
   if (write) writeFileSync(destination, content);
-  else if (readFileSync(destination, 'utf8') !== content) {
+  else if (readFileSync(destination, 'utf8').replaceAll('\r\n', '\n') !== content) {
     throw new Error(`Published author manifest contract differs from source: ${file}. Publish a new author revision for changes.`);
   }
 }

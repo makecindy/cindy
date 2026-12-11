@@ -60,6 +60,8 @@ import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
   UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
@@ -7237,6 +7239,123 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   } finally {
     t.mock.timers.reset();
     await resumed.h.queue.dispose();
+  }
+});
+
+test('auto-resume Antigravity stale model catalog with model-group routing: Host requires context and rebuilds once with a continuation', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_STALE_CATALOG = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readModelGroupAutoSwitchMode: async () => 'enabled',
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+  const assertContinuationOnly = session => {
+    const resumedInput = String(session.sent.at(-1));
+    assert.notEqual(resumedInput, 'long job', 'the original message must not be sent again');
+    assert.match(resumedInput, /continue from where it left off/);
+  };
+  const waitForRebuild = async (r, previous) => {
+    for (let i = 0; i < 100; i += 1) {
+      const current = r.h.maker.sessions.get('r');
+      if (current && current !== previous && current.sent.length >= 1) return current;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    return r.h.maker.sessions.get('r');
+  };
+
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    fresh.session.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat stale catalog must fail fast');
+    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
+    assert.equal(fresh.errorRows().length, 1);
+    assert.equal(fresh.session.sent.length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  const recovered = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = recovered.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(recovered.response.writableEnded, false, 'stale catalog after progress must auto-resume');
+    const pending = recovered.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    const rebuiltSession = await waitForRebuild(recovered, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be closed and rebuilt before continuing');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    assertContinuationOnly(rebuiltSession);
+    rebuiltSession.emit({ type: 'text', data: { text: 'finished after rebuild', isFinal: true } });
+    rebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(recovered.response.writableEnded, true);
+    assert.deepEqual(recovered.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await recovered.h.queue.dispose();
+  }
+
+  const resumed = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = resumed.session;
+    firstSession.resumedFromNativeSession = true;
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(resumed.response.writableEnded, false, 'resumed native session must auto-resume without prior output');
+    const pending = resumed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    const rebuiltSession = await waitForRebuild(resumed, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be rebuilt for a resumed native session');
+    assertContinuationOnly(rebuiltSession);
+  } finally {
+    t.mock.timers.reset();
+    await resumed.h.queue.dispose();
+  }
+
+  const repeated = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = repeated.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    const rebuiltSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession);
+    rebuiltSession.resumedFromNativeSession = true;
+    rebuiltSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    for (let i = 0; i < 20; i += 1) {
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    assert.equal(repeated.h.maker.sessions.get('r'), rebuiltSession, 'a second stale catalog in a row must not rebuild again');
+    assert.equal(repeated.response.writableEnded, true);
+    const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
+    assert.equal(last.autoResumePending, undefined);
+    assert.equal(repeated.errorRows().length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await repeated.h.queue.dispose();
   }
 });
 

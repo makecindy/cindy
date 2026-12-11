@@ -3042,6 +3042,7 @@ it.each([
     const route = { type: 'route' as const, id: 'new-route' };
     await store.write(task.taskId, { kind: 'route', selection: { type: 'route', id: 'old-route' }, options: {} });
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => { throw new Error('No route runtime needed for binding'); },
       routeNotePorts: {} as Parameters<typeof createModelGroupHandlers>[0]['routeNotePorts'],
       isDeviceLink: () => false, deviceLinkOrigin: () => undefined,

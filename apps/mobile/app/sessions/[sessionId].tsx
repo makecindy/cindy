@@ -620,6 +620,7 @@ import {
   buildQueuedTextMessage,
   buildQueuedMessageForEngine,
   buildQueueRowPresentation,
+  confirmedQueueClientIds,
   createQueueEditTextState,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
@@ -709,6 +710,7 @@ import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
   getSentMessageImagePreview,
   pruneSentMessageImagePreviews,
@@ -4122,6 +4124,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         commitRead('projection', fetchProjection, (projectionResult) => {
           remoteSessionStore.setInputProjectionIfCurrent(
             sessionId, projectionResult.projection, projectionResult.authorityEpochAtStart,
+            { source: { deviceId, connectionEpoch: readAckEpochAtStart } },
           );
         }),
         commitRead('active', fetchActiveSessionSnapshot, (activeSessionSnapshot) => {
@@ -6142,7 +6145,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           expectedRemoteEpoch,
         );
       remoteSessionStore.setInputProjectionIfCurrent(
-        targetSessionId, fresh, expectedAuthorityEpoch, queryRemoteEpoch, accepted ? clientId : undefined,
+        targetSessionId, fresh, expectedAuthorityEpoch,
+        { expectedRemoteEpoch: queryRemoteEpoch, acceptedClientId: accepted ? clientId : undefined,
+          source: { deviceId, connectionEpoch } },
       );
       return accepted;
     } catch {
@@ -6267,6 +6272,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         outbox: outboxDisplayItems,
         hiddenClientIds: queueHiddenClientIds,
         sendingClientIds: sendingQueueBadgeClientIds,
+        confirmedQueueClientIds: confirmedQueueClientIds(inputProjection, deviceId, connectionEpoch),
         editingClientId: queueEditing?.clientId ?? null,
         steeringClientIds: new Set(inputProjection.steeringQueueClientIds),
         presentationByClientId,
@@ -6290,6 +6296,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       queueHiddenClientIds,
       queueAvailabilityReason,
       sendingQueueBadgeClientIds,
+      deviceId,
+      connectionEpoch,
       settlingItemsForRender,
     ],
   );
@@ -7186,7 +7194,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {
-            await mobileDurableOutbox.add(record);
+            if (handoff && pendingSources.length > 0) {
+              const saved = record;
+              await mobileDurableOutbox.add(saved, () => handoff.release(true, {
+                adopt: (localId) => {
+                  const slot = item.slotByLocalId[localId];
+                  if (slot === undefined) return null;
+                  return {
+                    key: outboxUploadAdoptionKey(saved, slot),
+                    prefix: outboxUploadAdoptionPrefix(saved),
+                  };
+                },
+              }));
+            } else {
+              await mobileDurableOutbox.add(record);
+            }
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
@@ -7197,7 +7219,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
-          handoff?.release(true);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
@@ -7545,8 +7566,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           sessionId,
           projection,
           projectionEpochAtRequestStart,
-          projectionRemoteEpochAtRequestStart,
-          queued.clientId,
+          { expectedRemoteEpoch: projectionRemoteEpochAtRequestStart, acceptedClientId: queued.clientId,
+            source: { deviceId, connectionEpoch } },
         );
         enqueueAccepted = true;
         if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
@@ -13711,6 +13732,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           newSessionActionRef={homeNewSessionActionRef}
           newSessionInSystemBar={paneLayout.persistent && Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}
           currentSessionId={sessionId}
+          currentDeviceId={deviceId || undefined}
+          currentBotId={readRouteParam(params.resourceKind) === 'bot' ? (readRouteParam(params.resourceId) ?? undefined) : undefined}
           onClose={closeSessionListDrawer}
           onClosed={handleSessionListDrawerClosed}
           runNavigation={queueDrawerNavigation}
