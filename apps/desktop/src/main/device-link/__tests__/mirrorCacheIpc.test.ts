@@ -497,6 +497,50 @@ describe('读期间账号边界推进', () => {
       accountCounter: 0,
     });
   });
+
+  it('switch-index 含同账号 worker 时随 getSessionList 带回 switchIndexWorkerLeads 并排除跨账号 peer', async () => {
+    cache.readRemoteSessionSwitchIndex.mockResolvedValueOnce([
+      {
+        deviceId: 'dev-1',
+        entries: [
+          {
+            id: 'worker-1',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-1',
+            activityAt: 100,
+          },
+          {
+            id: 'plain-1',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            activityAt: 100,
+          },
+        ],
+      },
+      {
+        deviceId: sharedTaskHostPeer('task-1', 'peer-1'),
+        entries: [
+          {
+            id: 'scoped-worker',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-scoped',
+            activityAt: 100,
+          },
+        ],
+      },
+    ]);
+    await expect(handleMirrorCacheGetSessionList(cache)).resolves.toEqual({
+      devices: [{ deviceId: 'dev-1', deviceName: 'Mac', sessions: [] }],
+      ownerToken: expect.any(String),
+      accountCounter: 0,
+      switchIndexWorkerLeads: {
+        'dev-1': { 'worker-1': 'lead-1' },
+      },
+    });
+  });
 });
 
 describe('标量 id 长度上界', () => {
@@ -1395,6 +1439,7 @@ describe('putSessionList 落盘回执与 handleInvoke 同账号核验索引写�
     );
 
     cache.hydrateRemoteWorkerLeadSessionId.mockClear();
+    broadcast.mockClear();
     invoke.mockResolvedValueOnce({ ok: true, result: { leadSessionId: 'lead-1', status: 'active' } });
     await handleInvoke(deps, 'dev-1', 'local-db:orca-workflows:get-by-worker-session', ['worker-1']);
     expect(cache.hydrateRemoteWorkerLeadSessionId).toHaveBeenCalledWith(
@@ -1403,6 +1448,31 @@ describe('putSessionList 落盘回执与 handleInvoke 同账号核验索引写�
       'lead-1',
       expect.any(Object),
     );
+    expect(broadcast).toHaveBeenCalledWith('device-link:mirror-cache:switch-index-changed', {
+      deviceId: 'dev-1',
+      upsertedIds: ['worker-1'],
+      changedIds: ['worker-1'],
+      workerLeads: { 'worker-1': 'lead-1' },
+    });
+
+    broadcast.mockClear();
+    cache.upsertRemoteSessionSwitchEntries.mockResolvedValueOnce({
+      written: true,
+      persistedIds: ['worker-2'],
+      changedIds: ['worker-2'],
+      workerLeads: { 'worker-2': 'lead-2' },
+    });
+    invoke.mockResolvedValueOnce({
+      ok: true,
+      result: { id: 'worker-2', status: 'archived', source: 'desktop', orcaRole: 'worker', orcaLeadSessionId: 'lead-2' },
+    });
+    await handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['worker-2']);
+    expect(broadcast).toHaveBeenCalledWith('device-link:mirror-cache:switch-index-changed', {
+      deviceId: 'dev-1',
+      upsertedIds: ['worker-2'],
+      changedIds: ['worker-2'],
+      workerLeads: { 'worker-2': 'lead-2' },
+    });
 
     cache.hydrateRemoteWorkerLeadSessionId.mockClear();
     invoke.mockResolvedValueOnce({ ok: true, result: { leadSessionId: 'lead-ended', status: 'ended' } });

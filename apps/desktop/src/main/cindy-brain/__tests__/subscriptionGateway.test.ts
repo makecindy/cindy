@@ -37,6 +37,7 @@ import {
   findRemoteSessionSwitchRow,
   readRemoteSessionSwitchSnapshot,
   resolveGhostFocusPrimarySessionId,
+  resolveGhostFocusPrimaryTarget,
 } from '../remoteSessionSwitchCore.js';
 import { sharedTaskHostPeer, providerShareHostPeer } from '@cindy/device-link';
 import { GhostNotificationIndex } from '../ghostNotificationIndex.js';
@@ -281,6 +282,62 @@ describe('did-session-switched primary session resolution', () => {
     ).resolves.toBeNull();
     expect(resolveLocalWorkerLead).toHaveBeenCalledTimes(1);
     expect(resolveLocalWorkerLead).toHaveBeenCalledWith('local-worker');
+
+    const targetLocalRows = new Map<string, { orcaRole: string | null }>([
+      ['local-only', { orcaRole: null }],
+      ['local-lead', { orcaRole: 'lead' }],
+      ['local-worker', { orcaRole: 'worker' }],
+    ]);
+    const readTargetLocalSession = async (id: string) => targetLocalRows.get(id) ?? null;
+    await expect(
+      resolveGhostFocusPrimaryTarget('local-only', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'local-only' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('local-worker', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'local-lead' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-lead', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'remote-lead', deviceId: 'dev-new' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-worker-same', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'remote-lead', deviceId: 'dev-new' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-worker-cross', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toEqual({ sessionId: 'local-lead' });
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-worker-cross', {
+        readLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      resolveGhostFocusPrimaryTarget('remote-dup', {
+        readLocalSession: readTargetLocalSession,
+        resolveLocalWorkerLead,
+        readRemoteSession,
+      }),
+    ).resolves.toBeNull();
   });
 
   it('resolves older remote sessions and workers from peer-verified switch-index outside truncated session-list', async () => {
@@ -1024,6 +1081,50 @@ describe('createGhostPrimarySessionFocusTracker', () => {
 
     expect(published).toEqual(['remote-abort']);
     expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates primary focus by (deviceId, sessionId) so duplicate-ID device switches still dispatch', async () => {
+    let resolvedTarget: { sessionId: string; deviceId?: string } | null = {
+      sessionId: 'dup-id',
+      deviceId: 'dev-c',
+    };
+    const resolve = vi.fn(async () => resolvedTarget);
+    const published: Array<{ sessionId: string; deviceId?: string }> = [];
+    const notify = vi.fn(
+      async (
+        sessionId: string,
+        claim: () => Promise<boolean>,
+        _releaseRaw: (resetPrimary?: boolean) => void,
+        _isCurrent: () => boolean,
+        deviceId?: string,
+      ) => {
+        if (await claim()) published.push({ sessionId, ...(deviceId ? { deviceId } : {}) });
+      },
+    );
+    const tracker = createGhostPrimarySessionFocusTracker(resolve, notify);
+
+    await tracker.note('dup-id');
+    await tracker.note('dup-id');
+    expect(published).toEqual([{ sessionId: 'dup-id', deviceId: 'dev-c' }]);
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    resolvedTarget = { sessionId: 'dup-id', deviceId: 'dev-b' };
+    await tracker.note('dup-id');
+    await tracker.note('dup-id');
+    expect(published).toEqual([
+      { sessionId: 'dup-id', deviceId: 'dev-c' },
+      { sessionId: 'dup-id', deviceId: 'dev-b' },
+    ]);
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    resolvedTarget = { sessionId: 'dup-id' };
+    await tracker.note('dup-id');
+    expect(published).toEqual([
+      { sessionId: 'dup-id', deviceId: 'dev-c' },
+      { sessionId: 'dup-id', deviceId: 'dev-b' },
+      { sessionId: 'dup-id' },
+    ]);
+    expect(notify).toHaveBeenCalledTimes(3);
   });
 });
 

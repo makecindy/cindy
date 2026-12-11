@@ -183,7 +183,14 @@ function expectNoPut(deviceId: string, sessionId: string, rows: unknown[]): void
   );
   expect(hit).toBe(false);
 }
-const getSessionList = vi.fn(async () => ({
+const getSessionList = vi.fn<
+  () => Promise<{
+    devices: never[];
+    ownerToken?: string;
+    accountCounter?: number;
+    switchIndexWorkerLeads?: Record<string, Record<string, string>>;
+  }>
+>(async () => ({
   devices: [] as never[],
   ownerToken: cachedOwnerToken,
   accountCounter: cachedAccountCounter,
@@ -2045,5 +2052,97 @@ describe('列表快照的采集口径', () => {
       unsubscribe();
     }
     expect(switchIndexListeners.size).toBe(0);
+  });
+
+  it('bumps dependent remote worker verified versions when their resolved lead arrives on another device', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    clearMirrorCacheAccountState();
+    const notifications = vi.fn();
+    const unsubscribe = subscribeVerifiedRemoteSessions(notifications);
+    try {
+      getSessionList.mockResolvedValueOnce({
+        devices: [],
+        ownerToken: cachedOwnerToken,
+        accountCounter: cachedAccountCounter,
+        switchIndexWorkerLeads: {
+          'dev-a': { 'archived-worker': 'remote-lead' },
+        },
+      });
+      await readCachedSessionList();
+      expect(remoteSessionVerifiedVersion('archived-worker')).toBe(0);
+      expect(notifications).not.toHaveBeenCalled();
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-b',
+        upsertedIds: ['remote-lead'],
+        changedIds: ['remote-lead'],
+      });
+      const v1 = remoteSessionVerifiedVersion('archived-worker');
+      expect(v1).toBeGreaterThan(0);
+      expect(notifications).toHaveBeenCalledTimes(1);
+
+      putSessionList.mockResolvedValueOnce({
+        ok: true,
+        written: true,
+        persistedSessionIdsByDevice: { 'dev-c': ['remote-lead'] },
+      });
+      vi.useFakeTimers();
+      try {
+        scheduleSessionListPersist(
+          () => [
+            {
+              deviceId: 'dev-c',
+              deviceName: 'Mac C',
+              sessions: [{ id: 'remote-lead', status: 'active' }] as never,
+            },
+          ],
+          10,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      } finally {
+        vi.useRealTimers();
+      }
+      await Promise.resolve();
+      const v2 = remoteSessionVerifiedVersion('archived-worker');
+      expect(v2).toBeGreaterThan(v1);
+      expect(notifications).toHaveBeenCalledTimes(2);
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-a',
+        workerLeads: { 'archived-worker': null },
+      });
+      expect(remoteSessionVerifiedVersion('archived-worker')).toBe(0);
+      expect(notifications).toHaveBeenCalledTimes(3);
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-b',
+        upsertedIds: ['remote-lead'],
+        changedIds: ['remote-lead'],
+      });
+      expect(remoteSessionVerifiedVersion('archived-worker')).toBe(0);
+
+      emitSwitchIndexChanged({
+        deviceId: 'dev-d',
+        upsertedIds: ['lead-early'],
+        changedIds: ['lead-early'],
+      });
+      getSessionList.mockResolvedValueOnce({
+        devices: [],
+        ownerToken: cachedOwnerToken,
+        accountCounter: cachedAccountCounter,
+        switchIndexWorkerLeads: {
+          'dev-e': { 'worker-early': 'lead-early' },
+        },
+      });
+      await readCachedSessionList();
+      expect(remoteSessionVerifiedVersion('worker-early')).toBeGreaterThan(0);
+
+      const callsBeforeClear = notifications.mock.calls.length;
+      clearMirrorCacheAccountState();
+      expect(remoteSessionVerifiedVersion('worker-early')).toBe(0);
+      expect(notifications.mock.calls.length).toBeGreaterThan(callsBeforeClear);
+    } finally {
+      unsubscribe();
+    }
   });
 });

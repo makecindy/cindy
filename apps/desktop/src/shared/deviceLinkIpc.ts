@@ -79,6 +79,7 @@ export interface MirrorCacheSwitchIndexChangedPayload {
   upsertedIds?: string[];
   changedIds?: string[];
   removedIds?: string[];
+  workerLeads?: Record<string, string | null>;
   cleared?: boolean;
 }
 

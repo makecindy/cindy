@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { isScopedPeer } from '@cindy/device-link';
 import type { MirrorCacheSwitchIndexChangedPayload } from '../../../shared/deviceLinkIpc';
+import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import type { Message, Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import {
@@ -272,6 +273,7 @@ const persistedSessionIdsByDevice = new Map<string, Set<string>>();
 let persistedRemoteSessionIds: ReadonlySet<string> = new Set();
 const persistedSessionListListeners = new Set<() => void>();
 const verifiedSessionIdsByDevice = new Map<string, Set<string>>();
+const workerLeadsByDevice = new Map<string, Map<string, string>>();
 const verifiedSessionVersions = new Map<string, number>();
 let verifiedVersionSeq = 0;
 let verifiedRemoteSessionIds: ReadonlySet<string> = new Set();
@@ -279,19 +281,98 @@ const verifiedSessionListeners = new Set<() => void>();
 let detachSwitchIndexListener: (() => void) | null = null;
 let sessionListWriteSeq = 0;
 
+function hasKnownWorkerId(sessionId: string): boolean {
+  for (const leads of workerLeadsByDevice.values()) {
+    if (leads.has(sessionId)) return true;
+  }
+  return false;
+}
+
+function setWorkerLead(deviceId: string, workerId: string, leadId: string | null): boolean {
+  const trimmedDeviceId = deviceId.trim();
+  if (!trimmedDeviceId || isScopedPeer(trimmedDeviceId) || !workerId) return false;
+  if (typeof leadId === 'string' && leadId.length > 0) {
+    let map = workerLeadsByDevice.get(trimmedDeviceId);
+    if (!map) {
+      map = new Map<string, string>();
+      workerLeadsByDevice.set(trimmedDeviceId, map);
+    }
+    if (map.get(workerId) === leadId) return false;
+    map.set(workerId, leadId);
+    return true;
+  }
+  const map = workerLeadsByDevice.get(trimmedDeviceId);
+  if (!map) return false;
+  const deleted = map.delete(workerId);
+  if (map.size === 0) workerLeadsByDevice.delete(trimmedDeviceId);
+  return deleted;
+}
+
+function seedWorkerLeadsFromDevices(
+  devices: readonly CachedDeviceSessionsSnapshot[],
+  allowedByDevice?: Readonly<Record<string, readonly string[]>>,
+): Array<readonly [string, string]> {
+  const added: Array<readonly [string, string]> = [];
+  for (const device of devices) {
+    const trimmedDeviceId = device.deviceId?.trim() ?? '';
+    if (!trimmedDeviceId || isScopedPeer(trimmedDeviceId)) continue;
+    const allowed = allowedByDevice ? new Set(allowedByDevice[trimmedDeviceId] ?? []) : null;
+    for (const session of device.sessions) {
+      if (typeof session?.id !== 'string' || !session.id) continue;
+      if (allowed && !allowed.has(session.id)) continue;
+      const raw = session as unknown as {
+        orcaRole?: unknown;
+        orcaLeadSessionId?: unknown;
+        orcaRemoteLead?: unknown;
+      };
+      if (raw.orcaRole !== 'worker') continue;
+      const leadId =
+        typeof raw.orcaLeadSessionId === 'string' && raw.orcaLeadSessionId.length > 0
+          ? raw.orcaLeadSessionId
+          : (parseOrcaRemoteLead(raw.orcaRemoteLead)?.leadSessionId ?? null);
+      if (leadId && setWorkerLead(trimmedDeviceId, session.id, leadId)) {
+        added.push([session.id, leadId]);
+      }
+    }
+  }
+  return added;
+}
+
+function bumpDependentWorkersForLeads(readyLeadIds: Iterable<string>): boolean {
+  const leadSet = new Set<string>();
+  for (const id of readyLeadIds) {
+    if (typeof id === 'string' && id.length > 0) leadSet.add(id);
+  }
+  if (leadSet.size === 0) return false;
+  let bumped = false;
+  for (const leads of workerLeadsByDevice.values()) {
+    for (const [workerId, leadId] of leads) {
+      if (!leadSet.has(leadId)) continue;
+      verifiedSessionVersions.set(workerId, ++verifiedVersionSeq);
+      bumped = true;
+    }
+  }
+  return bumped;
+}
+
 function emitPersistedSessionListChange(): void {
+  const prev = persistedRemoteSessionIds;
   const next = new Set<string>();
   for (const ids of persistedSessionIdsByDevice.values()) {
     for (const id of ids) next.add(id);
   }
-  if (
-    next.size === persistedRemoteSessionIds.size &&
-    [...next].every((id) => persistedRemoteSessionIds.has(id))
-  ) {
-    return;
+  const newlyPersisted: string[] = [];
+  for (const id of next) {
+    if (!prev.has(id)) newlyPersisted.push(id);
   }
-  persistedRemoteSessionIds = next;
-  for (const listener of persistedSessionListListeners) listener();
+  const changed = newlyPersisted.length > 0 || next.size !== prev.size;
+  if (changed) {
+    persistedRemoteSessionIds = next;
+    for (const listener of persistedSessionListListeners) listener();
+  }
+  if (newlyPersisted.length > 0 && bumpDependentWorkersForLeads(newlyPersisted)) {
+    emitVerifiedSessionChange(true);
+  }
 }
 
 function emitVerifiedSessionChange(force = false): void {
@@ -299,11 +380,16 @@ function emitVerifiedSessionChange(force = false): void {
   for (const ids of verifiedSessionIdsByDevice.values()) {
     for (const id of ids) next.add(id);
   }
+  let prunedVersion = false;
   for (const id of [...verifiedSessionVersions.keys()]) {
-    if (!next.has(id)) verifiedSessionVersions.delete(id);
+    if (!next.has(id) && !hasKnownWorkerId(id)) {
+      verifiedSessionVersions.delete(id);
+      prunedVersion = true;
+    }
   }
   if (
     !force &&
+    !prunedVersion &&
     next.size === verifiedRemoteSessionIds.size &&
     [...next].every((id) => verifiedRemoteSessionIds.has(id))
   ) {
@@ -313,7 +399,22 @@ function emitVerifiedSessionChange(force = false): void {
   for (const listener of verifiedSessionListeners) listener();
 }
 
-function replacePersistedSessionList(devices: readonly CachedDeviceSessionsSnapshot[]): void {
+function replacePersistedSessionList(
+  devices: readonly CachedDeviceSessionsSnapshot[],
+  switchIndexWorkerLeads?: Readonly<Record<string, Readonly<Record<string, string>>>>,
+): void {
+  const newlyLinkedWorkers: Array<readonly [string, string]> = [];
+  if (switchIndexWorkerLeads && typeof switchIndexWorkerLeads === 'object') {
+    for (const [deviceId, leads] of Object.entries(switchIndexWorkerLeads)) {
+      if (!deviceId || isScopedPeer(deviceId) || !leads || typeof leads !== 'object') continue;
+      for (const [workerId, leadId] of Object.entries(leads)) {
+        if (typeof leadId === 'string' && leadId.length > 0 && setWorkerLead(deviceId, workerId, leadId)) {
+          newlyLinkedWorkers.push([workerId, leadId]);
+        }
+      }
+    }
+  }
+  newlyLinkedWorkers.push(...seedWorkerLeadsFromDevices(devices));
   persistedSessionIdsByDevice.clear();
   for (const device of devices) {
     if (!device.deviceId || isScopedPeer(device.deviceId)) continue;
@@ -324,11 +425,22 @@ function replacePersistedSessionList(devices: readonly CachedDeviceSessionsSnaps
     if (ids.size > 0) persistedSessionIdsByDevice.set(device.deviceId, ids);
   }
   emitPersistedSessionListChange();
+  if (newlyLinkedWorkers.length > 0 && verifiedRemoteSessionIds.size > 0) {
+    let bumped = false;
+    for (const [workerId, leadId] of newlyLinkedWorkers) {
+      if (!verifiedRemoteSessionIds.has(leadId)) continue;
+      verifiedSessionVersions.set(workerId, ++verifiedVersionSeq);
+      bumped = true;
+    }
+    if (bumped) emitVerifiedSessionChange(true);
+  }
 }
 
 function replacePersistedSessionIdsByDevice(
   byDevice: Readonly<Record<string, readonly string[]>>,
+  devices?: readonly CachedDeviceSessionsSnapshot[],
 ): void {
+  if (devices) seedWorkerLeadsFromDevices(devices, byDevice);
   persistedSessionIdsByDevice.clear();
   for (const [deviceId, rawIds] of Object.entries(byDevice)) {
     if (!deviceId || isScopedPeer(deviceId) || !Array.isArray(rawIds)) continue;
@@ -345,22 +457,34 @@ export function applySwitchIndexChanged(payload: MirrorCacheSwitchIndexChangedPa
   const trimmedDeviceId = typeof payload?.deviceId === 'string' ? payload.deviceId.trim() : '';
   if (!trimmedDeviceId || isScopedPeer(trimmedDeviceId)) return;
   if (payload.cleared === true) {
-    if (verifiedSessionIdsByDevice.delete(trimmedDeviceId)) emitVerifiedSessionChange();
+    const hadVerified = verifiedSessionIdsByDevice.delete(trimmedDeviceId);
+    const hadWorkerLeads = workerLeadsByDevice.delete(trimmedDeviceId);
+    if (hadVerified || hadWorkerLeads) emitVerifiedSessionChange();
     return;
   }
   let changed = false;
   let bumped = false;
   if (Array.isArray(payload.removedIds) && payload.removedIds.length > 0) {
     const ids = verifiedSessionIdsByDevice.get(trimmedDeviceId);
-    if (ids) {
-      for (const rawId of payload.removedIds) {
-        if (typeof rawId === 'string' && rawId.length > 0 && ids.delete(rawId)) {
-          changed = true;
-        }
+    const leads = workerLeadsByDevice.get(trimmedDeviceId);
+    for (const rawId of payload.removedIds) {
+      if (typeof rawId !== 'string' || !rawId) continue;
+      if (ids?.delete(rawId)) changed = true;
+      if (leads?.delete(rawId)) changed = true;
+    }
+    if (ids && ids.size === 0) verifiedSessionIdsByDevice.delete(trimmedDeviceId);
+    if (leads && leads.size === 0) workerLeadsByDevice.delete(trimmedDeviceId);
+  }
+  if (payload.workerLeads && typeof payload.workerLeads === 'object') {
+    for (const [workerId, leadId] of Object.entries(payload.workerLeads)) {
+      if (!workerId) continue;
+      const normalizedLeadId = typeof leadId === 'string' && leadId.length > 0 ? leadId : null;
+      if (setWorkerLead(trimmedDeviceId, workerId, normalizedLeadId) && normalizedLeadId === null) {
+        changed = true;
       }
-      if (ids.size === 0) verifiedSessionIdsByDevice.delete(trimmedDeviceId);
     }
   }
+  const readyLeadCandidates: string[] = [];
   if (Array.isArray(payload.upsertedIds) && payload.upsertedIds.length > 0) {
     const changedSet = new Set(
       Array.isArray(payload.changedIds)
@@ -379,13 +503,18 @@ export function applySwitchIndexChanged(payload: MirrorCacheSwitchIndexChangedPa
       if (!ids.has(rawId)) {
         ids.add(rawId);
         verifiedSessionVersions.set(rawId, ++verifiedVersionSeq);
+        readyLeadCandidates.push(rawId);
         changed = true;
         bumped = true;
       } else if (changedSet.has(rawId)) {
         verifiedSessionVersions.set(rawId, ++verifiedVersionSeq);
+        readyLeadCandidates.push(rawId);
         bumped = true;
       }
     }
+  }
+  if (bumpDependentWorkersForLeads(readyLeadCandidates)) {
+    bumped = true;
   }
   if (changed || bumped) emitVerifiedSessionChange(bumped);
 }
@@ -528,7 +657,9 @@ export async function readCachedSessionList(isActive?: () => boolean): Promise<C
       projectAliases: device.projectAliases,
       sessions: (device.sessions ?? []) as unknown as Session[],
     }));
-    if (seqAtRead === sessionListWriteSeq) replacePersistedSessionList(mapped);
+    if (seqAtRead === sessionListWriteSeq) {
+      replacePersistedSessionList(mapped, result.switchIndexWorkerLeads);
+    }
     return mapped;
   } catch (err) {
     log.debug('read cached session list failed', err);
@@ -584,7 +715,7 @@ function writeSessionListNow(
     .then((result) => {
       if (seq !== sessionListWriteSeq || !isDataOwnerGenerationCurrent(ownerAtWrite)) return;
       if (!result || result.written !== true || !result.persistedSessionIdsByDevice) return;
-      replacePersistedSessionIdsByDevice(result.persistedSessionIdsByDevice);
+      replacePersistedSessionIdsByDevice(result.persistedSessionIdsByDevice, devices);
     })
     .catch((err: unknown) => log.debug('persist session list failed', err));
 }
@@ -593,7 +724,9 @@ export function clearCachedDevice(deviceId: string): void {
   const api = bridge();
   if (!api || !deviceId) return;
   if (persistedSessionIdsByDevice.delete(deviceId)) emitPersistedSessionListChange();
-  if (verifiedSessionIdsByDevice.delete(deviceId)) emitVerifiedSessionChange();
+  const hadVerified = verifiedSessionIdsByDevice.delete(deviceId);
+  const hadWorkerLeads = workerLeadsByDevice.delete(deviceId);
+  if (hadVerified || hadWorkerLeads) emitVerifiedSessionChange(hadWorkerLeads);
   void api.clear(deviceId).catch((err: unknown) => log.debug('clear device cache failed', err));
 }
 
@@ -613,6 +746,7 @@ export function clearMirrorCacheAccountState(): void {
   persistedSessionIdsByDevice.clear();
   emitPersistedSessionListChange();
   verifiedSessionIdsByDevice.clear();
+  workerLeadsByDevice.clear();
   emitVerifiedSessionChange();
   pendingProtectedRead.clear();
   pendingMessageClears.clear();

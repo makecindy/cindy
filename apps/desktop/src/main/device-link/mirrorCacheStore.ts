@@ -96,6 +96,7 @@ export interface UpsertRemoteSessionSwitchResult {
   written: boolean;
   persistedIds: string[];
   changedIds: string[];
+  workerLeads?: Record<string, string | null>;
 }
 
 export interface RemoveRemoteSessionSwitchResult {
@@ -1459,10 +1460,26 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         if (persistedIds.length === 0) return skipped;
         const fitted = fitSwitchIndexPayload(id, merged);
         const fittedIds = new Set(fitted.entries.map((entry) => entry.id));
+        const existingById = new Map(existing.map((entry) => [entry.id, entry]));
         const confirmedPersistedIds = persistedIds.filter((entryId) => fittedIds.has(entryId));
+        const confirmedPersistedSet = new Set(confirmedPersistedIds);
         const confirmedChangedIds = [...metadataChangedIds].filter((entryId) =>
           fittedIds.has(entryId),
         );
+        const workerLeads: Record<string, string | null> = {};
+        for (const entry of fitted.entries) {
+          if (!confirmedPersistedSet.has(entry.id)) continue;
+          if (entry.orcaRole === 'worker' && entry.orcaLeadSessionId !== null) {
+            workerLeads[entry.id] = entry.orcaLeadSessionId;
+          } else {
+            const prev = existingById.get(entry.id);
+            if (prev?.orcaRole === 'worker' && prev.orcaLeadSessionId !== null) {
+              workerLeads[entry.id] = null;
+            }
+          }
+        }
+        const workerLeadsPayload =
+          Object.keys(workerLeads).length > 0 ? { workerLeads } : {};
         const commitRecordedSeq = (): void => {
           for (const entryId of updatedSeqIds) {
             if (!fittedIds.has(entryId)) continue;
@@ -1481,6 +1498,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             written: true,
             persistedIds: confirmedPersistedIds,
             changedIds: confirmedChangedIds,
+            ...workerLeadsPayload,
           };
         }
         if (unchanged(file, body)) {
@@ -1489,6 +1507,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
             written: true,
             persistedIds: confirmedPersistedIds,
             changedIds: confirmedChangedIds,
+            ...workerLeadsPayload,
           };
         }
         await ensureDir(dir);
@@ -1510,6 +1529,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           written: true,
           persistedIds: confirmedPersistedIds,
           changedIds: confirmedChangedIds,
+          ...workerLeadsPayload,
         };
       });
     },

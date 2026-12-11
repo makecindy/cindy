@@ -5593,6 +5593,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }>;
         ownerToken?: string;
         accountCounter?: number;
+        switchIndexWorkerLeads?: Record<string, Record<string, string>>;
       }> => ipcRenderer.invoke('device-link:mirror-cache:session-list:get'),
       putSessionList: (
         devices: ReadonlyArray<{

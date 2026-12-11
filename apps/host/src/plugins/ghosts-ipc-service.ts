@@ -92,7 +92,7 @@ import {
 } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.js';
 import {
   readRemoteSessionSwitchSnapshot,
-  resolveGhostFocusPrimarySessionId,
+  resolveGhostFocusPrimaryTarget,
 } from '../../../desktop/src/main/cindy-brain/remoteSessionSwitchCore.js';
 import { listPluginBackgroundTasks } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
@@ -194,7 +194,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     };
     const tracker = createGhostPrimarySessionFocusTracker(
       (sessionId, isLatest) => current() && isLatest()
-        ? resolveGhostFocusPrimarySessionId(sessionId, {
+        ? resolveGhostFocusPrimaryTarget(sessionId, {
           readLocalSession: id => current() && isLatest() ? getSessionRowSnapshot(id) : Promise.resolve(null),
           resolveLocalWorkerLead: async workerId => current() && isLatest()
             ? (await getTeamByWorkerSession(workerId))?.leadSessionId ?? null : null,
@@ -205,7 +205,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
           },
         })
         : Promise.resolve(null),
-      async (sessionId, claim, releaseRaw, isLatest) => {
+      async (sessionId, claim, releaseRaw, isLatest, expectedDeviceId) => {
         const mayDeliver = () => current() && isLatest();
         if (!mayDeliver()) return;
         let publish;
@@ -226,6 +226,7 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
           if (info.outcome === 'retry') releaseRaw();
           return;
         }
+        if (info.deviceId !== expectedDeviceId) return;
         await claim(() => {
           if (!mayDeliver()) return false;
           publish('did-session-switched', {

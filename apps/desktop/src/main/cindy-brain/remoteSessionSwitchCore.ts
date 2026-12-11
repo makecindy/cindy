@@ -177,6 +177,50 @@ export async function readRemoteSessionSwitchSnapshot(
   }
 }
 
+export async function resolveGhostFocusPrimaryTarget(
+  sessionId: string,
+  deps: {
+    readLocalSession: (sessionId: string) => Promise<{ orcaRole?: string | null } | null>;
+    resolveLocalWorkerLead: (workerSessionId: string) => Promise<string | null>;
+    readRemoteSession: (sessionId: string) => Promise<RemoteSessionSwitchRow | null>;
+  },
+): Promise<{ sessionId: string; deviceId?: string } | null> {
+  const state: { remoteRow: RemoteSessionSwitchRow | null; resolvedLocally: boolean } = {
+    remoteRow: null,
+    resolvedLocally: false,
+  };
+  const primarySessionId = await resolveGhostPrimarySessionId(
+    sessionId,
+    async (id) => {
+      const local = await deps.readLocalSession(id);
+      if (local) {
+        state.resolvedLocally = true;
+        return local;
+      }
+      state.remoteRow = await deps.readRemoteSession(id);
+      return state.remoteRow;
+    },
+    async (workerSessionId) => {
+      if (state.resolvedLocally) return deps.resolveLocalWorkerLead(workerSessionId);
+      return state.remoteRow?.orcaLeadSessionId ?? null;
+    },
+  );
+  if (primarySessionId === null) return null;
+  if (primarySessionId === sessionId) {
+    return state.resolvedLocally
+      ? { sessionId: primarySessionId }
+      : {
+          sessionId: primarySessionId,
+          ...(state.remoteRow?.deviceId ? { deviceId: state.remoteRow.deviceId } : {}),
+        };
+  }
+  const localLead = await deps.readLocalSession(primarySessionId);
+  if (localLead) return { sessionId: primarySessionId };
+  const remoteLead = await deps.readRemoteSession(primarySessionId);
+  if (!remoteLead) return null;
+  return { sessionId: primarySessionId, deviceId: remoteLead.deviceId };
+}
+
 export async function resolveGhostFocusPrimarySessionId(
   sessionId: string,
   deps: {

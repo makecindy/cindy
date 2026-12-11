@@ -956,12 +956,33 @@ test('ghosts:session-focused dispatches did-session-switched for older remote se
 
   assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
   await flushFocus();
+  const ctxC2 = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-c');
+  assert.ok(ctxC2);
+  await mirrorCache.upsertRemoteSessionSwitchEntries(
+    'peer-c',
+    [
+      {
+        id: 'dup-remote',
+        status: 'active',
+        source: 'desktop',
+        orcaRole: null,
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    ctxC2,
+    'focus',
+  );
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['dup-remote'])).status, 200);
+  await flushFocus();
   assert.equal((await fx.invoke('ghosts:session-focused', ['worker-b'])).status, 200);
   await flushFocus();
 
   assert.deepEqual(fx.publishedEvents, [
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'archived-500', deviceId: 'peer-archive' } },
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'dup-remote', deviceId: 'peer-b' } },
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'dup-remote', deviceId: 'peer-c' } },
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'lead-b', deviceId: 'peer-b' } },
   ]);
 });

@@ -5036,6 +5036,7 @@ interface ElectronAPI {
         }>;
         ownerToken?: string;
         accountCounter?: number;
+        switchIndexWorkerLeads?: Record<string, Record<string, string>>;
       }>;
       putSessionList: (
         devices: ReadonlyArray<{

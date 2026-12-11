@@ -856,7 +856,7 @@ import {
 } from './subscriptionGateway.js';
 import {
   readRemoteSessionSwitchSnapshot,
-  resolveGhostFocusPrimarySessionId,
+  resolveGhostFocusPrimaryTarget,
 } from './remoteSessionSwitchCore.js';
 import { GhostTaskEventIndex } from './taskEventIndex.js';
 import {
@@ -4258,7 +4258,7 @@ export function notifyGhostSessionEvent(
 
 const ghostPrimarySessionFocusTracker = createGhostPrimarySessionFocusTracker(
   (sessionId) =>
-    resolveGhostFocusPrimarySessionId(sessionId, {
+    resolveGhostFocusPrimaryTarget(sessionId, {
       readLocalSession: getSessionRowSnapshot,
       resolveLocalWorkerLead: async (workerSessionId) =>
         (await getTeamByWorkerSession(workerSessionId))?.leadSessionId ?? null,

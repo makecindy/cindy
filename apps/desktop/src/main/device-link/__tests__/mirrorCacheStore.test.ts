@@ -2129,6 +2129,7 @@ describe('writeSessionList 返回实际落盘结果与 switch-index 核验索引
       written: true,
       persistedIds: ['deep-old'],
       changedIds: ['deep-old'],
+      workerLeads: { 'deep-old': 'archived-250' },
     });
 
     const ctxB = await c.captureRemoteSessionSwitchWriteContext('dev-b');
@@ -2448,5 +2449,58 @@ describe('writeSessionList 返回实际落盘结果与 switch-index 核验索引
         'list',
       ),
     ).toEqual({ written: false, persistedIds: [], changedIds: [] });
+  });
+
+  it('upsertRemoteSessionSwitchEntries 返回 workerLeads 并在 worker 解绑时显式上报 null', async () => {
+    const c = rawCache(() => root);
+    const ctx1 = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctx1).not.toBeNull();
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-w1',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'lead-l1',
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ],
+        ctx1!,
+        'list',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['worker-w1'],
+      changedIds: ['worker-w1'],
+      workerLeads: { 'worker-w1': 'lead-l1' },
+    });
+
+    const ctx2 = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctx2).not.toBeNull();
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'worker-w1',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: null,
+            updatedAt: '2026-06-02T00:00:00.000Z',
+          },
+        ],
+        ctx2!,
+        'list',
+      ),
+    ).toEqual({
+      written: true,
+      persistedIds: ['worker-w1'],
+      changedIds: ['worker-w1'],
+      workerLeads: { 'worker-w1': null },
+    });
   });
 });

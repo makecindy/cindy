@@ -1193,6 +1193,7 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
           deviceId,
           upsertedIds: [workerSessionId],
           changedIds: [workerSessionId],
+          workerLeads: { [workerSessionId]: team.leadSessionId },
         });
       }
     }
@@ -1233,6 +1234,7 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
           deviceId,
           upsertedIds: upserted.persistedIds,
           changedIds: upserted.changedIds,
+          ...(upserted.workerLeads ? { workerLeads: upserted.workerLeads } : {}),
         });
       }
     }
@@ -1273,6 +1275,7 @@ async function recordVerifiedRemoteSessionSwitchMetadata(
         deviceId,
         upsertedIds: upserted.persistedIds,
         changedIds: upserted.changedIds,
+        ...(upserted.workerLeads ? { workerLeads: upserted.workerLeads } : {}),
       });
     }
   }
@@ -1988,14 +1991,22 @@ export async function handleMirrorCachePutMessages(
 
 export async function handleMirrorCacheGetSessionList(
   cache: MirrorCache,
-): Promise<{ devices: CachedDeviceSessions[]; ownerToken?: string; accountCounter?: number }> {
+): Promise<{
+  devices: CachedDeviceSessions[];
+  ownerToken?: string;
+  accountCounter?: number;
+  switchIndexWorkerLeads?: Record<string, Record<string, string>>;
+}> {
   const owner = cacheOwnerToken();
   await awaitMirrorCacheReadGate();
   if (await mirrorCacheReadsBlocked()) {
     log.warn('mirror cache read suppressed: purge queue still has pending entries');
     return { devices: [] };
   }
-  const read = await cache.readSessionListWithInvalidation();
+  const [read, switchIndex] = await Promise.all([
+    cache.readSessionListWithInvalidation(),
+    cache.readRemoteSessionSwitchIndex?.().catch(() => []) ?? Promise.resolve([]),
+  ]);
   if (await mirrorCacheReadsBlocked()) {
     log.warn('mirror cache read discarded: purge enqueued while reading');
     return { devices: [] };
@@ -2005,10 +2016,24 @@ export async function handleMirrorCacheGetSessionList(
     log.warn('mirror cache read discarded: account boundary moved while reading');
     return { devices: [] };
   }
+  const switchIndexWorkerLeads: Record<string, Record<string, string>> = {};
+  for (const device of switchIndex) {
+    if (!device?.deviceId || isScopedPeer(device.deviceId) || !Array.isArray(device.entries)) continue;
+    const leads: Record<string, string> = {};
+    for (const entry of device.entries) {
+      if (entry.orcaRole === 'worker' && entry.orcaLeadSessionId) {
+        leads[entry.id] = entry.orcaLeadSessionId;
+      }
+    }
+    if (Object.keys(leads).length > 0) {
+      switchIndexWorkerLeads[device.deviceId] = leads;
+    }
+  }
   return {
     devices: read.devices,
     ownerToken,
     accountCounter: read.accountCounter,
+    ...(Object.keys(switchIndexWorkerLeads).length > 0 ? { switchIndexWorkerLeads } : {}),
   };
 }
 
