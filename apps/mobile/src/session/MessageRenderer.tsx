@@ -4229,12 +4229,18 @@ function MessageBubble({
   const shouldCollapseLongMessage = (collapseMeasureEnabled && collapseLatched) || collapseResolved;
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   const readAloud = useContext(ReplyReadAloudContext);
+  const readAloudStopRef = useRef(readAloud?.stop);
+  readAloudStopRef.current = readAloud?.stop;
   const readAvailable = Boolean(readAloud);
-  const readableText = useMemo(() => readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
-    ? streamingSpeechText(copyText, true) : '', [readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
-  const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
+  const readableText = useMemo(() => showCompletedActionBar && readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
+    ? streamingSpeechText(copyText, true) : '', [showCompletedActionBar, readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
+  const readAction = showCompletedActionBar && readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
     && !item.message.systemCardType && !actions.intermediateProcess && readableText
     ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
+  const isReadingThisMessage = Boolean(readAloud && clientId && readAloud.messageId === clientId);
+  useEffect(() => {
+    if (isReadingThisMessage && readAction !== 'stopReadAloud') readAloudStopRef.current?.();
+  }, [isReadingThisMessage, readAction]);
   const messageMenu = useMemo(() => buildMobileMessageMenu({
     readAction, canSideChat,
     canAddToChat,

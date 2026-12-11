@@ -601,7 +601,8 @@ export class McpAppsHost {
     const remote = caller.startsWith('device:');
     const page = config.plugin?.assetPage(resourceUri);
     const packagePage = remote && acceptsViewPackage && viewPackagesEnabled() ? page : undefined;
-    if (remote && page && !packagePage) throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
+    if (remote && (config.plugin?.isLocalOnly?.(resourceUri) || (page && !packagePage)))
+      throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
     if (remote && config.plugin && hasExecutionComputerFile(record))
       throw new Error('MCP_APP_FILES_LOCAL_ONLY');
     const connectionId = record?.connectionId;
@@ -1175,6 +1176,8 @@ export class McpAppsHost {
         });
         bridge.onreadresource = async (params, extra) => {
           const client = await currentClient(extra.signal);
+          if (remote && config.plugin?.isLocalOnly?.(params.uri))
+            throw new Error('MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY');
           return currentResult(client.readResource(params, { signal: extra.signal }), extra.signal);
         };
         bridge.onlistresources = async (params, extra) => {

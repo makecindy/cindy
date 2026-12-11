@@ -1565,6 +1565,7 @@ interface ElectronAPI {
         expectedPackageSha256: string;
         expectedInstalledApproval: string;
         expectedInstalledInstanceId: string;
+        alwaysConfirm?: boolean;
       },
     ) => Promise<{ ghost: import('../shared/ghost').InstalledGhost }>;
     /**
@@ -6748,7 +6749,7 @@ interface ElectronAPI {
     onQianfanQuotaChanged?: (callback: () => void) => () => void;
     setQianfanQuotaConnection?: (input: { providerId: string; action: 'connect' | 'disconnect' }) =>
       Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
-    onBailianQuotaChanged?: (callback: () => void) => () => void;
+    onBailianQuotaChanged?: (callback: (event?: { providerId?: string }) => void) => () => void;
     setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'confirm' | 'disconnect'; confirmationId?: string }) =>
       Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
     fetchProviderAccountUsage: (input: {

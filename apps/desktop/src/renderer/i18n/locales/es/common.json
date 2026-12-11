@@ -81,7 +81,7 @@
       "connect": "Conectar Bailian",
       "disconnect": "Desconectar Bailian",
       "cliMissing": "Instala la CLI oficial de Bailian (bl) para conectarte.",
-      "note": "Muestra la cuota de la cuenta de Bailian con sesión iniciada. No se comprueba la correspondencia con la clave del modelo. La autorización solo se aplica a esta sesión.",
+      "note": "Muestra la cuota de la cuenta de Bailian autorizada para esta conexión. No se comprueba la correspondencia con la clave del modelo. Vuelve a autorizarla después de cerrar la aplicación.",
       "error": {
         "no-credentials": "Conecta una cuenta de Bailian para ver su cuota.",
         "auth": "Bailian no pudo autorizar la sesión de la CLI oficial. Vuelve a conectar la cuenta.",
@@ -20780,7 +20780,6 @@
         "dirtyWorktreeWarning": "Esta tarea contiene cambios en archivos que aún no se han confirmado. Al archivar la tarea, estos cambios se guardan de forma predeterminada y podrás restaurarlos más adelante desde la tarea.",
         "unmergedWorktreeWarning": "Esta tarea tiene conflictos de fusión de Git sin resolver. Al archivar se conservará el directorio del worktree para que puedas resolverlos, o marca abajo para descartar los cambios sin confirmar.",
         "gitOperationWorktreeWarning": "Esta tarea tiene una operación de Git en curso o conflictos sin resolver. Al archivar se guarda este estado de forma predeterminada para que puedas restaurarlo más tarde desde la tarea.",
-        "timedOutWorktreeWarning": "No se pudo comprobar a tiempo el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
         "unknownWorktreeWarning": "No se pudo verificar el estado del worktree de esta tarea. Al archivar se mantiene protegido de forma predeterminada para que puedas restaurarlo más tarde.",
         "discardChanges": "Descartar cambios sin confirmar",
         "discardWarning": "Los cambios sin confirmar y los archivos nuevos se perderán.",

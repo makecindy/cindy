@@ -1,4 +1,5 @@
 import { TaskEventInbox, notifyTaskInboxAvailability } from './task-event-inbox.js';
+import { createMemoryTaskCore } from './memoryTaskCore.js';
 import { createCompanionCloudCommandCore, companionBotId } from '../companion-cloud/commandCore.js';
 import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
 import type { RemoteEventProjection } from '../remote-agent/controller/eventProjection';
@@ -14,7 +15,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-personal-usage.desktop.js';
-import { isQianfanPersonalUsageProviderId, readQianfanPersonalUsage, setQianfanPersonalUsageAdapter, invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
+import { bailianPersonalConnectionStamp, isQianfanPersonalUsageProviderId, readQianfanPersonalUsage, setQianfanPersonalUsageAdapter, invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionFailureCode, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -9139,7 +9140,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const session = getActiveAppSession();
     return JSON.stringify({ dataOwnerId: session.dataOwnerId, generation: session.generation });
   };
-  const bailianUsage = createBailianPersonalUsageAdapter(bailianOwner);
+  const bailianUsage = createBailianPersonalUsageAdapter(bailianOwner, 'token-plan', bailianPersonalConnectionStamp);
   const bailianCodingUsage = createBailianPersonalUsageAdapter(bailianOwner, 'coding-plan');
   setBailianPersonalUsageAdapter(bailianUsage);
   const qianfanUsage = createQianfanPersonalUsageAdapter(() => {
@@ -9181,7 +9182,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     finalizeCodexCustomProviderHostChange: finalizeCodexAfterAuthModeChange,
     cancelCodexCustomProviderHostChange: cancelCodexAuthModeChange,
     beginRouteMutation: (providerId) => beginProviderRouteMutation(providerId),
-    broadcastChanged: () => { invalidateKimiAccountUsage(); invalidateChangedBailianCodingBinding(); void qianfanUsage.clearIneligible(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
+    broadcastChanged: () => { invalidateKimiAccountUsage(); invalidateChangedBailianCodingBinding(); void bailianUsage.clearIneligible(() => getQuotaOverviewService().rebuildLocalQuotaView()); void qianfanUsage.clearIneligible(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
     kickProviderGroupReshare: (reason) => providerGroupReshare.kick(reason),
     listProviderIds: () => orderableProviderIds(getDesktopSelectableCatalog().providers),
     setProviderOrder: (providerIds) => setProviderOrder(providerIds),
@@ -9193,12 +9194,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     detectProvider: detectProviderDeployment,
     bailianQuotaConnection: async (providerId, action, confirmationId) => {
       const scope = captureDataOwnerBroadcastScope();
-      const result = await mutateBailianPersonalUsage(providerId, action, confirmationId);
-      if (result.status !== 'unsupported') {
-        broadcastToAllWindows('maker:provider:bailian-quota-changed', {}, scope);
+      return mutateBailianPersonalUsage(providerId, action, confirmationId, () => {
+        broadcastToAllWindows('maker:provider:bailian-quota-changed', { providerId }, scope);
         getQuotaOverviewService().rebuildLocalQuotaView();
-      }
-      return result;
+      });
     },
     qianfanQuotaConnection: async (providerId, action) => {
       const scope = captureDataOwnerBroadcastScope();
@@ -27449,16 +27448,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   ipcMain.handle(MAKER_INVOKE.MEMORY_SET, async (_e, agentKind: unknown, enabled: unknown) => { return updateNativeMemorySetting(agentKind, enabled); });
 
-  ipcMain.handle(MAKER_INVOKE.MEMORY_RESET, async (_e, agentKind: unknown) => {
-    if (agentKind !== 'claude-code' && agentKind !== 'codex') {
-      throwIpcError(
-        'INVALID_PARAMS',
-        `agentKind required (claude-code | codex), got ${String(agentKind)}`,
-      );
-    }
-    log.info('memory:reset', { agentKind });
-    return maker.resetAgentMemory(agentKind);
+  const memoryMaintenance = createMemoryTaskCore({
+    getMaker: () => maker,
+    getCoordinator: async () => (await import('./globalMemoryTidyRuntime.js')).getGlobalMemoryTidyCoordinator(),
+    onReset: agentKind => log.info('memory:reset', { agentKind }),
   });
+  ipcMain.handle(MAKER_INVOKE.MEMORY_RESET, (_e, agentKind: unknown) => memoryMaintenance.reset(agentKind));
 
   const updateMakerMemorySetting = async (enabled: unknown, nativePatch: NativeMemoryPatch = {}, guard?: AppSettingsWriteGuard) => {
     if (typeof enabled !== 'boolean') {
@@ -27530,28 +27525,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return maker.makerMemory.resetAll();
   });
 
-  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_STATUS, async (event) => {
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_STATUS, (event) => {
     assertTrustedAppRendererEvent(event);
-    const { getGlobalMemoryTidyCoordinator } = await import('./globalMemoryTidyRuntime.js');
-    return getGlobalMemoryTidyCoordinator().getStatus();
+    return memoryMaintenance.status();
   });
-
-  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_SET_CADENCE, async (event, cadence: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_SET_CADENCE, (event, cadence: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const [{ isMemoryTidyCadence }, { getGlobalMemoryTidyCoordinator }] = await Promise.all([
-      import('./globalMemoryTidy.js'),
-      import('./globalMemoryTidyRuntime.js'),
-    ]);
-    if (cadence !== null && !isMemoryTidyCadence(cadence)) {
-      throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy cadence');
-    }
-    return getGlobalMemoryTidyCoordinator().setCadence(cadence);
+    return memoryMaintenance.setCadence(cadence);
   });
-
-  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_RUN, async (event) => {
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_RUN, (event) => {
     assertTrustedAppRendererEvent(event);
-    const { getGlobalMemoryTidyCoordinator } = await import('./globalMemoryTidyRuntime.js');
-    return getGlobalMemoryTidyCoordinator().run({ manual: true });
+    return memoryMaintenance.run();
   });
 
   const makerMemoryEntriesService = createMakerMemoryEntriesService({

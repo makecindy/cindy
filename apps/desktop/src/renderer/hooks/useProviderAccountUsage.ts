@@ -116,7 +116,8 @@ export function useProviderAccountUsage(
   const commandCode = isCommandCodeProviderView(provider, agent);
   const deepSeek = hasDeepSeekOfficialRouteView(provider);
   const qianfan = !deviceId && !reader && isQianfanPersonalProviderView(provider, agent);
-  const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || isBailianCodingProviderView(provider, agent));
+  const bailianCoding = isBailianCodingProviderView(provider, agent);
+  const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || bailianCoding);
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
@@ -260,10 +261,12 @@ export function useProviderAccountUsage(
     };
     if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, changed);
     const stop = window.electronAPI?.maker?.onProvidersChanged?.(changed);
-    const stopBailian = bailian ? window.electronAPI?.maker?.onBailianQuotaChanged?.(changed) : undefined;
+    const stopBailian = bailian ? window.electronAPI?.maker?.onBailianQuotaChanged?.(event => {
+      if (!event?.providerId || event.providerId === provider?.id || bailianCoding) changed();
+    }) : undefined;
     const stopQianfan = qianfan ? window.electronAPI?.maker?.onQianfanQuotaChanged?.(changed) : undefined;
     return () => { stop?.(); stopBailian?.(); stopQianfan?.(); };
-  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan]);
+  }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
 
   useEffect(() => {
     if (!supported || !active) return;

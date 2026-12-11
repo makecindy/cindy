@@ -81,7 +81,7 @@
       "connect": "連百煉",
       "disconnect": "斷百煉之連",
       "cliMissing": "請先裝百煉官方命令列（bl），乃可連。",
-      "note": "示所登入百煉之餘量，不驗模型密鑰之所歸。閉應用則須再授權。",
+      "note": "示為此連線所授權之百煉餘量，不驗模型密鑰之所歸。閉應用須再授權。",
       "error": {
         "no-credentials": "請先連百煉帳戶，乃可觀其餘量。",
         "auth": "百煉官方命令列授權未成，請再連帳戶。",
@@ -20450,7 +20450,6 @@
         "dirtyWorktreeWarning": "此差事有檔案改動尚未提交。封存時照例存之，日後可於差事中復原。",
         "unmergedWorktreeWarning": "此差事尚有未解之 Git 合併衝突。封存時將留存該 worktree 目錄以待處治，亦可勾選下項棄去未提交之改動。",
         "gitOperationWorktreeWarning": "此差事尚有行中之 Git 事或未解之衝突。封存時照例存其狀態，日後可於差事中復原。",
-        "timedOutWorktreeWarning": "未能及時核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "unknownWorktreeWarning": "無由核定此差事之 worktree 狀態。封存時照例保全其內容，日後可於差事中復原。",
         "discardChanges": "棄未提交之改動",
         "discardWarning": "未提交之改動及新檔，將不可復原。",
