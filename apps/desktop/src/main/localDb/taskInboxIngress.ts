@@ -46,6 +46,37 @@ export interface InboxWaitWake {
 }
 
 export const WAIT_WAKE_SOURCE = 'task-inbox:wait';
+export const EXECUTION_TERMINAL_EVENT_TYPE = 'execution:terminal';
+const EXECUTION_TERMINAL_OUTCOMES = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit'] as const;
+export type InboxExecutionTerminalOutcome = typeof EXECUTION_TERMINAL_OUTCOMES[number];
+
+export type InboxExecutionWaitCondition = Omit<InboxWaitCondition, 'eventType'>;
+
+export interface InboxExecutionTerminal extends InboxExecutionWaitCondition {
+  eventId: string;
+  outcome: InboxExecutionTerminalOutcome;
+  result: string;
+}
+
+type ExecutionTerminalResult = Pick<InboxExecutionTerminal, 'outcome' | 'result'>;
+
+function parseExecutionTerminalResult(result: string): ExecutionTerminalResult {
+  let value: unknown;
+  try { value = JSON.parse(result); }
+  catch { throw new Error('Invalid execution terminal result'); }
+  if (!value || typeof value !== 'object' || !('outcome' in value) || !('result' in value)
+    || !EXECUTION_TERMINAL_OUTCOMES.some(outcome => outcome === value.outcome) || typeof value.result !== 'string') {
+    throw new Error('Invalid execution terminal result');
+  }
+  return { outcome: value.outcome as InboxExecutionTerminalOutcome, result: value.result };
+}
+
+function executionTerminal(observation: InboxWaitObservation): InboxExecutionTerminal | undefined {
+  if (observation.eventType !== EXECUTION_TERMINAL_EVENT_TYPE) return undefined;
+  const { sessionId, waitId, clearedAt, executorId, eventId } = observation;
+  return { sessionId, waitId, clearedAt, executorId, eventId, ...parseExecutionTerminalResult(observation.result) };
+}
+
 const WAIT_SCOPE = 'w.session_id = ? AND w.wait_id = ? AND w.cleared_at IS ?';
 const WAIT_OBSERVATION_COLUMNS = `w.session_id AS sessionId, w.wait_id AS waitId,
   w.cleared_at AS clearedAt, w.executor_id AS executorId, w.event_type AS eventType`;
@@ -71,6 +102,25 @@ export class TaskInboxIngress {
   private assertCurrent = (): void => {
     if (getCurrentDbClientSnapshot()?.clientEpoch !== this.owner.clientEpoch) throw new Error('Task inbox owner changed');
   };
+
+  // Waiting for an execution's result means waiting for ANY terminal outcome, not
+  // just successful completion. The producer supplies a confirmed, stable terminal
+  // fact; this inbox does not infer process status or decide whether to retry it.
+  declareExecutionWait(condition: InboxExecutionWaitCondition): Promise<InboxWaitRecord | undefined> {
+    return this.declareWait({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE });
+  }
+
+  async recordExecutionTerminal(terminal: InboxExecutionTerminal): Promise<InboxExecutionTerminal | undefined> {
+    const { outcome, result, ...identity } = terminal;
+    const observation = await this.recordWaitObservation({ ...identity, eventType: EXECUTION_TERMINAL_EVENT_TYPE,
+      result: JSON.stringify({ outcome, result }) });
+    return observation && executionTerminal(observation);
+  }
+
+  async readExecutionTerminal(scope: InboxWaitScope, eventId: string): Promise<InboxExecutionTerminal | undefined> {
+    const observation = await this.readWaitObservation(scope, eventId);
+    return observation && executionTerminal(observation);
+  }
 
   // The host allocates a fresh wait ID before observation registration; it must never
   // reuse it within the task. Declaration and observation
@@ -106,6 +156,7 @@ export class TaskInboxIngress {
     if (!event.eventId || typeof event.result !== 'string' || Buffer.byteLength(event.result) > MAX_PENDING_BYTES) {
       throw new Error('Invalid task inbox wait observation');
     }
+    if (event.eventType === EXECUTION_TERMINAL_EVENT_TYPE) parseExecutionTerminalResult(event.result);
     this.assertCurrent();
     await this.owner.client.exec(`INSERT INTO task_inbox_observations
       (session_id, wait_id, cleared_at, executor_id, event_type, event_id, result, received_at)
