@@ -247,143 +247,32 @@ it.each(['', '[PRECONDITION_FAILED] '])('reports a pending follow-up close as a 
 });
 
 describe('createRemoteSessionsCompleter', () => {
-  it('marks pinned and followed tasks handled in place (including Orca worker schedule) and archives ordinary tasks', async () => {
+  it('uses only the target-side completion operation and returns its ordered receipts', async () => {
     const handledAt = '2026-12-11T04:00:00.000Z';
-    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
-      if (channel === 'local-db:sessions:get') {
-        const id = args[0] as string;
-        if (id === 'pinned-1') {
-          return {
-            ok: true as const,
-            result: {
-              id,
-              title: 'Pinned task',
-              workingDir: '/repo',
-              status: 'active',
-              pinnedAt: '2026-12-10T00:00:00.000Z',
-              lastActivityAt: '2026-12-11T03:00:00.000Z',
-              inboxHandledAt: null,
-            },
-          };
-        }
-        if (id === 'lead-followed') {
-          return {
-            ok: true as const,
-            result: {
-              id,
-              title: 'Orca Lead',
-              workingDir: '/repo',
-              status: 'active',
-              pinnedAt: null,
-              orcaRole: 'lead',
-              lastActivityAt: '2026-12-11T03:30:00.000Z',
-              inboxHandledAt: null,
-            },
-          };
-        }
-        if (id === 'ordinary-1') {
-          return {
-            ok: true as const,
-            result: {
-              id,
-              title: 'Ordinary',
-              workingDir: '/repo',
-              status: 'active',
-              pinnedAt: null,
-              lastActivityAt: '2026-12-11T03:40:00.000Z',
-              inboxHandledAt: null,
-            },
-          };
-        }
-        if (id === 'archived-1') {
-          return {
-            ok: true as const,
-            result: { id, title: 'Old', workingDir: null, status: 'archived', pinnedAt: null, inboxHandledAt: null },
-          };
-        }
-      }
-      if (channel === 'maker:schedule:list') {
-        return { ok: true as const, result: [{ status: 'active', targetSessionId: 'worker-local-1' }] };
-      }
-      if (channel === 'local-db:orca-workflows:list-workers-by-lead') {
-        return { ok: true as const, result: [{ sessionId: 'worker-local-1', executionDevice: null }] };
-      }
-      if (channel === 'maker:schedule:list-sidebar-index-runs') {
-        return {
-          ok: true as const,
-          result: {
-            runs: [{ runId: 'run-unread-1', sessionId: 'pinned-1', readAt: null, status: 'success' }],
-          },
-        };
-      }
-      if (channel === 'maker:schedule:mark-run-read') {
-        return { ok: true as const, result: null };
-      }
-      if (channel === 'local-db:sessions:patch-meta') {
-        const [id, patch] = args as [string, Record<string, unknown>];
-        if ('inboxHandled' in patch) {
-          return { ok: true as const, result: { id, title: id, workingDir: '/repo', status: 'active', inboxHandledAt: handledAt } };
-        }
-        return { ok: true as const, result: { id, title: id, workingDir: '/repo', status: 'archived' } };
-      }
-      return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: channel } };
-    });
-
+    const items = [
+      { sessionId: 'pinned', title: 'Pinned', workingDir: '/repo', mode: 'handled', inboxHandledAt: handledAt },
+      { sessionId: 'ordinary', title: 'Ordinary', workingDir: '/repo', mode: 'archived' },
+    ];
+    const invoke = vi.fn().mockResolvedValueOnce({ ok: true, result: { ok: true, changed: [items[0]] } })
+      .mockResolvedValueOnce({ ok: true, result: { ok: true, changed: [items[1]] } });
     const complete = createRemoteSessionsCompleter({ invoke, captureAccess: () => () => {} });
-    const res = await complete('studio', ['pinned-1', 'lead-followed', 'ordinary-1', 'archived-1']);
-    expect(res).toEqual({
-      ok: true,
-      changed: [
-        { sessionId: 'pinned-1', title: 'pinned-1', workingDir: '/repo', mode: 'handled', inboxHandledAt: handledAt },
-        { sessionId: 'lead-followed', title: 'lead-followed', workingDir: '/repo', mode: 'handled', inboxHandledAt: handledAt },
-        { sessionId: 'ordinary-1', title: 'ordinary-1', workingDir: '/repo', mode: 'archived' },
-        { sessionId: 'archived-1', title: 'Old', workingDir: null, mode: 'archived' },
-      ],
-    });
-    expect(invoke.mock.calls.filter(([, ch]) => ch === 'maker:schedule:list')).toHaveLength(1);
-    expect(invoke.mock.calls.filter(([, ch]) => ch === 'maker:schedule:list-sidebar-index-runs')).toHaveLength(1);
-    expect(invoke.mock.calls.filter(([, ch]) => ch === 'maker:schedule:mark-run-read')).toEqual([
-      ['studio', 'maker:schedule:mark-run-read', ['run-unread-1'], { preSend: expect.any(Function) }],
-    ]);
+
+    expect(await complete('studio', ['pinned', 'ordinary'])).toEqual({ ok: true, changed: items });
+    expect(invoke.mock.calls).toEqual(['pinned', 'ordinary'].map((id) => [
+      'studio', 'local-db:sessions:patch-meta', [id, { completeInbox: true }], { preSend: expect.any(Function) },
+    ]));
   });
 
-  it('returns REMOTE_UNSUPPORTED on older remote hosts missing inboxHandledAt and classifies CAS conflict as PRECONDITION_FAILED', async () => {
-    const invokeOld = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
-      if (channel === 'local-db:sessions:get') {
-        return { ok: true as const, result: { id: args[0], status: 'active', pinnedAt: '2026-12-10T00:00:00.000Z' } };
-      }
-      return { ok: true as const, result: null };
+  it.each([
+    ['an older target', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] field not allowed in patch-meta: completeInbox' } }, 'REMOTE_UNSUPPORTED'],
+    ['a target precondition failure', { ok: true, result: { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Inbox activity changed before completion', changed: [], failedSessionId: 'pinned' } }, 'PRECONDITION_FAILED'],
+    ['an invalid receipt', { ok: true, result: { id: 'pinned', status: 'archived' } }, 'REMOTE_RESULT_UNKNOWN'],
+  ])('stops without falling back to archive on %s', async (_scenario, reply, errorCode) => {
+    const invoke = vi.fn().mockResolvedValue(reply);
+    const complete = createRemoteSessionsCompleter({ invoke, captureAccess: () => () => {} });
+    expect(await complete('studio', ['pinned', 'next'])).toMatchObject({
+      ok: false, errorCode, failedSessionId: 'pinned', remainingSessionIds: ['next'], changed: [],
     });
-    const completeOld = createRemoteSessionsCompleter({ invoke: invokeOld, captureAccess: () => () => {} });
-    expect(await completeOld('studio', ['pinned-old'])).toMatchObject({
-      ok: false,
-      errorCode: 'REMOTE_UNSUPPORTED',
-      failedSessionId: 'pinned-old',
-    });
-
-    const invokeCas = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
-      if (channel === 'local-db:sessions:get') {
-        return {
-          ok: true as const,
-          result: {
-            id: args[0],
-            status: 'active',
-            pinnedAt: '2026-12-10T00:00:00.000Z',
-            lastActivityAt: '2026-12-11T03:00:00.000Z',
-            inboxHandledAt: null,
-          },
-        };
-      }
-      return {
-        ok: false as const,
-        error: { code: 'IPC_ERROR' as const, message: '[PRECONDITION_FAILED] Inbox activity changed before completion' },
-      };
-    });
-    const completeCas = createRemoteSessionsCompleter({ invoke: invokeCas, captureAccess: () => () => {} });
-    expect(await completeCas('studio', ['pinned-cas'])).toMatchObject({
-      ok: false,
-      errorCode: 'PRECONDITION_FAILED',
-      failedSessionId: 'pinned-cas',
-    });
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });

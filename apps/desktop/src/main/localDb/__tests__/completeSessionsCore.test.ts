@@ -212,6 +212,20 @@ describe('completeSessionsInCore + taskInboxViewCore DB queries', () => {
     expect(archiveSession).not.toHaveBeenCalled();
   });
 
+  it('does not fall back to archiving a lead when reading its worker bindings fails', async () => {
+    insertSession('lead', { orca_role: 'lead' });
+    insertSession('worker', { orca_role: 'worker' });
+    sqlite.prepare('INSERT INTO schedules (id, status, target_session_id) VALUES (?, ?, ?)')
+      .run('worker-schedule', 'active', 'worker');
+    sqlite.exec('DROP TABLE orca_workers');
+    const patchInboxHandled = vi.fn();
+    const archiveSession = vi.fn();
+
+    await expect(completeSessionsInCore(['lead'], { db, patchInboxHandled, archiveSession })).rejects.toThrow();
+    expect(patchInboxHandled).not.toHaveBeenCalled();
+    expect(archiveSession).not.toHaveBeenCalled();
+  });
+
   it('stops batch on busy pinned task or CAS conflict and returns partial changed items', async () => {
     insertSession('pinned-1', { pinned_at: 1000 });
     insertSession('pinned-busy', { pinned_at: 1000 });

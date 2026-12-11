@@ -268,7 +268,7 @@ describe('open_session tool', () => {
   }
 
   it('opens local and remote sessions with sessionUrl', async () => {
-    const s = setup();
+    const s = setup({ scope: null });
     const local = parse(await s.registry.call('open_session', { session_id: 'local::t1' }));
     expect(s.openSession).toHaveBeenCalledWith({ sessionId: 't1', deviceId: null, callerSessionId: 'caller-1' });
     expect(local).toMatchObject({ ok: true, opened: true, session_id: 't1', title: 'Target Task', sessionUrl: 'cindy://session/t1' });

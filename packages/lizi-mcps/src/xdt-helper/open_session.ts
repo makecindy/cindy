@@ -68,10 +68,10 @@ export function registerOpenSessionTool(
         const scope = await resolveHistoryScope(
           deps.history as XdtHelperHistoryDeps,
           deps.getSessionContext,
-          [parsed.deviceId ? `${parsed.deviceId}::${parsed.sessionId}` : parsed.sessionId],
+          parsed.deviceId ? null : [parsed.sessionId],
         );
         if (!scope.ok) return errorPayload(scope.errorCode, scope.message);
-        if (scope.sessionIds !== null && (parsed.deviceId !== null || scope.deniedSessionIds.length > 0)) {
+        if ((parsed.deviceId !== null && scope.sessionIds !== null) || scope.deniedSessionIds.length > 0) {
           return errorPayload('HISTORY_SCOPE_DENIED', '该任务不在当前可访问范围内。');
         }
       }

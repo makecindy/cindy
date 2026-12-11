@@ -249,6 +249,7 @@ export interface SessionRecycleScope {
 }
 
 export interface RegisterSessionIpcOpts {
+  completeInbox?(sessionId: string): Promise<unknown>;
   isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
   readSessionStatuses?: (ids: string[]) => Promise<PluginSessionStatus[]>;
@@ -1487,6 +1488,17 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
+    if ('completeInbox' in p) {
+      const context = getDeviceLinkInvokeContext();
+      if (!context || context.sharedTask || isScopedPeer(context.controllerDeviceId)) {
+        throwIpcError('PERMISSION_DENIED', 'An account device link is required');
+      }
+      if (p.completeInbox !== true || Object.keys(p).length !== 1) {
+        throwIpcError('INVALID_PARAMS', 'Invalid inbox completion intent');
+      }
+      if (!opts.completeInbox) throwIpcError('INVALID_PARAMS', 'field not allowed in patch-meta: completeInbox');
+      return opts.completeInbox(sid);
+    }
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
     const updated = await patchSessionMetaInDb(
       sid,

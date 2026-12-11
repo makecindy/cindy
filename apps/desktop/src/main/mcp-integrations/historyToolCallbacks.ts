@@ -20,7 +20,6 @@ export interface HistoryTaskInboxCallbacksDeps {
   ): (sessionId: string) => Promise<SessionActivitySnapshot>;
   getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
   isProjectMuted?(row: TaskInboxRow): boolean;
-  isInflightSilenced?(sessionId: string): boolean;
   listQueuedCounts?(sessionIds: string[]): Promise<Record<string, number> | null>;
 }
 

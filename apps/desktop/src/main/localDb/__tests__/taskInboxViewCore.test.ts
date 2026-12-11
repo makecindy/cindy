@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 
 import {
   projectTaskInboxView,
-  type TaskInboxActivitySnapshot,
   type TaskInboxRow,
 } from '../taskInboxViewCore.js';
 
@@ -41,7 +41,7 @@ function makeRow(id: string, overrides: Partial<TaskInboxRow> = {}): TaskInboxRo
   };
 }
 
-function idleActivity(sessionId: string, overrides: Partial<TaskInboxActivitySnapshot> = {}): TaskInboxActivitySnapshot {
+function idleActivity(sessionId: string, overrides: Partial<SessionActivitySnapshot> = {}): SessionActivitySnapshot {
   return {
     sessionId,
     phase: 'idle',
@@ -107,7 +107,7 @@ describe('projectTaskInboxView', () => {
       }),
     ];
 
-    const activities = new Map<string, TaskInboxActivitySnapshot>([
+    const activities = new Map<string, SessionActivitySnapshot>([
       ['waiting-task', idleActivity('waiting-task', { phase: 'waiting_interaction', attention: true, currentActionSummary: '等待批准' })],
       ['running-task', idleActivity('running-task', { phase: 'running', currentTurnActive: true, currentActionSummary: '运行测试' })],
       ['muted-notify', idleActivity('muted-notify', { turnInboxPolicy: 'notify' })],
@@ -152,9 +152,26 @@ describe('projectTaskInboxView', () => {
       needsAttention: 3,
       snoozed: 1,
     });
-    const topIds = res.tasks.slice(0, 3).map((t) => t.id);
+    const topIds = res.tasks.slice(0, 4).map((t) => t.id);
     expect(topIds.slice(0, 2).sort()).toEqual(['schedule-error', 'waiting-task']);
-    expect(topIds[2]).toBe('running-task');
+    expect(topIds.slice(2)).toEqual(['canonical-unread', 'running-task']);
+  });
+
+  it('keeps a quiet in-flight turn working and excludes a settled silent turn', async () => {
+    const res = await projectTaskInboxView(
+      [makeRow('quiet-in-flight'), makeRow('silent-turn')],
+      { view: 'all' },
+      {
+        now: () => NOW,
+        readActivity: async (id) => idleActivity(id, id === 'quiet-in-flight'
+          ? { inflightSilenced: true }
+          : { phase: 'completed', turnInboxPolicy: 'silent' }),
+      },
+    );
+    const sections = new Map(res.tasks.map((task) => [task.id, task.section]));
+    expect(sections.get('quiet-in-flight')).toBe('working');
+    expect(sections.get('silent-turn')).toBeNull();
+    expect(res.counts).toMatchObject({ inbox: 0, working: 1 });
   });
 
   it('surfaces a teammate routine in inbox when filtered by teammateId', async () => {

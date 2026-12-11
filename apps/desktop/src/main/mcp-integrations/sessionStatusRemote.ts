@@ -79,7 +79,7 @@ type RemoteInvokeDeps = {
     options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload>;
 };
-type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null } | { inboxHandled: string | null };
+type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null };
 type RemoteItem = { sessionId: string; title: string | null; workingDir: string | null };
 
 export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
@@ -105,9 +105,6 @@ export function createRemoteSessionsSnoozeSetter(deps: RemoteInvokeDeps): NonNul
 function confirmsRemoteChange(row: Record<string, unknown>, change: RemoteChange): boolean {
   if ('status' in change) return row.status === change.status;
   if ('snoozedUntil' in change) return row.snoozedUntil === change.snoozedUntil;
-  if ('inboxHandled' in change) {
-    return typeof row.inboxHandledAt === 'string' && Number.isFinite(Date.parse(row.inboxHandledAt));
-  }
   if (change.pinnedAt === null) return row.pinnedAt === null && row.summary === null;
   return typeof row.pinnedAt === 'string' && Number.isFinite(Date.parse(row.pinnedAt));
 }
@@ -129,8 +126,6 @@ export function createRemoteSessionsCompleter(deps: RemoteInvokeDeps) {
     } catch {
       return fail(0, { errorCode: 'HOST_NOT_READY', message: '账号正在切换，没有写入。' });
     }
-    let remoteFollowingIds: Set<string> | null = null;
-    let remoteUnreadRunIdsBySession: Map<string, string[]> | null | undefined;
     let actionExpiredBeforeSend = false;
     const makeOptions = () => ({
       preSend: () => {
@@ -143,73 +138,6 @@ export function createRemoteSessionsCompleter(deps: RemoteInvokeDeps) {
         }
       },
     });
-    const loadRemoteFollowing = async (): Promise<Set<string> | Failure> => {
-      if (remoteFollowingIds) return remoteFollowingIds;
-      const reply = await deps.invoke(deviceId, 'maker:schedule:list', [null, { sessionBindings: true }], makeOptions());
-      assertCurrent();
-      if (!reply.ok) return failure(reply.error.code, reply.error.message, true);
-      if (!Array.isArray(reply.result)) {
-        return { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑未返回有效的自动化绑定列表。' };
-      }
-      const set = new Set<string>();
-      for (const item of reply.result) {
-        if (!item || typeof item !== 'object') continue;
-        const row = item as { status?: unknown; targetSessionId?: unknown };
-        if (row.status === 'active' && typeof row.targetSessionId === 'string' && row.targetSessionId) {
-          set.add(row.targetSessionId);
-        }
-      }
-      remoteFollowingIds = set;
-      return set;
-    };
-    const markRemoteScheduleRunsReadBestEffort = async (sessionId: string): Promise<void> => {
-      try {
-        if (remoteUnreadRunIdsBySession === undefined) {
-          const runsReply = await deps.invoke(
-            deviceId,
-            'maker:schedule:list-sidebar-index-runs',
-            [{ compact: true }],
-            makeOptions(),
-          );
-          assertCurrent();
-          const rawRuns =
-            runsReply.ok && runsReply.result && typeof runsReply.result === 'object' && Array.isArray((runsReply.result as { runs?: unknown }).runs)
-              ? (runsReply.result as { runs: unknown[] }).runs
-              : runsReply.ok && Array.isArray(runsReply.result)
-                ? runsReply.result
-                : null;
-          if (!rawRuns) {
-            remoteUnreadRunIdsBySession = null;
-            return;
-          }
-          const bySession = new Map<string, string[]>();
-          for (const entry of rawRuns) {
-            if (!entry || typeof entry !== 'object') continue;
-            const run = entry as { runId?: unknown; sessionId?: unknown; readAt?: unknown; status?: unknown };
-            if (
-              typeof run.runId === 'string' &&
-              typeof run.sessionId === 'string' &&
-              run.readAt == null &&
-              (run.status === 'success' || run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted')
-            ) {
-              const list = bySession.get(run.sessionId) ?? [];
-              list.push(run.runId);
-              bySession.set(run.sessionId, list);
-            }
-          }
-          remoteUnreadRunIdsBySession = bySession;
-        }
-        const runIds = remoteUnreadRunIdsBySession?.get(sessionId);
-        if (!runIds || runIds.length === 0) return;
-        for (const runId of runIds) {
-          await deps.invoke(deviceId, 'maker:schedule:mark-run-read', [runId], makeOptions());
-          assertCurrent();
-        }
-      } catch {
-        return;
-      }
-    };
-
     for (const [index, sessionId] of sessionIds.entries()) {
       actionExpiredBeforeSend = false;
       try {
@@ -229,114 +157,38 @@ export function createRemoteSessionsCompleter(deps: RemoteInvokeDeps) {
         });
       }
       try {
-        const snapshot = await deps.invoke(deviceId, 'local-db:sessions:get', [sessionId], makeOptions());
+        const reply = await deps.invoke(
+          deviceId,
+          'local-db:sessions:patch-meta',
+          [sessionId, { completeInbox: true }],
+          makeOptions(),
+        );
         assertCurrent();
-        if (!snapshot.ok) return fail(index, failure(snapshot.error.code, snapshot.error.message, true));
-        const task = snapshot.result as {
-          id?: string;
-          title?: string | null;
-          workingDir?: string | null;
-          status?: string;
-          pinnedAt?: unknown;
-          lastActivityAt?: unknown;
-          userSendAt?: unknown;
-          inboxHandledAt?: unknown;
-          orcaRole?: unknown;
-          companion?: { role?: unknown } | null;
-        } | null;
-        if (task?.id !== sessionId) return fail(index, { errorCode: 'NOT_FOUND', message: '目标任务不存在。' });
-        if (task.status === 'deleted') {
-          return fail(index, { errorCode: 'PRECONDITION_FAILED', message: '已删除的任务不能标记完成。' });
-        }
-        if (task.companion && typeof task.companion === 'object' && task.companion.role === 'canonical') {
-          return fail(index, {
-            errorCode: 'PRECONDITION_FAILED',
-            message: '伙伴主对话由专属生命周期管理，不能通过完成操作关闭。',
-          });
-        }
-        if (task.status === 'archived') {
-          changed.push({
-            sessionId,
-            title: typeof task.title === 'string' ? task.title : null,
-            workingDir: typeof task.workingDir === 'string' ? task.workingDir : null,
-            mode: 'archived',
-          });
-          continue;
-        }
-        let keepActive = task.pinnedAt != null;
-        if (!keepActive) {
-          const following = await loadRemoteFollowing();
-          if (!(following instanceof Set)) return fail(index, following);
-          keepActive = following.has(sessionId);
-          if (!keepActive && task.orcaRole === 'lead') {
-            const workersReply = await deps.invoke(
-              deviceId,
-              'local-db:orca-workflows:list-workers-by-lead',
-              [sessionId],
-              makeOptions(),
-            );
-            assertCurrent();
-            if (workersReply.ok && Array.isArray(workersReply.result)) {
-              for (const worker of workersReply.result) {
-                const w = worker as { sessionId?: unknown; executionDevice?: unknown } | null;
-                if (w && !w.executionDevice && typeof w.sessionId === 'string' && following.has(w.sessionId)) {
-                  keepActive = true;
-                  break;
-                }
-              }
-            }
+        if (!reply.ok) {
+          if (reply.error.message.includes('field not allowed in patch-meta: completeInbox')) {
+            return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持完成任务。' });
           }
+          return fail(index, failure(reply.error.code, reply.error.message));
         }
-        if (keepActive) {
-          if (task.inboxHandledAt === undefined) {
-            return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持保留活跃任务并标记收件箱完成。' });
-          }
-          const expectedActivity =
-            typeof task.lastActivityAt === 'string'
-              ? task.lastActivityAt
-              : typeof task.userSendAt === 'string'
-                ? task.userSendAt
-                : null;
-          const write = await deps.invoke(
-            deviceId,
-            'local-db:sessions:patch-meta',
-            [sessionId, { inboxHandled: expectedActivity }],
-            makeOptions(),
-          );
-          assertCurrent();
-          if (!write.ok) return fail(index, failure(write.error.code, write.error.message));
-          const updated = write.result as Record<string, unknown> | null;
-          if (!updated || updated.id !== sessionId || !confirmsRemoteChange(updated, { inboxHandled: expectedActivity })) {
-            return fail(index, unknownOutcome());
-          }
-          await markRemoteScheduleRunsReadBestEffort(sessionId);
-          changed.push({
-            sessionId,
-            title: typeof updated.title === 'string' ? updated.title : null,
-            workingDir: typeof updated.workingDir === 'string' ? updated.workingDir : null,
-            mode: 'handled',
-            inboxHandledAt: typeof updated.inboxHandledAt === 'string' ? updated.inboxHandledAt : null,
-          });
-        } else {
-          const write = await deps.invoke(
-            deviceId,
-            'local-db:sessions:patch-meta',
-            [sessionId, { status: 'archived' }],
-            makeOptions(),
-          );
-          assertCurrent();
-          if (!write.ok) return fail(index, failure(write.error.code, write.error.message));
-          const updated = write.result as Record<string, unknown> | null;
-          if (!updated || updated.id !== sessionId || !confirmsRemoteChange(updated, { status: 'archived' })) {
-            return fail(index, unknownOutcome());
-          }
-          changed.push({
-            sessionId,
-            title: typeof updated.title === 'string' ? updated.title : null,
-            workingDir: typeof updated.workingDir === 'string' ? updated.workingDir : null,
-            mode: 'archived',
-          });
+        const result = reply.result as Partial<CompleteSessionsResult> | null;
+        if (result?.ok === false && result.failedSessionId === sessionId &&
+            Array.isArray(result.changed) && result.changed.length === 0 &&
+            typeof result.errorCode === 'string' && typeof result.message === 'string') {
+          return fail(index, { errorCode: result.errorCode, message: result.message });
         }
+        const item = Array.isArray(result?.changed) && result.changed.length === 1 ? result.changed[0] : null;
+        if (result?.ok !== true || item?.sessionId !== sessionId ||
+            (item.mode !== 'archived' && !(item.mode === 'handled' && typeof item.inboxHandledAt === 'string' &&
+              Number.isFinite(Date.parse(item.inboxHandledAt))))) {
+          return fail(index, unknownOutcome());
+        }
+        changed.push({
+          sessionId,
+          title: typeof item.title === 'string' ? item.title : null,
+          workingDir: typeof item.workingDir === 'string' ? item.workingDir : null,
+          mode: item.mode,
+          ...(item.mode === 'handled' ? { inboxHandledAt: item.inboxHandledAt } : {}),
+        });
       } catch (error) {
         if (actionExpiredBeforeSend) {
           changed.forEach((item) => { item.title = null; item.workingDir = null; });

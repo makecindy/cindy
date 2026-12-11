@@ -2610,8 +2610,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
-    getSessionActivitySnapshot: (sessionId: string) =>
-      current() ? activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId) ?? null : null,
+    getSessionActivitySnapshot: (sessionId: string) => {
+      if (!current()) return null;
+      const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);
+      if (!snapshot) return null;
+      return activityTracker.isInboxTurnSilenced(sessionId) ? { ...snapshot, inflightSilenced: true } : snapshot;
+    },
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (
       current() ? activityTracker.acknowledgeRead(sessionId, intent === 'explicit' ? 'explicit' : 'passive') : Promise.resolve()
     ),

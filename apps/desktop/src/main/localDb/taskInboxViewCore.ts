@@ -2,6 +2,7 @@ import path from 'node:path';
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import {
   isTeammateOwnInboxTask,
+  liveTaskPriorityRank,
   taskInboxSection,
   type TaskInboxSection,
 } from '@cindy/maker-shared/live-task-priority';
@@ -89,16 +90,11 @@ export interface TaskInboxLiveSessionLike {
   getTurnControlSnapshot?(): { pendingInteractionCount: number };
 }
 
-export type TaskInboxActivitySnapshot = SessionActivitySnapshot & {
-  turnInboxPolicy?: 'silent' | 'notify';
-};
-
 export interface ProjectTaskInboxViewDeps {
-  readActivity(sessionId: string): Promise<TaskInboxActivitySnapshot>;
+  readActivity(sessionId: string): Promise<SessionActivitySnapshot>;
   getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
   followingSessionIds?: ReadonlySet<string>;
   isProjectMuted?(row: TaskInboxRow): boolean;
-  isInflightSilenced?(sessionId: string): boolean;
   queuedCounts?: Readonly<Record<string, number>> | null;
   now?(): number;
 }
@@ -311,7 +307,7 @@ export async function projectTaskInboxView(
           workingDir: row.workingDir,
         });
       const following = followingIds ? followingIds.has(row.id) : false;
-      const quietRun = deps.isInflightSilenced?.(row.id) === true;
+      const quietRun = activity.inflightSilenced === true;
       const projectMuted = deps.isProjectMuted?.(row) === true;
       const turnInboxPolicy = activity.turnInboxPolicy;
       const section = canonical
@@ -372,7 +368,7 @@ export async function projectTaskInboxView(
         row.lastTurnEndedAt ?? 0,
         row.createdAt ?? 0,
       );
-      const rank = waiting || errored ? 0 : running ? 1 : section === 'inbox' ? 2 : 3;
+      const rank = liveTaskPriorityRank({ waiting: waiting || errored, unread, running });
       const snoozedUntilIso = section === 'snoozed' ? toIso(row.snoozedUntil) ?? undefined : undefined;
       const queuedCount = deps.queuedCounts?.[row.id];
       const companion =
@@ -469,10 +465,9 @@ export async function readTaskInboxViewFromDb(
     createActivityReader(
       persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
       rows: readonly TaskInboxRow[],
-    ): (sessionId: string) => Promise<TaskInboxActivitySnapshot>;
+    ): (sessionId: string) => Promise<SessionActivitySnapshot>;
     getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
     isProjectMuted?(row: TaskInboxRow): boolean;
-    isInflightSilenced?(sessionId: string): boolean;
     listQueuedCounts?(sessionIds: string[]): Promise<Record<string, number> | null>;
     now?(): number;
   },
@@ -501,7 +496,6 @@ export async function readTaskInboxViewFromDb(
     getLiveSession: deps.getLiveSession,
     followingSessionIds,
     isProjectMuted: deps.isProjectMuted,
-    isInflightSilenced: deps.isInflightSilenced,
     queuedCounts,
     now: deps.now,
   });
