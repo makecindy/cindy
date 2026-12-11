@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modelo não alterado: Cindy já está a preparar o contexto desta tarefa. Aguarde que termine e tente novamente.",
     "SESSION_RUNNING": "Esta tarefa está em execução. Tente novamente dentro de instantes.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "A entrada de imagens não está ativada para o modelo Pi atual. Mude para um modelo que suporte imagens. Para um modelo personalizado, ative «Suporta entrada de imagens» nas definições do fornecedor e inicie uma nova tarefa Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "A entrada de imagens não está ativada para o modelo atual. Mude para um modelo que suporte imagens ou ative «Suporta entrada de imagens» nas definições do modelo e tente novamente.",
     "CREDENTIAL_SWITCH_BUSY": "Ainda está em execução outra tarefa do Codex, pelo que esta alteração de fornecedor não foi aplicada (a tarefa mantém o fornecedor anterior). Tente novamente quando essas tarefas terminarem.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "O recarregamento do catálogo de modelos não foi confirmado, pelo que esta tarefa foi interrompida. Volte a abrir a tarefa e a alterar o modelo.",
     "REMOTE_WORKDIR_INVALID": "O caminho do projeto remoto é inválido. Escolha novamente o diretório do projeto.",
@@ -2919,9 +2920,9 @@
           "hint": "O botão Touch ID e ⌃⌘Q também abrem primeiro o ecrã de privacidade. Prima novamente para bloquear.",
           "change": "Alterar",
           "set": "Definir atalho",
-          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade.",
+          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade",
           "grant": "Permitir acesso",
-          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado."
+          "inactive": "Funciona enquanto “Utilizar ecrã de privacidade em vez de bloquear” estiver ativado"
         }
       }
     },
@@ -4275,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Apenas imagens",
       "tasksInUse": {
+        "nextTurnTarget": "Próximo turno → {{target}}",
         "count": {
           "running_many": "{{count}} em execução",
           "running_one": "{{count}} em execução",
@@ -7603,6 +7605,7 @@
         "description": "Ligue o Slack, o Telegram, o Feishu / Lark e outros canais ao mesmo Cindy. As mensagens são encaminhadas para este dispositivo e partilham a sua lista de projetos e o executor de tarefas; o modelo e as permissões de cada projeto são partilhados por todos os canais, e cada canal mantém a sua própria ligação de conta.",
         "slackDescription": "Associe espaços de trabalho do Slack e atribua tarefas ao Cindy a partir do Slack.",
         "slackDisabledHint": "Ative o interruptor para iniciar a autorização do Slack; após a associação, pode enviar tarefas a partir do Slack.",
+        "slackPluginHint": "Para pesquisar, ler ou enviar mensagens do Slack em vários computadores sem assumir o Bot, instale o plugin independente do Slack em Plugins.",
         "slackBoundHint": "Associação concluída. Desativar o interruptor desassocia este dispositivo; voltar a ativá-lo exige nova autorização.",
         "lifecycleAnnouncement": {
           "label": "Notificações online/offline",
@@ -9302,7 +9305,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir ecrã de privacidade",
-          "description": "Tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac."
+          "description": "Tapa de imediato todos os ecrãs enquanto a IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac"
         },
         "region-screenshot": {
           "label": "Captura de ecrã",
@@ -9837,7 +9840,7 @@
       },
       "openCompanion": {
         "label": "Abrir conversa do amigo",
-        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem."
+        "description": "Abre a conversa principal deste amigo e coloca o cursor no campo da mensagem"
       },
       "quickSwitchRange": {
         "label": "Mudança rápida para tarefas visíveis 1–9",
@@ -14961,7 +14964,14 @@
           "topicPostPermissionManagers": "Apenas proprietário e administradores",
           "topicPostPermissionAllHint": "Todos os membros do grupo podem criar novos tópicos.",
           "topicPostPermissionManagersHint": "Apenas o proprietário e os administradores podem criar novos tópicos; os restantes membros podem responder nos tópicos existentes.",
-          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação."
+          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação.",
+          "leaveAndDissolveHint": "Não existem outros membros; dissolve e remove da sua lista",
+          "transferLeaveTitle": "Transferir propriedade e sair",
+          "transferLeaveDescription": "Escolha um novo responsável pelo grupo antes de sair. Os seus amigos também irão sair deste grupo.",
+          "transferLeaveLabel": "Novo responsável do grupo",
+          "transferLeaveConfirm": "Transferir e sair",
+          "transferLeaveRowHint": "Escolher novo responsável e sair num só passo",
+          "hideQuiet": "Apenas ocultar da minha lista"
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -14989,7 +14999,7 @@
       },
       "lifecycle": {
         "dissolve": "Dissolver grupo",
-        "dissolveNote": "Esta ação não pode ser anulada. O envio de mensagens será interrompido para todos, o trabalho em curso será interrompido e os convites irão expirar. Os membros mantêm o acesso ao histórico que já podem ler.",
+        "dissolveNote": "Esta ação não pode ser anulada. As mensagens e o trabalho em curso serão interrompidos para todos, os convites irão expirar e o grupo será removido da sua lista. O histórico continua disponível nos grupos ocultos ou na pesquisa.",
         "hide": "Remover da minha lista",
         "hiddenGroups": "Conversas de grupo ocultas",
         "hiddenGroupsEmpty": "Sem conversas de grupo ocultas",
@@ -15002,7 +15012,9 @@
         "unavailable": "O servidor ou computador atual ainda não suporta esta ação.",
         "dissolved": "Este grupo foi dissolvido. Ainda pode ler o histórico disponível.",
         "failed": "Não foi possível concluir esta ação. Tente novamente.",
-        "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair."
+        "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
+        "leaveAndDissolve": "Sair e dissolver grupo",
+        "leaveAndDissolveNote": "Não existem outros membros neste grupo. Ao sair, o grupo será dissolvido e removido da sua lista. O histórico continua disponível nos grupos ocultos ou na pesquisa."
       },
       "memberCount_many": "{{count}} membros",
       "externalBadge": "Externo",
@@ -19431,6 +19443,10 @@
         "labelNeutral": "Restabelecer ligação",
         "labelUsageReset": "Utilização reposta, continuação automática",
         "labelNetworkRecovered": "Rede restabelecida — continuado automaticamente",
+        "labelStreamInterrupted": "Resposta interrompida a meio — continuado automaticamente",
+        "labelNoResponse": "Sem resposta durante algum tempo — continuado automaticamente",
+        "labelServerError": "Erro temporário do serviço — continuado automaticamente",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motivo da interrupção",
           "attempt": "Tentativa {{attempt}}/{{total}}",

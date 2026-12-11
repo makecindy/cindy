@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "モデルは切り替わっていません。このタスクのコンテキストを整理しています。完了してから再試行してください。",
     "SESSION_RUNNING": "このタスクは現在実行中です。しばらくしてからもう一度お試しください。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "現在の Pi モデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えてください。カスタムモデルの場合は、プロバイダー設定で「画像入力に対応」を有効にしてから、新しい Pi タスクを開始してください。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "現在のモデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えるか、モデル設定で「画像入力に対応」を有効にして再試行してください。",
     "CREDENTIAL_SWITCH_BUSY": "他の Codex タスクが実行中のため、今回のプロバイダー切り替えは適用されませんでした（このタスクは元のプロバイダーのままです）。他のタスクが終わってからもう一度お試しください。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "モデルカタログの再読み込みを確認できなかったため、このタスクを終了しました。タスクを開き直してからモデルを切り替えてください。",
     "REMOTE_WORKDIR_INVALID": "リモートプロジェクトのパスが無効です。プロジェクトディレクトリを選び直してください。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID ボタンや ⌃⌘Q でも、まずプライバシースクリーンが開きます。もう一度押すとロックします。",
           "change": "変更",
           "set": "ショートカットを設定",
-          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です。",
+          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です",
           "grant": "許可する",
-          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます。"
+          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます"
         }
       }
     },
@@ -4167,6 +4168,7 @@
     "providers": {
       "imagesOnly": "画像生成のみ",
       "tasksInUse": {
+        "nextTurnTarget": "次のターン → {{target}}",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",
@@ -7457,6 +7459,7 @@
         "description": "Slack、Telegram、Feishu / Lark などを同じ Cindy に接続します。メッセージはこのデバイスに送られ、プロジェクト一覧とタスク実行基盤を共有します。各プロジェクトのモデルと権限は全チャンネル共通で、アカウント連携だけがチャンネルごとに分かれます。",
         "slackDescription": "Slack ワークスペースを連携し、Slack から Cindy にタスクを依頼できます。",
         "slackDisabledHint": "スイッチをオンにすると Slack 認証が始まります。連携が完了すると Slack からタスクを依頼できます。",
+        "slackPluginHint": "Bot の受信を切り替えずに複数デバイスで Slack の検索・閲覧・送信を行いたい場合は、「プラグイン」から独立した Slack プラグインをインストールしてください。",
         "slackBoundHint": "連携が完了しました。スイッチをオフにすると連携が解除され、再びオンにするには再認証が必要です。",
         "lifecycleAnnouncement": {
           "label": "オンライン・オフライン通知",
@@ -9145,7 +9148,7 @@
       "items": {
         "away-guard": {
           "label": "プライバシースクリーンを開く",
-          "description": "すぐにすべての画面を覆います。AI は作業を続け、キー入力かクリックで Mac がロックされます。"
+          "description": "すぐにすべての画面を覆って AI の作業を続け、キー入力かクリックで Mac をロックします"
         },
         "region-screenshot": {
           "label": "スクリーンショット",
@@ -9680,7 +9683,7 @@
       },
       "openCompanion": {
         "label": "仲間との会話を開く",
-        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します"
       },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
@@ -14762,7 +14765,14 @@
           "topicPostPermissionManagers": "オーナーと管理者のみ",
           "topicPostPermissionAllHint": "すべてのメンバーが新しいトピックを投稿できます。",
           "topicPostPermissionManagersHint": "新しいトピックを投稿できるのはオーナーと管理者のみです。他のメンバーも既存トピックに返信できます。",
-          "replyModeTopicAllNote": "トピックモードでは、メンションなしの自動返信は新しいトピックの初回投稿にのみ適用されます。トピック内の返信には @メンションまたは引用が必要です。"
+          "replyModeTopicAllNote": "トピックモードでは、メンションなしの自動返信は新しいトピックの初回投稿にのみ適用されます。トピック内の返信には @メンションまたは引用が必要です。",
+          "leaveAndDissolveHint": "他のメンバーがいないため、解散してリストから削除します",
+          "transferLeaveTitle": "所有権を譲渡して退出",
+          "transferLeaveDescription": "新しい管理者を選んでから退出します。あなたの仲間も一緒に退出します。",
+          "transferLeaveLabel": "新しい管理者",
+          "transferLeaveConfirm": "譲渡して退出",
+          "transferLeaveRowHint": "新しい管理者を選んで一度に退出",
+          "hideQuiet": "リストから非表示にするのみ"
         },
         "edit": {
           "bannerTitle": "メッセージを編集",
@@ -14787,7 +14797,7 @@
       },
       "lifecycle": {
         "dissolve": "グループを解散",
-        "dissolveNote": "この操作は取り消せません。全員がメッセージを送信できなくなり、進行中の作業は停止し、招待は無効になります。メンバーはこれまで閲覧できた履歴を引き続き確認できます。",
+        "dissolveNote": "解散すると元に戻せません。全員の送信と進行中の作業が停止し、招待は無効になり、グループはリストから自動的に削除されます。履歴は非表示のグループチャットや検索から確認できます。",
         "hide": "自分のリストから削除",
         "hiddenGroups": "非表示のグループチャット",
         "hiddenGroupsEmpty": "非表示のグループチャットはありません",
@@ -14800,7 +14810,9 @@
         "unavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
         "dissolved": "このグループは解散しました。閲覧権限のある履歴は引き続き確認できます。",
         "failed": "操作を完了できませんでした。もう一度お試しください。",
-        "lastOwner": "退出する前にオーナーを譲渡するか、グループを解散してください。"
+        "lastOwner": "退出する前にオーナーを譲渡するか、グループを解散してください。",
+        "leaveAndDissolve": "退出してグループを解散",
+        "leaveAndDissolveNote": "他にメンバーがいないため、退出するとグループは解散されリストから削除されます。履歴は非表示のグループチャットや検索から確認できます。"
       },
       "externalBadge": "外部",
       "links": {
@@ -19163,6 +19175,10 @@
         "labelNeutral": "再接続",
         "labelUsageReset": "使用量が回復したため自動で続行しました",
         "labelNetworkRecovered": "ネットワークが復旧し、自動で続行しました",
+        "labelStreamInterrupted": "応答が途中で中断したため、自動で続行しました",
+        "labelNoResponse": "しばらく応答がなかったため、自動で続行しました",
+        "labelServerError": "サービスで一時的なエラーが発生したため、自動で続行しました",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断の理由",
           "attempt": "今回の再試行 {{attempt}}/{{total}}",

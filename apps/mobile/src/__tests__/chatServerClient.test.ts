@@ -1039,11 +1039,99 @@ describe('group lifecycle contract', () => {
     });
     return { client: createChatServerClient(request), request };
   }
-  it('uses the owned companion owner and an explicit revision for dissolution', async () => {
+  it('uses the owned companion owner and an explicit revision for dissolution and auto-hides from the list', async () => {
     const { client, request } = lifecycle();
     await client.dissolve(id(1), 1, 'fixture-dissolve');
-    expect(request).toHaveBeenLastCalledWith(`/conversations/${id(1)}/dissolve`, 'POST', { operationId: 'fixture-dissolve', expectedRevision: 1 }, id(12));
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/dissolve`, 'POST', { operationId: 'fixture-dissolve', expectedRevision: 1 }, id(12));
+    expect(request).toHaveBeenLastCalledWith(`/conversations/${id(1)}/list-state`, 'POST', { operationId: 'fixture-dissolve:hide', hidden: true, expectedRevision: 0 });
     expect(request.mock.calls.some(([, method]) => method === 'PATCH')).toBe(false);
+  });
+  it('uses atomic hideFromList on dissolve when server advertises groupDissolveHide', async () => {
+    const request = vi.fn(async (path: string, method = 'GET') => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' }, capabilities: { groupLifecycleVersion: 1, conversationListStateVersion: 1, groupDissolveHide: 1 } };
+      if (path.endsWith('/snapshot')) return {
+        ...snapshot(),
+        room: { ...room(), kind: 'group' },
+        members: [{ id: id(11), ownerActorId: id(11), state: 'joined', kind: 'human', role: 'owner' }],
+      };
+      if (path === `/conversations/${id(1)}/dissolve` && method === 'POST') {
+        return {
+          revision: 2,
+          dissolvedAt: '2026-10-15T00:00:00Z',
+          dissolvedBy: id(11),
+          listState: { conversationId: id(1), hidden: true, revision: 4 },
+        };
+      }
+      return [];
+    });
+    const client = createChatServerClient(request as any);
+    await client.dissolve(id(1), 1, 'fixture-atomic-dissolve');
+    expect(request).toHaveBeenCalledWith(
+      `/conversations/${id(1)}/dissolve`,
+      'POST',
+      { operationId: 'fixture-atomic-dissolve', expectedRevision: 1, hideFromList: true },
+      id(11),
+    );
+    expect(request.mock.calls.some(([path]) => path.endsWith('/list-state'))).toBe(false);
+  });
+  it('transfers ownership before leaving when transferToActorId is provided', async () => {
+    const steps: string[] = [];
+    const request = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' }, capabilities: { groupLifecycleVersion: 1 } };
+      if (path === `/conversations/${id(1)}/snapshot`) {
+        return {
+          room: room(),
+          members: [
+            { id: id(11), kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: id(11) },
+            { id: id(12), kind: 'human', name: 'Peer', state: 'joined', role: 'admin', ownerActorId: id(12) },
+          ],
+          messages: [],
+          cursor: '0',
+        };
+      }
+      if (path === `/conversations/${id(1)}/transfer` && method === 'POST') {
+        steps.push(`transfer:${(body as { actorId?: string }).actorId}`);
+        return {};
+      }
+      if (path === `/conversations/${id(1)}/members` && method === 'POST') {
+        steps.push(`leave:${(body as { actorId?: string; action?: string }).actorId}:${(body as { action?: string }).action}`);
+        return {};
+      }
+      return [];
+    });
+    const client = createChatServerClient(request as any);
+    await client.leave(id(1), 'fixture-leave', id(12));
+    expect(steps).toEqual([`transfer:${id(12)}`, `leave:${id(11)}:leave`]);
+  });
+  it('uses atomic transferOwnerTo on leave when server advertises groupOwnerTransferLeave', async () => {
+    const steps: string[] = [];
+    const request = vi.fn(async (path: string, method = 'GET', body?: unknown) => {
+      if (path === '/me') return { actor: { id: id(11), kind: 'human' }, capabilities: { groupLifecycleVersion: 1, groupOwnerTransferLeave: 1 } };
+      if (path === `/conversations/${id(1)}/snapshot`) {
+        return {
+          room: room(),
+          members: [
+            { id: id(11), kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: id(11) },
+            { id: id(12), kind: 'human', name: 'Peer', state: 'joined', role: 'admin', ownerActorId: id(12) },
+          ],
+          messages: [],
+          cursor: '0',
+        };
+      }
+      if (path === `/conversations/${id(1)}/transfer` && method === 'POST') {
+        steps.push('transfer');
+        return {};
+      }
+      if (path === `/conversations/${id(1)}/members` && method === 'POST') {
+        const b = body as { actorId?: string; action?: string; transferOwnerTo?: string };
+        steps.push(`atomic:${b.actorId}:${b.action}:${b.transferOwnerTo}`);
+        return { actorId: id(11), state: 'left', ownerId: id(12) };
+      }
+      return [];
+    });
+    const client = createChatServerClient(request as any);
+    await client.leave(id(1), 'fixture-atomic-leave', id(12));
+    expect(steps).toEqual([`atomic:${id(11)}:leave:${id(12)}`]);
   });
   it.each([{ kind: 'direct', code: 'GROUP_REQUIRED' }, { role: 'admin', code: 'OWNER_REQUIRED' }, { supported: false, code: 'LIFECYCLE_UNAVAILABLE' }])('refuses unsupported or unauthorized dissolution %j', async ({ code, ...options }) => {
     const { client, request } = lifecycle(options);

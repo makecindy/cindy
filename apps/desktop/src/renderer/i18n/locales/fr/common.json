@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modèle non changé : Cindy prépare déjà le contexte de cette tâche. Attendez la fin, puis réessayez.",
     "SESSION_RUNNING": "Cette tâche est actuellement en cours d’exécution. Réessayez dans un instant.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "CREDENTIAL_SWITCH_BUSY": "Une autre tâche Codex est toujours en cours d'exécution ; ce changement de fournisseur n'a donc pas été appliqué (la tâche conserve son fournisseur précédent). Réessayez une fois ces tâches terminées.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Le rechargement du catalogue de modèles n'a pas été confirmé ; cette tâche a donc été arrêtée. Rouvrez la tâche et changez à nouveau de modèle.",
     "REMOTE_WORKDIR_INVALID": "Le chemin du projet distant est invalide. Choisissez à nouveau le répertoire du projet.",
@@ -2919,9 +2920,9 @@
           "hint": "Le bouton Touch ID et ⌃⌘Q ouvrent aussi d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
           "change": "Modifier",
           "set": "Définir un raccourci",
-          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité",
           "grant": "Autoriser",
-          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé."
+          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé"
         }
       }
     },
@@ -4275,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Images uniquement",
       "tasksInUse": {
+        "nextTurnTarget": "Prochain tour → {{target}}",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",
@@ -7603,6 +7605,7 @@
         "description": "Connectez Slack, Telegram, Feishu / Lark et d'autres canaux au même Cindy. Les messages sont transmis à cet appareil et partagent sa liste de projets et son exécuteur de tâches ; le modèle et les autorisations de chaque projet sont partagés par tous les canaux, et chaque canal conserve sa propre liaison de compte.",
         "slackDescription": "Associez des espaces de travail Slack et confiez des tâches à Cindy depuis Slack.",
         "slackDisabledHint": "Activez l'interrupteur pour lancer l'autorisation Slack ; une fois l'association faite, vous pourrez envoyer des tâches depuis Slack.",
+        "slackPluginHint": "Pour rechercher, lire ou envoyer des messages Slack sur plusieurs ordinateurs sans reprendre le bot, installez le plugin Slack autonome dans « Plugins ».",
         "slackBoundHint": "Association terminée. Désactiver l'interrupteur dissocie cet appareil ; le réactiver nécessite une nouvelle autorisation.",
         "lifecycleAnnouncement": {
           "label": "Notifications en ligne/hors ligne",
@@ -9302,7 +9305,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
+          "description": "Masque immédiatement tous les écrans pendant que l’IA continue de travailler ; une touche ou un clic verrouille le Mac"
         },
         "region-screenshot": {
           "label": "Capture d'écran",
@@ -9837,7 +9840,7 @@
       },
       "openCompanion": {
         "label": "Ouvrir la conversation de l’ami",
-        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie."
+        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie"
       },
       "quickSwitchRange": {
         "label": "Accès rapide aux tâches visibles 1–9",
@@ -14961,7 +14964,14 @@
           "topicPostPermissionManagers": "Propriétaire et administrateurs uniquement",
           "topicPostPermissionAllHint": "Tous les membres du groupe peuvent lancer de nouveaux sujets.",
           "topicPostPermissionManagersHint": "Seuls le propriétaire et les administrateurs peuvent lancer de nouveaux sujets ; les autres membres peuvent répondre dans les sujets existants.",
-          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire."
+          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire.",
+          "leaveAndDissolveHint": "Aucun autre membre ; dissout et retire de votre liste",
+          "transferLeaveTitle": "Transférer la propriété et quitter",
+          "transferLeaveDescription": "Choisissez un nouveau responsable du groupe avant de quitter. Vos amis quitteront aussi ce groupe.",
+          "transferLeaveLabel": "Nouveau responsable",
+          "transferLeaveConfirm": "Transférer et quitter",
+          "transferLeaveRowHint": "Choisir un remplaçant et quitter en une étape",
+          "hideQuiet": "Masquer uniquement de ma liste"
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
@@ -14989,7 +14999,7 @@
       },
       "lifecycle": {
         "dissolve": "Dissoudre le groupe",
-        "dissolveNote": "Cette action est irréversible. La messagerie s'arrêtera pour tout le monde, le travail en cours s'arrêtera et les invitations expireront. Les membres conservent l'accès à l'historique qu'ils peuvent déjà lire.",
+        "dissolveNote": "Cette action est irréversible. Les messages et travaux en cours seront arrêtés pour tout le monde, les invitations expireront et le groupe sera retiré de votre liste. L’historique reste accessible via les groupes masqués ou la recherche.",
         "hide": "Retirer de ma liste",
         "hiddenGroups": "Discussions de groupe masquées",
         "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
@@ -15002,7 +15012,9 @@
         "unavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
         "dissolved": "Ce groupe a été dissous. Vous pouvez toujours lire l'historique disponible.",
         "failed": "Impossible d'effectuer cette action. Réessayez.",
-        "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter."
+        "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter.",
+        "leaveAndDissolve": "Quitter et dissoudre le groupe",
+        "leaveAndDissolveNote": "Aucun autre membre ne reste dans ce groupe. Quitter le dissoudra et le retirera de votre liste. L’historique reste accessible via les groupes masqués ou la recherche."
       },
       "memberCount_many": "{{count}} membres",
       "externalBadge": "Externe",
@@ -19431,6 +19443,10 @@
         "labelNeutral": "Reconnexion",
         "labelUsageReset": "Limite d'utilisation réinitialisée, reprise automatique",
         "labelNetworkRecovered": "Réseau rétabli — repris automatiquement",
+        "labelStreamInterrupted": "Réponse interrompue en cours de route — reprise automatique",
+        "labelNoResponse": "Aucune réponse depuis un moment — reprise automatique",
+        "labelServerError": "Erreur temporaire du service — reprise automatique",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motif de l'interruption",
           "attempt": "Tentative {{attempt}}/{{total}}",

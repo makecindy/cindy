@@ -710,6 +710,7 @@ import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
   getSentMessageImagePreview,
   pruneSentMessageImagePreviews,
@@ -7193,7 +7194,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {
-            await mobileDurableOutbox.add(record);
+            if (handoff && pendingSources.length > 0) {
+              const saved = record;
+              await mobileDurableOutbox.add(saved, () => handoff.release(true, {
+                adopt: (localId) => {
+                  const slot = item.slotByLocalId[localId];
+                  if (slot === undefined) return null;
+                  return {
+                    key: outboxUploadAdoptionKey(saved, slot),
+                    prefix: outboxUploadAdoptionPrefix(saved),
+                  };
+                },
+              }));
+            } else {
+              await mobileDurableOutbox.add(record);
+            }
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
@@ -7204,7 +7219,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
-          handoff?.release(true);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
