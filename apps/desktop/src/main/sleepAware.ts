@@ -238,7 +238,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
       if (clockJump) {
         log('false wake reverted', { reason: confirmedWake?.reason ?? 'clock-fallback', durationMs: Math.abs(gap) });
         observedSleepGap = true;
-        if (schedulerWake) resetSchedulerWait(now, false);
+        if (schedulerWake) resetSchedulerWait(now, true);
         transition('asleep', 'false-wake-reverted');
       } else if (now >= observeWakeUntil) {
         observeWakeUntil = undefined;

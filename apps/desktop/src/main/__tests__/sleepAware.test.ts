@@ -615,6 +615,29 @@ describe('sleep-aware scheduler gate', () => {
     } finally { h.dispose(); }
   });
 
+  it('releases a scheduled task after 120 stable seconds following a short gap after unlock', async () => {
+    const h = schedulerGate();
+    try {
+      h.emit('suspend');
+      h.jump(60_000);
+      h.emit('unlock-screen');
+      expect(h.canTick()).toBe(true);
+      await h.advance(10_000);
+      h.jump(4_000);
+
+      expect(h.deps.log).toHaveBeenCalledWith('false wake reverted', { reason: 'unlock', durationMs: 4_000 });
+      await h.advance(SLEEP_SCHEDULER_RESUME_FALLBACK_MS - SLEEP_SAMPLE_INTERVAL_MS);
+      expect(h.canTick(h.due)).toBe(false);
+      expect(h.probeConnectivity).not.toHaveBeenCalled();
+      await h.advance(SLEEP_SAMPLE_INTERVAL_MS);
+      expect(h.canTick()).toBe(true);
+      expect(h.canTick(h.due)).toBe(false);
+      await h.advance(0);
+      expect(h.canTick(h.due)).toBe(true);
+      expect(h.log).toHaveBeenCalledWith('scheduler released after wake', expect.objectContaining({ wakeConfirmation: 'resume-fallback' }));
+    } finally { h.dispose(); }
+  });
+
   it.each([5_000, -4_000])('clears partially confirmed input across a %i ms clock discontinuity', async gap => {
     const h = schedulerGate();
     try {
