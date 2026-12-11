@@ -157,7 +157,7 @@ export function describeModelGroupTurnSwitchCause(
   const key = detail?.usesCredits
     ? 'modelGroups.turnSwitch.sourceDisabledCredits'
     : 'modelGroups.turnSwitch.sourceDisabled';
-  return translate(key).replaceAll('{{source}}', detail?.source ?? '');
+  return translate(key).replaceAll('{{source}}', () => detail?.source ?? '');
 }
 
 function describeSwitchReason(

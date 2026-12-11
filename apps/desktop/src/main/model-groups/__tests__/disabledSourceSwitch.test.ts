@@ -503,6 +503,17 @@ describe('applying a disabled-source switch before sending', () => {
       .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically. This session is using credits');
   });
 
+  it.each([
+    { usesCredits: false, expected: 'turned off Team $&, moved' },
+    { usesCredits: true, expected: 'turned off Team $&, moved, this session is using credits' },
+  ])('inserts the source name literally with usesCredits=$usesCredits', ({ usesCredits, expected }) => {
+    expect(describeModelGroupTurnSwitchCause(translate, 'source-disabled', {
+      source: 'Team $&',
+      ...(usesCredits ? { usesCredits: true as const } : {}),
+    }))
+      .toBe(expected);
+  });
+
   it('keeps the existing wording for the other causes', () => {
     expect(describeModelGroupTurnSwitchCause(translate, 'preflight-unavailable')).toBe('modelGroups.turnSwitch.preflightUnavailable');
     expect(describeModelGroupTurnSwitchCause(translate, 'image-input')).toBe('modelGroups.turnSwitch.imageInput');
