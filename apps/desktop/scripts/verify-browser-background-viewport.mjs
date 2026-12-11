@@ -107,7 +107,7 @@ const makeCrossOriginParentHtml = childUrl => `<!doctype html><meta charset=utf-
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0f172a}iframe{position:fixed;left:40px;top:40px;width:400px;height:300px;border:0}</style>
 <iframe src=${json(childUrl)}></iframe>
 <script>
-window.crossProbe={child:{down:0,dragMove:0,up:0,click:0,fps:0},parentLeak:0,ready:false};
+window.crossProbe={child:{down:0,dragMove:0,up:0,click:0,fps:0},parentLeak:0,ready:false,marker:crypto.randomUUID()};
 window.addEventListener('mousedown',()=>{window.crossProbe.parentLeak++;},true);
 window.addEventListener('click',()=>{window.crossProbe.parentLeak++;},true);
 window.addEventListener('message',e=>{if(e.data?.type==='child-state'){window.crossProbe.child=e.data.state;window.crossProbe.ready=true;}});
@@ -237,19 +237,19 @@ try {
 
   stage = 'lifecycle-spawn';
   const lifecycleId = `${key}_lifecycle`;
-  const lifecycleMarker = randomUUID();
   await inHost(`p.own.push(${json(lifecycleId)}); await p.bridge.eagerSpawnAndReport(p.session, ${json(lifecycleId)}, ${json(crossOriginParentUrl)});`);
   await poll(() => inGuest(lifecycleId, `Boolean(window.crossProbe && window.crossProbe.ready)`), 'CROSS_ORIGIN_FIXTURE_NOT_READY');
   const guestTarget = await poll(async () => (await targets()).find(t => t.url === crossOriginParentUrl && t.webSocketDebuggerUrl), 'GUEST_CDP_TARGET_NOT_FOUND');
   const guestClient = await connect(guestTarget.webSocketDebuggerUrl);
-  const initialIdentity = await inGuest(lifecycleId, `(() => { window.__marker = ${json(lifecycleMarker)}; return { marker: window.__marker, origin: performance.timeOrigin }; })()`);
+  const initialIdentity = await inGuest(lifecycleId, `({ marker: window.crossProbe.marker, origin: performance.timeOrigin })`);
+  check(typeof initialIdentity.marker === 'string' && initialIdentity.marker.length > 0, 'LIFECYCLE_MARKER_MISSING');
 
   const runLifecyclePhase = async (phaseName, setupHost) => {
     stage = `lifecycle-${phaseName}`;
     const hostState = await inHost(setupHost);
     await inGuest(lifecycleId, `window.resetTest();`);
     await delay(1200);
-    const viewport = await inGuest(lifecycleId, `({ width: visualViewport?.width ?? innerWidth, height: visualViewport?.height ?? innerHeight, marker: window.__marker, origin: performance.timeOrigin })`);
+    const viewport = await inGuest(lifecycleId, `({ width: visualViewport?.width ?? innerWidth, height: visualViewport?.height ?? innerHeight, marker: window.crossProbe.marker, origin: performance.timeOrigin })`);
     check(viewport.marker === initialIdentity.marker && viewport.origin === initialIdentity.origin, 'LIFECYCLE_PAGE_RELOADED');
     check(viewport.width >= 300 && viewport.height >= 250, 'LIFECYCLE_ZERO_VIEWPORT');
     await dispatchCrossOriginGesture(guestClient);
