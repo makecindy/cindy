@@ -1584,12 +1584,12 @@ describe('remote desktop authority and lifecycle', () => {
         finish = resolve;
       });
     const start = h.controller.request('phone', { op: 'control', lease, enabled: true });
-    await expect(
-      h.controller.request('phone', { op: 'control', lease, enabled: true }),
-    ).rejects.toThrow('BUSY');
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
     h.controller.stop();
     finish();
     await expect(start).rejects.toThrow('EXPIRED');
+    await expect(waiting).rejects.toThrow('EXPIRED');
     expect(h.controller.state).toBeNull();
   });
   it('arbitrates pending starts instead of allocating two leases', async () => {
@@ -2058,7 +2058,7 @@ it('reports each background viewing change once, ending it when control returns'
     [lease, false],
   ]);
 });
-it('keeps background viewing when a control request is refused as busy', async () => {
+it('waits for an in-flight control start instead of refusing the next request as busy', async () => {
   const h = harness(),
     { lease } = await h.start();
   let started!: () => void;
@@ -2071,14 +2071,135 @@ it('keeps background viewing when a control request is refused as busy', async (
   h.deps.videoBackground = vi.fn();
   const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
   await Promise.resolve();
-  await h.controller.request('phone', { op: 'presentation', lease, enabled: true });
-  await expect(
-    h.controller.request('phone', { op: 'control', lease, enabled: true }),
-  ).rejects.toThrow('DESKTOP_INPUT_BUSY');
-  expect(h.controller.isBackgroundViewing(lease)).toBe(true);
-  expect(vi.mocked(h.deps.videoBackground).mock.calls.at(-1)).toEqual([lease, true]);
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  let settled = false;
+  void waiting.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  await Promise.resolve();
+  expect(settled).toBe(false);
   started();
-  await starting.catch(() => {});
+  const [, reply] = await Promise.all([starting, waiting]);
+  expect((reply as { controlling: boolean }).controlling).toBe(true);
+  expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+});
+it('does not mistake a sibling retry for revocation after a failed start', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let fail!: (error: Error) => void;
+  let finish!: () => void;
+  h.deps.startInput = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+  const first = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  const firstFailure = expect(first).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+  const second = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  const third = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+  await firstFailure;
+  await Promise.resolve();
+  finish();
+  await expect(Promise.all([second, third])).resolves.toEqual([
+    expect.objectContaining({ controlling: true }),
+    expect.objectContaining({ controlling: true }),
+  ]);
+  expect(h.deps.startInput).toHaveBeenCalledTimes(2);
+});
+it('refuses a control start that waited through a revoke instead of switching control back on', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let started!: () => void;
+  h.deps.startInput = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        started = resolve;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await Promise.resolve();
+  const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+  await h.controller.request('phone', { op: 'control', lease, enabled: false });
+  const failing = Promise.all([
+    expect(starting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+    expect(waiting).rejects.toThrow('DESKTOP_LEASE_EXPIRED'),
+  ]);
+  started();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+  await failing;
+  expect(h.controller.state?.controlling).toBe(false);
+});
+
+it('rejects a queued media control start whose caller already gave up waiting', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let now = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  let fail!: (error: Error) => void;
+  h.deps.startInput = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
+  h.deps.videoBackground = vi.fn();
+  try {
+    const starting = h.controller.request('phone', { op: 'control', lease, enabled: true }, 'media');
+    await Promise.resolve();
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true }, 'media');
+    await Promise.resolve();
+    now = 1_000 + 8_001;
+    fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+    await expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    await expect(waiting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('keeps a queued relay control start waiting past the media channel budget', async () => {
+  const h = harness(),
+    { lease } = await h.start();
+  let now = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  let fail!: (error: Error) => void;
+  let attempts = 0;
+  h.deps.startInput = vi.fn(() => {
+    attempts += 1;
+    if (attempts === 1)
+      return new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      });
+    return Promise.resolve();
+  });
+  h.deps.videoBackground = vi.fn();
+  try {
+    const starting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
+    const waiting = h.controller.request('phone', { op: 'control', lease, enabled: true });
+    await Promise.resolve();
+    now = 1_000 + 8_001;
+    fail(new Error('DESKTOP_INPUT_UNAVAILABLE'));
+    await expect(starting).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    await expect(waiting).resolves.toMatchObject({ controlling: true });
+    expect(vi.mocked(h.deps.startInput).mock.calls.length).toBe(2);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 describe('automatic control (autoControl)', () => {
