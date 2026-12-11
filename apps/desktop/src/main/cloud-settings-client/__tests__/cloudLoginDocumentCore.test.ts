@@ -187,6 +187,34 @@ it.each(['close', 'end'] as const)('cancels a navigated login attempt on %s with
   expect(f.cancel).toHaveBeenCalledOnce();
 });
 
+it('ends only the handle when the opener navigates but the login window remains current', async () => {
+  const fixture = setup(), login = await fixture.start();
+  await login.browser();
+  fixture.opener.navigate();
+
+  await fixture.core.end(login.doc, login.generation, login.handle);
+
+  expect(fixture.cancel).toHaveBeenCalledOnce();
+  expect(fixture.hide).not.toHaveBeenCalled();
+  await expect(login.poll()).rejects.toThrow('CLOUD_SETTINGS_SCOPE_CHANGED');
+  const next = await fixture.core.start(login.doc, login.generation);
+  expect((await fixture.core.poll(login.doc, login.generation, next.handle)).handle).toBe(next.handle);
+});
+
+it('rejects ending a live window handle after an owner change without implicitly closing the window', async () => {
+  const fixture = setup(), login = await fixture.start();
+  await login.browser();
+  fixture.switchOwner();
+
+  await expect(fixture.core.end(login.doc, login.generation, login.handle)).rejects.toThrow('OWNER_CHANGED');
+  expect(fixture.hide).not.toHaveBeenCalled();
+  expect(fixture.cancel).not.toHaveBeenCalled();
+
+  fixture.core.close(login.doc, login.generation);
+  expect(fixture.hide).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(fixture.cancel).toHaveBeenCalledOnce());
+});
+
 it('reopening the same target preserves its live handle and only a workspace can open it', async () => {
   const f = setup(), login = await f.start();
   await f.open();

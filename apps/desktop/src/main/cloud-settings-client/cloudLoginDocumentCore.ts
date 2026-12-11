@@ -98,12 +98,17 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
     check(active, doc, epoch);
     return active;
   }
+  function windowIsCurrent(b: Binding) {
+    try {
+      b.window.assertCurrent();
+      return true;
+    } catch { return false; }
+  }
   function live(b: Binding) {
     try {
       b.authority.assertCurrent();
       b.opener.assertCurrent();
-      b.window.assertCurrent();
-      return true;
+      return windowIsCurrent(b);
     } catch { return false; }
   }
   function retire(b: Binding) {
@@ -114,11 +119,11 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
     engine.invalidate();
     ports.hide(b.window);
   }
-  function cleanupBinding(doc: LoginDocument, epoch: number) {
+  function cleanupBinding(doc: LoginDocument, epoch: number, bindingIsCurrent: (b: Binding) => boolean) {
     const b = active;
     if (!b || epoch < generation) return;
     if (b.epoch !== epoch || b.window.id !== doc.id) return changed();
-    if (!live(b)) {
+    if (!bindingIsCurrent(b)) {
       retire(b);
       return;
     }
@@ -188,7 +193,7 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
       return { generation: b.epoch, target: { ...b.target } };
     },
     close(doc: LoginDocument, epoch: number) {
-      const b = cleanupBinding(doc, epoch);
+      const b = cleanupBinding(doc, epoch, live);
       if (b) retire(b);
     },
     async start(doc: LoginDocument, epoch: number): Promise<CloudInstanceLoginView> {
@@ -200,7 +205,7 @@ export function createCloudLoginDocumentCore(ports: CloudLoginDocumentPorts) {
       return view;
     },
     async end(doc: LoginDocument, epoch: number, handle: string) {
-      const b = cleanupBinding(doc, epoch);
+      const b = cleanupBinding(doc, epoch, windowIsCurrent);
       if (!b) return;
       for (const op of running) if (op.handle === handle) running.delete(op);
       await engine.close({ id: doc.id, assertCurrent: () => check(b, doc, epoch) }, handle);
