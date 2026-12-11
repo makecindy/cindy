@@ -4,7 +4,7 @@ import type { WebContents } from 'electron';
 
 const documents = new WeakMap<WebContents, { stamp: object; committed: boolean }>();
 
-function trackFileDocument(sender: WebContents, committed: boolean) {
+function trackFileDocument(sender: WebContents, committed: boolean, onFirstCommit?: () => void) {
   const known = documents.get(sender);
   if (known) return known;
   const tracked = { stamp: {}, committed };
@@ -13,15 +13,19 @@ function trackFileDocument(sender: WebContents, committed: boolean) {
   sender.on('did-start-navigation', (details, _url, inPlace, main) => {
     if ((details.isMainFrame ?? main) && !(details.isSameDocument ?? inPlace)) invalidate();
   });
-  sender.on('did-navigate', () => { invalidate(); tracked.committed = true; });
+  sender.on('did-navigate', (_event, url) => {
+    invalidate();
+    if (tracked.committed || url === 'about:blank') return;
+    tracked.committed = true;
+    onFirstCommit?.();
+  });
   sender.on('render-process-gone', invalidate);
   return tracked;
 }
 
 export function awaitFirstFileDocument(sender: WebContents, onCommit: () => void): void {
   if (sender.isDestroyed() || documents.has(sender)) return;
-  trackFileDocument(sender, false);
-  sender.once('did-navigate', onCommit);
+  trackFileDocument(sender, false, onCommit);
 }
 
 export function currentFileDocument(sender: WebContents): object | null {
