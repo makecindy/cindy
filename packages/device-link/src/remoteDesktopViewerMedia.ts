@@ -67,6 +67,7 @@ export class RemoteDesktopViewerMedia {
         route?: RemoteDesktopConnectionRoute;
       } | null;
       onAttempt?: (attempt: string) => void;
+      prepareRoute?: (isCurrent: () => boolean) => Promise<void> | undefined;
       onOfferStart?: (lease: RemoteDesktopLease) => void;
       onOfferSettled?: (lease: RemoteDesktopLease) => void;
       onOfferFailure?: () => void;
@@ -207,11 +208,6 @@ export class RemoteDesktopViewerMedia {
           current.caps.iceRegion === true && current.caps.trickleIce === true,
         canRelaxPolicy: current.caps.iceTransportPolicy === true,
       };
-      if (
-        this.plan &&
-        (this.plan.lease !== lease || this.plan.route !== currentRoute)
-      )
-        this.plan = null;
       this.deps.onAttempt?.(id);
     }
     const attempt = this.attempt;
@@ -231,6 +227,15 @@ export class RemoteDesktopViewerMedia {
     };
     if (message.type === "iceConfig") {
       try {
+        const preparingRoute = this.deps.prepareRoute?.(() => valid() && !attempt.offerStarted);
+        if (preparingRoute) await preparingRoute;
+        if (!valid() || attempt.offerStarted) return true;
+        if (
+          this.plan &&
+          (this.plan.lease !== lease ||
+            this.plan.route !== (this.deps.current()?.route ?? attempt.route))
+        )
+          this.plan = null;
         if (this.plan?.retiring) await this.plan.retiring;
         if (!valid() || attempt.offerStarted) return true;
         const route = this.deps.current()?.route ?? attempt.route;

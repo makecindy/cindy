@@ -192,7 +192,6 @@ export class DesktopViewerController {
     code: string;
   } | null = null;
   private streaming = false;
-  private linkDirect = false;
   private videoRoute = new RemoteDesktopAutoVideoRoute();
   private lastLoggedRoute: string | null = null;
   private clipboardQueue: Promise<void> = Promise.resolve();
@@ -254,16 +253,18 @@ export class DesktopViewerController {
                 ...this.state.settings,
                 audio: this.state.settings.audio && this.state.caps.systemAudio === true,
               },
-              route: this.videoRoute.route(
-                this.state.preferences.connectionRoute,
-                () => this.linkDirect,
-                this.state.caps,
-              ),
+              route: this.state.preferences.connectionRoute === 'auto'
+                ? this.videoRoute.current ?? 'auto'
+                : this.state.preferences.connectionRoute,
             }
           : null,
       onOfferRefused: (refusal) => log.info('remote-desktop offer refused', refusal),
       onIceAvailability: (turnAvailable) => this.publish({ turnAvailable }),
-      onAttempt: () => this.clearVideoQuality(),
+      onAttempt: () => {
+        this.videoRoute.rebuild();
+        this.clearVideoQuality();
+      },
+      prepareRoute: (isCurrent) => this.prepareVideoRoute(isCurrent),
       onOfferStart: (lease) => {
         this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
         this.videoStream++;
@@ -404,7 +405,6 @@ export class DesktopViewerController {
     if (this.connectionTimer !== null) clearTimeout(this.connectionTimer);
     this.connectionTimer = null;
     this.scope = scope;
-    this.linkDirect = false;
     this.videoRoute.restart();
     this.resuming = scope.resume === true;
     this.retryDelay = 1000;
@@ -492,7 +492,6 @@ export class DesktopViewerController {
       status: this.resuming ? 'reconnecting' : 'connecting',
       ready: false,
     });
-    const linkProbe = this.probeLink();
     try {
       const resume = this.resuming;
       const { caps, lease } = await this.session.connect({
@@ -521,9 +520,6 @@ export class DesktopViewerController {
         },
       });
       if (epoch !== this.epoch) return;
-      const linkDirect = await linkProbe;
-      if (epoch !== this.epoch) return;
-      this.linkDirect = linkDirect;
       this.publish({
         caps,
         displayId: lease.display.id,
@@ -617,10 +613,16 @@ export class DesktopViewerController {
       return false;
     }
   }
-  private async refreshLink(): Promise<void> {
-    const epoch = this.epoch;
-    const linkDirect = await this.probeLink();
-    if (epoch === this.epoch && !this.disposed) this.linkDirect = linkDirect;
+  private prepareVideoRoute(isCurrent: () => boolean): Promise<void> | undefined {
+    if (
+      !this.api.linkDirect ||
+      !this.videoRoute.needsLink(this.state.preferences.connectionRoute, this.state.caps)
+    )
+      return;
+    return this.probeLink().then((linkDirect) => {
+      if (!isCurrent()) return;
+      this.videoRoute.route(this.state.preferences.connectionRoute, () => linkDirect, this.state.caps);
+    });
   }
   retry(): void {
     this.videoRoute.restart();
@@ -1293,7 +1295,6 @@ export class DesktopViewerController {
             reason: remoteDesktopAttemptEndReason(message.reason),
           });
         this.videoRoute.attemptEnded(message.reason);
-        void this.refreshLink();
         this.mediaChanging = false;
         this.streaming = false;
         this.lastLoggedRoute = null;

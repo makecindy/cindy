@@ -112,6 +112,13 @@ export class RemoteDesktopAutoVideoRoute {
   private directFailed = false;
   private chosen: RemoteDesktopConnectionRoute | null = null;
 
+  needsLink(
+    preference: RemoteDesktopConnectionRoute,
+    caps: Pick<RemoteDesktopCapabilities, "iceTransportPolicy"> | null | undefined,
+  ): boolean {
+    return preference === "auto" && !this.directFailed && caps?.iceTransportPolicy === true;
+  }
+
   route(
     preference: RemoteDesktopConnectionRoute,
     linkDirect: () => boolean,
@@ -120,8 +127,7 @@ export class RemoteDesktopAutoVideoRoute {
     if (preference !== "auto") return preference;
     return (this.chosen ??= resolveAutoVideoRoute({
       preference,
-      linkDirect:
-        !this.directFailed && caps?.iceTransportPolicy === true && linkDirect(),
+      linkDirect: this.needsLink(preference, caps) && linkDirect(),
       directFailed: this.directFailed,
       caps,
     }));

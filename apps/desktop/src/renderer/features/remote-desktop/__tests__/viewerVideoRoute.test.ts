@@ -167,8 +167,61 @@ it('follows the device link between attempts', async () => {
   expect(await h.offerRoute('a3')).toBeUndefined();
 });
 
+it('waits for the link snapshot of the current ICE negotiation', async () => {
+  const pendingLink = Promise.withResolvers<boolean>();
+  const linkDirect = vi.fn(() => pendingLink.promise);
+  const h = await mount({ linkDirect });
+  expect(linkDirect).not.toHaveBeenCalled();
+  h.receive({ type: 'iceConfig', attemptId: 'a1' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(linkDirect).toHaveBeenCalledOnce();
+  expect(h.ice).not.toHaveBeenCalled();
+
+  pendingLink.resolve(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.ice).toHaveBeenCalledExactlyOnceWith(1, 'a1', true);
+  expect(await h.offerRoute('a1')).toBe('direct');
+});
+
+it('discards a link snapshot from a superseded ICE negotiation', async () => {
+  const olderLink = Promise.withResolvers<boolean>();
+  const newerLink = Promise.withResolvers<boolean>();
+  const h = await mount({
+    linkDirect: vi.fn(async () => true)
+      .mockImplementationOnce(() => olderLink.promise)
+      .mockImplementationOnce(() => newerLink.promise),
+  });
+  h.receive({ type: 'iceConfig', attemptId: 'a1' });
+  h.receive({ type: 'iceConfig', attemptId: 'a2' });
+  newerLink.resolve(false);
+  await vi.advanceTimersByTimeAsync(0);
+  olderLink.resolve(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.ice).toHaveBeenCalledExactlyOnceWith(1, 'a2');
+  expect(await h.offerRoute('a2')).toBeUndefined();
+
+  h.receive({ type: 'fallback', attemptId: 'a2', reason: 'transport' });
+  expect(await h.offerRoute('a3')).toBe('direct');
+});
+
+it('ignores a pending link lookup after retry replaces the lease', async () => {
+  const olderLink = Promise.withResolvers<boolean>();
+  const h = await mount({
+    linkDirect: vi.fn(async () => false).mockImplementationOnce(() => olderLink.promise),
+  });
+  h.receive({ type: 'iceConfig', attemptId: 'a1' });
+  h.controller.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  olderLink.resolve(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.ice).not.toHaveBeenCalled();
+  expect(await h.offerRoute('a1')).toBeUndefined();
+  expect(h.ice).toHaveBeenCalledExactlyOnceWith(1, 'a1');
+});
+
 it('keeps the route the user picked', async () => {
-  const relay = await mount({ route: 'relay' });
+  const linkDirect = vi.fn(async () => true);
+  const relay = await mount({ route: 'relay', linkDirect });
   expect(await relay.offerRoute('a1')).not.toBe('direct');
   expect(relay.ice).toHaveBeenLastCalledWith(1, 'a1');
   controller?.dispose();
@@ -177,6 +230,7 @@ it('keeps the route the user picked', async () => {
   expect(await direct.offerRoute('b1')).toBe('direct');
   direct.receive({ type: 'fallback', attemptId: 'b1', reason: 'connect-timeout' });
   expect(await direct.offerRoute('b2')).toBe('direct');
+  expect(linkDirect).not.toHaveBeenCalled();
 });
 
 it('keeps trying direct while the computer waits for screen recording permission', async () => {
