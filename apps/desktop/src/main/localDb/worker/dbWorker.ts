@@ -8,11 +8,14 @@ import { assertMemberFence } from '../../device-link/memberWriteFence.js';
 import { admitWorkerTransaction, startDbRequest } from '../client/DbTransport.js';
 import type { RpcRequest, RpcResponse, WorkerEvent } from '../client/DbTransport.js';
 import { dispatch, serializeWorkerError } from './dispatcher.js';
+import { clearStatementCache } from './statementCache.js';
 import { readLocalWorktreeReferences } from './worktreeReferences.js';
 import {
   createWorkerDatabase,
+  createWorkerOptimizeController,
   type DatabaseConstructor,
   type DbWorkerRuntimeOptions,
+  type WorkerOptimizeController,
 } from './runtime.js';
 
 interface DbWorkerStartupOptions extends DbWorkerRuntimeOptions {
@@ -28,6 +31,7 @@ const startupOptions = (workerData ?? {}) as DbWorkerStartupOptions;
 const DatabaseCtor = loadDatabaseConstructor(startupOptions.betterSqliteModulePath);
 
 let db: Database.Database | null = null;
+let optimizeController: WorkerOptimizeController | null = null;
 let corruptionError: unknown = null;
 let initError: { code: string; message: string; stack?: string } | null = null;
 
@@ -49,7 +53,10 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
     }).immediate() : await dispatchRequest(req);
     activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
   } catch (err) {
-    if (isSqliteCorruption(err)) corruptionError = err;
+    if (isSqliteCorruption(err)) {
+      corruptionError = err;
+      optimizeController?.stop();
+    }
     activeWorkerPort.postMessage({
       id: req.id,
       ok: false,
@@ -69,12 +76,27 @@ function loadDatabaseConstructor(modulePath: string | undefined): DatabaseConstr
 }
 
 function setDatabase(opts: DbWorkerStartupOptions): void {
+  optimizeController?.stop();
+  optimizeController = null;
   try {
     db = createWorkerDatabase(DatabaseCtor, opts, {
       postLog: (payload) => postEvent('log', payload),
       postVecStatus: (payload) => postEvent('vec-status', payload),
     });
     initError = null;
+    if (typeof opts.dbPath === 'string' && opts.dbPath && opts.dbPath !== ':memory:') {
+      optimizeController = createWorkerOptimizeController(
+        db,
+        { postLog: (payload) => postEvent('log', payload) },
+        {
+          isCorrupt: () => corruptionError !== null,
+          onCorruption: (err) => {
+            if (!corruptionError) corruptionError = err;
+          },
+        },
+      );
+      optimizeController.start();
+    }
   } catch (err) {
     initError = serializeWorkerError(err);
     db = null;
@@ -107,6 +129,16 @@ async function dispatchRequest(req: RpcRequest): Promise<unknown> {
     const durationMs = Number(ms) || 0;
     await new Promise((resolve) => setTimeout(resolve, durationMs));
     return { slept: durationMs };
+  }
+  if (req.op === 'closeDb') {
+    const controller = optimizeController;
+    optimizeController = null;
+    if (corruptionError) {
+      controller?.stop();
+    } else {
+      controller?.runBeforeClose();
+    }
+    clearStatementCache(readyDb);
   }
   const result = await dispatch(req.op, req.args, readyDb);
   if (req.op === 'closeDb') {
