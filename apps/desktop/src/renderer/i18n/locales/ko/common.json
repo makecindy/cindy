@@ -10803,6 +10803,7 @@
         "srDescription": "플러그인 \"{{name}}\"이(가) 입력을 요청합니다"
       },
       "downloadConsent": {
+        "unavailable": "다운로드 확인 창을 열 수 없습니다. Cindy 창을 열고 다시 시도하세요.",
         "title": "이 다운로드를 허용할까요?",
         "host": "출처: {{host}}",
         "filename": "파일 이름: {{filename}}",

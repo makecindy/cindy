@@ -10967,6 +10967,7 @@
         "srDescription": "O plugin “{{name}}” pede-lhe que preencha este formulário"
       },
       "downloadConsent": {
+        "unavailable": "Não foi possível abrir a confirmação da transferência. Abra uma janela do Cindy e tente novamente.",
         "title": "Permitir esta transferência?",
         "host": "Origem: {{host}}",
         "filename": "Ficheiro: {{filename}}",

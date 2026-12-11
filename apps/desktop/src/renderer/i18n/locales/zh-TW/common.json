@@ -10803,6 +10803,7 @@
         "srDescription": "插件「{{name}}」請你填寫"
       },
       "downloadConsent": {
+        "unavailable": "無法開啟下載確認。開啟 Cindy 視窗後再試一次。",
         "title": "允許這次下載嗎？",
         "host": "來源網域：{{host}}",
         "filename": "檔案名稱：{{filename}}",

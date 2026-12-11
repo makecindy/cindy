@@ -10789,6 +10789,7 @@
         "srDescription": "法器「{{name}}」請君填寫"
       },
       "downloadConsent": {
+        "unavailable": "未能啟下載確認。請啟 Cindy 之窗而後重試。",
         "title": "允此次下載乎？",
         "host": "來處網域：{{host}}",
         "filename": "檔案名：{{filename}}",

@@ -1,4 +1,4 @@
-import { byokBindingMayDeferNetwork, isByokBindingBasePermission } from '../../shared/ghostInstallConsent.js';
+import { byokBindingMayDeferNetwork } from '../../shared/ghostInstallConsent.js';
 import { getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
   declaredAutoApproveTools,
@@ -7,6 +7,7 @@ import {
   declaredGhostControlPoints,
   declaredGhostHarnesses,
   GHOST_CONTROL_POINTS,
+  isByokAcpBridgeManifest,
   type GhostControlPointId,
   type GhostManifest,
   type InstalledGhost,
@@ -111,7 +112,7 @@ export function confirmedHarnesses(
   next: GhostManifest,
 ): string[] {
   const declared = declaredGhostHarnesses(next).map((harness) => harness.id);
-  if (decision.mode === 'exempt' && decision.reason === 'byok-binding') return declaredGhostHarnesses(next).filter(harness => harness.byokModelRelay).map(harness => harness.id);
+  if (decision.mode === 'exempt' && decision.reason === 'byok-binding') return isByokAcpBridgeManifest(next) ? declared : [];
   if (decision.mode === 'exempt' && decision.reason === 'server-default-install') return declared;
   if (decision.mode !== 'confirmed') return [];
   const facts = evaluateGhostInstallConsent(consentBaseline(decision, installed), next);
@@ -242,17 +243,7 @@ function assertByokBindingConsent(installed: InstalledGhost | null | undefined, 
   assertByokAcpBridgePermissions(manifest);
   const facts = evaluateGhostInstallConsent(installed, manifest);
   if (!facts) return;
-  const permissions = facts.kind === 'install' ? facts.permissions : facts.added;
-  const separateApprovals = new Set([
-    'ui:pages', 'file-opener', 'runtime-default-on', 'agent:tasks', 'agent:targets',
-    'agent:delegation', 'agent:observe', 'agent:companions', 'agent:checks',
-    ...Object.values(GHOST_CONTROL_POINTS).map(point => point.permissionKey),
-  ]);
-  const requiresConsent = permissions.some(item =>
-    !isByokBindingBasePermission(item.key, manifest) && !separateApprovals.has(item.key)
-    && !item.key.startsWith('tool-auto:') && !item.key.startsWith('cindy:models.'));
-  if (requiresConsent || (facts.kind === 'update' && (facts.builtinOauthClientChanged
-    || (installed?.uiCapabilityApproved === true && facts.added.some(item => item.key === 'ui:pages'))))) {
+  if (!isByokAcpBridgeManifest(manifest) || (facts.kind === 'update' && facts.builtinOauthClientChanged)) {
     throw new GhostInstallConsentRequiredError(facts);
   }
 }
@@ -264,7 +255,10 @@ export async function obtainGhostInstallConsent(
   packageSha256: string,
 ): Promise<GhostInstallConsentDecision> {
   if (policy.mode === 'exempt') {
-    if (policy.reason === 'byok-binding') assertByokBindingConsent(installed, manifest);
+    if (policy.reason === 'byok-binding') {
+      assertByokBindingConsent(installed, manifest);
+      if (!isByokAcpBridgeManifest(manifest)) return { mode: 'unprompted' };
+    }
     return { mode: 'exempt', reason: policy.reason };
   }
   const rawRunningEngineTurnCount = policy.mode === 'prompt' && installed

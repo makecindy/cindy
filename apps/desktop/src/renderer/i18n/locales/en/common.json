@@ -10865,6 +10865,7 @@
         "srDescription": "Plugin “{{name}}” asks you to fill in this form"
       },
       "downloadConsent": {
+        "unavailable": "Download confirmation is unavailable. Open a Cindy window and try again.",
         "title": "Allow this download?",
         "host": "Source: {{host}}",
         "filename": "File: {{filename}}",

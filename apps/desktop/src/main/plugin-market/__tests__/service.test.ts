@@ -1429,7 +1429,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  it.each([false, true])('retries hidden BYOK delivery after a 404; only non-bridge installs may ask about extra permissions (bridge=%s)', async (bridge) => {
+  it.each(['non-bridge with network', 'non-bridge without network', 'bridge with forbidden network'] as const)(
+    'retries hidden BYOK delivery after a 404 and gates installation (%s)', async scenario => {
+    const bridge = scenario === 'bridge with forbidden network';
     const item = summary({ ghostId: 'droid', scope: 'organization', organizationId: 'org-1', namespace: 'acme' });
     const h = harness([item]);
     const raw = {
@@ -1438,7 +1440,8 @@ describe('PluginMarketService migration and defaultInstall', () => {
       entry: 'main.js', node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
       harnesses: [{ id: 'droid', name: 'Droid', protocol: 'acp', entry: 'engine.js',
         byokModelRelay: { protocol: 'anthropic-messages' }, ...(!bridge ? { standaloneProvider: true } : {}), hostModelRouting: { protocols: ['anthropic-messages'], providers: ['byok'] } }],
-      network: { hosts: [bridge ? '*.example.com' : 'api.example.com'] },
+      ...(scenario !== 'non-bridge without network'
+        ? { network: { hosts: [bridge ? '*.example.com' : 'api.example.com'] } } : {}),
     };
     const detail = parsedDetail(item, raw);
     const notInAudience = new ServerApiError('NOT_FOUND', 404, 'Not available to this member');

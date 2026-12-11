@@ -10803,6 +10803,7 @@
         "srDescription": "プラグイン「{{name}}」が入力を求めています"
       },
       "downloadConsent": {
+        "unavailable": "ダウンロードの確認を表示できません。Cindy のウィンドウを開いて、もう一度お試しください。",
         "title": "このダウンロードを許可しますか？",
         "host": "取得元：{{host}}",
         "filename": "ファイル名：{{filename}}",

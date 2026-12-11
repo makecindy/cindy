@@ -113,8 +113,8 @@ return dl.start(); // 此处才开始下载；也可以不调用
 可用一次，5 分钟后失效；实例停用、更新、批准状态或账号变化后也失效。它不再弹第二次确认。
 旧宿主没有该方法，照旧由插件自行确认后调用 `downloads.start`；已批准联网的手装插件直接调用
 `downloads.start` 不弹窗，主动调用 `confirm` 时才询问。
-成员取消返回 `{ ok: false, cancelled: true, message }`；确认超时返回 `{ ok: false, message }`，
-消息注明确认超时，没有 `cancelled`。两种情况均未下载、没有凭证。
+成员取消或发起确认的插件页关闭／重载时，宿主收起确认框，返回 `{ ok: false, cancelled: true, message }`。
+确认超时或宿主无法打开确认框时，均返回 `{ ok: false, message }`，消息分别说明原因，不带 `cancelled`。这些情况均未下载、没有凭证。
 
 订阅 onHostMessage 的 download-progress 事件：data 含 id、phase、loaded、total、speedBps；
 phase 为 queued/downloading/verifying/retrying/completed/failed/cancelled，retrying 另含 attempt、delayMs。

@@ -17,6 +17,7 @@ import {
   confirmedAutoTools,
   confirmedCindyModelActions,
   confirmedHarnesses,
+  GhostInstallConsentRequiredError,
   confirmedFileOpenerExtensions,
   confirmedRuntimeDefaultOn,
   confirmedTaskCapability,
@@ -311,17 +312,15 @@ it('asks for task engines as their own permission and records only the engines t
   expect(verifyGhostPackageApproval({ mode: 'exempt', reason: 'server-default-install' }, null, legacyRelayManifest, reviewedDigest).approvedByokModelRelay).toEqual([]);
   const boundDecision = { mode: 'exempt' as const, reason: 'byok-binding' as const };
   const boundManifest = { ...legacyRelayManifest, cindy: { models: ['rerank'] }, fileOpener: { extensions: ['.txt'] }, tools: [{ name: 'read', description: 'Read', approval: 'auto' }] } as unknown as GhostManifest;
-  const limited = verifyGhostPackageApproval(boundDecision, null, boundManifest, reviewedDigest);
-  expect(limited.approvedHarnesses).toEqual(['dsh']);
-  expect(limited.approvedByokModelRelay).toEqual([]);
-  expect(limited.approvedCindyModelActions).toEqual([]);
-  expect(limited.approvedFileOpenerExtensions).toEqual([]);
-  expect(limited.approvedControlPoints).toEqual([]);
-  expect(limited.approvedAutoTools).toEqual([]);
-  expect(limited.uiCapabilityApproved).toBeUndefined();
-  await expect(obtainGhostInstallConsent(boundDecision, null, { ...legacyRelayManifest, network: { hosts: ['example.invalid'] } }, reviewedDigest)).rejects.toMatchObject({ name: 'GhostInstallConsentRequiredError' });
-
-
+  expect(() => verifyGhostPackageApproval(boundDecision, null, boundManifest, reviewedDigest))
+    .toThrow(GhostInstallConsentRequiredError);
+  await expect(obtainGhostInstallConsent(boundDecision, null, legacyRelayManifest, reviewedDigest))
+    .rejects.toMatchObject({ name: 'GhostInstallConsentRequiredError', facts: { kind: 'install' } });
+  await expect(obtainGhostInstallConsent(boundDecision, installed(legacyRelayManifest), legacyRelayManifest, reviewedDigest))
+    .rejects.toMatchObject({ name: 'GhostInstallConsentRequiredError', facts: { kind: 'update' } });
+  await expect(obtainGhostInstallConsent(boundDecision,
+    { ...previouslyInstalled, approvedByokModelRelay: ['dsh'] }, legacyRelayManifest, reviewedDigest))
+    .resolves.toEqual({ mode: 'unprompted' });
 
   const next = withNode([dsh]);
   const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);

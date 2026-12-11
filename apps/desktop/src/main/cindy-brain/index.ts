@@ -4337,6 +4337,7 @@ const pluginDownloads = new PluginDownloadSlot({
     return root;
   },
   scope: activeOwnerScopeKey, send: sendToGhostLogic, download: createDownloader(),
+  confirmationUnavailableMessage: () => t('settings.ghosts.downloadConsent.unavailable'),
   confirm: ({ ghost, hostname, filename, bytes, text }, signal) => {
     return ensureGhostConfirmDialogBridge().requestOutcome({
       ghostId: installedGhostStoragePart(ghost), ghostName: ghost.manifest.name, iconDataUrl: ghost.iconDataUrl,

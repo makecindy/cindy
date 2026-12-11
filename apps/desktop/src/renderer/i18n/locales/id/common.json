@@ -10851,6 +10851,7 @@
         "srDescription": "Plugin “{{name}}” meminta kamu mengisi formulir ini"
       },
       "downloadConsent": {
+        "unavailable": "Konfirmasi unduhan tidak dapat dibuka. Buka jendela Cindy dan coba lagi.",
         "title": "Izinkan unduhan ini?",
         "host": "Sumber: {{host}}",
         "filename": "File: {{filename}}",

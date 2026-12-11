@@ -719,3 +719,45 @@ it.each(['confirm', 'start'] as const)('separates confirmation timeout from canc
     vi.useRealTimers();
   }
 });
+
+it.each(['confirm', 'start'] as const)('dismisses a download confirmation when the caller leaves (%s)', async kind => {
+  vi.useFakeTimers();
+  const dismiss = vi.fn();
+  const bridge = new GhostConfirmDialogBridge({ timeoutMs: 1000, sendToWindow: () => ({ dismiss }) });
+  const params = { ghostId: 'droid', ghostName: 'Factory Droid', body: '', confirmText: null, cancelText: null, danger: false };
+  const download = vi.fn();
+  let active = true;
+  const slot = new PluginDownloadSlot({
+    getGhost: () => ({ enabled: true, approval: { state: 'approved' },
+      manifest: { node: {} }, deferredDownloadHosts: ['downloads.factory.ai'] }) as InstalledGhost,
+    root: vi.fn(), download, guardedFetch: vi.fn(), send: vi.fn(), scope: () => 'owner',
+    confirm: (_input, signal) => bridge.requestOutcome(params, undefined, signal),
+  });
+  try {
+    const request = slot.handle('droid', { ...droidDownload, kind, ...(kind === 'confirm' ? droidDownloadNote : {}) }, () => active);
+    active = false;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(dismiss).toHaveBeenCalledOnce();
+    await expect(request).resolves.toMatchObject({ ok: false, cancelled: true });
+    expect(download).not.toHaveBeenCalled();
+  } finally {
+    bridge.cancelAll();
+    await slot.stopAndWait();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['confirm', 'start'] as const)('reports unavailable confirmation rather than download failure (%s)', async kind => {
+  const bridge = new GhostConfirmDialogBridge({ sendToWindow: () => false });
+  const params = { ghostId: 'droid', ghostName: 'Factory Droid', body: '', confirmText: null, cancelText: null, danger: false };
+  const download = vi.fn();
+  const slot = new PluginDownloadSlot({
+    getGhost: () => ({ enabled: true, approval: { state: 'approved' },
+      manifest: { node: {} }, deferredDownloadHosts: ['downloads.factory.ai'] }) as InstalledGhost,
+    root: vi.fn(), download, guardedFetch: vi.fn(), send: vi.fn(), scope: () => 'owner',
+    confirm: (_input, signal) => bridge.requestOutcome(params, undefined, signal),
+  });
+  await expect(slot.handle('droid', { ...droidDownload, kind, ...(kind === 'confirm' ? droidDownloadNote : {}) }))
+    .resolves.toEqual({ ok: false, message: 'Download confirmation is unavailable' });
+  expect(download).not.toHaveBeenCalled();
+});

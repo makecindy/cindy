@@ -426,7 +426,7 @@ Cindy 在 ACP 握手中声明可选的 `clientCapabilities.subagents: {}`。引�
 
 绑定只自动批准运行引擎必需的权限（执行插件代码、驻留、Node 入口与引擎）、企业 BYOK 转发，以及声明的 `confirm: true`。工具免审批、文件关联、交互页面、控制点等不在此范围；纯桥接插件不要声明这些额外权限。
 
-桥接插件可在 `network.hosts` 声明 1–8 个具体公网主机。使用裸 ASCII DNS 名，国际化域名写合法的 ASCII Punycode；不接受通配符、IP、端口或本地域名。只检查 ICANN 公共后缀，允许 `sample.github.io` 等私有后缀下的具体公网主机。绑定安装不会批准一般联网；未获成员独立批准的域名每次通过 Cindy 下载都要确认，其他联网仍须经安装审阅。插件可检查 `typeof cindy.downloads.confirm === 'function'`，先确认，再调用返回的 `start()`。成员取消带 `cancelled: true`，确认超时不带。完整契约见[下载公开大文件与进度](plugin-node-worker.md#下载公开大文件与进度)。
+桥接插件可在 `network.hosts` 声明 1–8 个具体公网主机。使用裸 ASCII DNS 名，国际化域名写合法的 ASCII Punycode；不接受通配符、IP、端口或本地域名。只检查 ICANN 公共后缀，允许 `sample.github.io` 等私有后缀下的具体公网主机。绑定安装不会批准一般联网；未获成员独立批准的域名每次通过 Cindy 下载都要确认，其他联网仍须经安装审阅。插件可检查 `typeof cindy.downloads.confirm === 'function'`，先确认，再调用返回的 `start()`。成员取消或插件页关闭／重载带 `cancelled: true`；确认超时或弹窗不可用返回各自的失败说明，不带 `cancelled`。完整契约见[下载公开大文件与进度](plugin-node-worker.md#下载公开大文件与进度)。
 
 绑定消失时（例如管理员解绑或成员失去供应商访问权限），宿主撤权并停止依靠绑定运行的会话，再卸载由绑定安装的实例；成员原先手动安装的实例保留，回到原有的成员批准规则。
 

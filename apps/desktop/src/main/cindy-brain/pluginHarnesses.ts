@@ -144,7 +144,9 @@ function publishedHarnessAccounts(ghost: InstalledGhost, status?: GhostHarnessAv
 }
 
 function publishesNativeRoute(ghost: InstalledGhost, status?: GhostHarnessAvailability): boolean {
-  return Boolean(status?.models?.length || publishedHarnessAccounts(ghost, status));
+  return Boolean(status?.models?.length || publishedHarnessAccounts(ghost, status)
+    || status?.hostModelRouting?.providers?.some(provider => provider !== 'byok')
+    || status?.hostModelRouting?.protocols.some(protocol => protocol !== 'anthropic-messages'));
 }
 
 export function hasPublishedNativePluginRoute(ghost: InstalledGhost, statuses: readonly GhostHarnessAvailability[]): boolean {
@@ -185,6 +187,8 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
       const accounts = publishedHarnessAccounts(ghost, status);
       if (bridge && !publishesNativeRoute(ghost, status) && !ghost.approvedByokModelRelay?.includes(harness.id)
         && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
+      const approvedRelay = ghost.approvedByokModelRelay?.includes(harness.id) === true;
+      const effectiveBindings = bridge || approvedRelay ? boundByokModels : undefined;
       const text = ghostHarnessText(harness, locale);
       const available = status?.available === true;
       const activeHostModelRouting = available ? (status.hostModelRouting ?? harness.hostModelRouting) : undefined;
@@ -215,9 +219,9 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-        ...(boundByokModels !== undefined ? { boundByokModels: harness.byokModelRelay ? boundByokModels : {} } : {}),
+        ...(effectiveBindings !== undefined ? { boundByokModels: harness.byokModelRelay ? effectiveBindings : {} } : {}),
         ...(activeHostModelRouting?.protocols.includes('anthropic-messages') && canRelayByok && harness.byokModelRelay
-          && (boundByokModels !== undefined ? Object.values(boundByokModels).some(models => models.length) : ghost.approvedByokModelRelay?.includes(harness.id))
+          && (effectiveBindings !== undefined ? Object.values(effectiveBindings).some(models => models.length) : approvedRelay)
           ? { byokModelRelay: true as const } : {}),
         ...(activeHostModelRouting ? {
           hostModelRouting: {

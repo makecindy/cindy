@@ -82,6 +82,7 @@ export interface PluginDownloadDeps {
   scope(): string;
   send(id: string, event: unknown): void;
   download(options: DownloadOptions): Promise<DownloadResult>;
+  confirmationUnavailableMessage?(): string;
   confirm?(request: PluginDownloadConfirmation, signal: AbortSignal):
     Promise<import('./ghostConfirmDialogBridge.js').GhostConfirmOutcome>;
 }
@@ -245,7 +246,6 @@ export class PluginDownloadSlot {
         && deferredHosts.includes(target.hostname);
       const requiresDialog = kind === 'confirm' || confirmOnStart;
       const restricted = requiresDialog || kind === 'confirmed-start';
-      if (requiresDialog && !this.deps.confirm) throw Error('Download confirmation is unavailable');
       const approval = JSON.stringify(ghost.approval);
       const identity = downloadIdentity(ghost);
       const current = () => {
@@ -316,9 +316,27 @@ export class PluginDownloadSlot {
       };
       const promise = (async () => {
         if (requiresDialog) {
-          const outcome = await this.deps.confirm!({
-            ghost, hostname: target.hostname, filename: downloadFilename(target), bytes: declaredBytes, text,
-          }, controller.signal);
+          const watch = setInterval(() => {
+            if (!current()) controller.abort();
+          }, 250);
+          let outcome: import('./ghostConfirmDialogBridge.js').GhostConfirmOutcome;
+          try {
+            const confirm = this.deps.confirm;
+            if (!confirm) throw Error('Download confirmation is unavailable');
+            outcome = await confirm({
+              ghost, hostname: target.hostname, filename: downloadFilename(target), bytes: declaredBytes, text,
+            }, controller.signal);
+          } catch {
+            if (!callerActive() || controller.signal.aborted) {
+              if (confirmOnStart) emit({ phase: 'cancelled' });
+              return { ok: false, cancelled: true, message: '下载已取消' };
+            }
+            if (confirmOnStart) emit({ phase: 'failed' });
+            return { ok: false, message: this.deps.confirmationUnavailableMessage?.() ?? 'Download confirmation is unavailable' };
+          } finally {
+            clearInterval(watch);
+          }
+          if (!callerActive()) return { ok: false, cancelled: true, message: '下载已取消' };
           if (outcome === 'timed-out') {
             if (confirmOnStart) emit({ phase: 'failed' });
             return { ok: false, message: '下载确认超时' };

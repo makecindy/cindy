@@ -1335,6 +1335,7 @@ export function isByokAcpBridgeManifest(manifest: Pick<GhostManifest, 'schemaVer
         && harness.standaloneProvider !== true && harness.accounts == null
         && !(Array.isArray(harness.models) && harness.models.length > 0)
         && !(Array.isArray(harness.disabledModels) && harness.disabledModels.length > 0)
+        && !harness.hostModelRouting?.providers?.some(provider => provider !== 'byok')
         && (harness.hostModelRouting === undefined
           || (!!protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages')));
     });

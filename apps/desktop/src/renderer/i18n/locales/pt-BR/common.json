@@ -10967,6 +10967,7 @@
         "srDescription": "O plugin “{{name}}” pede que você preencha este formulário"
       },
       "downloadConsent": {
+        "unavailable": "Não foi possível abrir a confirmação do download. Abra uma janela do Cindy e tente de novo.",
         "title": "Permitir este download?",
         "host": "Origem: {{host}}",
         "filename": "Arquivo: {{filename}}",

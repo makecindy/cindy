@@ -10967,6 +10967,7 @@
         "srDescription": "El complemento “{{name}}” te pide que rellenes este formulario"
       },
       "downloadConsent": {
+        "unavailable": "No se puede abrir la confirmación de descarga. Abre una ventana de Cindy y vuelve a intentarlo.",
         "title": "¿Permitir esta descarga?",
         "host": "Origen: {{host}}",
         "filename": "Archivo: {{filename}}",

@@ -323,6 +323,7 @@ export function isByokRelayOnlyPluginEngine(
 ): boolean {
   const protocols = engine.hostModelRouting?.protocols;
   return engine.boundByokModels !== undefined || engine.byokModelRelay === true && isPureHostRoutedPluginEngine(engine)
+    && !engine.hostModelRouting?.providers?.some(provider => provider !== BYOK_HOST_PROVIDER_CATEGORY)
     && Boolean(protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages'));
 }
 

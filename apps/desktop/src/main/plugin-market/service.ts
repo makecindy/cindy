@@ -41,12 +41,14 @@ import { app, dialog } from 'electron';
 
 import {
   GHOST_ICON_MAX_BYTES,
+  approvedGhostHarnesses,
   declaredGhostHarnesses,
   ghostInstallApprovalToken,
   ghostIconMimeType,
   ghostReadmeLocale,
   isSafeGhostRelativePath,
   isOfficialGhostId,
+  isByokAcpBridgeManifest,
   isValidGhostId,
   validateNormalizedGhostManifest,
   type GhostManifest,
@@ -3233,25 +3235,33 @@ export class PluginMarketService {
             });
             republishGhostRoster();
           };
-          const reviewNetwork = (ghost: InstalledGhost, record: PluginMarketInstallationRecord, rows: readonly ByokProvider[]) =>
-            Boolean(explicit && ghost.deferredDownloadHosts?.length && record.byokManaged &&
-              rows.some(row => readByokPluginInstallState(row) === 'confirmation-required'));
+          const needsBindingReview = (ghost: InstalledGhost, record: PluginMarketInstallationRecord, rows: readonly ByokProvider[]) =>
+            (!isByokAcpBridgeManifest(ghost.manifest)
+              && !approvedGhostHarnesses(ghost).some(harness => harness.byokModelRelay
+                && ghost.approvedByokModelRelay?.includes(harness.id)))
+            || (record.byokManaged === true && rows.some(row => readByokPluginInstallState(row) === 'confirmation-required'));
           const markInstalled = (rows: readonly ByokProvider[], ghost?: InstalledGhost) => {
             setByokPluginInstallState(rows.filter(row => !ghost?.deferredDownloadHosts?.length ||
               readByokPluginInstallState(row) !== 'confirmation-required'), 'installed');
           };
-          if (mappedGhost && mappedRecord && serverRecordMatchesInstalledGhost(mappedRecord.pluginId, mappedGhost, mappedRecord) &&
-            !reviewNetwork(mappedGhost, mappedRecord, currentRows(pluginId))) {
+          const mappedReview = mappedGhost && mappedRecord && needsBindingReview(mappedGhost, mappedRecord, currentRows(pluginId));
+          if (mappedGhost && mappedRecord && serverRecordMatchesInstalledGhost(mappedRecord.pluginId, mappedGhost, mappedRecord)) {
             verifiedGhostId = mappedRecord.ghostId;
             assertByokAcpBridgePermissions(mappedGhost.manifest);
-            await rememberBinding(mappedRecord);
-            this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
-            markInstalled(matchesIdentity(mappedRecord.ghostId), mappedGhost);
-            return;
+            if (!mappedReview) {
+              await rememberBinding(mappedRecord);
+              this.clearAutomaticUpgradeFailure(retryKey, bindingKey);
+              markInstalled(matchesIdentity(mappedRecord.ghostId), mappedGhost);
+              return;
+            }
+            if (!explicit) {
+              setByokPluginInstallState(matchesIdentity(mappedRecord.ghostId), 'confirmation-required');
+              return;
+            }
           }
           if (this.getActiveRateLimitRetryAt(owner, endpoint) !== null
             || (!explicit && (this.byokInstallReviews.has(retryKey) || this.shouldDeferAutomaticUpgrade(retryKey, bindingKey)))) return;
-          if (!mappedGhost || !mappedRecord || !reviewNetwork(mappedGhost, mappedRecord, currentRows(pluginId)))
+          if (!mappedReview)
             setByokPluginInstallState(currentRows(pluginId).filter(p => readByokPluginInstallState(p) !== 'identity-mismatch'), 'installing');
           const detail = await this.api.detail(pluginId, { usage: 'none' });
           requireSameMarketOwner(owner);
@@ -3271,7 +3281,11 @@ export class PluginMarketService {
             if (record?.source !== 'market' || record.organizationId !== directory.organizationId || record.namespace !== namespace
               || !serverRecordMatchesInstalledGhost(detail.id, existing, record)) throwIpcError('PRECONDITION_FAILED', 'BYOK binding conflicts with an installed Plugin');
             assertByokAcpBridgePermissions(existing.manifest);
-            if (explicit && reviewNetwork(existing, record, eligible)) {
+            if (needsBindingReview(existing, record, eligible)) {
+              if (!explicit) {
+                setByokPluginInstallState(eligible, 'confirmation-required');
+                return;
+              }
               await this.installDetail(detail, {
                 consent: { mode: 'prompt', initiator: 'user', origin: 'market', prompt: explicit.prompt },
                 byokBindingId: pluginId,
@@ -4608,7 +4622,7 @@ export class PluginMarketService {
             const next = { ...recordFrom(plugin, 'market', manifestIdentity),
               ...((options.byokBindingId ?? (currentRecordNow?.installed && currentRecordNow.pluginId === plugin.id ? currentRecordNow.byokBindingId : undefined)) ? { byokBindingId: (options.byokBindingId ?? currentRecordNow?.byokBindingId)! } : {}),
               ...((options.byokBindingProviderIds ?? (currentRecordNow?.installed ? currentRecordNow.byokBindingProviderIds : undefined)) ? { byokBindingProviderIds: (options.byokBindingProviderIds ?? currentRecordNow?.byokBindingProviderIds)! } : {}),
-              ...((options.byokBindingId || (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding')) || (currentRecordNow?.installed && currentRecordNow.byokManaged) ? { byokManaged: true as const } : {}),
+              ...((!currentRecordNow?.installed && (options.byokBindingId || (options.consent.mode === 'exempt' && options.consent.reason === 'byok-binding'))) || (currentRecordNow?.installed && currentRecordNow.byokManaged) ? { byokManaged: true as const } : {}),
               ...(options.verifiedServerRoot ? { serverRoot: options.verifiedServerRoot } : {}) };
             stageRemoteOperationBinding(options.remoteOperation, ledger, next, committed);
             if (simulatorMigration) {
@@ -5916,6 +5930,13 @@ export class PluginMarketService {
       }
       if (isGhostInstallConsentRequiredError(error)) {
         this.holdAutomaticUpgradeForConsent(retryKey, releaseKey, releaseKey);
+        const record = serverInstallation(ledger, summary);
+        if (record?.byokManaged && acceptsByokBinding(owner, summary, record.byokBindingId)) {
+          const directory = readByokPluginDirectory();
+          setByokPluginInstallState(directory.providers.filter(row =>
+            row.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
+            && row.pluginEngine.ghostId === record.ghostId), 'confirmation-required');
+        }
         this.idleUpgradeCoordinator?.resolve(retryKey);
         log.info('automatic Plugin update awaits user confirmation of new permissions', {
           pluginId: summary.id,
