@@ -37,9 +37,6 @@ export type FloatingVoiceSurfaceState = {
 let status: VoiceCallStatus | null = null;
 let summary = CLOSED;
 let remoteLevel = 0;
-let statusRevision = 0;
-let levelRevision = 0;
-let remoteSubscriptionToken = 0;
 let removeRemote: (() => void) | null = null;
 let localCommands: ((command: VoiceCallCommand) => boolean) | null = null;
 let floatingSlot: HTMLElement | null = null;
@@ -59,7 +56,6 @@ function notify(listeners: Set<() => void>): void {
 }
 
 function setStatus(next: VoiceCallStatus | null): void {
-  ++statusRevision;
   status = next;
   const nextLevel = next?.open ? next.state.level : 0;
   const levelChanged = !Object.is(remoteLevel, nextLevel);
@@ -93,7 +89,6 @@ function applyRemote(update: VoiceCallStatusUpdate): void {
     return;
   }
   if (!status || !status.open) return;
-  ++levelRevision;
   if (Object.is(remoteLevel, update.level)) return;
   remoteLevel = update.level;
   notify(levelListeners);
@@ -102,27 +97,12 @@ function applyRemote(update: VoiceCallStatusUpdate): void {
 function ensureRemoteSubscription(): void {
   if (removeRemote) return;
   const api = window.electronAPI?.voiceConversation;
-  const token = ++remoteSubscriptionToken;
-  const statusAtStart = statusRevision;
-  const levelAtStart = levelRevision;
   removeRemote = api?.onCallStatus?.(applyRemote) ?? (() => {});
-  void api?.callStatus?.().then(
-    (current) => {
-      if (!current || token !== remoteSubscriptionToken || statusRevision !== statusAtStart) return;
-      const keepLiveLevel =
-        levelRevision !== levelAtStart &&
-        current.open &&
-        current.callId !== null &&
-        current.callId === status?.callId;
-      setStatus(keepLiveLevel ? { ...current, state: { ...current.state, level: remoteLevel } } : current);
-    },
-    () => undefined,
-  );
+  void api?.callStatus?.().catch(() => undefined);
 }
 
 function maybeReleaseRemoteSubscription(): void {
   if (statusListeners.size || levelListeners.size) return;
-  ++remoteSubscriptionToken;
   removeRemote?.();
   removeRemote = null;
 }

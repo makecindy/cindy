@@ -988,45 +988,67 @@ it('updates secondary window meter levels without re-rendering RemoteVoiceCallSu
 });
 
 it.each([
-  { callId: remoteStatus.callId, liveLevel: 0.7, expectedLevel: 0.7 },
-  { callId: remoteStatus.callId, liveLevel: 0.25, expectedLevel: 0.25 },
-  { callId: 'replacement', liveLevel: 0.7, expectedLevel: 0.1 },
-])('reconciles resubscription bootstrap for call $callId with live level $liveLevel', async ({
-  callId,
-  liveLevel,
-  expectedLevel,
-}) => {
+  { scenario: 'cold subscription', previous: undefined, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'same call', previous: remoteStatus.callId, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'same level as cached', previous: remoteStatus.callId, current: remoteStatus.callId, liveLevel: 0.25 },
+  { scenario: 'call id assigned', previous: null, current: remoteStatus.callId, liveLevel: 0.7 },
+  { scenario: 'new call', previous: remoteStatus.callId, current: 'replacement', liveLevel: 0.7 },
+  { scenario: 'call closed', previous: remoteStatus.callId, current: null, liveLevel: 0 },
+])('applies the ordered remote status stream after $scenario', async ({ previous, current, liveLevel }) => {
   let receive: (update: VoiceCallStatusUpdate) => void = () => {};
+  const pending: VoiceCallStatusUpdate[] = [];
+  const replies: (() => void)[] = [];
+  const deliverPending = () => {
+    for (const update of pending.splice(0)) receive(update);
+  };
+  coordinator.configure({
+    hostSender: () => 1,
+    send: (sender, channel, update) => {
+      if (sender === 2 && channel === 'voice-conversation:call-status-changed') {
+        pending.push(update as VoiceCallStatusUpdate);
+      }
+    },
+    onActiveChange: () => {},
+    leaseHeld: () => false,
+  });
   window.electronAPI.voiceConversation.onCallStatus = (callback) => {
     receive = callback;
-    return () => {};
+    return () => { receive = () => {}; };
   };
-  const unsubscribeInitial = subscribeVoiceCallLevel(vi.fn());
-  receive({ status: remoteStatus });
-  unsubscribeInitial();
-
-  let resolveBootstrap!: (value: VoiceCallStatus) => void;
-  window.electronAPI.voiceConversation.callStatus = () =>
-    new Promise<VoiceCallStatus>((resolve) => {
-      resolveBootstrap = resolve;
+  window.electronAPI.voiceConversation.callStatus = () => {
+    const snapshot = coordinator.subscribe(2);
+    return new Promise<VoiceCallStatus | null>((resolve) => {
+      replies.push(() => resolve(snapshot));
     });
+  };
+  if (previous !== undefined) {
+    const unsubscribeInitial = subscribeVoiceCallLevel(vi.fn());
+    coordinator.publish(1, { status: { ...remoteStatus, callId: previous } });
+    deliverPending();
+    unsubscribeInitial();
+  }
+
+  const latest = current === null
+    ? null
+    : { ...remoteStatus, callId: current, state: { ...remoteStatus.state, transcript: 'current', level: 0.1 } };
+  coordinator.publish(1, { status: latest });
+  deliverPending();
   const unsubscribe = subscribeVoiceCallLevel(vi.fn());
   try {
-    receive({ level: liveLevel });
-    resolveBootstrap({
-      ...remoteStatus,
-      callId,
-      state: { ...remoteStatus.state, transcript: 'updated while unsubscribed', level: 0.1 },
-    });
+    if (latest) coordinator.publish(1, { level: liveLevel });
+    deliverPending();
+    for (const reply of replies.reverse()) reply();
     await Promise.resolve();
 
-    expect(getVoiceCallStatus()).toMatchObject({
-      callId,
-      state: { transcript: 'updated while unsubscribed' },
-    });
-    expect(getVoiceCallLevel()).toBe(expectedLevel);
+    if (latest) {
+      expect(getVoiceCallStatus()).toMatchObject({ callId: current, state: { transcript: 'current' } });
+    } else {
+      expect(getVoiceCallStatus()).toBeNull();
+    }
+    expect(getVoiceCallLevel()).toBe(liveLevel);
   } finally {
-    receive({ status: null });
+    coordinator.publish(1, { status: null });
+    deliverPending();
     unsubscribe();
   }
 });
