@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import * as interactionCore from '../pluginInteractionCommandsCore.js';
-import { confirmLibraryDelete, captureLibrarySelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
+import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
 import ts from 'typescript';
 import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
@@ -45,7 +45,7 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
-  ...interactionCore, confirmLibraryDelete, captureLibrarySelection, withCapturedLibraryLock,
+  ...interactionCore, confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock,
   inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,
   stopRuntimeForUpdate,
   trackUpdateRelease,

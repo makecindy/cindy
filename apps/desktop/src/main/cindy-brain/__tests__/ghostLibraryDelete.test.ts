@@ -409,7 +409,12 @@ describe('Library legacy reattach Cindy dialogs', () => {
 
   it('asks via Cindy host confirm dialog for settings legacy reattach including unknown provenance warning', async () => {
     const requestHostGhostConfirm = vi.fn(async () => false);
-    const reattachLegacyLibraryForActiveOwner = vi.fn(async () => ({ ok: true as const }));
+    const candidate = { kind: 'candidate', fromId: 'xd-feishu', toId: '_ns__xd__xd-feishu', oldLocation: 'default', provenance: 'unknown' };
+    const findLegacyLibraryCandidate = vi.fn(async () => candidate);
+    const reattachLegacyLibraryForActiveOwner = vi.fn(async (_id, _expected, verify) => {
+      await verify(candidate);
+      return { ok: true as const };
+    });
     const api = loadReattachDialogs({
       assertTrustedAppRendererEvent: () => {},
       isGhostInstanceId,
@@ -420,7 +425,7 @@ describe('Library legacy reattach Cindy dialogs', () => {
         manifest: { name: 'XD Feishu' },
         iconDataUrl: 'data:image/png;base64,ICON',
       }),
-      findLegacyLibraryCandidate: async () => ({ kind: 'candidate', fromId: 'xd-feishu', provenance: 'unknown' }),
+      findLegacyLibraryCandidate,
       path, libraryStorageKeyFor: (id: string) => id, ghostInstallMutationTargetFor: (id: string) => id,
       ownerScopedUserDataPath: (...parts: string[]) => path.join(directory, ...parts),
       getGhostLibraryBindingStore: () => ({ getBinding: async () => null }),
@@ -456,6 +461,19 @@ describe('Library legacy reattach Cindy dialogs', () => {
       ok: true,
     });
     expect(reattachLegacyLibraryForActiveOwner).toHaveBeenCalledTimes(1);
+
+    findLegacyLibraryCandidate.mockImplementationOnce(async () => ({ ...candidate, provenance: 'uninstalled' }));
+    requestHostGhostConfirm.mockResolvedValueOnce(true);
+    await expect(api.reattachHandler({ sender: { id: 25 } }, '_ns__xd__xd-feishu')).resolves.toEqual({
+      ok: false, cancelled: false, message: '请刷新作品库状态后重试',
+    });
+
+    findLegacyLibraryCandidate.mockImplementationOnce(async () => ({ ...candidate, kind: 'in-use' }));
+    requestHostGhostConfirm.mockResolvedValueOnce(true);
+    await expect(api.reattachHandler({ sender: { id: 25 } }, '_ns__xd__xd-feishu')).resolves.toEqual({
+      ok: false, cancelled: false, message: '没有可以接回的作品数据',
+    });
+    expect(reattachLegacyLibraryForActiveOwner).toHaveBeenCalledTimes(2);
   });
 
   it('targets a trusted secondary session window before falling back to main shell windows and ignores sidebar windows', () => {

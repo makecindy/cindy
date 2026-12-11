@@ -211,7 +211,7 @@ import {
 } from 'electron';
 import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
 import { createPluginWindowReplies, resolvePluginWindowReply } from './pluginWindowRepliesCore.js';
-import { confirmLibraryDelete, captureLibrarySelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
+import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { onAppSessionInvalidated } from '../appSessionState.js';
 import { GHOST_FORM_TIMEOUT_MS } from '../../shared/ghostForm.js';
@@ -259,10 +259,10 @@ function captureInteraction(sender: WebContents, instance?: string) {
   });
 }
 
-function issuePluginReply(sender: WebContents, kind: 'picker' | 'form' | 'forge', id: string, instance: string, timeout: number) {
+function issuePluginReply(sender: WebContents, kind: 'picker' | 'form' | 'forge', id: string, instance: string, timeout: number, current?: () => boolean) {
   const check = captureInteraction(sender, instance);
   windowReplies.issue(sender.mainFrame, kind, id, () => {
-    try { check(); return true; } catch { return false; }
+    try { check(); return current?.() ?? true; } catch { return false; }
   }, timeout);
 }
 
@@ -5110,6 +5110,7 @@ export function attachGhostPageModelPicker(host: WebContents, guest: WebContents
       return isCurrent() && isGhostOwnerStampCurrent(ownerStamp) && !!win && isTrustedAppRendererWindow(win);
     },
     picker: getGhostModelPicker,
+    issueReply: (requestId, current) => issuePluginReply(host, 'picker', requestId, instanceId, 90_000, current),
     push: (channel, payload) => sendGhostContentsPush(host, channel, payload, ownerStamp),
   });
 }
@@ -7758,7 +7759,9 @@ async function relocateGhostLibraryToLocked(
           allowInsideManagedRoot: opts?.allowInsideManagedRoot,
         },
       );
+      requireCurrentPluginInteraction();
       await slot.disposeGhost(id);
+      requireCurrentPluginInteraction();
       await refreshMivoLibraryExtraDirGrant();
       return set.ok ? { ok: true } : { ok: false, message: set.message };
     }
@@ -7805,7 +7808,9 @@ async function relocateGhostLibraryToLocked(
       },
       allowInsideManagedRoot: opts?.allowInsideManagedRoot,
     });
+    requireCurrentPluginInteraction();
     await slot.disposeGhost(id);
+    requireCurrentPluginInteraction();
     await refreshMivoLibraryExtraDirGrant();
     return result.ok ? { ok: true } : { ok: false, message: result.message };
   } finally {
@@ -8163,7 +8168,7 @@ function runPendingLegacyLibraryReattach(): Promise<void> | undefined {
 export async function reattachLegacyLibraryForActiveOwner(
   ghostId: string,
   expectedTarget: string | null,
-  verifySelection?: () => Promise<void>,
+  verifySelection?: (candidate: LegacyLibraryCandidate) => Promise<void>,
 ): Promise<{ ok: boolean; message?: string }> {
   await finishPendingLegacyLibraryReattach();
   return getGhostManager().runExclusiveMutation(async () => {
@@ -8173,12 +8178,13 @@ export async function reattachLegacyLibraryForActiveOwner(
         throw new Error('Library 对应的 Plugin 或账号已变化，请重新操作');
       }
     };
-    await verifySelection?.();
     assertCurrent();
     const ghost = findGhostForInstanceId(ghostId);
     const found = ghost ? await findLegacyLibraryCandidate(ghost) : null;
+    assertCurrent();
     if (found?.kind !== 'candidate') return { ok: false, message: '没有可以接回的作品数据' };
     const candidate = found;
+    await verifySelection?.(candidate);
     assertCurrent();
     legacyLibraryReattachClearOwner = null;
     await withLibrariesHeld(candidate.fromId, candidate.toId, () =>
@@ -12065,21 +12071,18 @@ export function registerGhostIpc(
       event.sender.id,
     ).catch(() => false);
     if (!confirmed) return { ok: false as const, cancelled: true as const };
+    if (found?.kind !== 'candidate' || !sourceSelection)
+      return { ok: false as const, cancelled: false as const, message: '没有可以接回的作品数据' };
     const releaseMutation = beginGhostMutation(expectedOwner);
     try {
-      const res = await reattachLegacyLibraryForActiveOwner(id, expectedTarget, async () => {
-        if (!sourceSelection) throwIpcError('PRECONDITION_FAILED', 'Plugin library source changed');
-        await targetSelection.assertCurrent();
-        await sourceSelection.assertCurrent();
-      });
+      const res = await reattachLegacyLibraryForActiveOwner(id, expectedTarget, legacyLibraryReattachSelection(found, targetSelection, sourceSelection));
       return res.ok
         ? { ok: true as const }
         : { ok: false as const, cancelled: false as const, message: res.message };
     } catch (error) {
       log.warn('legacy library reattach failed', { id, error: error instanceof Error ? error.message : String(error) });
-      return error instanceof LibrarySwapNeedsRestartError
-        ? { ok: false as const, cancelled: false as const, message: t('settings.ghosts.library.legacyReattachNeedsRestart') }
-        : { ok: false as const, cancelled: false as const };
+      return { ok: false as const, cancelled: false as const, message: error instanceof LibrarySwapNeedsRestartError
+        ? t('settings.ghosts.library.legacyReattachNeedsRestart') : '请刷新作品库状态后重试' };
     } finally {
       releaseMutation();
     }

@@ -135,10 +135,10 @@ export async function migrateGhostLibrary(req: {
   if (!binding.ok) {
     return { ok: false, phase: 'switching', message: binding.message ?? '位置记录更新失败' };
   }
-  deps.assertCurrent?.();
   const stamp = deps.now?.() ?? Date.now();
   if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
     try {
+      deps.assertCurrent?.();
       await fs.promises.rename(fromRoot, `${fromRoot}.migrated-${stamp}`);
     } catch (err) {
       deps.log?.warn('library migrate: grace rename failed (old copy kept in place)', {

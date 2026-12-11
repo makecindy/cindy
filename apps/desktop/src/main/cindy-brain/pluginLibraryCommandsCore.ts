@@ -77,6 +77,28 @@ export async function captureLibrarySelection<T>(readBinding: () => Promise<T>, 
   };
 }
 
+interface LegacyLibraryReattachSource {
+  fromId: string;
+  toId: string;
+  oldLocation: 'default' | 'custom';
+  provenance: 'uninstalled' | 'unknown';
+}
+
+export function legacyLibraryReattachSelection(
+  expected: LegacyLibraryReattachSource,
+  target: { assertCurrent(): Promise<void> },
+  source: { assertCurrent(): Promise<void> },
+) {
+  return async (candidate: LegacyLibraryReattachSource) => {
+    if (candidate.fromId !== expected.fromId || candidate.toId !== expected.toId ||
+        candidate.oldLocation !== expected.oldLocation || candidate.provenance !== expected.provenance) {
+      throwIpcError('PRECONDITION_FAILED', 'Plugin library source changed');
+    }
+    await target.assertCurrent();
+    await source.assertCurrent();
+  };
+}
+
 export type LibraryGrantResult = 'granted' | 'not-granted' | 'superseded';
 export type LibraryGrantWriter = (root: string | null, assertWriteAllowed: () => void) => Promise<LibraryGrantResult>;
 
