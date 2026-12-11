@@ -1,3 +1,4 @@
+import { bindHistoryDirectory } from '../../../desktop/src/main/maker-orchestration/sessionBranchCreationCore.js';
 import Database from 'better-sqlite3';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { readForkRequestSession } from '../../../desktop/src/main/maker-orchestration/forkRequestResult.js';
@@ -52,7 +53,8 @@ function reserved(record: ForkRequestRecord): boolean {
 
 export async function openHostForkRequests(scope: RecoveryScope) {
   scope.assertOwner();
-  scope.assertEmbeddedWriterQuiesced();
+  const checkRoot = bindHistoryDirectory(scope.ownerDirectory, () => { scope.assertEmbeddedWriterQuiesced(); scope.assertOwner(); });
+  checkRoot();
   const directory = path.join(scope.ownerDirectory, 'fork-requests');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const root = fs.lstatSync(directory, { bigint: true });
@@ -62,6 +64,7 @@ export async function openHostForkRequests(scope: RecoveryScope) {
   function checkOwner() {
     scope.assertOwner();
     scope.assertEmbeddedWriterQuiesced();
+    checkRoot();
     const current = fs.lstatSync(directory, { bigint: true });
     if (!lease.isHeld() || !current.isDirectory() || current.dev !== root.dev || current.ino !== root.ino) {
       throwIpcError('PRECONDITION_FAILED', 'Fork receipt writer changed');

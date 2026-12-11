@@ -5,6 +5,8 @@ import type { ForkRequest, ForkReceipt } from '@cindy/maker-shared/fork-request'
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import { forkRequestCapabilities, runForkRequest } from '../maker-orchestration/fork-request';
 
+import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending } from '../ownerContext.js';
+import { getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import { createSideChat, listSideChats, forkSessionAtMessage, forkSessionStripEncrypted } from '../maker-orchestration/fork.desktop.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -78,11 +80,21 @@ export function registerMakerForkIpc(): void {
     if (childId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(childId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid side chat ID');
     }
+    const owner = activeDataOwnerId();
+    const generation = ownerGeneration();
+    const client = getDbClient();
+    const assertOwner = () => {
+      if (activeDataOwnerId() !== owner || ownerGeneration() !== generation || isOwnerBoundaryPending() || getDbClient() !== client)
+        throwIpcError('PERMISSION_DENIED', 'The side chat owner changed');
+    };
     try {
-      const session = await createSideChat(sid, childId);
+      assertOwner();
+      const session = await createSideChat(sid, childId, assertOwner);
+      assertOwner();
       broadcastSessionCreated(session.id);
       return session;
     } catch (error) {
+      if (isIpcError(error)) throw error;
       const code = (error as { code?: string }).code;
       const message = error instanceof Error ? error.message : String(error);
       log.warn('side chat creation failed', { sourceSessionId: sid, code, error: message });

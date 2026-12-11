@@ -1469,7 +1469,15 @@ export function createTurnExecutor(deps) {
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
-    closeRuntime: id => closeRuntime(id),
+    closeRuntime(id, expected) {
+      if (expected === undefined) return closeRuntime(id);
+      const maker = deps.getMaker();
+      if (maker.getSession(id) !== expected) return Promise.resolve('replaced');
+      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh', { onlyIfIdle: true });
+      const live = maker.getSession(id);
+      if (expected.hasStartedClosing?.() && (!live || live === expected)) releaseRuntimeBinding(id);
+      return closing;
+    },
     async archiveWorkerRuntime(id, origin, assertAuthority) {
       const turn = turns.get(id);
       deps.interactions?.cancelHostWaits?.(id);
@@ -1642,7 +1650,7 @@ export function createTurnExecutor(deps) {
         throw error;
       }
     },
-    async restoreSession(id, options, assertCurrent) {
+    async restoreSession(id, options, assertCurrent, observer = undefined) {
       deps.assertCurrent(); await assertCurrent();
       const stored = await readExecutionSession(id);
       assertHostTaskExecutionSupported(options, stored);
@@ -1657,7 +1665,7 @@ export function createTurnExecutor(deps) {
         deps.assertCurrent();
         const settling = assertCurrent();
         await settling;
-        session = await maker.createSession({ ...start });
+        session = await maker.createSession({ ...start }, undefined, observer);
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
@@ -1674,7 +1682,9 @@ export function createTurnExecutor(deps) {
         });
       }
       deps.assertCurrent(); await assertCurrent();
+      observer?.beforeListen(session);
       listen(id, session);
+      observer?.afterListen();
       return session;
     },
     behindDurableWrites,
