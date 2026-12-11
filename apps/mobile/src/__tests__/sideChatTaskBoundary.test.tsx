@@ -828,4 +828,14 @@ describe('side chat task lifecycle', () => {
       resourceId: 'bot-1',
     });
   });
+
+  it('keeps message-targeted links with focusClientId pinned to their source device and session', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main', focusClientId: 'msg-anchor-1' };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="FocusedMessage" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'old-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
 });

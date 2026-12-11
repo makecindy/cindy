@@ -85,14 +85,16 @@ export function SessionTaskLayout({ children }: {
     linkedDeviceId,
     deviceIdSource: readRouteParam(params.deviceIdSource),
     resourceKind: readRouteParam(params.resourceKind),
-    isCompanionThread: Boolean(
+    preserveLinkedDevice: Boolean(
       readRouteParam(params.resourceThreadRootSessionId)
-      || readRouteParam(params.resourceThreadRootClientId),
+      || readRouteParam(params.resourceThreadRootClientId)
+      || readRouteParam(params.focusClientId),
     ),
     companionHomeDeviceId: (
       readRouteParam(params.resourceThreadRootSessionId)
       || readRouteParam(params.resourceThreadRootClientId)
       || readRouteParam(params.resourceHistorySessionId) === sessionId
+      || readRouteParam(params.focusClientId)
     )
       ? null
       : remoteSessionStore.getCompanionHomeDeviceId?.(
@@ -139,11 +141,13 @@ export function SessionTaskLayout({ children }: {
   const routeResourceId = readRouteParam(params.resourceId);
   const routeResourceCollectionId = readRouteParam(params.resourceCollectionId);
   const routeDeviceIdSource = readRouteParam(params.deviceIdSource);
+  const routeFocusClientId = readRouteParam(params.focusClientId);
   const authOwner = getMobileAuthOwner();
   const companionRedirectAllowed = Boolean(sessionId)
     && !pageLink
     && !pinnedLegacyHistory
     && !isCompanionThread
+    && !routeFocusClientId
     && routeDeviceIdSource !== 'mcp-app'
     && !isSharedTaskPeer(linkedDeviceId);
   useEffect(() => {

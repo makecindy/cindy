@@ -644,7 +644,8 @@ it.each([
   { name: 'both thread root params', extra: { resourceThreadRootSessionId: 'old-main', resourceThreadRootClientId: 'root-1' } },
   { name: 'only resourceThreadRootSessionId', extra: { resourceThreadRootSessionId: 'old-main' } },
   { name: 'only resourceThreadRootClientId', extra: { resourceThreadRootClientId: 'root-1' } },
-])('pins companion threads to their creating computer in both layout and page when $name is set', ({ extra }) => {
+  { name: 'focusClientId message link', extra: { focusClientId: 'msg-anchor-1' } },
+])('pins companion threads and message-focused routes to their source computer in both layout and page when $name is set', ({ extra }) => {
   const topicId = 'topic-on-old-mac';
   const params = {
     deviceId: 'old-mac',

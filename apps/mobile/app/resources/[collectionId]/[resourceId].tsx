@@ -61,17 +61,8 @@ function RemoteResourceResolverScreenContent() {
   const collectionId = firstParam(params.collectionId);
   const resourceId = firstParam(params.resourceId);
   const resourceKind = firstParam(params.resourceKind);
-  const routeDeviceId = firstParam(params.deviceId);
-  const migratedHomeDeviceId = resourceKind === 'bot'
-    ? remoteSessionStore.getCompanionHomeDeviceId?.('', resourceId) ?? null
-    : null;
-  const deviceId = migratedHomeDeviceId || routeDeviceId;
-  const deviceName = deviceDisplayName(
-    deviceId,
-    deviceId === routeDeviceId
-      ? firstParam(params.deviceName)
-      : remoteSessionStore.getDeviceDirectory?.()?.devices.find((item) => item.deviceId === deviceId)?.name,
-  );
+  const deviceId = firstParam(params.deviceId);
+  const deviceName = deviceDisplayName(deviceId, firstParam(params.deviceName));
   const title = firstParam(params.title) || t('devices.resources.titleFallback');
   const host = useMemo<RemoteResourceHostTarget>(
     () => ({ deviceId, deviceName }),

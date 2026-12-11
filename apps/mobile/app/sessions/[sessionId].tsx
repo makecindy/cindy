@@ -1271,14 +1271,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     linkedDeviceId,
     deviceIdSource: readRouteParam(params.deviceIdSource),
     resourceKind: readRouteParam(params.resourceKind),
-    isCompanionThread: Boolean(
+    preserveLinkedDevice: Boolean(
       readRouteParam(params.resourceThreadRootSessionId)
-      || readRouteParam(params.resourceThreadRootClientId),
+      || readRouteParam(params.resourceThreadRootClientId)
+      || readRouteParam(params.focusClientId),
     ),
     companionHomeDeviceId: (
       readRouteParam(params.resourceThreadRootSessionId)
       || readRouteParam(params.resourceThreadRootClientId)
       || readRouteParam(params.resourceHistorySessionId) === sessionId
+      || readRouteParam(params.focusClientId)
     )
       ? null
       : remoteSessionStore.getCompanionHomeDeviceId?.(
@@ -2461,6 +2463,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || isSharedTaskPeer(deviceId)
       || routeDeviceIdSource === 'mcp-app'
       || companionEntry.readOnly
+      || Boolean(routeFocusClientId)
       || (!routeResourceId && remoteSessionStore.isLegacyHistorySessionPinned?.(sessionId, linkedDeviceId))
       || companionEntry.threadRootSessionId
       || companionEntry.threadRootClientId
@@ -2510,6 +2513,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     pluginScreenFocused,
     resourceCacheRevision,
     routeDeviceIdSource,
+    routeFocusClientId,
     routeResourceCollectionId,
     routeResourceId,
     routeResourceKind,
