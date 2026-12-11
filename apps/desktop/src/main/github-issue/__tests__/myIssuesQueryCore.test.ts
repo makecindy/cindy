@@ -1,7 +1,8 @@
 import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MyIssuesSnapshot } from '../../../shared/myIssues.js';
 import { createMyIssuesSnapshotFile, handleMyIssuesList } from '../myIssuesQueryCore.js';
@@ -24,19 +25,20 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(dir, { recursive: true, force: true });
 });
 
 describe('my issues snapshot file', () => {
   it('round-trips the electron-store layout', async () => {
-    const store = createMyIssuesSnapshotFile({ file: () => file, assertWritable() {} });
-    await store.write(snapshot);
+    const store = createMyIssuesSnapshotFile(() => file);
+    await store.write(snapshot, () => {});
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ snapshot });
     await expect(store.read()).resolves.toEqual(snapshot);
   });
 
   it('reads a corrupt or linked snapshot as absent and leaves the bytes alone', async () => {
-    const store = createMyIssuesSnapshotFile({ file: () => file, assertWritable() { throw new Error('reads never write'); } });
+    const store = createMyIssuesSnapshotFile(() => file);
     await writeFile(file, '{"snapshot":');
     await expect(store.read()).resolves.toBeNull();
     expect(await readFile(file, 'utf8')).toBe('{"snapshot":');
@@ -50,9 +52,34 @@ describe('my issues snapshot file', () => {
 
   it('publishes nothing once the writer loses admission', async () => {
     let checks = 0;
-    const store = createMyIssuesSnapshotFile({ file: () => file, assertWritable() { if (++checks > 1) throw new Error('held'); } });
-    await expect(store.write(snapshot)).rejects.toThrow('held');
+    const store = createMyIssuesSnapshotFile(() => file);
+    await expect(store.write(snapshot, () => { if (++checks > 2) throw new Error('held'); })).rejects.toThrow('held');
+    expect(checks).toBe(3);
     expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('queues writes to the same file while the older snapshot is being published', async () => {
+    const store = createMyIssuesSnapshotFile(() => file);
+    const rename = fs.rename;
+    const pendingRename = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(fs, 'rename').mockImplementationOnce(async (...args) => {
+      pendingRename.resolve();
+      await release.promise;
+      return rename(...args);
+    });
+    const stage = vi.spyOn(fs, 'writeFile');
+    const newer = { ...snapshot, cachedAt: '2026-12-11T00:01:00.000Z' };
+    const olderWrite = store.write(snapshot, () => {});
+    await pendingRename.promise;
+    const newerWrite = store.write(newer, () => {});
+    try {
+      expect(stage).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+      await Promise.all([olderWrite, newerWrite]);
+    }
+    await expect(store.read()).resolves.toEqual(newer);
   });
 });
 

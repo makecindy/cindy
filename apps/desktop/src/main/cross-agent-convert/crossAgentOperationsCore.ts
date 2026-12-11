@@ -7,6 +7,7 @@ import type { AgentKind, DetectResult, MigrationItem, MigrationStepEvent } from 
 
 const PLAN_TTL_MS = 30 * 60_000;
 const MAX_PLANS_PER_CALLER = 8;
+const MAX_PLAN_CALLERS = 128;
 
 export interface CrossAgentCall {
   readonly caller: string;
@@ -42,7 +43,7 @@ function readItem(raw: unknown): MigrationItem | null {
   return item;
 }
 
-function writePaths(workingDir: string, item: MigrationItem): string[] {
+function projectPaths(workingDir: string, item: MigrationItem): string[] {
   const paths = [item.source, item.target, ...(item.subItems ?? []).flatMap(sub => [sub.sourcePath, sub.targetPath])];
   if (item.kind === 'hooks') paths.push(path.join(workingDir, '.codex', 'hooks'), path.join(workingDir, '.claude', 'hooks'));
   return paths;
@@ -62,7 +63,7 @@ async function existingAncestor(target: string): Promise<string> {
 async function assertInsideProject(workingDir: string, item: MigrationItem): Promise<void> {
   const root = path.resolve(workingDir);
   const realRoot = await fs.realpath(root);
-  for (const candidate of writePaths(workingDir, item)) {
+  for (const candidate of projectPaths(workingDir, item)) {
     const resolved = path.resolve(candidate);
     if (!resolved.startsWith(root + path.sep)) throw new Error('[OUTSIDE_PROJECT]');
     const real = await fs.realpath(await existingAncestor(resolved));
@@ -76,10 +77,12 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
   const convert = ports.convert ?? convertAll;
   const plans = new Map<string, IssuedPlan[]>();
 
-  const livePlans = (caller: string) => {
-    const live = (plans.get(caller) ?? []).filter(plan => now() - plan.at < PLAN_TTL_MS);
-    if (live.length) plans.set(caller, live); else plans.delete(caller);
-    return live;
+  const pruneExpiredPlans = (time: number) => {
+    for (const [caller, issued] of plans) {
+      const live = issued.filter(plan => time - plan.at < PLAN_TTL_MS);
+      if (live.length === 0) plans.delete(caller);
+      else if (live.length !== issued.length) plans.set(caller, live);
+    }
   };
 
   return {
@@ -89,9 +92,17 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
       if (agentKind !== 'claude-code' && agentKind !== 'codex') return { items: [] };
       const result = await detect({ workingDir, agentKind });
       call.assertCurrent();
+      const at = now();
+      pruneExpiredPlans(at);
       if (result.items.length) {
-        const plan: IssuedPlan = { workingDir, agentKind, fingerprints: new Set(result.items.map(itemFingerprint)), at: now() };
-        plans.set(call.caller, [...livePlans(call.caller), plan].slice(-MAX_PLANS_PER_CALLER));
+        const plan: IssuedPlan = { workingDir, agentKind, fingerprints: new Set(result.items.map(itemFingerprint)), at };
+        const previous = plans.get(call.caller) ?? [];
+        plans.delete(call.caller);
+        plans.set(call.caller, [...previous, plan].slice(-MAX_PLANS_PER_CALLER));
+        if (plans.size > MAX_PLAN_CALLERS) {
+          const oldest = plans.keys().next();
+          if (!oldest.done) plans.delete(oldest.value);
+        }
       }
       return result;
     },
@@ -102,7 +113,8 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
       const items = rawItems.map(readItem);
       if (items.some(item => !item)) throw new Error('[INVALID_ITEMS]');
       const requested = items as MigrationItem[];
-      const plan = livePlans(call.caller).findLast(candidate =>
+      pruneExpiredPlans(now());
+      const plan = plans.get(call.caller)?.findLast(candidate =>
         requested.every(item => candidate.fingerprints.has(itemFingerprint(item))));
       if (!plan) throw new Error('[UNKNOWN_ITEMS]');
       const current = new Set((await detect({ workingDir: plan.workingDir, agentKind: plan.agentKind })).items.map(itemFingerprint));

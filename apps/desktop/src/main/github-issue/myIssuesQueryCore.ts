@@ -138,11 +138,12 @@ export function normalizeSnapshot(value: unknown): MyIssuesSnapshot | null {
   return { items, githubEnhancement, cachedAt };
 }
 
-export function createMyIssuesSnapshotFile(ports: { file(): string; assertWritable(): void }) {
+export function createMyIssuesSnapshotFile(resolveFile: () => string) {
+  const pendingWrites = new Map<string, Promise<void>>();
   return {
     async read(): Promise<MyIssuesSnapshot | null> {
       try {
-        const bytes = await readBoundedFileNoFollow(ports.file(), MAX_SNAPSHOT_BYTES);
+        const bytes = await readBoundedFileNoFollow(resolveFile(), MAX_SNAPSHOT_BYTES);
         if (!bytes) return null;
         return normalizeSnapshot((JSON.parse(bytes.toString('utf8')) as { snapshot?: unknown } | null)?.snapshot);
       } catch (err) {
@@ -152,21 +153,32 @@ export function createMyIssuesSnapshotFile(ports: { file(): string; assertWritab
         return null;
       }
     },
-    async write(snapshot: MyIssuesSnapshot): Promise<void> {
-      ports.assertWritable();
-      const file = ports.file();
-      const staged = `${file}.${randomUUID()}.tmp`;
+    async write(snapshot: MyIssuesSnapshot, assertWritable: () => void): Promise<void> {
+      assertWritable();
+      const file = resolveFile();
       const body = JSON.stringify({ snapshot: {
         items: snapshot.items.slice(0, MAX_SNAPSHOT_ITEMS),
         githubEnhancement: snapshot.githubEnhancement,
         cachedAt: snapshot.cachedAt,
       } }, null, '\t');
+      const publish = async () => {
+        assertWritable();
+        const staged = `${file}.${randomUUID()}.tmp`;
+        try {
+          await fs.writeFile(staged, body, { flag: 'wx', mode: 0o600 });
+          assertWritable();
+          await fs.rename(staged, file);
+        } finally {
+          await fs.rm(staged, { force: true });
+        }
+      };
+      const previous = pendingWrites.get(file);
+      const pending = previous ? previous.then(publish, publish) : publish();
+      pendingWrites.set(file, pending);
       try {
-        await fs.writeFile(staged, body, { flag: 'wx', mode: 0o600 });
-        ports.assertWritable();
-        await fs.rename(staged, file);
+        await pending;
       } finally {
-        await fs.rm(staged, { force: true });
+        if (pendingWrites.get(file) === pending) pendingWrites.delete(file);
       }
     },
   };

@@ -131,6 +131,7 @@ import {
   subscribeHostComposerDraftChanges,
 } from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
+import { captureHostTaskWriteAdmission } from './agent/provisional-session-commit.js';
 import { readGitSafetySettingsState } from '../../desktop/src/main/maker-host/git-safety-settings-store.js';
 import { stampDirectSendSourceDevice } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
 import type { MainOwnedInputBoundaryStamp } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.js';
@@ -1326,9 +1327,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return preference;
     },
     applyPreference: async input => {
-      refuseWhileHeld();
-      assertCurrent();
-      const snapshot = await applyNewMakerWorktreeBranchPreference(input);
+      const admission = captureHostTaskWriteAdmission({
+        readOwnerStamp: getActiveDataOwnerPushStamp,
+        isOwnerBoundaryPending: isAppSessionBoundaryPending,
+        profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+        assertWritable: () => { assertCurrent(); refuseWhileHeld(); },
+      });
+      admission();
+      const snapshot = await applyNewMakerWorktreeBranchPreference(input, admission);
       assertCurrent();
       return snapshot;
     },

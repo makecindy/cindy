@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -156,6 +157,35 @@ test('branch preference apply and get share one writer across 100 interleavings 
   const stored = JSON.parse(await readFile(path.join(f.root, 'new-maker-worktree-branch-preferences.json'), 'utf8'));
   assert.deepEqual(await f.tools[get](f.call(), { baseRepo }), stored.preferences[path.resolve(baseRepo)]);
   assert.equal(f.published.length, 100);
+});
+
+test('branch preference writes recheck write admission after queuing and before publication', async t => {
+  const f = await fixture(t);
+  const baseRepo = path.join(f.root, 'repo');
+  const apply = async (sourceBranch: string) => f.tools['maker:apply-new-maker-worktree-branch-pref'](f.call(), { baseRepo, sourceBranch }) as Promise<Revision>;
+  const staged = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const original = fs.writeFile;
+  let stagingCount = 0;
+  t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof fs.writeFile>) => {
+    await original(...args);
+    if (++stagingCount !== 1) return;
+    staged.resolve();
+    await release.promise;
+  });
+  const first = assert.rejects(apply('in-flight'), { code: 'PRECONDITION_FAILED' });
+  await staged.promise;
+  const queued = assert.rejects(apply('queued'), { code: 'PRECONDITION_FAILED' });
+  f.setHeld(true);
+  f.setHeld(false);
+  release.resolve();
+  await Promise.all([first, queued]);
+  assert.equal(stagingCount, 1);
+  assert.equal(f.published.length, 0);
+  assert.deepEqual((await readdir(f.root)).sort(), ['owner', 'project']);
+  const applied = await apply('current');
+  assert.equal(applied.revision, 1);
+  assert.equal(f.published.length, 1);
 });
 
 test('read paths recheck the account and hold generation and never rewrite a snapshot', async t => {

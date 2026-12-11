@@ -22,6 +22,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 
 import { registerCrossAgentConvertIpc } from '../ipc.js';
+import { createCrossAgentOperations } from '../crossAgentOperationsCore.js';
 import type { MigrationItem } from '../types.js';
 
 let root: string;
@@ -77,6 +78,16 @@ describe('cross-agent conversion stays inside the detected project', () => {
     expect(steps).toContainEqual({ itemId: 'mcp:0', status: 'failed', detail: '[OUTSIDE_PROJECT]' });
   });
 
+  it('keeps conversion sources confined even when the destination is inside the project', async () => {
+    const externalSource = path.join(outside, 'CLAUDE.md');
+    await writeFile(externalSource, '# Outside rules\n');
+    await symlink(externalSource, path.join(project, 'CLAUDE.md'), 'file');
+    const { items } = await detect(trusted, 'codex');
+    expect(items.map(item => item.kind)).toEqual(['agents-md']);
+    await expect(convert(trusted, items)).resolves.toMatchObject({ total: 1, successCount: 0, failedCount: 1 });
+    expect(existsSync(path.join(project, 'AGENTS.md'))).toBe(false);
+  });
+
   it('refuses an untrusted renderer before any conversion', async () => {
     await writeFile(path.join(project, 'CLAUDE.md'), '# Rules\n');
     const { items } = await detect(trusted, 'codex');
@@ -92,4 +103,22 @@ describe('cross-agent conversion stays inside the detected project', () => {
     await writeFile(path.join(project, 'AGENTS.md'), 'already here\n');
     await expect(convert(trusted, items)).resolves.toMatchObject({ total: 1, successCount: 0, skippedCount: 1 });
   });
+});
+
+it('bounds plan retention across callers and expires plans', async () => {
+  const item: MigrationItem = {
+    id: 'agents-md:0', kind: 'agents-md', direction: 'to-codex', label: 'rules',
+    source: path.join(project, 'CLAUDE.md'), target: path.join(project, 'AGENTS.md'),
+  };
+  let now = 0;
+  const operations = createCrossAgentOperations({
+    emitStep: () => {}, now: () => now, detect: async () => ({ items: [item] }),
+    convert: async items => ({ total: items.length, successCount: items.length, skippedCount: 0, failedCount: 0 }),
+  });
+  const caller = (index: number) => ({ caller: 'document:' + index, assertCurrent() {} });
+  for (let index = 0; index <= 128; index++) await operations.detect(caller(index), project, 'codex');
+  await expect(operations.convert(caller(0), [item])).rejects.toThrow('UNKNOWN_ITEMS');
+  await expect(operations.convert(caller(128), [item])).resolves.toMatchObject({ successCount: 1 });
+  now = 30 * 60_000;
+  await expect(operations.convert(caller(128), [item])).rejects.toThrow('UNKNOWN_ITEMS');
 });

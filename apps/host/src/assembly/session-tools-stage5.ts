@@ -29,7 +29,7 @@ export interface SessionToolsPorts {
   setQueueExpanded(sessionId: string, expanded: boolean): Promise<unknown>;
   branchPreferences: {
     get(baseRepo: string): Promise<NewMakerWorktreeBranchPreferenceSnapshot | null>;
-    apply(input: { baseRepo: string; sourceBranch: string }): Promise<NewMakerWorktreeBranchPreferenceSnapshot>;
+    apply(input: { baseRepo: string; sourceBranch: string }, assertCurrent: Guard): Promise<NewMakerWorktreeBranchPreferenceSnapshot>;
   };
   workerPermission: {
     read(): Promise<OrcaWorkerPermissionMode | null>;
@@ -47,14 +47,17 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
     if (!call.assertCallerAuthorized) throwIpcError('PERMISSION_DENIED', 'Trusted Cindy caller required');
     call.assertCallerAuthorized();
   };
+  const assertReplyCurrent = (call: Call) => {
+    call.signal.throwIfAborted();
+    authorize(call);
+    if (authority.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(call.owner, authority.readOwnerStamp()))
+      throwIpcError('OWNER_CHANGED', 'Active account changed');
+  };
   const readGuard = (call: Call): Guard => {
     authorize(call);
     const holdGeneration = authority.profileHoldGeneration();
     const check = () => {
-      call.signal.throwIfAborted();
-      authorize(call);
-      if (authority.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(call.owner, authority.readOwnerStamp()))
-        throwIpcError('OWNER_CHANGED', 'Active account changed');
+      assertReplyCurrent(call);
       if (authority.profileHoldGeneration() !== holdGeneration)
         throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed while the request was waiting');
     };
@@ -71,11 +74,7 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
     check();
     return check;
   };
-  const snapshotPath = () => path.join(ports.ownerDir(), 'my-issues-snapshot.json');
-  const snapshotReader = createMyIssuesSnapshotFile({
-    file: snapshotPath,
-    assertWritable: () => throwIpcError('PERMISSION_DENIED', 'Snapshot reads never write'),
-  });
+  const snapshotFile = createMyIssuesSnapshotFile(() => path.join(ports.ownerDir(), 'my-issues-snapshot.json'));
   const issues = new MyIssuesService({
     ...ports.issues,
     readScope: () => {
@@ -83,9 +82,8 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
       return `${dataOwnerId}:${ownerGeneration}:${authority.profileHoldGeneration()}`;
     },
     writeSnapshot: snapshot => {
-      const file = snapshotPath();
       const admission = captureHostTaskWriteAdmission(authority);
-      void createMyIssuesSnapshotFile({ file: () => file, assertWritable: admission }).write(snapshot).catch(() => undefined);
+      void snapshotFile.write(snapshot, admission).catch(() => undefined);
     },
   });
   const crossAgent = createCrossAgentOperations({
@@ -107,8 +105,8 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
       },
       async applyPreference(input) {
         const check = writeGuard(call);
-        const snapshot = await ports.branchPreferences.apply(input);
-        check();
+        const snapshot = await ports.branchPreferences.apply(input, check);
+        assertReplyCurrent(call);
         return snapshot;
       },
       broadcast: (name, snapshot) => ports.publish(name, snapshot),
@@ -167,7 +165,7 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
     [MAKER_INVOKE.HELP_FEEDBACK_CREATE]: (call: Call, raw: unknown) => feedback.create(raw, writeGuard(call)),
     [MAKER_INVOKE.MY_ISSUES_SNAPSHOT]: async (call: Call) => {
       const check = readGuard(call);
-      const snapshot = await handleMyIssuesSnapshot({ read: snapshotReader.read });
+      const snapshot = await handleMyIssuesSnapshot({ read: snapshotFile.read });
       check();
       return snapshot;
     },
