@@ -1805,6 +1805,58 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     }
   });
 
+  it('retries only failed attachment steps after busy rejection', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-busy-attachment-retry-'));
+    const writeFile = vi.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('disk not ready'));
+    try {
+      const session = makeFakeSession('sess-new');
+      session.send.mockRejectedValueOnce(Object.assign(new Error('Session is already running a turn'), {
+        code: 'SESSION_RUNNING',
+      }));
+      fakeMaker.createSession.mockResolvedValueOnce(session).mockResolvedValueOnce(session);
+      cindyMock.ingestMedia.mockRejectedValueOnce(new Error('media ledger not ready'));
+      cindyMock.resolveSafe.mockImplementationOnce(() => { throw new Error('blob path not ready'); });
+      const runner = createSessionRunner({ log, attachmentRoot: () => root });
+      const dataBase64 = Buffer.from('attachment').toString('base64');
+      const req = baseReq({
+        isNew: false,
+        attachmentPreparationKey: {},
+        attachments: [
+          { name: 'retry.jpg', mimeType: 'image/jpeg', dataBase64 },
+          { name: 'resolve.png', mimeType: 'image/png', dataBase64 },
+          { name: 'keep.mp4', mimeType: 'video/mp4', dataBase64 },
+          { name: 'retry.txt', mimeType: 'text/plain', dataBase64 },
+          { name: 'keep.txt', mimeType: 'text/plain', dataBase64 },
+        ],
+      });
+
+      expect(await runner.run({ ...req })).toMatchObject({ errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH });
+      expect(h.createMessage).not.toHaveBeenCalled();
+      const outcome = await runner.run({ ...req });
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).not.toContain('Incoming attachment processing incomplete');
+      expect(cindyMock.ingestMedia.mock.calls.map(([{ mimeType }]) => mimeType))
+        .toEqual(['image/jpeg', 'image/png', 'video/mp4', 'image/jpeg']);
+      expect(writeFile).toHaveBeenCalledTimes(3);
+      const stagedFiles = await fs.readdir(path.join(root, 'sess-new'));
+      expect(stagedFiles.map(name => name.slice(9)).sort()).toEqual(['keep.txt', 'retry.txt']);
+      expect(session.send.mock.calls[1][0]).toMatchObject({
+        content: [
+          expect.objectContaining({ type: 'text' }),
+          expect.objectContaining({ type: 'image', mimeType: 'image/jpeg' }),
+          expect.objectContaining({ type: 'image', mimeType: 'image/png' }),
+          expect.objectContaining({ type: 'file', mimeType: 'video/mp4' }),
+          expect.objectContaining({ type: 'file', mimeType: 'text/plain', path: expect.stringMatching(/-retry[.]txt$/) }),
+          expect.objectContaining({ type: 'file', mimeType: 'text/plain', path: expect.stringMatching(/-keep[.]txt$/) }),
+        ],
+      });
+      expect(h.createMessage).toHaveBeenCalledOnce();
+    } finally {
+      writeFile.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('stages a plain file under the injected host attachment root', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-attachment-'));
     try {

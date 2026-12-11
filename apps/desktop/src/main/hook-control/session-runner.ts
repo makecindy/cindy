@@ -851,11 +851,32 @@ function refineHookTaskTitle(req: HookRunRequest, subject: string): void {
   });
 }
 
+function createAttachmentWriteReceipts() {
+  return {
+    imageUrls: new Map<number, string>(),
+    mediaFileUrls: new Map<number, string>(),
+    plainFilePaths: new Map<number, string>(),
+  };
+}
+
+async function recordAttachmentWrite(
+  receipts: Map<number, string>,
+  index: number,
+  write: () => Promise<string>,
+): Promise<string> {
+  const recorded = receipts.get(index);
+  if (recorded !== undefined) return recorded;
+  const result = await write();
+  receipts.set(index, result);
+  return result;
+}
+
 async function prepareInboundAttachments(
   ports: Pick<HookSessionRunnerPorts, 'attachmentRoot' | 'ingestMedia' | 'isCindyMediaMime' | 'resolveCindyMediaUrl'>,
   sessionId: string,
   attachments: HookRunRequest['attachments'],
   log: { warn(msg: string): void },
+  writes = createAttachmentWriteReceipts(),
 ) {
   const decoded =
     attachments && attachments.length > 0
@@ -865,20 +886,17 @@ async function prepareInboundAttachments(
   const readOnlyAttachmentPaths: string[] = [];
   const imageBlocks: UserContentBlock[] = [];
   const imageRefs: Array<{ url: string; mimeType: string; originalName: string }> = [];
-  for (const img of decoded.images) {
+  const ingest = async (buffer: Buffer, mimeType: string): Promise<string> => {
+    const { url } = await ports.ingestMedia({
+      buffer,
+      mimeType,
+      refs: [{ refKind: 'session-attachment', refId: sessionId, originSessionId: sessionId, originKind: 'user' }],
+    });
+    return url;
+  };
+  for (const [index, img] of decoded.images.entries()) {
     try {
-      const { url } = await ports.ingestMedia({
-        buffer: img.bytes,
-        mimeType: img.mimeType,
-        refs: [
-          {
-            refKind: 'session-attachment',
-            refId: sessionId,
-            originSessionId: sessionId,
-            originKind: 'user',
-          },
-        ],
-      });
+      const url = await recordAttachmentWrite(writes.imageUrls, index, () => ingest(img.bytes, img.mimeType));
       const { absPath } = ports.resolveCindyMediaUrl(url);
       imageBlocks.push({ type: 'image', path: absPath, mimeType: img.mimeType });
       readOnlyAttachmentPaths.push(absPath);
@@ -897,7 +915,7 @@ async function prepareInboundAttachments(
   const fileBlocks: UserContentBlock[] = [];
   const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
   const plainFiles: typeof decoded.files = [];
-  for (const file of decoded.files) {
+  for (const [index, file] of decoded.files.entries()) {
     const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
     if (!ports.isCindyMediaMime(mimeType)) {
       if (/^(?:image|audio|video|model)\//.test(mimeType)) {
@@ -909,18 +927,7 @@ async function prepareInboundAttachments(
       continue;
     }
     try {
-      const { url } = await ports.ingestMedia({
-        buffer: file.bytes,
-        mimeType,
-        refs: [
-          {
-            refKind: 'session-attachment',
-            refId: sessionId,
-            originSessionId: sessionId,
-            originKind: 'user',
-          },
-        ],
-      });
+      const url = await recordAttachmentWrite(writes.mediaFileUrls, index, () => ingest(file.bytes, mimeType));
       const { absPath } = ports.resolveCindyMediaUrl(url);
       fileBlocks.push({ type: 'file', path: absPath, mimeType });
       readOnlyAttachmentPaths.push(absPath);
@@ -941,30 +948,28 @@ async function prepareInboundAttachments(
       log.warn(
         `hook attachment dir escapes root (sessionId=${sessionId}), skipping file attachments`,
       );
-    } else
-      try {
-        await fs.mkdir(attachDir, { recursive: true });
-        for (const file of plainFiles) {
-          const safeName = sanitizeAttachmentName(file.name);
-          const absPath = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
-          try {
-            await fs.writeFile(absPath, file.bytes);
-            fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
-            readOnlyAttachmentPaths.push(absPath);
-            fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
-          } catch (err) {
-            inboundAttachmentFailures += 1;
-            log.warn(
-              `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
+    } else {
+      let directoryReady: ReturnType<typeof fs.mkdir> | undefined;
+      for (const [index, file] of plainFiles.entries()) {
+        const safeName = sanitizeAttachmentName(file.name);
+        try {
+          const absPath = await recordAttachmentWrite(writes.plainFilePaths, index, async () => {
+            await (directoryReady ??= fs.mkdir(attachDir, { recursive: true }));
+            const target = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
+            await fs.writeFile(target, file.bytes);
+            return target;
+          });
+          fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
+          readOnlyAttachmentPaths.push(absPath);
+          fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
+        } catch (err) {
+          inboundAttachmentFailures += 1;
+          log.warn(
+            `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
-      } catch (err) {
-        inboundAttachmentFailures += plainFiles.length;
-        log.warn(
-          `hook attachment dir create failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
       }
+    }
   }
   return { inboundAttachmentFailures, readOnlyAttachmentPaths, imageBlocks, imageRefs, fileBlocks, fileRefs };
 }
@@ -973,9 +978,10 @@ export function createMakerHookSessionRunner(
   ports: HookSessionRunnerPorts & { log: { info(msg: string): void; warn(msg: string): void } },
 ): HookSessionRunner {
   const { log } = ports;
-  const preparedAttachments = new WeakMap<object, {
+  const attachmentWriteReceipts = new WeakMap<object, {
     sessionId: string;
-    result: Awaited<ReturnType<typeof prepareInboundAttachments>>;
+    attachments: HookRunRequest['attachments'];
+    writes: ReturnType<typeof createAttachmentWriteReceipts>;
   }>();
 
   const formatHookFailureMessage = async (
@@ -1731,13 +1737,13 @@ export function createMakerHookSessionRunner(
       } as const;
 
       const attachmentKey = req.isNew ? undefined : req.attachmentPreparationKey;
-      let preparation = attachmentKey ? preparedAttachments.get(attachmentKey) : undefined;
-      if (!preparation || preparation.sessionId !== session.id) {
-        preparation = { sessionId: session.id, result: await prepareInboundAttachments(ports, session.id, req.attachments, log) };
-        if (attachmentKey) preparedAttachments.set(attachmentKey, preparation);
+      let preparation = attachmentKey ? attachmentWriteReceipts.get(attachmentKey) : undefined;
+      if (attachmentKey && (preparation?.sessionId !== session.id || preparation.attachments !== req.attachments)) {
+        preparation = { sessionId: session.id, attachments: req.attachments, writes: createAttachmentWriteReceipts() };
+        attachmentWriteReceipts.set(attachmentKey, preparation);
       }
-      const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs } = preparation.result;
-      const readOnlyAttachmentPaths = [...preparation.result.readOnlyAttachmentPaths];
+      const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs, readOnlyAttachmentPaths } =
+        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes);
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });
