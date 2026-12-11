@@ -20,6 +20,12 @@ import {
   type DesktopVideoIceConfig,
   type RemoteDesktopConnectionRoute,
 } from "./remoteDesktopIceConfig.js";
+import {
+  DIRECT_OFFER_RESEND_DELAY_MS,
+  directOfferResendable,
+  remoteDesktopOfferErrorCode,
+  type RemoteDesktopOfferRefusal,
+} from "./remoteDesktopVideoRoute.js";
 
 type MediaAttempt = {
   id: string;
@@ -64,6 +70,7 @@ export class RemoteDesktopViewerMedia {
       onOfferStart?: (lease: RemoteDesktopLease) => void;
       onOfferSettled?: (lease: RemoteDesktopLease) => void;
       onOfferFailure?: () => void;
+      onOfferRefused?: (refusal: RemoteDesktopOfferRefusal) => void;
       onIceAvailability?: (hasTurn: boolean) => void;
     },
   ) {}
@@ -346,23 +353,49 @@ export class RemoteDesktopViewerMedia {
                 ? "all"
                 : undefined))
           : undefined;
+      const offer = {
+        op: "offer" as const,
+        lease,
+        sdp: message.sdp,
+        ...(current.caps.trickleIce ? { attemptId: id } : {}),
+        ...(region === undefined ? {} : { iceRegion: region }),
+        ...(iceRoute === undefined ? {} : { iceRoute }),
+        cursorOverlay: current.caps.cursorOverlay === true,
+        ...(current.caps.videoSettings
+          ? { settings: remoteDesktopVideoSettingsWire(current.settings) }
+          : {}),
+      };
       this.deps.onOfferStart?.(current.lease);
       try {
-        const answer = await this.deps.request<{ sdp: string }>(
-          {
-            op: "offer",
-            lease,
-            sdp: message.sdp,
-            ...(current.caps.trickleIce ? { attemptId: id } : {}),
-            ...(region === undefined ? {} : { iceRegion: region }),
-            ...(iceRoute === undefined ? {} : { iceRoute }),
-            cursorOverlay: current.caps.cursorOverlay === true,
-            ...(current.caps.videoSettings
-              ? { settings: remoteDesktopVideoSettingsWire(current.settings) }
-              : {}),
-          },
-          check,
-        );
+        const sentAt = Date.now();
+        let answer: { sdp: string };
+        try {
+          answer = await this.deps.request<{ sdp: string }>(offer, check);
+        } catch (error) {
+          if (route !== "direct") throw error;
+          const resend =
+            valid() && directOfferResendable(route, error, Date.now() - sentAt);
+          this.deps.onOfferRefused?.({
+            route,
+            code: remoteDesktopOfferErrorCode(error),
+            resend,
+          });
+          if (!resend) throw error;
+          await new Promise((resolve) =>
+            setTimeout(resolve, DIRECT_OFFER_RESEND_DELAY_MS),
+          );
+          check();
+          try {
+            answer = await this.deps.request<{ sdp: string }>(offer, check);
+          } catch (retryError) {
+            this.deps.onOfferRefused?.({
+              route,
+              code: remoteDesktopOfferErrorCode(retryError),
+              resend: false,
+            });
+            throw retryError;
+          }
+        }
         attempt.answered = true;
         send({ type: "answer", sdp: answer.sdp });
       } catch (error) {

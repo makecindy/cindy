@@ -1565,6 +1565,7 @@
 | `remote-desktop-viewer:fullscreen` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop-viewer/windows.ts` |
 | `remote-desktop-viewer:ice` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop-viewer/windows.ts` |
 | `remote-desktop-viewer:input-focus` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop-viewer/windows.ts` |
+| `remote-desktop-viewer:link` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
 | `remote-desktop-viewer:open` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop-viewer/windows.ts` |
 | `remote-desktop-viewer:preferences` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop-viewer/windows.ts` |
 | `remote-desktop-viewer:presented` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `remote-desktop-viewer/windows.ts` |
