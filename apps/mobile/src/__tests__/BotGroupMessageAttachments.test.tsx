@@ -158,6 +158,7 @@ vi.mock('@cindy/device-link', async () => ({
   ...await import('../../../../packages/device-link/src/sharedTaskPeer'),
   ...await import('../../../../packages/device-link/src/filePeer'),
   ...await import('../../../../packages/device-link/src/fileTransferPolicy'),
+  ...await import('../../../../packages/device-link/src/remoteResources'),
 }));
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
