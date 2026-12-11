@@ -620,6 +620,16 @@ describe('composerDraftsCore', () => {
     expect(() => store.getAllProtectedMediaUrlsSync()).toThrow(SyntaxError);
   });
 
+  it('fails the protection scan when a live draft record is malformed instead of dropping its attachments', async () => {
+    const attachment = { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image' as const, mediaUrl: BLOB_A };
+    await makeStore().mutate({ op: 'addAttachment', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, attachment }, { caller: 'local' });
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    const persisted = JSON.parse(await fs.readFile(file, 'utf8'));
+    persisted.drafts[COMPOSER_DRAFT_NEW_SESSION_KEY].revision = 'invalid';
+    await fs.writeFile(file, JSON.stringify(persisted));
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+  });
+
   it('clears stale richDoc when mobile updates plain text and keeps richDoc on same text', async () => {
     const store = makeStore();
     await store.mutate(

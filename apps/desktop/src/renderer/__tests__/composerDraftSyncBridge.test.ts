@@ -220,6 +220,25 @@ describe('composerDraftSyncBridge', () => {
     );
   });
 
+  it('drops text queued behind an in-flight write once the same account moves to a new generation', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    let finishWrite!: (result: unknown) => void;
+    localMutate.mockImplementationOnce(() => new Promise(resolve => { finishWrite = resolve; }));
+    const pendingWrite = bridge.pushText('queued', plainTextToComposerDocument('first generation'));
+    await bridge.pushText('queued', plainTextToComposerDocument('queued in first generation'));
+    setDataOwnerGeneration(ownerId, 2);
+    finishWrite({ applied: true, draft: null, revision: 2 });
+    await pendingWrite;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: 'setText', text: 'first generation' }),
+      { dataOwnerId: ownerId, ownerGeneration: 1 },
+    );
+  });
+
   it('ignores a text response that was pending when a Host clear retained the local draft', async () => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });

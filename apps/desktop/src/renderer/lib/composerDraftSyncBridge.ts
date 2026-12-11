@@ -310,7 +310,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const inFlightLocalClearsByKey = new Map<string, number>();
   const localClearRevisionByKey = new Map<string, number>();
   const inFlightTextByKey = new Map<string, DraftTextWrite>();
-  const queuedLocalTextByKey = new Map<string, JSONContent | null>();
+  const queuedLocalTextByKey = new Map<string, { textDoc: JSONContent | null; localOwner?: DataOwnerGeneration }>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
   const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
@@ -1333,7 +1333,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, textDoc, edit.updatedAt);
     } else {
       if (inFlightTextByKey.has(key)) {
-        queuedLocalTextByKey.set(key, textDoc);
+        queuedLocalTextByKey.set(key, { textDoc, ...(localOwner ? { localOwner } : {}) });
         return;
       }
       if (
@@ -1418,11 +1418,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             void pushText(localKey, nextDirty.textDoc);
           }
         } else if (queuedLocalTextByKey.has(key)) {
-          const nextLocal = queuedLocalTextByKey.get(key) ?? null;
+          const queued = queuedLocalTextByKey.get(key);
           queuedLocalTextByKey.delete(key);
+          const nextLocal = queued?.textDoc ?? null;
+          const queuedOwnerCurrent = queued?.localOwner ? isDataOwnerGenerationCurrent(queued.localOwner) : !window.electronAPI?.hostClientMode;
           const nextPlain = composerDocumentToPlainText(nextLocal);
           const nextRichKey = JSON.stringify(nextLocal ?? null);
-          if (nextPlain !== plain || nextRichKey !== richKey) {
+          if (queuedOwnerCurrent && (nextPlain !== plain || nextRichKey !== richKey)) {
             void pushText(localKey, nextLocal);
           }
         }

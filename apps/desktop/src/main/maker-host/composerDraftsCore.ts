@@ -1411,7 +1411,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       }
       throw error;
     }
-    let state: PersistedDraftFile;
+    let referenced: Set<string>;
     try {
       const file = fs.fstatSync(descriptor, { bigint: true });
       adoptRead(target, { state: emptyFile(), file });
@@ -1422,17 +1422,9 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         current.ctimeNs !== file.ctimeNs || current.mtimeNs !== file.mtimeNs || current.size !== file.size) {
         throwIpcError('PRECONDITION_FAILED', 'Composer drafts file changed');
       }
-      state = normalizePersistedFile(JSON.parse(raw), now()).state;
+      referenced = composerDraftMediaUrls(JSON.parse(raw));
     } finally { fs.closeSync(descriptor); }
-    const urls = new Set<string>();
-    for (const draft of Object.values(state.drafts)) {
-      for (const att of draft.attachments) {
-        if (att.mediaUrl && isValidComposerDraftBlobUrl(att.mediaUrl)) {
-          urls.add(att.mediaUrl);
-        }
-      }
-    }
-    return [...urls];
+    return [...referenced].filter(isValidComposerDraftBlobUrl);
   }
 
   function resetCache(): void {
