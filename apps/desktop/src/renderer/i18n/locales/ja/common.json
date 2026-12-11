@@ -4168,6 +4168,9 @@
     "providers": {
       "imagesOnly": "画像生成のみ",
       "tasksInUse": {
+        "modelFilter": "モデルで絞り込む",
+        "modelFilterAll": "すべてのモデル",
+        "modelFilterTotal": "{{shown}} / {{total}} 件",
         "nextTurnTarget": "次のターン → {{target}}",
         "count": {
           "running_other": "{{count}} 件実行中",
@@ -24083,6 +24086,7 @@
         "name": "お気に入りの名前",
         "limit": "お気に入りは50件まで保存できます。新しく保存するには1件削除してください。",
         "invalid": "確認が必要な設定があります。",
+        "conflict": "この保存済みチームは別の場所で更新されました。",
         "writeFailed": "お気に入りの変更を保存できませんでした。",
         "fix": {
           "executionDevice": "このメンバーを実行するコンピューターを確認してください。",

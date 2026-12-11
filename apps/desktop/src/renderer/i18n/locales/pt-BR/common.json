@@ -4276,6 +4276,9 @@
     "providers": {
       "imagesOnly": "Apenas imagens",
       "tasksInUse": {
+        "modelFilter": "Filtrar por modelo",
+        "modelFilterAll": "Todos os modelos",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
         "count": {
           "running_many": "{{count}} em execução",
@@ -24498,6 +24501,7 @@
         "name": "Nome do favorito",
         "limit": "Você pode salvar até 50 favoritos. Remova um para salvar outro.",
         "invalid": "Algumas configurações precisam de atenção.",
+        "conflict": "Esta equipe salva foi atualizada em outro lugar.",
         "writeFailed": "Não foi possível salvar as alterações nos favoritos.",
         "fix": {
           "executionDevice": "Verifique o computador em que este membro é executado.",

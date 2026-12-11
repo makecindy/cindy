@@ -46,12 +46,15 @@ import type {
   MobileSessionReferenceContext,
 } from "@/session/sessionReferences";
 import {
+  CREATE_SESSION_AND_ENQUEUE_CHANNEL,
   DEVICE_LINK_MEDIA_FETCH_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL,
   DEVICE_LINK_VOICE_DICTIONARY_LEARNING_CHANNEL,
   DEVICE_LINK_VOICE_TRANSCRIBE_CHANNEL,
   MOBILE_REMOTE_INVOKE_CHANNELS,
   formatRemoteError,
+  type CreateSessionAndEnqueueRequest,
+  type CreateSessionAndEnqueueResult,
 } from "@cindy/maker-shared/device-link-contract";
 import {
   providerPickerListArgs,
@@ -458,6 +461,7 @@ export interface MobileMakerTransport {
     cacheOnly?: boolean;
   }): Promise<{ prompt: string | null; retryable?: boolean }>;
   createSession(opts: CreateSessionOptions): Promise<CreateSessionResult>;
+  createSessionAndEnqueue?(request: CreateSessionAndEnqueueRequest): Promise<CreateSessionAndEnqueueResult>;
   getCapabilities(agentKind: MobileAgentKind): Promise<unknown>;
   listAvailableAgents(): Promise<MobileAgentKind[]>;
   listPluginEngines(): Promise<MobilePluginEngine[]>;
@@ -1197,6 +1201,14 @@ export function createMobileMakerTransport({
   return {
     listComposerPlugins,
     createSession: (opts) => call("maker:create-session", [opts]),
+    createSessionAndEnqueue: async (request) => {
+      const expanded = await expandPluginItem(request.firstMessage as unknown as QueuedRemoteMessage);
+      if (!isCurrent()) throw new Error('Message enqueue superseded');
+      return call<CreateSessionAndEnqueueResult>(CREATE_SESSION_AND_ENQUEUE_CHANNEL, [{
+        ...request,
+        firstMessage: expanded as unknown as Record<string, unknown>,
+      }]);
+    },
     getCapabilities: (agentKind) => fetchAgentCapabilities(deviceId, agentKind, () => {
       if (!isCurrent()) throw new Error("Capabilities read superseded");
       return call("maker:get-capabilities", [agentKind]);

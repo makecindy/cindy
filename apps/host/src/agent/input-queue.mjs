@@ -1517,7 +1517,8 @@ export function createInputQueue(deps) {
             acceptedCallbacks.discard(item.clientId);
             continuationNotQueued();
           }
-          return api.projection(id);
+          const projection = api.projection(id);
+          return caller ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
         };
         const enqueue = async (state, routeSignal) => {
           const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
@@ -1681,7 +1682,10 @@ export function createInputQueue(deps) {
             }
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
-            coordinator.enqueue(id, prepared.item, { resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation });
+            coordinator.enqueue(id, prepared.item, {
+              resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
+              ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
+            });
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);

@@ -4276,6 +4276,9 @@
     "providers": {
       "imagesOnly": "Images uniquement",
       "tasksInUse": {
+        "modelFilter": "Filtrer par modèle",
+        "modelFilterAll": "Tous les modèles",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Prochain tour → {{target}}",
         "count": {
           "running_many": "{{count}} en cours",
@@ -24498,6 +24501,7 @@
         "name": "Nom du favori",
         "limit": "Vous pouvez enregistrer jusqu’à 50 favoris. Retirez-en un pour en enregistrer un autre.",
         "invalid": "Certains paramètres sont à vérifier.",
+        "conflict": "Cette équipe enregistrée a été mise à jour ailleurs.",
         "writeFailed": "Impossible d’enregistrer les modifications des favoris.",
         "fix": {
           "executionDevice": "Vérifiez l’ordinateur utilisé pour ce membre.",

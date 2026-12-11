@@ -4168,6 +4168,9 @@
     "providers": {
       "imagesOnly": "仅生图",
       "tasksInUse": {
+        "modelFilter": "按模型筛选",
+        "modelFilterAll": "全部模型",
+        "modelFilterTotal": "{{shown}} / {{total}} 个",
         "nextTurnTarget": "下一轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 个运行中",
@@ -24083,6 +24086,7 @@
         "name": "收藏名称",
         "limit": "最多保存 50 个收藏。先取消一个，再保存新的。",
         "invalid": "有设置需要修正。",
+        "conflict": "这条常用团队已在别处更新。",
         "writeFailed": "无法保存收藏的更改。",
         "fix": {
           "executionDevice": "请检查这个成员的运行设备。",

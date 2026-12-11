@@ -4214,6 +4214,9 @@
     "providers": {
       "imagesOnly": "Hanya gambar",
       "tasksInUse": {
+        "modelFilter": "Filter menurut model",
+        "modelFilterAll": "Semua model",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Giliran berikutnya → {{target}}",
         "count": {
           "running_other": "{{count}} berjalan",
@@ -24183,6 +24186,7 @@
         "name": "Nama favorit",
         "limit": "Anda dapat menyimpan hingga 50 favorit. Hapus satu untuk menyimpan yang baru.",
         "invalid": "Beberapa pengaturan perlu diperiksa.",
+        "conflict": "Tim tersimpan ini telah diperbarui di tempat lain.",
         "writeFailed": "Perubahan favorit tidak dapat disimpan.",
         "fix": {
           "executionDevice": "Periksa komputer yang menjalankan anggota ini.",

@@ -19,14 +19,25 @@ import { useMobileAgentNetIdentityRefused } from './agentNetRefusal';
 import { mobileAgentNetEnableFailureKey, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable, rejoinMobileDeviceForAgentNet,
   retryMobileAgentNetAfterRefusal } from './deviceRejoin';
 
+const NOOP_UNSUBSCRIBE = () => undefined;
+const IDLE_VISUAL_MOCK_AGENT_NET_PREFERENCES = { enabled: false, onlyEncrypted: false };
+
+function subscribeIdleVisualMockAgentNetPreferences(): () => void {
+  return NOOP_UNSUBSCRIBE;
+}
+
+function getIdleVisualMockAgentNetPreferences(): { enabled: boolean; onlyEncrypted: boolean } {
+  return IDLE_VISUAL_MOCK_AGENT_NET_PREFERENCES;
+}
+
 export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   const { t } = useTranslation(), auth = useAuth(), preferences = useMobileAgentNetPreferences();
   const refusedIdentity = useMobileAgentNetIdentityRefused();
   const [busy, setBusy] = useState(false), [message, setMessage] = useState<string | null>(null);
   const mock = useSyncExternalStore(
-    subscribeVisualMockAgentNetPreferences,
-    getVisualMockAgentNetPreferences,
-    getVisualMockAgentNetPreferences,
+    MOBILE_VISUAL_MOCK_ENABLED ? subscribeVisualMockAgentNetPreferences : subscribeIdleVisualMockAgentNetPreferences,
+    MOBILE_VISUAL_MOCK_ENABLED ? getVisualMockAgentNetPreferences : getIdleVisualMockAgentNetPreferences,
+    MOBILE_VISUAL_MOCK_ENABLED ? getVisualMockAgentNetPreferences : getIdleVisualMockAgentNetPreferences,
   );
   const nativeAvailable = MobileAgentNetEngine.available();
   const route = getActiveSelfHostedRelay();
