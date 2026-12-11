@@ -4,8 +4,10 @@ import type { CompanionCloudRuntime } from './runtime.js';
 
 export function companionMergeIds(keepBotId: unknown, fromBotIds: unknown): { keep: string; from: string[] } {
   if (typeof keepBotId !== 'string' || !keepBotId || keepBotId.length > 200) throwIpcError('INVALID_PARAMS', 'keepBotId required');
-  if (!Array.isArray(fromBotIds) || !fromBotIds.length || fromBotIds.length > 20
-    || fromBotIds.some(id => typeof id !== 'string' || !id || id.length > 200)) throwIpcError('INVALID_PARAMS', 'fromBotIds required');
+  if (!Array.isArray(fromBotIds) || !fromBotIds.length || fromBotIds.length > 20) throwIpcError('INVALID_PARAMS', 'fromBotIds required');
+  for (const id of fromBotIds) {
+    if (typeof id !== 'string' || !id || id.length > 200) throwIpcError('INVALID_PARAMS', 'fromBotIds required');
+  }
   return { keep: keepBotId, from: [...new Set(fromBotIds as string[])].filter(id => id !== keepBotId) };
 }
 
