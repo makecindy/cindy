@@ -8,10 +8,7 @@ import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
 import { canRecoverUndeliveredOrcaReport } from '../../shared/sharedTaskRecovery.js';
 import type { AutoResumeBookkeeping, SuppressedTurnErrorOwner } from './autoResumeBookkeeping.js';
 import {
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
-  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
@@ -191,15 +188,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
       const resumeReason = autoResumeReasonForSignals(signals);
-      const acpTransientRebuild =
-        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON ||
-        resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON;
-      const acpTransientMaxAttempts =
-        resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
-          ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
-          : resumeReason === ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
-            ? ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS
-            : undefined;
+      const acpTransientMaxAttempts = acpTransientRebuildMaxAttemptsForReason(resumeReason);
+      const acpTransientRebuild = acpTransientMaxAttempts !== undefined;
       const sameRouteRetryable = reportPreparation || localPreparation || isInterruptedTurnError(signals)
         || groupScope === 'transient' || groupScope === 'overload';
       const erroredAt = Date.now();

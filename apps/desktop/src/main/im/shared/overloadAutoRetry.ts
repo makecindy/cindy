@@ -6,10 +6,7 @@ import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/us
 import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
-  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
-  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   interruptedTurnResumeDelayMs,
   isContinuationOnlyAutoResumeReason,
@@ -418,23 +415,16 @@ export function isPreDispatchAccountSwitchError(
 }
 
 function acpTransientRebuildMaxAttempts(signals: InterruptedTurnErrorSignals): number | undefined {
-  const resumeReason = autoResumeReasonForSignals(signals);
+  const maxAttempts = acpTransientRebuildMaxAttemptsForReason(autoResumeReasonForSignals(signals));
   if (
-    resumeReason !== ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON &&
-    resumeReason !== ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
-  ) {
-    return undefined;
-  }
-  if (
+    maxAttempts === undefined ||
     signals.toolLoop ||
     signals.outputLimit ||
     !isInterruptedTurnError({ ...signals, hasRecoverableSessionContext: true })
   ) {
     return undefined;
   }
-  return resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
-    ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
-    : ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
+  return maxAttempts;
 }
 
 function signalsWithProviderFallback(
