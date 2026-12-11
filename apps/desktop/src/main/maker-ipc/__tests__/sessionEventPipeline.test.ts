@@ -839,7 +839,10 @@ describe('production Session event pipeline', () => {
       });
       current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
       vi.setSystemTime(10_000);
-      const quietDone = event('done', { result: 'all clear' }, { sessionTurnGeneration: 1 });
+      const quietDone = event('done', { result: 'all clear' }, {
+        sessionTurnGeneration: 1,
+        turnOrigin: { kind: 'scheduler', scheduleId: 'quiet-schedule', runId: 'quiet-run' },
+      });
       current.emit(quietDone);
       expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
       expect(isSilencedTurnEvent('task', quietDone)).toBe(true);
@@ -855,6 +858,7 @@ describe('production Session event pipeline', () => {
         'task',
         { startedAtMs: 5_000, createdForSilentDispatch: true },
         'silent-tok',
+        'quiet-run',
       );
       expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
 

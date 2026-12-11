@@ -2461,6 +2461,8 @@ const inputQueue = createInputQueue({
   onQuietSilentTurnArchive: (
     sessionId: string,
     policy: { startedAtMs: number; priorArchivedAt?: number | null },
+    _turnToken: string,
+    excludeRunId?: string,
   ) => {
     const owner = getCurrentDbClientSnapshot();
     const ownerScope = activeOwnerScopeKey();
@@ -2474,6 +2476,7 @@ const inputQueue = createInputQueue({
       lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
       hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+      hasInflightScheduledRun: (id, excludeRunId) => hostScheduler.hasInflightRunForSession(id, excludeRunId),
       flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
       shouldKeepOpen: async (row) => {
         if (!row.worktreePath) return false;
@@ -2489,7 +2492,7 @@ const inputQueue = createInputQueue({
           snoozedAt: null, snoozedUntil: null },
       }),
     });
-    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null)
+    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId)
       .catch((error: unknown) => {
         hostLog.warn('host quiet silent-turn archive failed', {
           sessionId,
@@ -5101,10 +5104,13 @@ function startDeviceLink(): void {
         };
       },
       getRegisteredWorktree: (sessionId) => getForSession(sessionId),
-      bindWorktreeToSession: async (sessionId, meta) => {
+      bindWorktreeToSession: async (sessionId, meta, assertCurrent) => {
         await withSessionRouteLock(sessionId, async () => {
-          await getDbClient()
-            .drizzle.update(sessionTable)
+          assertCurrent?.();
+          const client = getDbClient();
+          if (assertCurrent && !client.drizzleWithPreSend) throwIpcError('PRECONDITION_FAILED', 'Guarded worktree binding is unavailable');
+          const db = assertCurrent ? client.drizzleWithPreSend!(assertCurrent) : client.drizzle;
+          await db.update(sessionTable)
             .set({ workingDir: meta.path, worktreePath: meta.path, updatedAt: Date.now() })
             .where(and(eq(sessionTable.id, sessionId), eq(sessionTable.status, 'active')))
             .run();
@@ -5116,10 +5122,11 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected, assertWriteAllowed: assertLease }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
+          assertLease?.();
           if (!owner || getCurrentDbClientSnapshot() !== owner || isAppSessionBoundaryPending()) {
             throwIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
           }
@@ -5158,8 +5165,9 @@ function startDeviceLink(): void {
           },
         );
       },
-      discardOrphanWorktree: async (sessionId, worktreePath) => {
+      discardOrphanWorktree: async (sessionId, worktreePath, assertLease) => {
         await worktree.discardPrecreatedWorktree(sessionId, worktreePath, {
+          assertWriteAllowed: assertLease,
           canRemove: async () => !inputQueue.profileHoldReason(),
         });
       },

@@ -1,3 +1,4 @@
+import { createMemoryTaskCore } from './memoryTaskCore.js';
 import { createCompanionCloudCommandCore, companionBotId } from '../companion-cloud/commandCore.js';
 import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
 import type { RemoteEventProjection } from '../remote-agent/controller/eventProjection';
@@ -7970,13 +7971,13 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   clearHeldTurnEndForAutoResume,
   sessionListActivityTracker,
   turnNotificationRegistry,
-  onQuietSilentTurnArchive: (sessionId: string, policy: { startedAtMs: number; priorArchivedAt?: number | null }) => {
+  onQuietSilentTurnArchive: (sessionId, policy, _turnToken, excludeRunId) => {
     const ownerScope = captureDataOwnerBroadcastScope();
     void (async () => {
       try {
         await drainPersistQueue();
         if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null);
+        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId);
       } catch (error) {
         log.warn('quiet silent-turn archive failed', {
           sessionId,
@@ -27458,16 +27459,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   ipcMain.handle(MAKER_INVOKE.MEMORY_SET, async (_e, agentKind: unknown, enabled: unknown) => { return updateNativeMemorySetting(agentKind, enabled); });
 
-  ipcMain.handle(MAKER_INVOKE.MEMORY_RESET, async (_e, agentKind: unknown) => {
-    if (agentKind !== 'claude-code' && agentKind !== 'codex') {
-      throwIpcError(
-        'INVALID_PARAMS',
-        `agentKind required (claude-code | codex), got ${String(agentKind)}`,
-      );
-    }
-    log.info('memory:reset', { agentKind });
-    return maker.resetAgentMemory(agentKind);
+  const memoryMaintenance = createMemoryTaskCore({
+    getMaker: () => maker,
+    getCoordinator: async () => (await import('./globalMemoryTidyRuntime.js')).getGlobalMemoryTidyCoordinator(),
+    onReset: agentKind => log.info('memory:reset', { agentKind }),
   });
+  ipcMain.handle(MAKER_INVOKE.MEMORY_RESET, (_e, agentKind: unknown) => memoryMaintenance.reset(agentKind));
 
   const updateMakerMemorySetting = async (enabled: unknown, nativePatch: NativeMemoryPatch = {}, guard?: AppSettingsWriteGuard) => {
     if (typeof enabled !== 'boolean') {
@@ -27539,28 +27536,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return maker.makerMemory.resetAll();
   });
 
-  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_STATUS, async (event) => {
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_STATUS, (event) => {
     assertTrustedAppRendererEvent(event);
-    const { getGlobalMemoryTidyCoordinator } = await import('./globalMemoryTidyRuntime.js');
-    return getGlobalMemoryTidyCoordinator().getStatus();
+    return memoryMaintenance.status();
   });
-
-  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_SET_CADENCE, async (event, cadence: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_SET_CADENCE, (event, cadence: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const [{ isMemoryTidyCadence }, { getGlobalMemoryTidyCoordinator }] = await Promise.all([
-      import('./globalMemoryTidy.js'),
-      import('./globalMemoryTidyRuntime.js'),
-    ]);
-    if (cadence !== null && !isMemoryTidyCadence(cadence)) {
-      throwIpcError('INVALID_ARGUMENT', 'invalid memory tidy cadence');
-    }
-    return getGlobalMemoryTidyCoordinator().setCadence(cadence);
+    return memoryMaintenance.setCadence(cadence);
   });
-
-  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_RUN, async (event) => {
+  ipcMain.handle(MAKER_INVOKE.MEMORY_TIDY_RUN, (event) => {
     assertTrustedAppRendererEvent(event);
-    const { getGlobalMemoryTidyCoordinator } = await import('./globalMemoryTidyRuntime.js');
-    return getGlobalMemoryTidyCoordinator().run({ manual: true });
+    return memoryMaintenance.run();
   });
 
   const makerMemoryEntriesService = createMakerMemoryEntriesService({

@@ -20560,7 +20560,6 @@
         "dirtyWorktreeWarning": "This session has uncommitted file changes. Archiving saves them by default so you can restore them from the session later.",
         "unmergedWorktreeWarning": "This session has unresolved Git merge conflicts. Archiving preserves the worktree directory so you can resolve them, or check below to discard uncommitted changes.",
         "gitOperationWorktreeWarning": "This session has an in-progress Git operation or unresolved conflicts. Archiving saves this state by default so you can restore it from the session later.",
-        "timedOutWorktreeWarning": "Could not check this session’s worktree status in time. Archiving keeps the worktree safe by default so you can restore it later.",
         "unknownWorktreeWarning": "Could not verify this session’s worktree status. Archiving keeps the worktree safe by default so you can restore it later.",
         "discardChanges": "Discard uncommitted changes",
         "discardWarning": "Uncommitted changes and new files will be lost.",

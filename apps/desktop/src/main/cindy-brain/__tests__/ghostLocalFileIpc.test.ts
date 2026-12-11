@@ -24,7 +24,7 @@ import { loadGhostFirstPartyFactsLoader } from '../ghostFirstPartyFacts.js';
 import { authorizeGhostTokenBroker } from '../ghostFirstPartyPrivilege.js';
 import { createGhostInstallReceipt, type GhostInstallReceipt } from '../ghostInstallReceipt.js';
 import { classifyGhostLocalUpdateSource } from '../ghostLocalUpdateSource.js';
-import { obtainGhostInstallConsent } from '../ghostInstallConsent.js';
+import { obtainGhostInstallConsent, type GhostInstallConsentPrompt } from '../ghostInstallConsent.js';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
@@ -37,7 +37,7 @@ const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callb
     'readLocalGhostUpdateSource', 'stopGhostNodeRuntimeForUpdate', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
     'assertGhostRelocationIdle', 'findGhostForInstanceId', 'isSameGhostMutationOwner', 'throwInstallError',
   ],
-  variables: ['updateLocalFile'],
+  variables: ['packageInspection', 'updateLocalFile'],
   callbacks: Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
     [name, ['ipcMain.handle', channel] as const],
   )),
@@ -48,6 +48,17 @@ function productionCallbacks(deps: Record<string, unknown>): Record<string, Hand
   return Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
     [channel, callbacks[name as keyof typeof callbacks]],
   ));
+}
+
+const createRemoteFileInstall = createGhostProductionCallbacks<{
+  installRemoteGhostFile: (
+    peer: string, attachment: string, target: string | undefined, expectedApproval: string | undefined,
+    prompt: GhostInstallConsentPrompt, assertCurrent: () => void,
+  ) => Promise<void>;
+}>({ functions: ['installRemoteGhostFile'] });
+
+function updateRequest(f: { manager: { update: { mock: { calls: Array<[string, object]> } } } }) {
+  return Object.fromEntries(Object.entries(f.manager.update.mock.calls[0]![1]).filter(([, value]) => typeof value !== 'function'));
 }
 
 const packageSha256 = 'a'.repeat(64);
@@ -76,6 +87,7 @@ function harness(
     fsBusy?: boolean;
     networkBusy?: boolean;
     revoke?: PluginRetirementDeps['revoke'];
+    consentPrompt?: GhostInstallConsentPrompt;
   } = {},
 ) {
   const manifest: InstalledGhost['manifest'] = {
@@ -283,7 +295,7 @@ function harness(
     getPluginMarketLedger: () => ledger,
     ownerScopedUserDataPath: () => '/owner/ledger.json',
     obtainGhostInstallConsent,
-    createWindowGhostInstallConsentPrompt: () => async () => true,
+    createWindowGhostInstallConsentPrompt: () => options.consentPrompt ?? (async () => true),
     withGhostInstallLock: async (_id: string, task: () => unknown) => task(),
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     getGhostRuntime: () => runtime,
@@ -299,7 +311,7 @@ function harness(
     getGhostAgentSlot: () => ({ clearGhost: vi.fn() }),
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),
-    ghostSourceStateArchiveId: () => '_ns__cindy-archive-test__filo-local',
+    sourceArchiveOptions: (changed: boolean) => changed ? { sourceStateArchiveId: '_ns__cindy-archive-test__filo-local' } : {},
     getPluginSessionCleanupKey: (candidate: InstalledGhost) =>
       candidate === ghost ? 'prev-source-key' : 'next-local-key',
     getPluginSessionInstallationKey: (candidate: InstalledGhost) =>
@@ -410,6 +422,65 @@ describe('local file recovery and source gates through production IPC callbacks'
       expect(next.current()).toBe(true); next.release();
       expect(old.generationCurrent()).toBe(false);
     });
+
+  it('asks before a file-open update even when the package adds no permissions', async () => {
+    const silent = vi.fn<GhostInstallConsentPrompt>(async () => true);
+    const unchanged = harness({ consentPrompt: silent });
+    await unchanged.callbacks['ghosts:update']({}, '/local.cindy', unchanged.updateOptions);
+    expect(silent).not.toHaveBeenCalled();
+    expect(unchanged.manager.update).toHaveBeenCalledOnce();
+
+    const accepted = vi.fn<GhostInstallConsentPrompt>(async () => true);
+    const confirmed = harness({ consentPrompt: accepted });
+    await confirmed.callbacks['ghosts:update']({}, '/local.cindy', { ...confirmed.updateOptions, alwaysConfirm: true });
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(updateRequest(confirmed)).toEqual(updateRequest(unchanged));
+
+    const declined = vi.fn<GhostInstallConsentPrompt>(async () => false);
+    const opened = harness({ consentPrompt: declined });
+    await expect(opened.callbacks['ghosts:update']({}, '/local.cindy', { ...opened.updateOptions, alwaysConfirm: true }))
+      .rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+    expect(declined).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      initiator: 'user', origin: 'local-file',
+      facts: expect.objectContaining({ kind: 'update', previousVersion: '1.0.0', version: '1.0.0', added: [] }),
+    }));
+    expect(opened.manager.update).not.toHaveBeenCalled();
+    expect(opened.installed.get(opened.target.expectedInstalledInstanceId)).toBe(opened.ghost);
+  });
+
+  it('asks before a file sent from another device replaces an installed plugin without new permissions', async () => {
+    const f = harness();
+    const updateLocalGhostPackageLocked = vi.fn();
+    const prompt = vi.fn<GhostInstallConsentPrompt>(async () => false);
+    const { installRemoteGhostFile } = createRemoteFileInstall({
+      parsePeerAttachmentRef: () => ({ size: 1 }),
+      PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES: 1024,
+      captureGhostMutationOwner: () => ({ ...f.session }),
+      fs: { promises: { mkdtemp: async () => '/tmp/remote-plugin', rm: async () => {} } },
+      path: { join: (...parts: string[]) => parts.join('/') },
+      app: { getPath: () => '/tmp' },
+      takePeerAttachment: async () => {},
+      getGhostManager: () => f.manager,
+      throwInstallError: (rejection: unknown) => { throw rejection; },
+      rejectReservedGhostId: vi.fn(),
+      rejectBrokerWithoutDeclaredRedirectPort: vi.fn(),
+      findInstalledGhostForLocalUpdate,
+      readLocalGhostUpdateSource: () => ({ sourceChanged: false, authorizationOverrides: { namespace: null } }),
+      rejectUnauthorizedTokenBroker: vi.fn(),
+      obtainGhostInstallConsent,
+      beginGhostMutation: () => vi.fn(),
+      withGhostInstallLock: async (_id: string, task: () => unknown) => task(),
+      updateLocalGhostPackageLocked,
+      installAndDock: vi.fn(),
+    });
+    await expect(installRemoteGhostFile(
+      'peer', 'attachment', f.target.expectedInstalledInstanceId, f.target.expectedInstalledApproval, prompt, () => {},
+    )).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      facts: expect.objectContaining({ kind: 'update', added: [] }),
+    }));
+    expect(updateLocalGhostPackageLocked).not.toHaveBeenCalled();
+  });
 
   it('blocks a file update while the selected instance is awaiting startup cleanup', async () => {
     const target = harness({ approval: 'invalid' });

@@ -857,9 +857,10 @@ export function createTurnExecutor(deps) {
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
             const quietArchive = settled.quietArchive;
             const turnToken = settled.turnToken;
+            const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
               if (!deps.isCurrent()) return;
-              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken);
+              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken, excludeRunId);
             }, () => {
               deps.onSilentTurnSettled?.(sessionId, turnToken);
             });
