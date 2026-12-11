@@ -65,6 +65,7 @@ import {
 import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
 import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
+import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
 import type {
   RemoteAgentOpenPayload,
   RemoteAgentWireAncestorFile,
@@ -210,7 +211,8 @@ export interface StartRemoteAgentDeps {
   mapEvent?: (kind: RemoteAgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
   codexPath?: () => string | undefined;
   groupAssigned?: boolean;
-  groupSwitch?: { token?: string; requireToken?: true; offer(token: string): void; takeNewRound?(): boolean };
+  groupSwitch?: { token?: string; trace?: RelaySwitchTrace; requireToken?: true; offer(token: string, trace?: RelaySwitchTrace): void; takeNewRound?(): boolean };
+  relaySwitchLog?: RelaySwitchLog;
   newId(): string;
   log?: {
     debug?(message: string, meta?: Record<string, unknown>): void;
@@ -862,6 +864,8 @@ async function prepareAndStartRemoteAgentSession(
     const probeScope = sharedReconnectQuotaProbe.getStore();
     const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
     let startupSwitchToken: string | undefined;
+    let offeredTrace: RelaySwitchTrace | undefined;
+    const replacementTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
@@ -884,6 +888,13 @@ async function prepareAndStartRemoteAgentSession(
       onEvent: (event) => {
         if (!isCurrent()) return;
         touch();
+        if (offeredTrace && (event as AgentEvent | null)?.type === 'error') {
+          const data = (event as AgentEvent).data;
+          if (data && typeof data === 'object') {
+            offeredTrace.reason = relaySwitchReason(data);
+            offeredTrace.record('rejection', 'classified');
+          }
+        }
         if ((event as { type?: unknown } | null)?.type === 'done') {
           oneShotPending = false;
           hasHistory = true;
@@ -898,8 +909,12 @@ async function prepareAndStartRemoteAgentSession(
             sessionId: opts.sessionId,
             phase: quotaProbe || (captureReconnectOffer && !opened) ? 'reconnect' : 'run',
           });
+          if (kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned) {
+            offeredTrace = new RelaySwitchTrace('visitor', runId, 'other', deps.relaySwitchLog);
+            offeredTrace.record('credential', 'received');
+          }
           if (quotaProbe || (captureReconnectOffer && !opened)) startupSwitchToken = token;
-          else deps.groupSwitch?.offer(token);
+          else deps.groupSwitch?.offer(token, offeredTrace);
         });
         if (!remaining) return;
         let state = remaining;
@@ -1032,7 +1047,11 @@ async function prepareAndStartRemoteAgentSession(
     let remoteStarted = false;
     try {
       const raw = await client.open(kind, payload, reconnect ? undefined : requireOpen,
-        reconnect ? undefined : deps.onStartupOpenRequest);
+        reconnect ? undefined : replacementTrace ? () => {
+          deps.onStartupOpenRequest?.();
+          replacementTrace.replacement(runId);
+          replacementTrace.record('handoff', 'attempted');
+        } : deps.onStartupOpenRequest);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1071,12 +1090,13 @@ async function prepareAndStartRemoteAgentSession(
       opened = true;
       if (startupSwitchToken) {
         deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
-        deps.groupSwitch?.offer(startupSwitchToken);
+        deps.groupSwitch?.offer(startupSwitchToken, offeredTrace);
       }
       linkState = 'connected';
       idleReclaimedByHost = false;
       lastStarted = started;
       onOpened(started);
+      replacementTrace?.record('startup', 'started');
       clearInterval(reportingTimer);
       if (reporting && companyExecutionReporting()?.available()) {
         reportingTimer = setInterval(() => { if (isCurrent() && !isIdle()) syncReporting(client.runId, isCurrent); }, 120000);
@@ -1099,8 +1119,20 @@ async function prepareAndStartRemoteAgentSession(
         && (kind === 'claude-code' ? isClaudeSubscriptionStartupRejection(error.info)
           : startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
             || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'));
+      replacementTrace?.record('startup', !remoteStarted && error instanceof RemoteAgentRemoteError
+        && error.phase === 'start' ? 'failed' : 'unconfirmed');
+      if (kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned
+        && expectedResume && error instanceof RemoteAgentRemoteError) {
+        const reason = relaySwitchReason(error.info);
+        if (accountStartupStopped || reason === 'member-unavailable') {
+          const trace = offeredTrace ?? new RelaySwitchTrace('visitor', runId, reason, deps.relaySwitchLog);
+          trace.reason = reason;
+          trace.record('rejection', accountStartupStopped ? 'classified' : 'ignored');
+          if (!offeredTrace) trace.record('credential', 'abandoned');
+        }
+      }
       if (quotaProbe && accountStartupStopped && isCurrent()) {
-        quotaProbe.rejected = token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token) } : {};
+        quotaProbe.rejected = token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token, offeredTrace) } : {};
       }
       if (!quotaProbe && !remoteStarted && token && isCurrent()) {
         const pluginAccountStopped = startupStopped && pluginEngine && (
@@ -1111,11 +1143,11 @@ async function prepareAndStartRemoteAgentSession(
         if (accountStartupStopped || pluginAccountStopped) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
-            deps.groupSwitch?.offer(token);
+            deps.groupSwitch?.offer(token, offeredTrace);
           });
         } else {
           deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
-          deps.groupSwitch?.offer(token);
+          deps.groupSwitch?.offer(token, offeredTrace);
         }
       }
       if ((startupStopped || isRemoteExecMcpUnreadyError(error)) && isCurrent()) closeRunMcpInstance(client.runId);

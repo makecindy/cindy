@@ -44,6 +44,7 @@ import { activeOwnerScopeKey, commitVolatileAppSession, getActiveAppSession } fr
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath';
 import { setRemoteProviderInvocationEnabled } from '../../maker-host/remote-provider-access-store';
 import { createProviderGroupGuestSwitch } from '../../provider-group/guestSwitch';
+import { RELAY_SWITCH_LOG_EVENT } from '../relaySwitchLogging';
 import { createProviderGroupExternalLoad } from '../../provider-group/externalLoad';
 import { createProviderGroupGuestRelay } from '../../provider-group/guestRelay';
 import { createProviderGroupDirectory } from '../../provider-group/directory';
@@ -856,8 +857,55 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
     let hostNow = Date.now();
     const relayOwner = 'fixture-group-owner';
+    const switchRows: Record<string, unknown>[] = [];
+    const executorOpenIds: string[] = [];
+    const captureSwitchLog = (event: string, fields: Record<string, unknown>) => {
+      if (event === RELAY_SWITCH_LOG_EVENT) switchRows.push(fields);
+    };
+    const assertSafeSwitchLogs = () => {
+      for (const row of switchRows) {
+        expect(Object.keys(row).every(key =>
+          ['role', 'stage', 'reason', 'outcome', 'target', 'elapsedMs', 'runRef', 'previousRunRef', 'downstreamRunRef'].includes(key),
+        )).toBe(true);
+        expect(row.role).toMatch(/^(visitor|host)$/);
+        expect(row.runRef).toMatch(/^[0-9a-f]{8}$/);
+      }
+      const serialized = JSON.stringify(switchRows);
+      for (const value of [task, project, guest, relayOwner, marker, continuation, ...Object.values(accounts),
+        ...opens.flatMap(open => open.groupSwitchToken ? [open.groupSwitchToken] : [])]) {
+        expect(serialized.includes(value)).toBe(false);
+      }
+    };
+    const assertJoinedSwitch = async () => {
+      await vi.waitFor(() => expect(switchRows).toContainEqual(expect.objectContaining({
+        role: 'host', stage: 'terminal', outcome: 'completed',
+      })));
+      const handoff = switchRows.find(row => row.role === 'visitor' && row.stage === 'handoff' && row.outcome === 'attempted');
+      expect(handoff).toBeDefined();
+      const hostRows = switchRows.filter(row => row.role === 'host' && row.runRef === handoff!.runRef);
+      expect(hostRows.map(row => row.stage)).toEqual(['redemption', 'handoff', 'startup', 'terminal']);
+      expect(hostRows.every(row => row.previousRunRef === handoff!.previousRunRef)).toBe(true);
+      expect(hostRows[2]).toMatchObject({ outcome: 'started', downstreamRunRef: hostRows[1].downstreamRunRef });
+      const downstreamRef = hostRows[1].downstreamRunRef;
+      expect(downstreamRef).toBeTypeOf('string');
+      expect(executorOpenIds.filter(id => id.startsWith(String(downstreamRef)))).toHaveLength(1);
+      const originalRows = switchRows.filter(row => row.runRef === handoff!.previousRunRef);
+      expect(originalRows).toContainEqual(expect.objectContaining({ role: 'host', stage: 'credential', outcome: 'issued' }));
+      const timeline = [...originalRows, handoff!, ...hostRows];
+      expect(new Set(timeline.map(row => [row.role, row.stage].join(':'))).size).toBe(timeline.length);
+      assertSafeSwitchLogs();
+      if (process.env.CINDY_TEST_RELAY_SWITCH_TIMELINE === '1') {
+        process.stdout.write(JSON.stringify({ timeline, executor: { event: 'remote agent run opened', runRef: downstreamRef } }) + '\n');
+      }
+    };
     const makeHost = (provider: string, relay?: RemoteAgentGroupRelayDeps, label = provider, authorize?: (controller: string) => boolean) =>
       createRemoteAgentHost({ runsRoot: path.join(caseRoot, `host-${label}`),
+      relaySwitchLog: captureSwitchLog,
+      log: { info(message, fields) {
+        if (label !== provider && message === 'remote agent run opened' && typeof fields?.runId === 'string') {
+          executorOpenIds.push(fields.runId);
+        }
+      }, warn() {} },
       ...(reconnect || relayCold ? { now: () => hostNow } : {}),
       ...(reconnect ? { readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: 1 }) } : {}),
       isAgentAvailable: kind => kind === 'claude-code', startHosted: input => nativeAgent.startSession(hostedStartOptions(input)),
@@ -925,6 +973,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const open = async (resume?: string) => {
       try {
         const executingHost = row.agentDeviceId === otherDevice ? otherHost! : host;
+        const switchToken = guestSwitch.takeForOpen(task);
         active = await startRemoteAgentSession('claude-code', { sessionId: task, workingDir: project, model: MODEL,
           providerId: row.providerId, permissionMode: 'bypassPermissions', ...(resume ? { resumeSessionId: resume } : {}) }, {
           invoke: async (args, invokeOptions) => {
@@ -981,10 +1030,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           rgPath: RG, prepareMcp: async () => ({ servers: new Map(orcaInput
             ? [['cindy_orca', { url: endpoint + '/orca-mcp', headers: {} }]] : []), dispose() {} }), collectProjectFiles: async () => [],
           isGitRepo: async () => false, mapEvent: remoteAgentEventMapper, newId: randomUUID,
-          groupSwitch: { token: guestSwitch.takeForOpen(task), offer: token => {
+          relaySwitchLog: captureSwitchLog,
+          groupSwitch: { token: switchToken, trace: switchToken ? guestSwitch.traceForOpen(task, switchToken) : undefined, offer: (token, trace) => {
             order.push('token');
             if (reviewEdge?.startsWith('direct-permit')) reviewDirectPermit = token;
-            else guestSwitch.offer(task, token);
+            else guestSwitch.offer(task, token, trace);
             if (liveQuotaBoundary === 'stop-after-offer') {
               orcaCoordinator?.stop(task);
               service.noteUserAction(task);
@@ -1206,6 +1256,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           expect(order).not.toContain('token');
           expect(relayHarness!.opens).toHaveLength(1);
           expect(relayHarness!.accountReads).toHaveLength(0);
+          expect(switchRows).toContainEqual(expect.objectContaining({
+            role: 'host', stage: 'rejection', reason: 'member-unavailable', outcome: 'ignored',
+          }));
+          expect(switchRows).not.toContainEqual(expect.objectContaining({ stage: 'handoff', outcome: 'attempted' }));
+          assertSafeSwitchLogs();
           expect(publishHandoff).not.toHaveBeenCalled();
           expect(await pending.peek(task)).toBeNull();
           expect(row.sdkSessionId).toBe(oldNative);
@@ -1249,6 +1304,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             expect(result.runs).toEqual([expect.objectContaining({ runId: rejectedOpen.runId, missing: true })]);
           }
           if (relayCold === 'no-replacement') {
+            expect(switchRows).toContainEqual(expect.objectContaining({
+              role: 'host', stage: 'credential', reason: 'no-candidate', outcome: 'abandoned',
+            }));
+            expect(switchRows).not.toContainEqual(expect.objectContaining({ stage: 'handoff', outcome: 'attempted' }));
+            assertSafeSwitchLogs();
             const originalError = removedNamedPoolOwner ? 'Subscription account was removed'
               : relayAccountFailure === 'auth' ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login'
                 : 'SUBSCRIPTION_ACCOUNT_LIMITED';
@@ -1317,6 +1377,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(readAccountBinding(`task:${starts.at(-1)?.sessionId}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
         expect(starts.at(-1)?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe(accountDirectory('anthropic', accounts[replacement]));
         expect(oldRequestsWithContinuation()).toBe(0);
+        if (finalHost !== host) await assertJoinedSwitch();
+        else assertSafeSwitchLogs();
         const replacementRequests = observations.filter(request => request.nativeId === freshNative);
         expect(replacementRequests[0]?.body).toContain(marker);
         expect(replacementRequests[0]?.body).toContain('Remaining step two:');
@@ -2465,6 +2527,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         if (!checkQueuedTails) expect(sends).toBe(liveQuota ? 3 : 2);
         expect(order.filter(event => event === 'token')).toHaveLength(1);
         if (liveQuota) expect(events.filter(event => event.type === 'error')).toHaveLength(0);
+        if (relayQuota && !reviewNew && !stopRecoveryAt) await assertJoinedSwitch();
       } else if (failure === 'cold' || failure === 'cold-auth') {
         await active.close({ reason: 'navigation' });
         if (failure === 'cold-auth') startupAuthDenied.add(originalDir);
