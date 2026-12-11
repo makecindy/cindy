@@ -81,7 +81,7 @@ export default {
       assert.equal(await task.count(), 1);
       assert.equal(await task.inputValue(), '');
       await group.getByRole('button', { name: await role('reviewer'), exact: true })
-        .getByText('Fixture Fast', { exact: true }).waitFor();
+        .getByText('Fixture Fast · ' + await ui.t('effortLevels.low'), { exact: true }).waitFor();
       await selectMember('developer');
       assert.equal(await task.inputValue(), 'Review the package changes.');
       await canvas.click({ position: { x: 2, y: 2 } });
