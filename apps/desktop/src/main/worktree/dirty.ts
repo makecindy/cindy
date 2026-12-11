@@ -27,15 +27,38 @@ function isTimedOutOrAbortedError(error: unknown): boolean {
   return candidate.timedOut === true || candidate.aborted === true || candidate.name === 'AbortError';
 }
 
+type WorktreeStatusGitOpts = Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>;
+
+async function isBuiltinFsMonitorRunning(
+  worktreePath: string,
+  opts: WorktreeStatusGitOpts,
+  exec: typeof gitExec,
+): Promise<boolean> {
+  try {
+    await exec(['fsmonitor--daemon', 'status'], worktreePath, {
+      ...opts,
+      disableFsMonitor: true,
+      extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
+    });
+    return true;
+  } catch (error) {
+    if (isTimedOutOrAbortedError(error)) throw error;
+    return false;
+  }
+}
+
 export async function inspectWorktreeStatus(
   worktreePath: string,
-  opts?: Pick<GitExecOpts, 'timeoutMs' | 'deadlineAtMs' | 'signal' | 'repairSafeDirectory'>,
+  opts?: WorktreeStatusGitOpts & { reuseRunningFsMonitor?: boolean },
   exec = gitExec,
 ): Promise<WorktreeStatusInspection> {
   try {
+    const { reuseRunningFsMonitor, ...gitOpts } = opts ?? {};
+    const reuseFsMonitor = reuseRunningFsMonitor === true
+      && await isBuiltinFsMonitorRunning(worktreePath, gitOpts, exec);
     const { stdout } = await exec(['status', '--porcelain'], worktreePath, {
-      ...opts,
-      disableFsMonitor: true,
+      ...gitOpts,
+      ...(reuseFsMonitor ? { reuseBuiltinFsMonitor: true } : { disableFsMonitor: true }),
       extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
     });
     if (stdout.trim().length === 0) return { status: 'clean' };

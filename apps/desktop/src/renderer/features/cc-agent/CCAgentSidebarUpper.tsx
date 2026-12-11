@@ -3347,7 +3347,7 @@ function ExpandedView({
       return;
     }
 
-    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates);
+    const { dirtyCount, gitOperationCount, unverifiedCount } = await summarizeWorktreesForRemoval(candidates, 'delete');
 
     const ok = await confirmDialog({
       title: t('ccAgent.sidebar.bulkSelection.confirmDelete.title'),
