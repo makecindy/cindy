@@ -428,6 +428,7 @@ export function createHostServer(input) {
               body,
               signal: controller.signal, trustedNativeClient,
               ...(webPrompt && { assertCallerAuthorized: () => { if (!isWebAuthorized(request, deps) || ownerRequestUnavailable()) throw new Error('CALLER_REVOKED'); } }),
+              ...(trustedNativeClient && { platformClient: deps.platformClient?.() }),
               onReplyFinished: release => replyCleanup.push(release),
               ...(imBindingCall && trustedNativeClient && {
                 ownerRuntimeIsCurrent: () => ingressOwnerDrain === ownerDrainGeneration && !ownerRequestUnavailable(),

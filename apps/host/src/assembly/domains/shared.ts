@@ -1,4 +1,5 @@
 import { billingFamily } from '../billing.js';
+import { cloudInstanceDirectoryFamily } from '../cloud-instance-directory.js';
 import { companionCloudAssembly } from '../companion-cloud.js';
 import { companionProfileFamily } from '../companion-profile.js';
 import { learnAssembly } from '../learn.js';
@@ -8,9 +9,11 @@ import { mediaPlanAssembly } from '../media-plan.js';
 import { ownerLocationResetAssembly } from '../owner-location-resets.js';
 import { personalizationAssembly } from '../personalization.js';
 import { profileFamily } from '../profile.js';
+import { savedSettingsFamily } from '../saved-settings.js';
 
 export const families = [
   billingFamily,
+  cloudInstanceDirectoryFamily,
   companionCloudAssembly,
   companionProfileFamily,
   learnAssembly,
@@ -20,4 +23,5 @@ export const families = [
   ownerLocationResetAssembly,
   personalizationAssembly,
   profileFamily,
+  savedSettingsFamily,
 ] as const;
