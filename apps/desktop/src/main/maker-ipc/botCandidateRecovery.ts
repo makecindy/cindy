@@ -12,6 +12,7 @@ import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
   isAcpTransientInvalidArgumentError,
+  isAcpTransientModelCatalogError,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -104,6 +105,7 @@ const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not fou
 const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i;
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
@@ -208,6 +210,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
