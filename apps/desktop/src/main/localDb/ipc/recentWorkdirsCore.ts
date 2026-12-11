@@ -139,8 +139,8 @@ function recentWorkdirProjectIdentity(path: string, localPlatform: NodeJS.Platfo
   return isCaseInsensitiveWindowsPath(grouped, localPlatform) ? grouped.toLowerCase() : grouped;
 }
 
-export async function listRecentWorkdirs(client: DbClient = getDbClient()) {
-  const hiddenProjects = new Set(loadSidebarSettingsSnapshot().hiddenProjectKeys
+export async function listRecentWorkdirs(client: DbClient = getDbClient(), hiddenKeys: readonly string[] = loadSidebarSettingsSnapshot().hiddenProjectKeys) {
+  const hiddenProjects = new Set(hiddenKeys
     .map(key => projectKeyComparisonKey(key, process.platform)));
   const db = client.drizzle;
   const rows = await db.select().from(recentWorkdirs).orderBy(desc(recentWorkdirs.lastUsedAt));

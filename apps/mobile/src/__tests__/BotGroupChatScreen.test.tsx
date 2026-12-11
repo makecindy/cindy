@@ -38,7 +38,7 @@ const h = vi.hoisted(() => ({
   leaveDecision: (async () => false) as () => Promise<boolean>,
   confirm: vi.fn(),
   leave: vi.fn(),
-  focused: true, themeMode: 'light',
+  focused: true, themeMode: 'light', accountGeneration: 1,
   nativeMenus: true,
   appState: 'active',
   appStateListeners: new Set<(state: string) => void>(),
@@ -252,7 +252,7 @@ vi.mock('@/theme', async () => {
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.processRead, subscribe: h.processSubscribe, unsubscribe: h.processUnsubscribe,
   openLink: h.openLink, onRemoteResourceChanged: h.resourceChanged, getPresenceAvailability: h.availability }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
-  user: { id: 'owner' }, accountGeneration: 1, getAccessToken: async () => 'token', apiFetch: async () => ({}),
+  user: { id: 'owner' }, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: async () => ({}),
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
@@ -572,7 +572,7 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 }
 
 beforeEach(() => {
-  h.translate = null; h.themeMode = 'light';
+  h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false;
   h.retainListCells = false;
   h.nativeMenus = true;
@@ -4826,18 +4826,57 @@ describe('main group timeline unread divider', () => {
     expect(byId('botGroup.newMessagesDivider')).toBeNull();
   });
 
-  it('does not mark messages already read on another device as NEW when reopening from cache', async () => {
+  it.each([true, false])('does not mark messages already read on another device as NEW when reopening from cache (online: %s)', async online => {
     const data = group({ serverBacked: true, messages: [
       message('m1', 1, { serverSequence: '1', content: 'Earlier' }),
       message('m2', 2, { serverSequence: '2', content: 'Read elsewhere' }),
     ] });
     h.chat.server = true;
+    h.chat.online = online;
     h.chat.verified = false;
     h.chat.threadMeta = { shares: {}, readSeq: '1' };
     await render(data, 'ready', undefined, '');
+    h.chat.online = true;
     h.chat.verified = true;
     h.chat.threadMeta = { shares: {}, readSeq: '2' };
     await render(data, 'ready', undefined, '');
+    expect(byId('botGroup.newMessagesDivider')).toBeNull();
+  });
+
+  it.each(['ios', 'android'])('calibrates an offline unread divider once from the first verified detail on %s', async platform => {
+    h.platform.OS = platform;
+    const data = group({ serverBacked: true, messages: [
+      message('m1', 1, { serverSequence: '1', content: 'Earlier' }),
+      message('m2', 2, { serverSequence: '2', content: 'Read elsewhere' }),
+      message('m3', 3, { serverSequence: '3', content: 'Still unread' }),
+    ] });
+    Object.assign(h.chat, { server: true, online: false, verified: false, threadMeta: { shares: {}, readSeq: '1' } });
+    const dividerRow = () => byId('botGroup.newMessagesDivider')?.parentElement?.textContent;
+    await render(data, 'ready', undefined, '');
+    expect(dividerRow()).toContain('Read elsewhere');
+    h.chat.online = true;
+    await render(data, 'ready', undefined, '');
+    expect(dividerRow()).toContain('Read elsewhere');
+    Object.assign(h.chat, { verified: true, threadMeta: { shares: {}, readSeq: '2' } });
+    await render(data, 'ready', undefined, '');
+    expect(dividerRow()).toContain('Still unread');
+    expect(dividerRow()).not.toContain('Read elsewhere');
+    h.chat.threadMeta = { shares: {}, readSeq: '3' };
+    await render(data, 'ready', undefined, '');
+    expect(dividerRow()).toContain('Still unread');
+    h.chat.online = false;
+    await render(data, 'ready', undefined, '');
+    h.chat.online = true;
+    await render(data, 'ready', undefined, '');
+    expect(dividerRow()).toContain('Still unread');
+    await render({ ...data, id: 'g2' }, 'ready', undefined, '', 'g2');
+    expect(byId('botGroup.newMessagesDivider')).toBeNull();
+    h.accountGeneration++;
+    Object.assign(h.chat, { online: false, verified: false, threadMeta: { shares: {}, readSeq: '1' } });
+    await render({ ...data, id: 'g2' }, 'ready', undefined, '', 'g2');
+    expect(dividerRow()).toContain('Read elsewhere');
+    Object.assign(h.chat, { online: true, verified: true, threadMeta: { shares: {}, readSeq: '3' } });
+    await render({ ...data, id: 'g2' }, 'ready', undefined, '', 'g2');
     expect(byId('botGroup.newMessagesDivider')).toBeNull();
   });
 

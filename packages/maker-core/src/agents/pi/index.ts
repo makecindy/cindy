@@ -1388,10 +1388,13 @@ function piManagedPackageReceiptPrompt(
   ].join('\n');
 }
 
-function composePiPromptText(text: string, refs: string, manifest: PiRuntimeCapabilityManifest | undefined): string {
-  if (!refs) return text;
-  if (isExecutablePiSlashCommand(text, manifest)) return text;
-  return `${refs}\n\n${text}`;
+function piDirectorySnapshot(read: readonly string[], write: readonly string[], libraryRoot?: string | null) {
+  const canonical = (dirs: readonly string[]) => [...new Set(dirs.filter(dir => dir.trim()))].sort();
+  const readOnly = canonical(read);
+  const writable = canonical(write);
+  const fingerprint = readOnly.length || writable.length
+    ? JSON.stringify([readOnly, writable, libraryRoot && readOnly.includes(libraryRoot) ? libraryRoot : null]) : '';
+  return { fingerprint, declaration: piExtraDirsPrompt(readOnly, writable, libraryRoot) };
 }
 
 function normalizeTailTurnsToDrop(value: number | undefined): number {
@@ -2982,6 +2985,43 @@ export class PiAgent extends BaseAgent {
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
     let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
+    let directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
+    const startupDirectoryFingerprint = directorySnapshot.fingerprint;
+    let hasDirectoryGrantHistory = Boolean(opts.resumeSessionId || startupDirectoryFingerprint);
+    let deliveredDirectoryFingerprint = hasDirectoryGrantHistory ? undefined : '';
+    let directoryContextGeneration = 0;
+    let queuedDirectoryDeclaration = false;
+    const invalidateDirectoryContext = () => {
+      if (!hasDirectoryGrantHistory) return;
+      directoryContextGeneration++;
+      deliveredDirectoryFingerprint = undefined;
+    };
+    const preparePromptDelivery = (text: string, manifest: PiRuntimeCapabilityManifest | undefined) => {
+      if (isExecutablePiSlashCommand(text, manifest)) return { text };
+      const { fingerprint, declaration } = directorySnapshot;
+      const generation = directoryContextGeneration;
+      const sections: string[] = [];
+      if (fingerprint !== deliveredDirectoryFingerprint) {
+        if (declaration) {
+          const previous = deliveredDirectoryFingerprint ?? startupDirectoryFingerprint;
+          if ((previous && previous !== fingerprint) || generation || opts.resumeSessionId) {
+            sections.push('The following extra directory grants replace all earlier extra directory grants.');
+          }
+          sections.push(declaration);
+        } else {
+          sections.push('No extra reference or writable directories are currently authorized. Disregard all earlier extra directory grants.');
+        }
+      }
+      const library = libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text);
+      if (library) sections.push(library);
+      return {
+        text: [...sections, text].join('\n\n'),
+        declaresDirectories: fingerprint !== deliveredDirectoryFingerprint,
+        accept: () => {
+          if (generation === directoryContextGeneration) deliveredDirectoryFingerprint = fingerprint;
+        },
+      };
+    };
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
     if (hardReadOnly) {
       try {
@@ -3249,10 +3289,18 @@ export class PiAgent extends BaseAgent {
           }
           throw error;
         }
-        persistedPermissionSnapshot = snapshot;
+        persistedPermissionSnapshot = {
+          mode: snapshot.mode,
+          readOnlyRoots: [...snapshot.readOnlyRoots],
+          ...(snapshot.libraryRoot !== undefined ? { libraryRoot: snapshot.libraryRoot } : {}),
+          writableRoots: [...snapshot.writableRoots],
+          ...reviewPathSnapshot,
+        };
         mutableExtraDirs = [...snapshot.readOnlyRoots];
         mutableLibraryRoot = snapshot.libraryRoot;
         mutableWritableDirs = [...snapshot.writableRoots];
+        directorySnapshot = piDirectorySnapshot(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot);
+        if (directorySnapshot.fingerprint) hasDirectoryGrantHistory = true;
         if (gen === permissionWriteGen) {
           pendingExtraDirsGuard = undefined;
           permissionMode = snapshot.mode;
@@ -4690,6 +4738,7 @@ export class PiAgent extends BaseAgent {
         throw new Error(`pi compact failed: ${resp.error ?? 'unknown'}`);
       }
       const data = (resp.data ?? {}) as { tokensBefore?: number; estimatedTokensAfter?: number };
+      invalidateDirectoryContext();
       const result: ManualCompactResult = {};
       if (typeof data.tokensBefore === 'number') result.tokensBefore = data.tokensBefore;
       if (typeof data.estimatedTokensAfter === 'number') result.estimatedTokensAfter = data.estimatedTokensAfter;
@@ -5114,6 +5163,10 @@ export class PiAgent extends BaseAgent {
         transport,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
+          if (event.type === 'agent_settled' && queuedDirectoryDeclaration) {
+            queuedDirectoryDeclaration = false;
+            invalidateDirectoryContext();
+          }
           if (ctx.turnSettled && (event.type === 'agent_settled' || event.type === 'auto_retry_end')) return;
           if (event.type === 'extension_ui_request' && event.method === 'notify'
             && typeof event.message === 'string' && event.message.startsWith(CINDY_PI_RESPONSES_COMPLETION_PREFIX)) {
@@ -5413,6 +5466,7 @@ export class PiAgent extends BaseAgent {
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
+            if (!isFailedOrAbortedPiCompaction(event)) invalidateDirectoryContext();
             const nativeAutomaticFailure =
               event.aborted !== true &&
               (event.reason === 'threshold' || event.reason === 'overflow') &&
@@ -7113,14 +7167,10 @@ export class PiAgent extends BaseAgent {
           if (pinnedSkill) {
             text = preparePinnedPiSkillInvocation(text, pinnedSkill, runtimeCapabilityManifest);
           }
-          const promptText = composePiPromptText(
-            text,
-            [piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot), libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
-            runtimeCapabilityManifest,
-          );
+          const manifest = runtimeCapabilityManifest;
           const managedExtensionCommandName = managedExtensionSlashCommandName(
-            promptText,
-            runtimeCapabilityManifest,
+            text,
+            manifest,
           );
           const managedExtensionCommand = managedExtensionCommandName !== undefined;
           const lifecycleSequenceBeforePrompt = piAgentLifecycleSequence;
@@ -7131,7 +7181,6 @@ export class PiAgent extends BaseAgent {
           }
           const command: Record<string, unknown> = {
             type: 'prompt',
-            message: runtimeControlledInput(escapeLeadingSlashCommand(promptText, runtimeCapabilityManifest)),
           };
           if (images.length > 0) command.images = images;
           if (ctx.isStreaming) command.streamingBehavior = 'followUp';
@@ -7150,6 +7199,7 @@ export class PiAgent extends BaseAgent {
               rejectIfCancelled(sendOpts, 'send');
               const payload = encodeURIComponent(JSON.stringify({ entryId: sendOpts.retryTranscriptUserEntryId }));
               const switched = await proc.request({ type: 'prompt', message: `/cindy-branch-switch ${payload}` });
+              if (switched.success) invalidateDirectoryContext();
               const after = await readRetryHistory(compactHistory);
               if (!switched.success || after.leafId !== branch.parentId) {
                 throw new TurnDispatchRejectedError('Pi retry branch navigation was not confirmed');
@@ -7201,12 +7251,21 @@ export class PiAgent extends BaseAgent {
                   success ? 'ok' : 'degraded',
                 );
               };
+              const delivery = preparePromptDelivery(text, manifest);
+              command.message = runtimeControlledInput(escapeLeadingSlashCommand(delivery.text, manifest));
               const resp = await proc.request(command, {
                 timeoutMs: PI_PROMPT_ACCEPTANCE_TIMEOUT_MS,
                 refreshTimeoutOnEvent: (event) =>
                   PI_PROMPT_ACCEPTANCE_PROGRESS_EVENTS.has(event.type),
               }).then(response => {
                 logPromptResponse(response.success);
+                if (response.success) {
+                  delivery.accept?.();
+                  if (command.streamingBehavior === 'followUp' && delivery.declaresDirectories) {
+                    if (ctx.turnSettled) invalidateDirectoryContext();
+                    else queuedDirectoryDeclaration = true;
+                  }
+                }
                 return response;
               }, error => {
                 logPromptResponse(false);
@@ -7407,19 +7466,14 @@ export class PiAgent extends BaseAgent {
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
         await awaitRuntimeCapabilitiesForSlashCommand(text);
         if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
-        const promptText = composePiPromptText(
-          text,
-          [piExtraDirsPrompt(mutableExtraDirs, mutableWritableDirs, mutableLibraryRoot), libraryNativeReadContext(mutableLibraryRoot, mutableExtraDirs, text)].filter(Boolean).join("\n\n"),
-          runtimeCapabilityManifest,
-        );
+        const manifest = runtimeCapabilityManifest;
         const managedExtensionCommandName = managedExtensionSlashCommandName(
-          promptText,
-          runtimeCapabilityManifest,
+          text,
+          manifest,
         );
         const managedExtensionCommand = managedExtensionCommandName !== undefined;
         const command: Record<string, unknown> = {
           type: managedExtensionCommand ? 'prompt' : 'steer',
-          message: escapeLeadingSlashCommand(promptText, runtimeCapabilityManifest),
         };
         if (images.length > 0) command.images = images;
         const isDoctorCommand = isContextModeDoctorCommandName(managedExtensionCommandName);
@@ -7435,7 +7489,12 @@ export class PiAgent extends BaseAgent {
                 throw new Error('No active Pi turn for the async question answer');
               }
             }
-            return proc.request(command);
+            if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
+            const delivery = preparePromptDelivery(text, manifest);
+            command.message = escapeLeadingSlashCommand(delivery.text, manifest);
+            const response = await proc.request(command);
+            if (response.success) delivery.accept?.();
+            return response;
           });
         } catch (error) {
           if (!managedPackageRoute.accepted) throw error;
@@ -7776,6 +7835,7 @@ export class PiAgent extends BaseAgent {
         }
         const forked = await proc.request({ type: 'fork', entryId });
         if (!forked.success) throw new Error(`pi rewind fork failed: ${forked.error ?? 'unknown'}`);
+        invalidateDirectoryContext();
         runtimeCapabilityGeneration++;
         publishRuntimeCapabilities(undefined);
         const state = await proc.request({ type: 'get_state' });
@@ -7841,6 +7901,7 @@ export class PiAgent extends BaseAgent {
         if (!switched.success) {
           throw new Error(`pi branch navigation failed: ${switched.error ?? 'unknown'}`);
         }
+        invalidateDirectoryContext();
 
         const after = await proc.request({ type: 'get_tree' });
         if (!after.success) throw new Error(`pi get_tree after navigation failed: ${after.error ?? 'unknown'}`);

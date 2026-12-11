@@ -513,6 +513,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             permissionMode: input.permissionMode,
             ...(input.workingDir ? { workingDir: input.workingDir } : {}),
             title: input.title,
+            ...(input.hidden === true ? { hidden: true } : {}),
             lead: {
               leadSessionId: input.leadSessionId,
               leadTitle: await deps.readLeadTitle(input.leadSessionId).catch(() => ''),

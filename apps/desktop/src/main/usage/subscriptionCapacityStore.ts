@@ -8,6 +8,7 @@ import {
   observeCapacityQuota,
   parseSubscriptionCapacityFile,
   recordCapacityTurn,
+  type GoogleCapacityPlan,
   type ObserveCapacityQuotaInput,
   type RecordCapacityTurnInput,
   type SubscriptionCapacityEstimate,
@@ -109,18 +110,31 @@ export class SubscriptionCapacityStore {
     return true;
   }
 
+  googlePlan(accountScopeKey: string): GoogleCapacityPlan | undefined {
+    return this.load(this.filePath()).googlePlans?.[accountScopeKey];
+  }
+
+  reconcileGooglePlan(accountScopeKey: string, email: string, tier: string, atMs: number): GoogleCapacityPlan {
+    const target = this.filePath();
+    const file = this.load(target);
+    const fingerprint = createHash('sha256').update(JSON.stringify([email.trim().toLowerCase(), tier])).digest('hex');
+    const previous = file.googlePlans?.[accountScopeKey];
+    if (previous?.fingerprint === fingerprint) return previous;
+    const plan = { fingerprint, changedAtMs: previous ? atMs : 0 };
+    (file.googlePlans ??= {})[accountScopeKey] = plan;
+    const removed = previous && removePools(file, accountScopeKey);
+    this.scheduleSave(target);
+    if (removed) this.notify();
+    return plan;
+  }
+
   clearAccount(accountScopeKey: string): boolean {
     const target = this.filePath();
     const file = this.load(target);
-    const prefix = `${accountScopeKey}|`;
-    let removed = Boolean(file.codexAccountFingerprints?.[accountScopeKey]);
-    if (removed) delete file.codexAccountFingerprints![accountScopeKey];
-    for (const key of Object.keys(file.pools)) {
-      if (key.startsWith(prefix) || file.pools[key]?.accountScopeKey === accountScopeKey) {
-        delete file.pools[key];
-        removed = true;
-      }
-    }
+    const bound = Boolean(file.codexAccountFingerprints?.[accountScopeKey] || file.googlePlans?.[accountScopeKey]);
+    delete file.codexAccountFingerprints?.[accountScopeKey];
+    delete file.googlePlans?.[accountScopeKey];
+    const removed = removePools(file, accountScopeKey) || bound;
     if (removed) {
       this.scheduleSave(target);
       this.notify();
@@ -208,6 +222,18 @@ export class SubscriptionCapacityStore {
       }
     }
   }
+}
+
+function removePools(file: SubscriptionCapacityFile, accountScopeKey: string): boolean {
+  const prefix = `${accountScopeKey}|`;
+  let removed = false;
+  for (const [key, record] of Object.entries(file.pools)) {
+    if (key.startsWith(prefix) || record.accountScopeKey === accountScopeKey) {
+      delete file.pools[key];
+      removed = true;
+    }
+  }
+  return removed;
 }
 
 function didRecordChange(

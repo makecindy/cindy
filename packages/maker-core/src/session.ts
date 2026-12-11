@@ -1,3 +1,4 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
   parseOutputLimitDetails,
@@ -3361,7 +3362,10 @@ export class Session {
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();
-    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event', 'session_event_loop_crashed');
+    const remoteRecoveryReason = handleDiag?.remoteRecoveryReason;
+    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event',
+      remoteRecoveryReason === REMOTE_RUN_ENDED_REASON || remoteRecoveryReason === REMOTE_RUN_MANUAL_RECOVERY_REASON
+        ? remoteRecoveryReason : 'session_event_loop_crashed');
     this.clearTurnStallWatchdog();
     this.cancelSendReservation(this.sendReservation);
     this.sendReservation = null;
