@@ -41,5 +41,8 @@ export function readDelegatedMigrationScope(scope: MigrationScope, instanceId?: 
   if (!state) return true;
   if (state.ownerBoundaryPending || state.ownerGeneration !== scope.generation || state.realm !== scope.realm) return false;
   if (state.isAuthenticated) return state.dataOwnerId === scope.owner;
+  if (instanceId && state.mode === 'signed-out' && state.user === null && state.dataOwnerId === null
+    && (state.owner === null || state.owner === scope.owner) && !state.credentialStoreUnavailable
+    && !state.hostUnavailable && state.ok !== false) return true;
   return instanceId && openingRefreshes.get(state) === instanceId ? openingAttachments.get(state) ?? false : false;
 }
