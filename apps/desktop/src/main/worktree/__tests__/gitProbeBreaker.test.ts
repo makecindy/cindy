@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { GitExecError } from '../gitExec';
+import { GitExecError, type gitExec } from '../gitExec';
 import {
   CONSECUTIVE_STATUS_TIMEOUT_LIMIT,
   createConsecutiveTimeoutBreaker,
+  createGitProbeCircuit,
+  GitProbeSkippedError,
   isGitTimeoutError,
 } from '../gitProbeBreaker';
 
@@ -160,4 +162,107 @@ describe('createConsecutiveTimeoutBreaker', () => {
       expect(breaker.timeoutCount).toBe(3);
     },
   );
+});
+
+describe('createGitProbeCircuit', () => {
+  const ok = { stdout: '', stderr: '' };
+
+  it('keeps an independent consecutive streak per probe kind and fails every kind closed once any kind trips', async () => {
+    const circuit = createGitProbeCircuit(3);
+    const statusTimeout = () => Promise.reject(timeoutError());
+
+    await expect(circuit.run('status', statusTimeout)).rejects.toMatchObject({ timedOut: true });
+    await expect(circuit.run('status', statusTimeout)).rejects.toMatchObject({ timedOut: true });
+    for (let round = 0; round < 2; round += 1) {
+      await expect(circuit.run('log', () => Promise.reject(timeoutError()))).rejects.toMatchObject({ timedOut: true });
+      await expect(circuit.run('reflog', async () => 'answered')).resolves.toEqual({ skipped: false, value: 'answered' });
+    }
+    expect(circuit.tripped).toBe(false);
+    expect(circuit.trippedProbes).toEqual([]);
+
+    await expect(circuit.run('log', () => Promise.reject(timeoutError()))).rejects.toMatchObject({ timedOut: true });
+    expect(circuit.tripped).toBe(true);
+    expect(circuit.trippedProbes).toEqual(['log']);
+
+    let ranAfterTrip = 0;
+    const counted = async () => {
+      ranAfterTrip += 1;
+      return 'late';
+    };
+    await expect(circuit.run('status', counted)).resolves.toEqual({ skipped: true });
+    await expect(circuit.run('reflog', counted)).resolves.toEqual({ skipped: true });
+    expect(ranAfterTrip).toBe(0);
+    expect(circuit.trySkip()).toBe(true);
+    expect(circuit.timeoutCount).toBe(5);
+    expect(circuit.skippedCount).toBe(3);
+  });
+
+  it('guards git calls before queueing and again right before spawn without counting their outcomes', async () => {
+    const circuit = createGitProbeCircuit(1);
+    const admitted = deferred<void>();
+    const order: string[] = [];
+    const spawned: string[] = [];
+    const queuedExec: typeof gitExec = async (args, _cwd, opts) => {
+      await admitted.promise;
+      opts?.assertBeforeSpawn?.();
+      spawned.push(args[0]);
+      return ok;
+    };
+    const guarded = circuit.guard(queuedExec);
+
+    const healthy = circuit.guard(async (args, _cwd, opts) => {
+      opts?.assertBeforeSpawn?.();
+      spawned.push(args[0]);
+      return ok;
+    });
+    await expect(
+      healthy(['status'], '/wt', { timeoutMs: 5_000, assertBeforeSpawn: () => order.push('caller') }),
+    ).resolves.toEqual(ok);
+    expect(order).toEqual(['caller']);
+    expect(spawned).toEqual(['status']);
+
+    const queued = guarded(['ls-files'], '/wt', { assertBeforeSpawn: () => order.push('caller-queued') });
+    await expect(circuit.run('merge-base', () => Promise.reject(timeoutError()))).rejects.toMatchObject({ timedOut: true });
+    expect(circuit.tripped).toBe(true);
+    admitted.resolve();
+    await expect(queued).rejects.toBeInstanceOf(GitProbeSkippedError);
+    expect(order).toEqual(['caller', 'caller-queued']);
+
+    let reachedExec = false;
+    const afterTrip = circuit.guard(async () => {
+      reachedExec = true;
+      return ok;
+    });
+    await expect(afterTrip(['status'], '/wt')).rejects.toBeInstanceOf(GitProbeSkippedError);
+    expect(reachedExec).toBe(false);
+    expect(spawned).toEqual(['status']);
+    expect(circuit.timeoutCount).toBe(1);
+  });
+
+  it('tracks each git call by subcommand, propagates timeouts, and turns tripped calls into skipped-probe errors', async () => {
+    const circuit = createGitProbeCircuit(2);
+    const calls: string[] = [];
+    const tracked = circuit.track(async (args) => {
+      calls.push(args[0]);
+      if (args[0] === 'merge-base') throw timeoutError();
+      if (args[0] === 'rev-parse') {
+        throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: 'no upstream' });
+      }
+      return ok;
+    });
+
+    await expect(tracked(['merge-base', '--is-ancestor', 'HEAD', 'main'], '/a')).rejects.toMatchObject({ timedOut: true });
+    await expect(tracked(['rev-parse', '@{u}'], '/a')).rejects.toMatchObject({ exitCode: 128 });
+    await expect(tracked(['rev-list', '--count', 'main..HEAD'], '/a')).resolves.toEqual(ok);
+    expect(circuit.tripped).toBe(false);
+
+    await expect(tracked(['merge-base', '--is-ancestor', 'HEAD', 'main'], '/b')).rejects.toMatchObject({ timedOut: true });
+    expect(circuit.trippedProbes).toEqual(['merge-base']);
+
+    await expect(tracked(['rev-list', '--count', 'main..HEAD'], '/c')).rejects.toBeInstanceOf(GitProbeSkippedError);
+    expect(isGitTimeoutError(new GitProbeSkippedError())).toBe(false);
+    expect(calls).toEqual(['merge-base', 'rev-parse', 'rev-list', 'merge-base']);
+    expect(circuit.timeoutCount).toBe(2);
+    expect(circuit.skippedCount).toBe(1);
+  });
 });
