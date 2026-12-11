@@ -306,10 +306,10 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
   }
 
   function publishCreatedWorker(params: { leadSessionId: string; botId?: string },
-    created: { workerSessionId: string; executionDeviceId?: string | null }, check?: () => void) {
+    created: { workerSessionId: string; executionDeviceId?: string | null; hidden?: boolean }, check?: () => void) {
     const publish = () => {
       check?.();
-      deps.broadcastSessionCreated(created.workerSessionId);
+      if (created.hidden !== true) deps.broadcastSessionCreated(created.workerSessionId);
       deps.broadcastOrcaWorkerChanged(params.leadSessionId);
     };
     check?.();

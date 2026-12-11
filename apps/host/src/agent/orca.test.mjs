@@ -59,6 +59,7 @@ import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { normalizeRecentWorkdirPath, removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
 import { createHostSessionClose } from './session-close.ts';
 import { createHostService } from '../service.mjs';
+import { orcaMembersAssembly } from '../assembly/orca-members.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { makerWorkerPermissionIpcBindings } from '../ipc-bindings/maker-worker-permission.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
@@ -204,7 +205,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   setSessionOpeningModelAdmission(async body => ({ ...body, model: body.model ?? model.id,
     providerId: body.providerId ?? provider.id }));
   const insert = (id, opts = {}) => db.drizzle.insert(sessions).values({
-    id, title: opts.title ?? id, status: 'active', source: 'desktop', workingDir: profile, workspaceKind: 'project',
+    id, title: opts.title ?? id, status: 'active', source: 'desktop',
+    workingDir: opts.workingDir ?? profile,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    workspaceKind: opts.workspaceKind ?? 'project',
+    ...(opts.hiddenAt !== undefined ? { hiddenAt: opts.hiddenAt } : {}),
     agentKind: 'codex', model: model.id, providerId: provider.id, effort: 'medium', permissionMode: opts.permissionMode ?? 'auto',
     createdAt: Date.now(), updatedAt: Date.now(),
   });
@@ -1690,6 +1695,25 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }
     });
     assert.ok((await call(phone, ORCA_EXECUTION_DEVICES_CHANNEL)).devices.some(item => item.deviceId === 'desktop' && item.supported));
+    await t.test('the native window directory rechecks the execution target before HTTP delivery', async () => {
+      const entry = HOST_IPC_FAMILIES['orca-members'].find(item => item.channel === ORCA_EXECUTION_DEVICES_CHANNEL);
+      const owner = { dataOwnerId: ownerId, ownerGeneration: 1 };
+      let allowed = true;
+      const bindings = orcaMembersAssembly.bind({
+        memberOrca: () => runtime.orca,
+        memberCatalogAccess: () => peer => () => peer === 'desktop' && allowed,
+        localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false },
+      });
+      const route = createHostIpcRoute({ entries: [entry], instanceId: 'test-host', readOwnerStamp: () => owner,
+        bindings: { [entry.channel]: bindings[entry.channel] } });
+      const reply = await route.handle({ channel: entry.channel, caller: 'local-api:test', trustedNativeClient: true,
+        body: { args: [], owner }, headers: { 'x-cindy-host-instance': 'test-host', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) } });
+      assert.equal(reply.body.ok, true, JSON.stringify(reply.body));
+      assert.deepEqual(reply.body.result.devices.map(device => device.deviceId), ['desktop']);
+      const deliver = await reply.prepareReply();
+      allowed = false;
+      assert.equal(deliver().status, 409);
+    });
     const createOptions = {
       leadSessionId: 'lead', executionDeviceId: 'desktop', agent: 'codex', model: model.id,
       providerId: provider.id, role: 'tester',
@@ -1973,6 +1997,23 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       t.mock.timers.reset();
     }
     await call(phone, MAKER_INVOKE.WORKER_ARCHIVE, { leadSessionId: 'lead', workerId });
+  });
+
+  await t.test('propagates hiddenAt and dialogue workspaceKind from a hidden dialogue Lead to subdirectory Workers', async () => {
+    const hiddenLeadId = 'hidden-dialogue-lead';
+    const leadDir = path.join(profile, 'hidden-dialogue-workspace');
+    const runDir = path.join(leadDir, 'eval-runs', 'run-uuid-1');
+    await fs.mkdir(runDir, { recursive: true });
+    await insert(hiddenLeadId, { workingDir: leadDir, workspaceKind: 'dialogue', hiddenAt: Date.now() });
+    assert.equal((await fromAgent(runtime.mcp, hiddenLeadId, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
+    const created = await fromAgent(runtime.mcp, hiddenLeadId, 'create_worker', {
+      agent: 'codex', model: model.id, provider_id: provider.id, role: 'developer', label: 'eval-run-1', working_dir: runDir,
+    });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const workerRow = sql.prepare('SELECT hidden_at, workspace_kind, working_dir FROM sessions WHERE id = ?').get(created.worker_session_id);
+    assert.equal(typeof workerRow.hidden_at, 'number');
+    assert.equal(workerRow.workspace_kind, 'dialogue');
+    assert.equal(workerRow.working_dir, await fs.realpath(runDir));
   });
 
   await call(phone, 'device-link:subscribe', { topics: ['session:unattended'] });

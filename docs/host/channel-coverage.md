@@ -67,6 +67,7 @@
 | C-设备互联（两半已接通） | Host 已注册此名称，未找到产品端按此名称发起请求；手机 listWorkers 使用另一条 local-db 路由。底层成员查询有实际调用。 见 apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:323、apps/host/src/main.ts:5261。 | `invoke:^maker:worker:list$` | — |
 | C-设备互联（两半已接通） | 窗口核对空名单的活动团队时走 Host 合同，设备互联也使用同一个编排 store。 见 apps/host/src/assembly/orca-worker-index.ts、apps/host/src/agent/orca.ts:909。 | `invoke:^local-db:orca-workflows:get-by-lead$` | — |
 | C-设备互联（两半已接通） | 编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。 | `invoke:^maker:orca:remote-worker:bridge$` | — |
+| C-设备互联（两半已接通） | 成员设备接收同账号控制端的目录请求，查询本机模型；不支持的目标由执行端明确拒绝。 见 apps/desktop/src/main/maker-ipc/orcaRemoteWorkers.ts、apps/host/src/device-link.ts、apps/host/src/agent/session-handoff.ts。 | `invoke:^maker:orca:remote-worker:models$` | — |
 | C-设备互联（两半已接通） | 设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。 见 apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:caps$` | — |
 | C-设备互联（两半已接通） | 结束运行时向成员设备释放；Host receiver 处理 release。 见 apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:release$` | — |
 | C-设备互联（两半已接通） | Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。 见 apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。 | `invoke:^maker:worker:idle$` | — |
@@ -94,6 +95,15 @@
 | legacy | 旧的桌面自定义项查询保留兼容 | `^maker:list-customizations$` | — |
 | legacy | 旧的窗口导出入口保留本地保存对话框 | `^maker:export-session-html$` | — |
 | legacy | 旧工作区扫描入口保留在 Desktop | <code>^workspace:scan-(at-resources&#124;slash-commands)$</code> | — |
+| legacy | Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁 | <code>invoke:^app:(cancel-cindy-make-source&#124;cancel-cindy-make-task&#124;cindy-make-contribution&#124;cindy-make-history&#124;cindy-make-history-action&#124;cindy-make-history-build&#124;cindy-make-history-cancel-build&#124;cindy-make-personal-remote&#124;cindy-make-sync&#124;cindy-make-test&#124;cindy-versions-action&#124;cindy-versions-state&#124;get-cindy-make-settings&#124;get-cindy-make-source-status&#124;get-cindy-make-state&#124;manage-cindy-make-task&#124;open-cindy-make-source-dir&#124;open-cindy-make-tools-dir&#124;start-cindy-make-task)$</code> | — |
+| legacy | 预载桥无窗口调用：instance-claim 固定以 CLOUD_SETTINGS_ADMISSION_CLOSED 拒绝，instance-capacity 只读云端实例数（cloud-settings-client/onboarding.ts:129-134）；窗口用 instance-access、instance-list 等其余桥 | <code>invoke:^cloud-settings-client:instance-(claim&#124;capacity)$</code> | — |
+| legacy | 预载桥无窗口调用，处理器只调云端接口、不写本机：set-anonymity 发 PATCH 作者设置（plugin-contributions/api.ts:182），delete-my-review 发 DELETE 评价（plugin-market/api.ts:283） | <code>invoke:^(plugin-contributions:set-anonymity&#124;plugin-market:delete-my-review)$</code> | — |
+| B | 独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据 | <code>invoke:^(cloud-login-window:(state&#124;presented)&#124;device-terminal:(state&#124;ready&#124;presented))$</code> | — |
+| W | 窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态 | `invoke:^legacy-migration:confirm$` | — |
+| W | 启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业 | `invoke:^local-db:maintenance:startup-progress$` | — |
+| W | 外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读 | `invoke:^local-themes:write$` | — |
+| C-两段式（窗口半段） | 窗口在访达／资源管理器打开对话或伙伴工作目录；客户端模式只注册 open，目录的读取、选择与重置已由 Host 合同承担 | <code>invoke:^(dialogue&#124;buddy)-workspace:open$</code> | — |
+| C-窗口本地 | 用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格，与 read-file-bytes 同一读取方式 | <code>invoke:^(local-db:session-share:classify-path&#124;read-spreadsheet-preview)$</code> | — |
 | B | 窗口标注和邮件预览通过可信的桌面图片读取入口取得字节 | `^media:read-image-bytes$` | — |
 | B | 插件 UI 提示的稍后状态随桌面进程退出清空 | `^ghosts:defer-ui-prompt$` | — |
 | B | 窗口外壳、窗口布局与多窗口 | <code>^(window[-:]&#124;window$&#124;win:&#124;titlebar&#124;fullscreen&#124;toggle-fullscreen&#124;get-fullscreen-state&#124;get-window-maximized-state&#124;find-in-page&#124;page-zoom&#124;theme:&#124;app-menu:&#124;app-locale:&#124;startup-gate&#124;maker:secondary-window:&#124;maker:open-session-in-new-window&#124;maker:session-drag-preview&#124;maker:sidebar-tab-drag-preview&#124;maker:sidebar-tab-window&#124;sidebar-tab-window&#124;maker:rsb-window&#124;rsb-window&#124;resource-usage-window&#124;agent-island&#124;menubar)</code> | <code>^(sidebar-tab-window&#124;sidebarWindowExpansionIpc&#124;right-sidebar-window&#124;resource-usage-window&#124;agent-island&#124;menubar&#124;windowMaximizedStateIpc)&#92;b</code> |
@@ -182,33 +192,33 @@
 | `app-shortcuts:reset-all` | invoke | B（窗口快捷键的本机注册、设置与通知） | 窗口本地照常处理 | 0 | `app-shortcuts/index.ts` |
 | `app-shortcuts:set-override` | invoke | B（窗口快捷键的本机注册、设置与通知） | 窗口本地照常处理 | 0 | `app-shortcuts/index.ts` |
 | `app-shortcuts:set-recording` | event | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `app-shortcuts/index.ts` |
-| `app:cancel-cindy-make-source` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cancel-cindy-make-task` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-contribution` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-history` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-history-action` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-history-build` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-history-cancel-build` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
+| `app:cancel-cindy-make-source` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cancel-cindy-make-task` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-contribution` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-history` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-history-action` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-history-build` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-history-cancel-build` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
 | `app:cindy-make-history-open-build` | invoke | C-两段式（窗口做界面动作，数据调 Host）（Cindy Make，但处理函数用到窗口 API：shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `app:cindy-make-merge` | invoke | legacy（裸桥 cindyMakeMerge 未被窗口使用。历史操作直接调用 actUpstreamMerge；该业务函数仍有使用者。 见 apps/desktop/src/main/cindy-make/historyRuntime.ts:735。） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-personal-remote` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-sync` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-make-test` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-versions-action` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:cindy-versions-state` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-personal-remote` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-sync` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-make-test` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-versions-action` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:cindy-versions-state` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
 | `app:get-arm64-translation` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 2 | `bootstrap-electron.ts` |
-| `app:get-cindy-make-settings` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:get-cindy-make-source-status` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:get-cindy-make-state` | invoke | A（Cindy Make） | — | 1 | `bootstrap-electron.ts` |
-| `app:manage-cindy-make-task` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:open-cindy-make-source-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
-| `app:open-cindy-make-tools-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
+| `app:get-cindy-make-settings` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:get-cindy-make-source-status` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:get-cindy-make-state` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 1 | `bootstrap-electron.ts` |
+| `app:manage-cindy-make-task` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:open-cindy-make-source-dir` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
+| `app:open-cindy-make-tools-dir` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
 | `app:open-logs-dir` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `app:open-subagent-runs-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `app:prepare-cindy-make-workspace` | invoke | legacy（同名 main 函数是处理器的被调方。没有其他生产入口调用这个 preload 方法。 见 apps/desktop/src/main/bootstrap-electron.ts:9005。） | — | 0 | `bootstrap-electron.ts` |
 | `app:ready-for-bot` | invoke | W（可信窗口发出就绪信号，由桌面启动编排接收） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `app:set-cindy-make-sync-latest-before-build` | invoke | legacy（设置写函数只有该处理器调用。查询、启动构建和同步使用各自的桥。 见 apps/desktop/src/main/cindy-make/settingsStore.ts:36。） | — | 0 | `bootstrap-electron.ts` |
-| `app:start-cindy-make-task` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
+| `app:start-cindy-make-task` | invoke | legacy（Cindy Make 已下线：packages/maker-shared/src/cindyMakeFeature.ts 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁） | — | 0 | `bootstrap-electron.ts` |
 | `appearance-settings:ensure-wallpaper-image` | invoke | A（设置与偏好） | — | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:ensure-wallpaper-video` | invoke | A（设置与偏好） | — | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:get` | invoke | W（窗口读取本机外观设置，并向本机窗口广播当前外观） | 窗口本地照常处理 | 1 | `appearance-settings-ipc.ts` |
@@ -317,7 +327,7 @@
 | `browser-backend:set-use-real-profile` | invoke | contract | — | 0 | `mcp-integrations/browser.desktop.ts` |
 | `buddy-workspace:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `buddy-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `buddy-workspace:open` | invoke | C-两段式（窗口半段）（窗口在访达／资源管理器打开对话或伙伴工作目录；客户端模式只注册 open，目录的读取、选择与重置已由 Host 合同承担） | 两次快照都未注册（按需注册或未走到） | 0 | `bootstrap-electron.ts` |
 | `buddy-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `builtin-api-key-has` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` 等 2 个文件 |
 | `builtin-api-key-remove` | invoke | contract | — | 0 | `host-settings/managementCalls.ts` 等 2 个文件 |
@@ -344,15 +354,15 @@
 | `cloud-login-window:end` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-login-window:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-login-window:poll` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-login-window:presented` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:presented` | invoke | B（独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据） | 两次快照都未注册（按需注册或未走到） | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-login-window:ready` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-login-window:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-login-window:state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-login-window:state` | invoke | B（独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据） | 两次快照都未注册（按需注册或未走到） | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:cancel-authorizations` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-capacity` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-claim` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-capacity` | invoke | legacy（预载桥无窗口调用：instance-claim 固定以 CLOUD_SETTINGS_ADMISSION_CLOSED 拒绝，instance-capacity 只读云端实例数（cloud-settings-client/onboarding.ts:129-134）；窗口用 instance-access、instance-list 等其余桥） | — | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-claim` | invoke | legacy（预载桥无窗口调用：instance-claim 固定以 CLOUD_SETTINGS_ADMISSION_CLOSED 拒绝，instance-capacity 只读云端实例数（cloud-settings-client/onboarding.ts:129-134）；窗口用 instance-access、instance-list 等其余桥） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-initialize` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-login-close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
@@ -450,11 +460,11 @@
 | `device-link:wol:set-trusted-proxy` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
 | `device-link:wol:wake-device` | invoke | B（过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端） | 两次快照都未注册（按需注册或未走到） | 0 | `device-link/ipc.ts` |
 | `device-terminal:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `device-terminal-window/windows.ts` |
-| `device-terminal:presented` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `device-terminal-window/windows.ts` |
-| `device-terminal:ready` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `device-terminal-window/windows.ts` |
+| `device-terminal:presented` | invoke | B（独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据） | 两次快照都未注册（按需注册或未走到） | 0 | `device-terminal-window/windows.ts` |
+| `device-terminal:ready` | invoke | B（独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据） | 两次快照都未注册（按需注册或未走到） | 0 | `device-terminal-window/windows.ts` |
 | `device-terminal:resize` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `device-terminal-window/windows.ts` |
 | `device-terminal:start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `device-terminal-window/windows.ts` |
-| `device-terminal:state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `device-terminal-window/windows.ts` |
+| `device-terminal:state` | invoke | B（独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据） | 两次快照都未注册（按需注册或未走到） | 0 | `device-terminal-window/windows.ts` |
 | `device-terminal:write` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `device-terminal-window/windows.ts` |
 | `dialog:authorize-recent-writable-directory` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialog:show-open-directory` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
@@ -462,7 +472,7 @@
 | `dialog:show-open-resource` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:choose` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
-| `dialogue-workspace:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `dialogue-workspace:open` | invoke | C-两段式（窗口半段）（窗口在访达／资源管理器打开对话或伙伴工作目录；客户端模式只注册 open，目录的读取、选择与重置已由 Host 合同承担） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `dialogue-workspace:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `dingtalkBot:clear` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/dingtalk/index.ts` |
 | `dingtalkBot:get-state` | invoke | A（伙伴与 IM） | — | 1 | `packages/lizi-im/src/dingtalk/index.ts` |
@@ -665,7 +675,7 @@
 | `learn:get-proposal-diff` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` 等 2 个文件 |
 | `learn:list-runs` | invoke | contract | — | 18 | `learn-host/registerIpc.ts` 等 2 个文件 |
 | `learn:start` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` 等 2 个文件 |
-| `legacy-migration:confirm` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `legacyUserDataMigration.ts` |
+| `legacy-migration:confirm` | invoke | W（窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态） | 窗口本地照常处理 | 0 | `legacyUserDataMigration.ts` |
 | `legacy-migration:get-state` | invoke | W（窗口读取 Desktop 存量迁移执行进程的阶段和进度） | 窗口本地照常处理 | 1 | `legacyUserDataMigration.ts` |
 | `live-screen-embed:channel-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
 | `live-screen-embed:close` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
@@ -700,7 +710,7 @@
 | `local-db:bots:model-chain-settings-set` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:owns-project` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:project-repository` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
-| `local-db:bots:projects:list` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
+| `local-db:bots:projects:list` | invoke | contract | — | 0 | `localDb/ipc/bots.ts` 等 2 个文件 |
 | `local-db:bots:projects:set` | invoke | A（伙伴与 IM） | — | 0 | `localDb/ipc/bots.ts` |
 | `local-db:bots:read-state:get` | invoke | contract | — | 1 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
 | `local-db:bots:read-state:update` | invoke | contract | — | 6 | `maker-ipc/botReadStateIpc.ts` 等 2 个文件 |
@@ -730,7 +740,7 @@
 | `local-db:maintenance:open-last-backup-directory` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:scan` | invoke | A（任务、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:maintenance:schedule` | invoke | A（任务、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
-| `local-db:maintenance:startup-progress` | invoke | A（任务、消息与输入队列） | — | 1 | `bootstrap-electron.ts` |
+| `local-db:maintenance:startup-progress` | invoke | W（启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `local-db:messages:around` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:around-client-id` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:create` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
@@ -765,7 +775,7 @@
 | `local-db:session-import:start` | invoke | A（任务、消息与输入队列） | — | 0 | `session-import/ipc.ts` |
 | `local-db:session-import:status` | invoke | A（任务、消息与输入队列） | — | 1 | `session-import/ipc.ts` |
 | `local-db:session-share:cancel` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/session-share.ts` |
-| `local-db:session-share:classify-path` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/session-share.ts` |
+| `local-db:session-share:classify-path` | invoke | C-窗口本地（用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格，与 read-file-bytes 同一读取方式） | 窗口本地照常处理 | 0 | `localDb/ipc/session-share.ts` |
 | `local-db:session-share:commit` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/session-share.ts` |
 | `local-db:session-share:export` | invoke | C-两段式（窗口做界面动作，数据调 Host）（任务、消息与输入队列，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `localDb/ipc/session-share.ts` |
 | `local-db:session-share:inspect` | invoke | C-两段式（窗口做界面动作，数据调 Host）（任务、消息与输入队列，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `localDb/ipc/session-share.ts` |
@@ -800,7 +810,7 @@
 | `local-themes:list` | invoke | W（窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器） | 窗口本地照常处理 | 1 | `local-themes/register.ts` |
 | `local-themes:list-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 3 | `local-themes/register.ts` |
 | `local-themes:open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `local-themes/register.ts` |
-| `local-themes:write` | invoke | A（设置与偏好） | — | 0 | `local-themes/register.ts` |
+| `local-themes:write` | invoke | W（外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读） | 窗口本地照常处理 | 0 | `local-themes/register.ts` |
 | `log-upload:accept-manual-consent` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/index.ts` |
 | `log-upload:diagnostics-preview` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
 | `log-upload:diagnostics-record` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 两次快照都未注册（按需注册或未走到） | 0 | `log-upload/structuredDiagnosticsRuntime.ts` |
@@ -850,7 +860,7 @@
 | `maker:auxiliary-model-settings:test` | invoke | contract | — | 0 | `maker-ipc/auxiliary-model-settings.ts` 等 2 个文件 |
 | `maker:background-task:output-tail` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:bot-delegation:cancel` | invoke | legacy（旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。 见 apps/desktop/src/main/maker-ipc/retiredBotDelegationIpc.ts:7。） | — | 0 | `maker-ipc/retiredBotDelegationIpc.ts` |
-| `maker:bot-delegations:list` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
+| `maker:bot-delegations:list` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:bot-direct-message-thread:get` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:continue` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:create` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -1132,11 +1142,11 @@
 | `maker:navigate-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:open-session-in-new-window` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:open-session-in-new-window-if-dropped-outside` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `maker:orca:execution-devices` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
+| `maker:orca:execution-devices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:orca:remote-worker:archive` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:bridge` | invoke | C-设备互联（两半已接通）（编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。） | — | 0 | `maker-ipc/register.ts` |
 | `maker:orca:remote-worker:caps` | invoke | C-设备互联（两半已接通）（设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。 见 apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
-| `maker:orca:remote-worker:models` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
+| `maker:orca:remote-worker:models` | invoke | C-设备互联（两半已接通）（成员设备接收同账号控制端的目录请求，查询本机模型；不支持的目标由执行端明确拒绝。 见 apps/desktop/src/main/maker-ipc/orcaRemoteWorkers.ts、apps/host/src/device-link.ts、apps/host/src/agent/session-handoff.ts。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:open` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:release` | invoke | C-设备互联（两半已接通）（结束运行时向成员设备释放；Host receiver 处理 release。 见 apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:persist-turn-error-deferred` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
@@ -1444,7 +1454,7 @@
 | `plugin-contributions:prepare` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:releases` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:review-updates` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
-| `plugin-contributions:set-anonymity` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
+| `plugin-contributions:set-anonymity` | invoke | legacy（预载桥无窗口调用，处理器只调云端接口、不写本机：set-anonymity 发 PATCH 作者设置（plugin-contributions/api.ts:182），delete-my-review 发 DELETE 评价（plugin-market/api.ts:283）） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:status` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:submission` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
 | `plugin-contributions:submit` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-contributions/registerIpc.ts` |
@@ -1453,7 +1463,7 @@
 | `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:cancel-official-model-plugins` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
-| `plugin-market:delete-my-review` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:delete-my-review` | invoke | legacy（预载桥无窗口调用，处理器只调云端接口、不写本机：set-anonymity 发 PATCH 作者设置（plugin-contributions/api.ts:182），delete-my-review 发 DELETE 评价（plugin-market/api.ts:283）） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:detail` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:git-preflight` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:install` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
@@ -1505,7 +1515,7 @@
 | `quota-tray:event` | event | B（Windows 托盘额度面板：只属于面板窗口自身的事件（就绪、绘制、尺寸与收起），只有发出事件的那个面板窗口能收到） | 两次快照都未注册（按需注册或未走到） | 0 | `quota-overview/windowsPanel.ts` |
 | `read-file-bytes` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `read-file-for-attachment` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
-| `read-spreadsheet-preview` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `read-spreadsheet-preview` | invoke | C-窗口本地（用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格，与 read-file-bytes 同一读取方式） | 两次快照都未注册（按需注册或未走到） | 0 | `bootstrap-electron.ts` |
 | `recording-audio:data` | event | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `region-screenshot/recordingAudio.ts` |
 | `recording-audio:register` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `region-screenshot/recordingAudio.ts` |
 | `recording-audio:state` | event | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 窗口本地照常处理 | 0 | `region-screenshot/recordingAudio.ts` |

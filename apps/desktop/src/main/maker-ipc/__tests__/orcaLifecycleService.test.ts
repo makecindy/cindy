@@ -1547,4 +1547,27 @@ describe('Full access Lead defaults collaborative Workers to Full access', () =>
     );
     expect(deps.setWorkerPermissionMode).not.toHaveBeenCalled();
   });
+
+  it('skips broadcastSessionCreated when the created Worker inherits hidden state', async () => {
+    const { deps, service } = createDeps({
+      getActiveTeamByLead: vi.fn(async () => activeTeam()),
+    });
+    const create = vi.mocked(deps.createWorkerInTeam);
+    const base = create.getMockImplementation()!;
+    create.mockImplementation(async (params, ...rest) => {
+      const created = await base(params, ...rest);
+      return created.ok ? { ...created, hidden: true } : created;
+    });
+
+    const created = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'developer',
+      agent: 'codex' as AgentKind,
+      label: 'hidden-worker',
+    });
+
+    expect(created).toMatchObject({ ok: true, hidden: true });
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+    expect(deps.broadcastOrcaWorkerChanged).toHaveBeenCalledWith('lead-1');
+  });
 });
