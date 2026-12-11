@@ -188,4 +188,35 @@ describe('motionPreference runtime', () => {
     mql.removeEventListener('change', onChange);
     expect(fake.nativeListenerCount()).toBe(0);
   });
+
+  it('supports AbortSignal listeners and detaches native subscriptions on abort', () => {
+    const fake = createFakeMatchMedia(true);
+    window.matchMedia = fake.matchMedia;
+
+    disposeRuntime = installMotionPreferenceRuntime({
+      getSync: () => ({ ...DEFAULT_APPEARANCE_SETTINGS, motionPreference: 'system' }),
+    });
+
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const skipped = vi.fn();
+    mql.addEventListener('change', skipped, { signal: preAborted.signal });
+    expect(fake.nativeListenerCount()).toBe(0);
+
+    const controller = new AbortController();
+    const active = vi.fn();
+    mql.addEventListener('change', active, { signal: controller.signal });
+    expect(fake.nativeListenerCount()).toBe(1);
+
+    applyMotionPreference('always');
+    expect(active).toHaveBeenCalledTimes(1);
+    expect(skipped).not.toHaveBeenCalled();
+
+    controller.abort();
+    expect(fake.nativeListenerCount()).toBe(0);
+
+    applyMotionPreference('reduce');
+    expect(active).toHaveBeenCalledTimes(1);
+  });
 });

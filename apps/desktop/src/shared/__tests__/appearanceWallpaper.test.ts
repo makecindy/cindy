@@ -114,6 +114,7 @@ describe('wallpaper catalog compatibility', () => {
         appIcon: 'default',
         customWallpaperUrl: '',
         wallpaperMotion: 'dynamic',
+        motionPreference: 'system',
         wallpaperOverlay: 0.35,
         uiFamily: 'Example Sans',
         codeFamily: 'Example Mono',

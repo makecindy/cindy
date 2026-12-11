@@ -14,8 +14,10 @@ import { applyFontSettings, getInitialFontSettings } from './hooks/useFontSettin
 import { followLocalThemeChanges, getInitialThemeVariant } from './hooks/useTheme';
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
+import { installMotionPreferenceRuntime } from './lib/motionPreference';
 
 document.documentElement.dataset.platform = window.electronAPI.platform;
+installMotionPreferenceRuntime();
 const imageEditor = !!window.regionScreenshotEditor;
 if (!imageEditor) {
   document.documentElement.style.background = 'transparent';

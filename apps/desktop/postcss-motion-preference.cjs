@@ -24,6 +24,19 @@ function isNestedRule(rule) {
   return false;
 }
 
+function prependNodesPreservingLeadingSpace(selector, insertedNodes) {
+  if (!insertedNodes.length) return;
+  const firstExisting = selector.nodes[0];
+  if (firstExisting && firstExisting.spaces && firstExisting.spaces.before) {
+    insertedNodes[0].spaces = {
+      ...insertedNodes[0].spaces,
+      before: firstExisting.spaces.before,
+    };
+    firstExisting.spaces.before = '';
+  }
+  selector.nodes.splice(0, 0, ...insertedNodes);
+}
+
 function rewriteRuleSelectors(selectorText, qualifier) {
   return selectorParser((selectors) => {
     const nextSelectors = [];
@@ -48,16 +61,25 @@ function rewriteRuleSelectors(selectorText, qualifier) {
       const universalIdx = leading.findIndex((node) => node.type === 'universal');
       if (universalIdx !== -1) {
         const selfClone = selector.clone();
-        selfClone.nodes.splice(universalIdx, 1, ...parseNodes(`:where(:root${qualifier})`));
+        const replacedUniversal = selfClone.nodes[universalIdx];
+        const selfNodes = parseNodes(`:where(:root${qualifier})`);
+        if (replacedUniversal && replacedUniversal.spaces && replacedUniversal.spaces.before) {
+          selfNodes[0].spaces = { ...selfNodes[0].spaces, before: replacedUniversal.spaces.before };
+        }
+        if (replacedUniversal && replacedUniversal.spaces && replacedUniversal.spaces.after) {
+          selfNodes[selfNodes.length - 1].spaces = {
+            ...selfNodes[selfNodes.length - 1].spaces,
+            after: replacedUniversal.spaces.after,
+          };
+        }
+        selfClone.nodes.splice(universalIdx, 1, ...selfNodes);
         nextSelectors.push(selfClone);
 
         const descendantClone = selector.clone();
-        descendantClone.nodes.splice(
-          0,
-          0,
+        prependNodesPreservingLeadingSpace(descendantClone, [
           ...parseNodes(`:where(:root${qualifier})`),
           selectorParser.combinator({ value: ' ' }),
-        );
+        ]);
         nextSelectors.push(descendantClone);
         continue;
       }
@@ -67,17 +89,15 @@ function rewriteRuleSelectors(selectorText, qualifier) {
         leading.length > 0 && leading[0].type === 'pseudo' && leading[0].value.startsWith('::');
 
       const descendantClone = selector.clone();
-      descendantClone.nodes.splice(
-        0,
-        0,
+      prependNodesPreservingLeadingSpace(descendantClone, [
         ...parseNodes(`:where(:root${qualifier})`),
         selectorParser.combinator({ value: ' ' }),
-      );
+      ]);
       nextSelectors.push(descendantClone);
 
       if (!hasNonHtmlTag && !startsWithPseudoElement) {
         const selfClone = selector.clone();
-        selfClone.nodes.splice(0, 0, ...parseNodes(`:where(:root${qualifier})`));
+        prependNodesPreservingLeadingSpace(selfClone, parseNodes(`:where(:root${qualifier})`));
         nextSelectors.push(selfClone);
       }
     }

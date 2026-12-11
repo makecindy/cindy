@@ -217,7 +217,7 @@ export function StreamFadeSection() {
     <SettingsSection title={t('settings.streamFade.title')} headingLevel={3}>
       <SettingsCard>
         <SettingsRow
-          id={motionSetting.targetId}
+          id={appearanceSettings.motionPreferenceLabel.targetId}
           title={t(motionSetting.titleKey)}
           hint={t(motionSetting.descriptionKey)}
           trailing={
@@ -254,7 +254,7 @@ export function StreamFadeSection() {
             <Select
               data-setting-id={indicatorSetting.id}
               label={t('settings.streamFade.runningIndicator.aria')}
-              width="xs"
+              width="sm"
               value={style}
               onValueChange={(next) => setStyle(next as RunningIndicatorStyle)}
               options={indicatorSetting.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}

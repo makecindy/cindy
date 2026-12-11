@@ -2165,7 +2165,7 @@
       "terminalShell": "默认终端 shell",
       "composer": "消息输入",
       "linkOpen": "打开链接",
-      "streamFade": "回复动效",
+      "streamFade": "动效",
       "compatMode": "小技巧",
       "voiceInput": "语音",
       "import": "任务导入",
@@ -6384,7 +6384,7 @@
       }
     },
     "streamFade": {
-      "title": "回复动效",
+      "title": "动效",
       "label": "文字渐显",
       "hint": "回复中的新文字逐渐显示。关闭后直接显示；启用减弱动效时不启用。",
       "toggleAria": "切换回复文字渐显效果",
@@ -6440,7 +6440,7 @@
       },
       "motionPreference": {
         "label": "界面动效",
-        "hint": "控制 Cindy 是否遵循系统的减少动效设置。选择「始终开启」可在系统开启减弱动态效果时保留加载与界面动画。",
+        "hint": "控制 Cindy 是否遵循系统的减弱动态效果设置。选择「始终开启」可在系统开启减弱动态效果时保留加载与界面动画。",
         "aria": "选择界面动效偏好",
         "saveFailed": "无法保存界面动效偏好",
         "options": {

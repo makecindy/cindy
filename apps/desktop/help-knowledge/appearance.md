@@ -1,11 +1,11 @@
 ---
 id: appearance
 title: Appearance, theme, wallpaper and fonts
-summary: Theme, appearance mode, local and imported themes, wallpaper, UI / code / terminal fonts, sidebar styles, panel layout, and reply animation — all in Settings > Appearance.
+summary: Theme, appearance mode, local and imported themes, wallpaper, UI / code / terminal fonts, sidebar styles, panel layout, and motion and animation — all in Settings > Appearance.
 tab: appearance
 ---
 
-Settings > Appearance controls how the app looks. It starts with **Theme** and **Appearance Mode**, followed by **Wallpaper**, **Fonts**, **Sidebar & panels**, and **Reply Animation**. Display language and notifications stay in Settings > General (see the language and notifications topic).
+Settings > Appearance controls how the app looks. It starts with **Theme** and **Appearance Mode**, followed by **Wallpaper**, **Fonts**, **Sidebar & panels**, and **Motion & Animation**. Display language and notifications stay in Settings > General (see the language and notifications topic).
 
 **Theme:**
 
@@ -34,7 +34,7 @@ Settings > Appearance controls how the app looks. It starts with **Theme** and *
 - Choose **None**, one of the built-in Cindy scenes / backgrounds, or **Custom wallpaper** for the whole app. The wallpaper is independent of the theme; **Reset** restores the default wallpaper, visibility, blur, and display settings.
 - **Choose Wallpaper** / **Replace Wallpaper** / **Remove Wallpaper**: PNG, JPEG or WebP up to 20 MB, or an MP4 (H.264) video up to 100 MB. It's stored on this device.
 - **Wallpaper playlist**: use **Add local files** to append one or more images or MP4s, then **Add built-in wallpaper** to include a built-in scene. The list and current item are saved on this device across restarts. **Next wallpaper** starts or advances the playlist. Select **In order** or **Random**, then switch manually, at an interval in minutes, or on startup. **Stop playlist** restores your single wallpaper and keeps the list. Removing a list entry releases its local media when nothing else references it.
-- **Display**: **Static** (default) or **Dynamic** for animated scenes and custom videos. Motion pauses when the window is hidden and follows your system's reduced-motion setting; videos loop silently.
+- **Display**: **Static** (default) or **Dynamic** for animated scenes and custom videos. Motion pauses when the window is hidden and follows your **Interface Motion** preference (which defaults to your system's reduced-motion setting); videos loop silently.
 - **Wallpaper Visibility** (0% hides it, 100% shows it without an overlay) and **Wallpaper Blur** (0 turns it off; blurring animated wallpaper uses more GPU).
 
 **Fonts:**
@@ -50,9 +50,10 @@ Settings > Appearance controls how the app looks. It starts with **Theme** and *
 - **List Style**: for unpinned sessions — **Text** uses one line; **List** adds a preview (same as **Display** in the sidebar's **Sidebar settings**; see the Sidebar topic).
 - **Panel layout**: panel positions and widths are saved automatically; **Restore default layout** puts them back.
 
-**Reply Animation:**
+**Motion & Animation:**
 
-- **Fade In Text**: new reply text fades in while it streams. Turn it off to show text immediately. It stays off when your system reduces motion.
+- **Interface Motion**: **Follow system** (default), **Always on**, or **Reduce motion**. Choose **Always on** to keep loading spinners, dynamic wallpapers, and UI animations running even when your operating system has Reduce Motion enabled.
+- **Fade In Text**: new reply text fades in while it streams. Turn it off to show text immediately. It stays off when motion is reduced.
 
 **Notes:**
 

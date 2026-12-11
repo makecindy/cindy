@@ -15,9 +15,11 @@ import { getInitialThemeVariant } from './hooks/useTheme';
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
+import { installMotionPreferenceRuntime } from './lib/motionPreference';
 
 document.documentElement.dataset.platform = window.electronAPI.platform;
 installHiddenAnimationGate();
+installMotionPreferenceRuntime();
 bootstrapLocalThemesSync();
 themeService.applyTheme(getInitialThemeVariant().theme);
 applyFontSettings(getInitialFontSettings());

@@ -271,7 +271,10 @@ export function QuotaTray() {
   const [hidden, setHidden] = useState(true);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const unsubscribe = window.quotaTray.subscribe(setView);
+    const unsubscribe = window.quotaTray.subscribe((nextView) => {
+      applyMotionPreference(nextView?.motionPreference);
+      setView(nextView);
+    });
     const offHidden = window.quotaTray.onWindowHiddenChange(hidden => {
       setHidden(hidden);
       if (hidden) setGeneration(value => value + 1);
@@ -279,9 +282,6 @@ export function QuotaTray() {
     window.quotaTray.ready();
     return () => { unsubscribe(); offHidden(); };
   }, []);
-  useEffect(() => {
-    applyMotionPreference(view?.motionPreference);
-  }, [view?.motionPreference]);
   useEffect(() => {
     if (!view) return;
     document.documentElement.lang = view.locale;

@@ -2251,7 +2251,7 @@
       "terminalShell": "Shell du terminal par défaut",
       "composer": "Saisie des messages",
       "linkOpen": "Ouverture des liens",
-      "streamFade": "Animation des réponses",
+      "streamFade": "Animations et mouvements",
       "compatMode": "Astuces",
       "voiceInput": "Voix",
       "import": "Import de tâches",
@@ -6560,7 +6560,7 @@
       }
     },
     "streamFade": {
-      "title": "Animation des réponses",
+      "title": "Animations et mouvements",
       "label": "Apparition progressive du texte",
       "hint": "Activé, le texte des nouvelles réponses apparaît en fondu ; désactivé, il s’affiche immédiatement. Cet effet reste désactivé lorsque les animations sont réduites.",
       "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses",

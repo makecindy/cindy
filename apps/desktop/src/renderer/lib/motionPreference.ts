@@ -72,12 +72,19 @@ function createProxiedMediaQueryList(
   nativeMql: MediaQueryList,
   kind: ReducedMotionQueryKind,
 ): MediaQueryList {
-  const listeners = new Map<MediaChangeListener, { once: boolean }>();
+  const listeners = new Map<MediaChangeListener, { once: boolean; cleanupSignal?: () => void }>();
   let onchangeHandler: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null = null;
   let lastMatches = resolveReducedMotionMatches(kind, nativeMql.matches);
   let attached = false;
 
   const hasSubscribers = (): boolean => listeners.size > 0 || onchangeHandler !== null;
+
+  const removeListenerRecord = (listener: MediaChangeListener): void => {
+    const existing = listeners.get(listener);
+    if (!existing) return;
+    existing.cleanupSignal?.();
+    listeners.delete(listener);
+  };
 
   const emitIfChanged = (): void => {
     const nextMatches = resolveReducedMotionMatches(kind, nativeMql.matches);
@@ -90,7 +97,7 @@ function createProxiedMediaQueryList(
     const snapshot = [...listeners.entries()];
     for (const [listener, opts] of snapshot) {
       if (!listeners.has(listener)) continue;
-      if (opts.once) listeners.delete(listener);
+      if (opts.once) removeListenerRecord(listener);
       invokeListener(listener, proxy, event);
     }
     syncSubscription();
@@ -142,23 +149,37 @@ function createProxiedMediaQueryList(
     },
     addEventListener(type: string, listener: MediaChangeListener | null, options?: boolean | AddEventListenerOptions) {
       if (type !== 'change' || !listener) return;
-      const once = typeof options === 'object' && options !== null && Boolean(options.once);
-      listeners.set(listener, { once });
+      const optionObj = typeof options === 'object' && options !== null ? options : null;
+      const signal = optionObj?.signal;
+      if (signal?.aborted) return;
+      removeListenerRecord(listener);
+      const once = Boolean(optionObj?.once);
+      let cleanupSignal: (() => void) | undefined;
+      if (signal) {
+        const onAbort = () => {
+          removeListenerRecord(listener);
+          syncSubscription();
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        cleanupSignal = () => signal.removeEventListener('abort', onAbort);
+      }
+      listeners.set(listener, { once, cleanupSignal });
       syncSubscription();
     },
     removeEventListener(type: string, listener: MediaChangeListener | null) {
       if (type !== 'change' || !listener) return;
-      listeners.delete(listener);
+      removeListenerRecord(listener);
       syncSubscription();
     },
     addListener(listener: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null) {
       if (!listener) return;
+      removeListenerRecord(listener as MediaChangeListener);
       listeners.set(listener as MediaChangeListener, { once: false });
       syncSubscription();
     },
     removeListener(listener: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null) {
       if (!listener) return;
-      listeners.delete(listener as MediaChangeListener);
+      removeListenerRecord(listener as MediaChangeListener);
       syncSubscription();
     },
     dispatchEvent(event: Event) {
@@ -167,7 +188,7 @@ function createProxiedMediaQueryList(
       if (onchangeHandler) onchangeHandler.call(proxy, mediaEvent);
       for (const [listener, opts] of [...listeners.entries()]) {
         if (!listeners.has(listener)) continue;
-        if (opts.once) listeners.delete(listener);
+        if (opts.once) removeListenerRecord(listener);
         invokeListener(listener, proxy, mediaEvent);
       }
       syncSubscription();

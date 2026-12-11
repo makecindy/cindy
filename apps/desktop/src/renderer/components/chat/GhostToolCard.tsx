@@ -51,7 +51,7 @@ import {
   type GhostRemoteCardSource,
 } from '@/cindy-brain/ghostCardStore';
 import { dispatchGhostCardAction } from '@/cindy-brain/ghostCardActions';
-import { applyGhostCardBusyVisual, clearGhostCardBusyMarks } from '@/cindy-brain/ghostCardBusy';
+import { applyGhostCardBusyVisual, clearGhostCardBusyMarks, syncGhostCardBusyStyle } from '@/cindy-brain/ghostCardBusy';
 import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
 import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
 import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
@@ -229,6 +229,7 @@ function GhostCardCanvas({
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const liveDisposeRef = useRef<(() => void) | null>(null);
   const liveTargetsRef = useRef<HTMLElement[]>([]);
+  const liveReducedRef = useRef<boolean | null>(null);
   const hostPending = useSyncExternalStore(subscribeGhostCards, () => getGhostCardPending(callId));
   const hostPendingRef = useRef(hostPending);
   hostPendingRef.current = hostPending;
@@ -247,7 +248,9 @@ function GhostCardCanvas({
   const attachClickBridgeRef = useRef<(() => void) | null>(null);
   useEffect(() => () => {
     liveDisposeRef.current?.();
+    liveDisposeRef.current = null;
     liveTargetsRef.current = [];
+    liveReducedRef.current = null;
   }, []);
   useEffect(() => {
     if (!localClick) return;
@@ -562,24 +565,33 @@ function GhostCardCanvas({
       .then(result => { if (result.ok) deliveredLocalClick(click); else fail(); }, fail);
   }, [beginLocalClick, endLocalClick, deliveredLocalClick]);
 
+  const syncLiveIndicators = useCallback(() => {
+    const frame = iframeRef.current;
+    const doc = frame?.contentDocument;
+    if (!frame || !doc?.documentElement || !doc.body) return;
+    const liveTargets = Array.from(doc.querySelectorAll<HTMLElement>('[data-ghost-live]'));
+    const prevTargets = liveTargetsRef.current;
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const targetsChanged =
+      liveTargets.length !== prevTargets.length ||
+      liveTargets.some((el, i) => el !== prevTargets[i]);
+    if (!targetsChanged && liveReducedRef.current === reduced) return;
+    liveDisposeRef.current?.();
+    liveTargetsRef.current = liveTargets;
+    liveReducedRef.current = reduced;
+    liveDisposeRef.current = liveTargets.length
+      ? startGhostCardLiveIndicators(doc, frame)
+      : null;
+  }, []);
+
   const attachClickBridge = useCallback(() => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.documentElement || !doc.body) return;
     alignFrameWithGate(doc);
-    if (iframeRef.current) {
-      const liveTargets = Array.from(doc.querySelectorAll<HTMLElement>('[data-ghost-live]'));
-      const prevTargets = liveTargetsRef.current;
-      const changed =
-        liveTargets.length !== prevTargets.length ||
-        liveTargets.some((el, i) => el !== prevTargets[i]);
-      if (changed) {
-        liveDisposeRef.current?.();
-        liveTargetsRef.current = liveTargets;
-        liveDisposeRef.current = liveTargets.length
-          ? startGhostCardLiveIndicators(doc, iframeRef.current)
-          : null;
-      }
-    }
+    syncLiveIndicators();
     fillPrStatus(doc);
     fillGhostCardIcons(doc);
     const imgs = doc.querySelectorAll<HTMLImageElement>('img[src^="cindy-media://"]');
@@ -801,7 +813,7 @@ function GhostCardCanvas({
     });
     setSessionLinks(previous => previous.length === taskLinks.length && previous.every((el, i) => el === taskLinks[i]) ? previous : taskLinks);
     measureHeight();
-  }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick]);
+  }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick, syncLiveIndicators]);
   attachClickBridgeRef.current = attachClickBridge;
 
   const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
@@ -866,9 +878,27 @@ function GhostCardCanvas({
     attachClickBridge();
   }, [html, animatedHtml, running, themeVars, attachClickBridge]);
 
-  useEffect(() => subscribeMotionPreference((preference) => {
-    applyMotionPreferenceToDocument(iframeRef.current?.contentDocument, preference);
-  }), []);
+  useEffect(() => {
+    const syncPreference = (preference = getMotionPreference()) => {
+      const doc = iframeRef.current?.contentDocument;
+      applyMotionPreferenceToDocument(doc, preference);
+      syncGhostCardBusyStyle(doc);
+      syncLiveIndicators();
+    };
+    const stopPreference = subscribeMotionPreference((preference) => {
+      syncPreference(preference);
+    });
+    const mql =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    const onMediaChange = () => syncPreference();
+    mql?.addEventListener?.('change', onMediaChange);
+    return () => {
+      stopPreference();
+      mql?.removeEventListener?.('change', onMediaChange);
+    };
+  }, [syncLiveIndicators]);
 
   useEffect(() => {
     const doc = iframeRef.current?.contentDocument;

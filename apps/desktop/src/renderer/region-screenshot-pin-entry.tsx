@@ -13,8 +13,10 @@ import { applyFontSettings, getInitialFontSettings } from './hooks/useFontSettin
 import { followLocalThemeChanges, getInitialThemeVariant } from './hooks/useTheme';
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { themeService } from './themes/theme-service';
+import { installMotionPreferenceRuntime } from './lib/motionPreference';
 
 document.documentElement.dataset.platform = window.electronAPI.platform;
+installMotionPreferenceRuntime();
 bootstrapLocalThemesSync();
 themeService.applyTheme(getInitialThemeVariant().theme);
 followLocalThemeChanges();

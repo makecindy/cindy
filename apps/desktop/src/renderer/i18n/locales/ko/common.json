@@ -2165,7 +2165,7 @@
       "terminalShell": "기본 터미널 셸",
       "composer": "메시지 입력",
       "linkOpen": "링크 열기",
-      "streamFade": "답변 애니메이션",
+      "streamFade": "모션 및 애니메이션",
       "compatMode": "팁",
       "voiceInput": "음성",
       "import": "작업 가져오기",
@@ -6419,7 +6419,7 @@
       }
     },
     "streamFade": {
-      "title": "답변 애니메이션",
+      "title": "모션 및 애니메이션",
       "label": "글자 서서히 표시",
       "hint": "새 답변 글자를 서서히 표시합니다. 끄면 바로 표시합니다. 동작 줄이기가 켜져 있으면 사용하지 않습니다.",
       "toggleAria": "답변 글자 서서히 표시 전환",

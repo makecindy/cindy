@@ -122,6 +122,16 @@ export function Tube({ fill, cycleFill = null, index, active, visible, height, e
     return () => observer.disconnect();
   }, []);
 
+  const [motionRevision, setMotionRevision] = useState(0);
+
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setMotionRevision((value) => value + 1);
+    reduced.addEventListener?.('change', onChange);
+    return () => reduced.removeEventListener?.('change', onChange);
+  }, []);
+
   useEffect(() => {
     if (visible) Object.assign(motion.current, { opened: performance.now() / 1000, slosh: randomSlosh(), rippleFrom: 0, rippleGoal: 0 });
   }, [visible]);
@@ -195,7 +205,7 @@ export function Tube({ fill, cycleFill = null, index, active, visible, height, e
       cancelAnimationFrame(frame);
       source?.removeEventListener('pointerenter', onEnter);
     };
-  }, [visible, liquid, fraction, active, index, wellWidth]);
+  }, [visible, liquid, fraction, active, index, wellWidth, motionRevision]);
 
   return <div className="tube-stage" data-stack={stackLayers} data-level={tint ? undefined : level}>
     {hasAlertGlow && <span className="tube-glow" aria-hidden="true"/>}

@@ -2200,7 +2200,7 @@
       "terminalShell": "Shell terminal bawaan",
       "composer": "Input pesan",
       "linkOpen": "Buka tautan",
-      "streamFade": "Animasi balasan",
+      "streamFade": "Gerakan & Animasi",
       "compatMode": "Tips",
       "voiceInput": "Input suara",
       "import": "Impor tugas",
@@ -6466,7 +6466,7 @@
       }
     },
     "streamFade": {
-      "title": "Animasi balasan",
+      "title": "Gerakan & Animasi",
       "label": "Teks muncul bertahap",
       "hint": "Teks balasan baru muncul bertahap ketika aktif dan langsung tampil ketika nonaktif. Efek ini tidak dipakai jika animasi dikurangi.",
       "toggleAria": "Alihkan efek teks balasan muncul bertahap",

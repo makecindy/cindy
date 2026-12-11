@@ -65,4 +65,31 @@ describe('postcss-motion-preference', () => {
     expect(css).toContain(':where(:root:not([data-motion-preference="reduce"])) .motion-safe\\:animate-pulse');
     expect(css).toContain(':where(:root[data-motion-preference="always"]) .motion-safe\\:animate-pulse');
   });
+
+  it('preserves compound self-matching on multiline selector lists, CSS nesting, and @layer blocks', async () => {
+    const input = `
+      @layer base {
+        @media (prefers-reduced-motion: reduce) {
+          .first,
+          .second,
+          [data-state='open'] {
+            animation: none;
+          }
+        }
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        [data-sidebar-icon-motion] .lucide-menu {
+          & line { transition: stroke-dashoffset 180ms ease; }
+        }
+      }
+    `;
+
+    const { css } = await postcss([motionPreferencePlugin()]).process(input, { from: undefined });
+
+    expect(css).toContain(':where(:root:not([data-motion-preference="always"])).second');
+    expect(css).toContain(':where(:root[data-motion-preference="reduce"]).second');
+    expect(css).toContain(':where(:root[data-motion-preference="reduce"])[data-state=\'open\']');
+    expect(css).toContain(':where(:root[data-motion-preference="always"]) [data-sidebar-icon-motion] .lucide-menu');
+    expect(css).toContain('& line');
+  });
 });

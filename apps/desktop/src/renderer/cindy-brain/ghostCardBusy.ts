@@ -7,14 +7,29 @@ const STYLE = '[data-xdt-busy-spinner]{display:inline-block;box-sizing:border-bo
   'border-radius:50%;animation-name:xdt-busy-spin;animation-duration:var(--motion-spinner-cycle);' +
   'animation-timing-function:linear;animation-iteration-count:infinite;order:-1}' +
   '@keyframes xdt-busy-spin{to{transform:rotate(360deg)}}' +
-  '@media (prefers-reduced-motion:reduce){[data-xdt-busy-spinner]{animation:none}}';
+  '@media (prefers-reduced-motion:reduce){:where(:root:not([data-motion-preference="always"])) [data-xdt-busy-spinner]{animation:none}}' +
+  ':where(:root[data-motion-preference="reduce"]) [data-xdt-busy-spinner]{animation:none}';
+
+function buildStyleText(): string {
+  const cycle = getComputedStyle(document.documentElement).getPropertyValue('--motion-spinner-cycle').trim();
+  return (cycle ? `:root{--motion-spinner-cycle:${cycle}}` : '') + STYLE;
+}
+
+export function syncGhostCardBusyStyle(doc: Document | null | undefined): void {
+  const existing = doc?.head?.querySelector<HTMLStyleElement>(`style[data-xdt-host-style="${STYLE_ID}"]`);
+  if (!existing) return;
+  existing.textContent = buildStyleText();
+}
 
 function ensureStyle(doc: Document): void {
-  if (doc.head.querySelector(`style[data-xdt-host-style="${STYLE_ID}"]`)) return;
+  const existing = doc.head.querySelector<HTMLStyleElement>(`style[data-xdt-host-style="${STYLE_ID}"]`);
+  if (existing) {
+    existing.textContent = buildStyleText();
+    return;
+  }
   const style = doc.createElement('style');
   style.dataset.xdtHostStyle = STYLE_ID;
-  const cycle = getComputedStyle(document.documentElement).getPropertyValue('--motion-spinner-cycle').trim();
-  style.textContent = (cycle ? `:root{--motion-spinner-cycle:${cycle}}` : '') + STYLE;
+  style.textContent = buildStyleText();
   doc.head.appendChild(style);
 }
 

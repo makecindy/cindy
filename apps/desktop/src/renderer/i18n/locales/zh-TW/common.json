@@ -2165,7 +2165,7 @@
       "terminalShell": "預設終端 shell",
       "composer": "訊息輸入",
       "linkOpen": "開啟連結",
-      "streamFade": "回覆動畫",
+      "streamFade": "動態效果",
       "compatMode": "小技巧",
       "voiceInput": "語音",
       "import": "任務匯入",
@@ -6384,7 +6384,7 @@
       }
     },
     "streamFade": {
-      "title": "回覆動畫",
+      "title": "動態效果",
       "label": "文字漸顯",
       "hint": "回覆中的新文字逐漸顯示。關閉後直接顯示；啟用減少動態效果時不啟用。",
       "toggleAria": "切換回覆文字漸顯效果",

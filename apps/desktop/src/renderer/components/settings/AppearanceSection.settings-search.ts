@@ -311,7 +311,12 @@ export const appearanceSettings = defineSettings({
     targetId: 'settings-search-target-appearance-stream-fade',
     titleKey: 'settings.sections.streamFade',
     sectionKey: 'settings.sections.streamFade',
-    aliases: ['personalization.streamFade', 'settings-search-target-personalization-stream-fade'],
+    aliases: [
+      'personalization.streamFade',
+      'settings-search-target-personalization-stream-fade',
+      'Reply Animation',
+      '回复动效',
+    ],
   },
   motionPreferenceLabel: {
     id: 'settings.streamFade.motionPreference.label',

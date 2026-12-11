@@ -1179,7 +1179,7 @@ final class MenubarStore: ObservableObject {
 
   func go(_ next: Page) {
     if next != .main { routeMotion = .open }
-    withAnimation(Motion.page) { page = next }
+    if shouldReduceMotion { page = next } else { withAnimation(Motion.page) { page = next } }
   }
 
   func refresh() {
@@ -1203,7 +1203,7 @@ final class MenubarStore: ObservableObject {
     guard let from = order.firstIndex(of: id), let to = order.firstIndex(of: target), from != to else { return }
     order.remove(at: from)
     order.insert(id, at: to)
-    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { draftOrder = order }
+    if shouldReduceMotion { draftOrder = order } else { withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { draftOrder = order } }
   }
 
   func moveBy(_ id: String, offset: Int) {
@@ -1212,7 +1212,7 @@ final class MenubarStore: ObservableObject {
     let to = from + offset
     guard to >= 0, to < order.count else { return }
     order.swapAt(from, to)
-    withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { draftOrder = order }
+    if shouldReduceMotion { draftOrder = order } else { withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { draftOrder = order } }
     commitOrder()
   }
 
@@ -1458,22 +1458,29 @@ final class StatusController: NSObject, NSWindowDelegate {
     store.fillToken += 1
     layoutPanel(for: .main, animated: false)
     let target = panel.frame
-    panel.setFrame(target.offsetBy(dx: 0, dy: 6), display: false)
-    panel.alphaValue = 0
-    panel.makeKeyAndOrderFront(nil)
-    openAnimating = true
-    NSAnimationContext.runAnimationGroup({ context in
-      context.duration = 0.22
-      context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
-      panel.animator().alphaValue = 1
-      panel.animator().setFrame(target, display: true)
-    }, completionHandler: { [weak self] in
-      Task { @MainActor in
-        guard let self else { return }
-        self.openAnimating = false
-        if self.isOpen { self.layoutPanel(for: self.store.page, animated: false) }
-      }
-    })
+    if store.shouldReduceMotion {
+      panel.setFrame(target, display: true)
+      panel.alphaValue = 1
+      panel.makeKeyAndOrderFront(nil)
+      openAnimating = false
+    } else {
+      panel.setFrame(target.offsetBy(dx: 0, dy: 6), display: false)
+      panel.alphaValue = 0
+      panel.makeKeyAndOrderFront(nil)
+      openAnimating = true
+      NSAnimationContext.runAnimationGroup({ context in
+        context.duration = 0.22
+        context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
+        panel.animator().alphaValue = 1
+        panel.animator().setFrame(target, display: true)
+      }, completionHandler: { [weak self] in
+        Task { @MainActor in
+          guard let self else { return }
+          self.openAnimating = false
+          if self.isOpen { self.layoutPanel(for: self.store.page, animated: false) }
+        }
+      })
+    }
     statusItem.button?.highlight(true)
     installMonitors()
     Bridge.emit(["type": "panel", "open": true])
@@ -1485,20 +1492,29 @@ final class StatusController: NSObject, NSWindowDelegate {
     closing = true
     removeMonitors()
     statusItem.button?.highlight(false)
-    NSAnimationContext.runAnimationGroup({ context in
-      context.duration = 0.16
-      context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-      panel.animator().alphaValue = 0
-    }, completionHandler: { [weak self] in
-      Task { @MainActor in
-        guard let self, self.closing else { return }
-        panel.orderOut(nil)
-        self.closing = false
-        self.store.panelVisible = false
-        self.store.page = .main
-        self.store.draftOrder = nil
-      }
-    })
+    if store.shouldReduceMotion {
+      panel.alphaValue = 0
+      panel.orderOut(nil)
+      closing = false
+      store.panelVisible = false
+      store.page = .main
+      store.draftOrder = nil
+    } else {
+      NSAnimationContext.runAnimationGroup({ context in
+        context.duration = 0.16
+        context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        panel.animator().alphaValue = 0
+      }, completionHandler: { [weak self] in
+        Task { @MainActor in
+          guard let self, self.closing else { return }
+          panel.orderOut(nil)
+          self.closing = false
+          self.store.panelVisible = false
+          self.store.page = .main
+          self.store.draftOrder = nil
+        }
+      })
+    }
     Bridge.emit(["type": "panel", "open": false])
   }
 

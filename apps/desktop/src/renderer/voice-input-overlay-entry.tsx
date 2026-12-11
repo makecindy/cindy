@@ -12,10 +12,12 @@ import { getInitialThemeVariant, needsSavedLocalThemes, ThemeProvider } from './
 import { applyFontSettings, getInitialFontSettings } from './hooks/useFontSettings';
 import { ConfirmDialogProvider } from './components/ui/confirm-dialog-provider';
 import { installHiddenAnimationGate } from './lib/hiddenAnimationGate';
+import { installMotionPreferenceRuntime } from './lib/motionPreference';
 import { bootstrapLocalThemesSync } from './themes/local-themes';
 import { installAppearancePresenter, presentTheme } from './appearance/AppearancePresenter';
 
 const disposeHiddenAnimationGate = installHiddenAnimationGate();
+const disposeMotionPreference = installMotionPreferenceRuntime();
 
 const view = new URLSearchParams(window.location.search).get('view');
 const isVoiceInputOverlay = view === 'voice-input-overlay';
@@ -35,6 +37,7 @@ const disposeWindowBackdropMaterialChanged =
   }) ?? (() => {});
 import.meta.hot?.dispose(() => {
   disposeWindowBackdropMaterialChanged();
+  disposeMotionPreference();
   disposeHiddenAnimationGate();
 });
 

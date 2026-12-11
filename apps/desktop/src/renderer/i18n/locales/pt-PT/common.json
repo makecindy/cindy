@@ -2251,7 +2251,7 @@
       "terminalShell": "Shell predefinida do terminal",
       "composer": "Introdução de mensagens",
       "linkOpen": "Abrir ligações",
-      "streamFade": "Animação de resposta",
+      "streamFade": "Movimento e animações",
       "compatMode": "Dicas",
       "voiceInput": "Voz",
       "import": "Importação de tarefas",
@@ -6560,7 +6560,7 @@
       }
     },
     "streamFade": {
-      "title": "Animação de resposta",
+      "title": "Movimento e animações",
       "label": "Aparecimento gradual do texto",
       "hint": "Quando ativado, o texto das novas respostas aparece gradualmente; quando desativado, aparece de imediato. Este efeito permanece desativado quando o movimento está reduzido.",
       "toggleAria": "Ativar/desativar o aparecimento gradual do texto das respostas",

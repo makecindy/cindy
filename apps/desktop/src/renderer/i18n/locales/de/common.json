@@ -2203,7 +2203,7 @@
       "terminalShell": "Standard-Terminal-Shell",
       "composer": "Nachrichteneingabe",
       "linkOpen": "Links öffnen",
-      "streamFade": "Antwortanimation",
+      "streamFade": "Bewegung & Animation",
       "compatMode": "Tipps",
       "voiceInput": "Sprache",
       "import": "Aufgabenimport",
@@ -6481,7 +6481,7 @@
       }
     },
     "streamFade": {
-      "title": "Antwortanimation",
+      "title": "Bewegung & Animation",
       "label": "Text einblenden",
       "hint": "Wenn aktiviert, wird neuer Antworttext sanft eingeblendet, andernfalls erscheint er sofort. Dieser Effekt bleibt deaktiviert, wenn Bewegungen reduziert sind.",
       "toggleAria": "Sanftes Einblenden von Antworttext umschalten",

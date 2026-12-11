@@ -2340,6 +2340,11 @@ struct AgentIslandRootView: View {
   @ObservedObject var model: AgentIslandModel
   let eventSink: ([String: Any]) -> Void
   @Namespace private var runningMascotNamespace
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+
+  private var reduceMotion: Bool {
+    cindyEffectiveReduceMotion(system: systemReduceMotion, preference: model.state.motionPreference)
+  }
 
   var body: some View {
     GeometryReader { proxy in
@@ -2357,15 +2362,17 @@ struct AgentIslandRootView: View {
           .frame(width: layout.width, height: layout.height)
           .position(x: proxy.size.width / 2, y: layout.height / 2)
           .transaction { transaction in
-            if model.layoutDragActive && !model.layoutSnapAnimating {
+            if reduceMotion || (model.layoutDragActive && !model.layoutSnapAnimating) {
               transaction.animation = nil
               transaction.disablesAnimations = true
             }
           }
           .animation(
-            model.layoutSnapAnimating
-              ? agentIslandCompactSnapAnimation
-              : (model.layoutDragActive ? nil : agentIslandOpenAnimation),
+            reduceMotion
+              ? nil
+              : (model.layoutSnapAnimating
+                ? agentIslandCompactSnapAnimation
+                : (model.layoutDragActive ? nil : agentIslandOpenAnimation)),
             value: layout
           )
           .onTapGesture {
@@ -2387,7 +2394,7 @@ struct AgentIslandRootView: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       .opacity(model.state.visible ? 1 : 0)
-      .agentIslandMascotAnimationsActive(model.mascotAnimationsActive)
+      .agentIslandMascotAnimationsActive(model.mascotAnimationsActive && !reduceMotion)
       .agentIslandMascotAnimationEpoch(model.mascotAnimationEpoch)
       .environment(\.cindyMotionPreference, model.state.motionPreference)
     }
@@ -2887,6 +2894,9 @@ struct IdleCreateConversationRow: View {
   let strings: AgentIslandStrings
   let action: () -> Void
   @State private var isHovered = false
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -2934,7 +2944,7 @@ struct IdleCreateConversationRow: View {
     }
     .buttonStyle(.plain)
     .onHover { isHovered = $0 }
-    .animation(.easeOut(duration: 0.12), value: isHovered)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
   }
 }
 
@@ -3041,6 +3051,9 @@ struct ExpandedIslandToolbarControls: View {
   let soundEnabled: Bool
   let eventSink: ([String: Any]) -> Void
   @State private var controlsVisible = false
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   static let width: CGFloat = 23 * 3 + 5 * 2
 
@@ -3071,9 +3084,13 @@ struct ExpandedIslandToolbarControls: View {
     .opacity(controlsVisible ? 1 : 0)
     .allowsHitTesting(controlsVisible)
     .onAppear {
+      if reduceMotion {
+        controlsVisible = true
+        return
+      }
       controlsVisible = false
       DispatchQueue.main.asyncAfter(deadline: .now() + expandedIslandToolbarRevealDelay) {
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
           controlsVisible = true
         }
       }
@@ -3090,6 +3107,9 @@ struct ExpandedIslandToolbarButton: View {
   var iconOpacity: Double = 0.60
   let action: () -> Void
   @State private var isHovered = false
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   var body: some View {
     Button(action: action) {
@@ -3110,7 +3130,7 @@ struct ExpandedIslandToolbarButton: View {
     .buttonStyle(.plain)
     .help(help)
     .onHover { hovering in
-      withAnimation(.easeOut(duration: 0.12)) {
+      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
         isHovered = hovering
       }
     }
@@ -3132,6 +3152,9 @@ enum AgentIslandQuotaLogos {
 struct AgentIslandQuotaRow: View {
   let items: [AgentIslandQuotaItem]
   let maxWidth: CGFloat
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   static let logoSize: CGFloat = 10
   static let logoGap: CGFloat = 3
@@ -3173,8 +3196,8 @@ struct AgentIslandQuotaRow: View {
       }
     }
     .fixedSize()
-    .animation(.easeOut(duration: 0.2), value: selection)
-    .transaction { $0.disablesAnimations = false }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: selection)
+    .transaction { $0.disablesAnimations = reduceMotion }
   }
 
   private func chip(_ item: AgentIslandQuotaItem, showsLogo: Bool) -> some View {
@@ -3310,30 +3333,44 @@ struct AgentIslandWaveText: View {
   var bandWidth: CGFloat = agentIslandTextWaveBandWidth
 
   @State private var phase: CGFloat = -agentIslandTextWaveBandWidth
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   var body: some View {
     baseText
       .overlay(alignment: .leading) {
-        GeometryReader { proxy in
-          Color.clear
-            .overlay(alignment: .leading) {
-              waveBand
-                .frame(width: bandWidth)
-                .offset(x: phase)
-            }
-            .mask(
-              baseText
-                .foregroundColor(.white)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
-            )
-            .onAppear {
-              restartWave(width: proxy.size.width)
-            }
-            .onChange(of: proxy.size.width) { _, width in
-              restartWave(width: width)
-            }
+        if !reduceMotion {
+          GeometryReader { proxy in
+            Color.clear
+              .overlay(alignment: .leading) {
+                waveBand
+                  .frame(width: bandWidth)
+                  .offset(x: phase)
+              }
+              .mask(
+                baseText
+                  .foregroundColor(.white)
+                  .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+              )
+              .onAppear {
+                restartWave(width: proxy.size.width)
+              }
+              .onChange(of: proxy.size.width) { _, width in
+                restartWave(width: width)
+              }
+          }
+          .allowsHitTesting(false)
         }
-        .allowsHitTesting(false)
+      }
+      .onChange(of: reduceMotion) { _, reduced in
+        if reduced {
+          var transaction = Transaction()
+          transaction.disablesAnimations = true
+          withTransaction(transaction) {
+            phase = -bandWidth
+          }
+        }
       }
       .onDisappear {
         phase = -bandWidth
@@ -3527,6 +3564,9 @@ struct ExpandedSessionRow: View, Equatable {
   let onPermissionAction: (AgentIslandPermissionAction, String) -> Void
   let onCompletionAction: (String, String) -> Void
   @State private var isHovered = false
+  @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+  @Environment(\.cindyMotionPreference) private var motionPreference
+  private var reduceMotion: Bool { cindyEffectiveReduceMotion(system: systemReduceMotion, preference: motionPreference) }
 
   static func == (lhs: ExpandedSessionRow, rhs: ExpandedSessionRow) -> Bool {
     lhs.session == rhs.session
@@ -3590,7 +3630,7 @@ struct ExpandedSessionRow: View, Equatable {
         onFocus()
       }
     }
-    .animation(.easeOut(duration: 0.12), value: isHovered)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
   }
 
   private var rowSpacing: CGFloat {
@@ -5316,9 +5356,19 @@ final class AgentIslandController {
       setPanelFrame(cocoaFrame, animated: lastCocoaFrame != nil)
       lastCocoaFrame = cocoaFrame
     }
+    let reduceMotion = cindyEffectiveReduceMotion(
+      system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+      preference: state.motionPreference
+    )
+    let previousReduceMotion = cindyEffectiveReduceMotion(
+      system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+      preference: model.state.motionPreference
+    )
     let nextMascotAnimationsActive = state.visible
-    let shouldRestartMascotAnimations = nextMascotAnimationsActive && !model.mascotAnimationsActive
-    withAnimation(agentIslandOpenAnimation) {
+    let shouldRestartMascotAnimations =
+      (nextMascotAnimationsActive && !reduceMotion)
+      && (!model.mascotAnimationsActive || previousReduceMotion)
+    withAnimation(reduceMotion ? nil : agentIslandOpenAnimation) {
       model.carrierWidth = CGFloat(frame.width)
       model.preferredContentWidth = preferredContentWidth
       model.notchBaselineHeight = notchBaselineHeight
@@ -6091,7 +6141,11 @@ final class AgentIslandController {
       preferredContentWidth: currentContentWidth(frame: frame, layout: lastLayout)
     ))
     let nextContentWidth = currentContentWidth(frame: frame, layout: lastLayout)
-    if animatedSnap {
+    let reduceMotion = cindyEffectiveReduceMotion(
+      system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+      preference: model.state.motionPreference
+    )
+    if animatedSnap && !reduceMotion {
       beginCompactSnapLayoutAnimation()
       withAnimation(agentIslandCompactSnapAnimation) {
         model.carrierWidth = frame.width
@@ -6106,6 +6160,14 @@ final class AgentIslandController {
 
   private func animateCompactSnapFrame(_ frame: NSRect) {
     activeSnapAnimationTargetFrame = frame
+    let reduceMotion = cindyEffectiveReduceMotion(
+      system: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+      preference: model.state.motionPreference
+    )
+    if reduceMotion {
+      panel.setFrame(frame, display: true)
+      return
+    }
     NSAnimationContext.runAnimationGroup { context in
       context.duration = agentIslandCompactSnapFrameDuration
       context.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.95, 0.22, 1.0)

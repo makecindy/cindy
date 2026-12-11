@@ -2165,7 +2165,7 @@
       "terminalShell": "常例終端 shell",
       "composer": "訊之輸入",
       "linkOpen": "啟連結",
-      "streamFade": "應答之態",
+      "streamFade": "動效",
       "compatMode": "小訣",
       "voiceInput": "聲語",
       "import": "差事匯入",
@@ -6384,7 +6384,7 @@
       }
     },
     "streamFade": {
-      "title": "應答動效",
+      "title": "動效",
       "label": "字漸現",
       "hint": "應答中之新文字漸次顯現。闔則徑顯；減動之時不啟。",
       "toggleAria": "切換應答文字漸顯之效",

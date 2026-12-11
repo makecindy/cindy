@@ -2203,7 +2203,7 @@
       "terminalShell": "Default terminal shell",
       "composer": "Message input",
       "linkOpen": "Open Links",
-      "streamFade": "Reply Animation",
+      "streamFade": "Motion & Animation",
       "compatMode": "Tips",
       "voiceInput": "Voice",
       "import": "Session Import",
@@ -6480,7 +6480,7 @@
       }
     },
     "streamFade": {
-      "title": "Reply Animation",
+      "title": "Motion & Animation",
       "label": "Fade In Text",
       "hint": "New reply text fades in when enabled and appears immediately when disabled. This effect stays off when motion is reduced.",
       "toggleAria": "Toggle fading in reply text",
