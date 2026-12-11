@@ -181,7 +181,7 @@ const DESCRIPTION = [
   '',
   '【何时调用】用户问"我有哪些待处理问题 / 收件箱里还有什么 / 哪些任务卡住了或报错了 / 正在跑哪些任务 / 我自己名下有哪些任务 / 全局有哪些任务在跑"时优先用本工具，不必先调 list_sessions 再逐条 get_task_digest。',
   '【归属范围 scope / teammate_id】',
-  '  - scope="mine"：当前伙伴名下全部任务（完整覆盖主对话、飞书/Telegram/Slack 等渠道、群聊、定时自动化、委托/责任列表与跨电脑派出的任务；普通非伙伴任务调用 mine 时列本任务派出的任务）。',
+  '  - scope="mine"：当前伙伴名下全部任务（包括主对话派出的任务、飞书/Telegram/Slack 等渠道、群聊、定时自动化、委托/责任列表与跨电脑派出的任务；普通非伙伴任务调用 mine 时列本任务派出的任务）。',
   '  - scope="all"（默认，未传 scope 与 teammate_id 时）：账号/工作区全部可见任务（每条附带 ownerBotId 标明归属，受限伙伴仍自动限定在自身权限范围内）。',
   '  - teammate_id：查看指定伙伴（profile.id，来自 list_teammates 或 get_teammate_state）名下全部任务（含渠道/群聊/例行/派出与委托任务）。',
   '【视图 view】',
@@ -233,7 +233,7 @@ export function registerListTasksTool(
       origin_session_id: z
         .string()
         .min(1)
-        .max(256)
+        .max(512)
         .optional()
         .describe('可选：按发起任务 sessionId 过滤派出的任务（非伙伴跨电脑查询 mine 时自动透传）。'),
       phase: z
@@ -324,6 +324,7 @@ export function registerListTasksTool(
 
       if (args.device !== 'local') {
         const forwarded: Record<string, unknown> & { device: string } = { ...args };
+        let implicitOrigin: string | undefined;
         if (args.scope === 'mine' && !args.teammate_id) {
           if (owner?.botId) {
             forwarded.teammate_id = owner.botId;
@@ -331,13 +332,21 @@ export function registerListTasksTool(
             delete forwarded.scope;
           } else if (callerSessionId && !args.origin_session_id) {
             forwarded.origin_session_id = callerSessionId;
+            implicitOrigin = callerSessionId;
             delete forwarded.scope;
           }
         } else if (args.teammate_id && owner?.targetIsCindy && forwarded.include_cindy_peers === undefined) {
           forwarded.include_cindy_peers = true;
         }
-        return queryHistoryDevices(registry, deps, 'list_tasks', forwarded,
-          group => boundTaskListPage(group, parsedCursorOffset ?? 0));
+        return queryHistoryDevices(registry, deps, 'list_tasks', forwarded, {
+          prepareRemoteArgs: ({ scope: _scope, ...remoteArgs }) => {
+            if (!implicitOrigin) return remoteArgs;
+            const deviceId = deps.history.remote?.getLocalDeviceId?.();
+            if (!deviceId) throw new Error('Local device identity is unavailable');
+            return { ...remoteArgs, origin_session_id: `${deviceId}::${implicitOrigin}` };
+          },
+          projectGroup: group => boundTaskListPage(group, parsedCursorOffset ?? 0),
+        });
       }
 
       const scope = await resolveHistoryScope(deps.history, deps.getSessionContext, null);

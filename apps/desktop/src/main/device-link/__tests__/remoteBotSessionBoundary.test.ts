@@ -340,6 +340,20 @@ it('rejects list_tasks history results when any task or recentInView item become
   );
 });
 
+it('checks task origins and rejects background task rows at the remote boundary', async () => {
+  const lookup = vi.fn(async (id: string) => id === 'background-task' ? 'background' as const : 'ordinary' as const);
+  setRemoteBotSessionLookup(lookup);
+  const query = (origin_session_id: unknown) => [{ tool: 'list_tasks', args: { origin_session_id } }];
+  await expect(assertRemoteBotInvocationAllowed(query('visible-task'), 'local-db:history:query')).resolves.toBeUndefined();
+  await expect(assertRemoteBotInvocationAllowed(query('background-task'), 'local-db:history:query')).rejects.toThrow('[NOT_FOUND]');
+  await expect(assertRemoteBotInvocationAllowed(query(1), 'local-db:history:query')).rejects.toThrow('[INVALID_PARAMS]');
+  await expect(assertRemoteBotInvocationAllowed(query('other-device::background-task'), 'local-db:history:query')).resolves.toBeUndefined();
+  expect(lookup).not.toHaveBeenCalledWith('other-device::background-task', 'session');
+  await expect(projectRemoteSessionResult('local-db:history:query', {
+    ok: true, tasks: [{ id: 'background-task', title: 'Channel task' }],
+  })).rejects.toThrow('[NOT_FOUND]');
+});
+
 it('rejects list_tasks history results when teammate_id targets a hidden bot', async () => {
   let hiddenBot = false;
   setRemoteBotSessionLookup(async (id, kind) => {
@@ -383,5 +397,9 @@ it('removes hidden task owners and companions from both remote history lists', a
   await expect(projectRemoteSessionResult('local-db:history:query', {
     ok: true,
     tasks: [{ ...tasks[0], title: 'Private' }],
+  })).rejects.toThrow('[NOT_FOUND]');
+  await expect(projectRemoteSessionResult('local-db:history:query', {
+    ok: true,
+    tasks: [{ ...tasks[0], title: 'Private channel', companion: { ...tasks[0].companion, role: 'channel' } }],
   })).rejects.toThrow('[NOT_FOUND]');
 });

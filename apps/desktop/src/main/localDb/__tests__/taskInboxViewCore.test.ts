@@ -351,7 +351,7 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     `);
     const originLocal = JSON.stringify({ kind: 'session', sessionId: 'cindy-main', botId: 'bot-cindy' });
-    const originRemote = JSON.stringify({ kind: 'session', sessionId: 'other-main', botId: 'bot-cindy', deviceId: 'mac-2' });
+    const originRemote = JSON.stringify({ kind: 'session', sessionId: 'mac-2::other-main', botId: 'bot-cindy', deviceId: 'mac-2' });
 
     insertSession.run('cindy-main', 'Cindy', 'active', 'bot', 'dialogue', null, null, null, H1, H1, H2, H1, null);
     insertSession.run('dispatched-1', 'Dispatched repo task', 'active', 'desktop', 'project', '/repo/app', '/repo/app', null, H1, H1, H2, H1, originLocal);
@@ -446,13 +446,32 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(byId.get('delegated-1')?.ownerBotId).toBe('bot-cindy');
     expect(globalAll.counts.archived).toBe(1);
 
+    const remoteView = (filters: { teammateId?: string; originSessionId?: string } = {}) =>
+      readTaskInboxViewFromDb(db, { view: 'all', remoteVisibleOnly: true, ...filters }, {
+        now: () => NOW,
+        getUserDataDir: () => tempDir,
+        createActivityReader: () => async id => idleActivity(id),
+      });
+    expect((await remoteView({ originSessionId: 'mac-2::other-main' })).tasks.map(task => task.id)).toEqual(['cross-device-1']);
+    raw.prepare('UPDATE sessions SET status = ? WHERE id = ?').run('archived', 'cindy-main');
+    expect(await remoteView({ originSessionId: 'cindy-main' })).toMatchObject({ tasks: [], counts: { archived: 0 } });
+    raw.prepare('UPDATE sessions SET status = ? WHERE id = ?').run('active', 'cindy-main');
+
     raw.prepare('UPDATE bot_profiles SET hidden_at = ? WHERE id = ?').run(NOW, 'bot-cindy');
     raw.prepare('UPDATE sessions SET title = NULL WHERE id = ?').run('collab-1');
-    const remote = await readTaskInboxViewFromDb(db, { view: 'all', remoteVisibleOnly: true }, {
-      now: () => NOW,
-      getUserDataDir: () => tempDir,
-      createActivityReader: () => async id => idleActivity(id),
-    });
+    for (const filters of [
+      { originSessionId: 'cindy-main' },
+      { originSessionId: 'mac-2::other-main' },
+      { teammateId: 'bot-cindy' },
+    ]) {
+      expect(await remoteView(filters)).toMatchObject({ tasks: [], totalMatching: 0, counts: { archived: 0 } });
+    }
+    raw.prepare('UPDATE sessions SET created_by_session = ? WHERE id = ?').run(
+      JSON.stringify({ kind: 'session', sessionId: 'mac-2::other-main', botId: 'external-bot', deviceId: 'mac-2' }),
+      'cross-device-1',
+    );
+    expect((await remoteView({ teammateId: 'external-bot' })).tasks.map(task => task.id)).toEqual(['cross-device-1']);
+    const remote = await remoteView();
     const remoteById = new Map(remote.tasks.map(task => [task.id, task]));
     expect(remoteById.get('collab-1')).toMatchObject({ title: 'Untitled task' });
     expect(remoteById.get('collab-1')).not.toHaveProperty('companion');

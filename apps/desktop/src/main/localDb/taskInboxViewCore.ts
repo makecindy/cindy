@@ -157,6 +157,7 @@ export interface QueryTaskInboxRowsOptions {
   teammateId?: string;
   status?: 'active' | 'archived';
   remoteVisibleOnly?: boolean;
+  includeContent?: boolean;
 }
 
 const MAX_CURSOR_LEN = 128;
@@ -289,6 +290,7 @@ interface BotOwnershipIndex {
   sessionOwners: Map<string, Set<string>>;
   folderOwners: Map<string, string>;
   visibleBotIds: ReadonlySet<string>;
+  hiddenLocalBotIds: ReadonlySet<string>;
 }
 
 async function loadBotOwnershipIndex(
@@ -298,6 +300,7 @@ async function loadBotOwnershipIndex(
 ): Promise<BotOwnershipIndex> {
   const sessionOwners = new Map<string, Set<string>>();
   const folderOwners = new Map<string, string>();
+  const hiddenLocalBotIds = new Set<string>();
   const addOwner = (sessionId: string, botId: string) => {
     const existing = sessionOwners.get(sessionId);
     if (existing) existing.add(botId);
@@ -306,11 +309,13 @@ async function loadBotOwnershipIndex(
 
   const botRows = await db
     .select({ id: botProfiles.id, status: botProfiles.status, hiddenAt: botProfiles.hiddenAt })
-    .from(botProfiles)
-    .where(ne(botProfiles.status, 'deleting'));
+    .from(botProfiles);
   const visibleBotIds = new Set<string>();
   for (const row of botRows) {
-    if (remoteVisibleOnly && (row.hiddenAt || row.status === 'archived')) continue;
+    if (row.status === 'deleting' || (remoteVisibleOnly && (row.hiddenAt || row.status === 'archived'))) {
+      if (remoteVisibleOnly) hiddenLocalBotIds.add(row.id);
+      continue;
+    }
     visibleBotIds.add(row.id);
     folderOwners.set(teammateFolderName(row.id), row.id);
   }
@@ -323,7 +328,7 @@ async function loadBotOwnershipIndex(
     .from(botDelegations)
     .where(isNotNull(botDelegations.childSessionId));
   for (const row of delegationRows) {
-    if (row.childSessionId) addOwner(row.childSessionId, row.requestingBotId);
+    if (row.childSessionId && !hiddenLocalBotIds.has(row.requestingBotId)) addOwner(row.childSessionId, row.requestingBotId);
   }
 
   if (userDataDir && visibleBotIds.size > 0) {
@@ -336,7 +341,7 @@ async function loadBotOwnershipIndex(
     }));
   }
 
-  return { sessionOwners, folderOwners, visibleBotIds };
+  return { sessionOwners, folderOwners, visibleBotIds, hiddenLocalBotIds };
 }
 
 function resolveRowOwnerBotIds(
@@ -372,7 +377,25 @@ function resolveRowOwnerBotIds(
     const folderBot = ownership.folderOwners.get(folder);
     if (folderBot) owners.add(folderBot);
   }
+  for (const id of owners) {
+    if (ownership.hiddenLocalBotIds.has(id)) owners.delete(id);
+  }
   return owners;
+}
+
+async function isRemoteTaskOriginHidden(
+  db: DbClient['drizzle'],
+  originId: string,
+): Promise<boolean> {
+  const [row] = await db.select({
+    hiddenAt: sessions.hiddenAt,
+    status: sessions.status,
+    orcaRole: sessions.orcaRole,
+    orcaRemoteLead: sessions.orcaRemoteLead,
+    visible: sql<number>`${sql.raw(remoteVisibleSessionSql('sessions'))}`,
+  }).from(sessions).where(eq(sessions.id, originId)).limit(1);
+  return Boolean(row && (row.hiddenAt != null || row.status !== 'active'
+    || row.orcaRole === 'worker' || row.orcaRemoteLead || !row.visible));
 }
 
 export async function queryFollowingSessionIds(db: DbClient['drizzle']): Promise<Set<string>> {
@@ -439,6 +462,7 @@ export async function queryVisibleTaskInboxRows(
     return [];
   }
   const targetStatus = options.status ?? 'active';
+  const includeContent = options.includeContent !== false;
   const sourceFilter = or(
     and(ordinaryTaskSourceFilter(), ne(sessions.source, 'plugin-page')),
     eq(sessions.source, 'bot'),
@@ -466,8 +490,8 @@ export async function queryVisibleTaskInboxRows(
       workingDir: sessions.workingDir,
       projectDir: sessions.projectDir,
       remoteHostId: sessions.remoteHostId,
-      summary: sessions.summary,
-      listPreview: sessions.listPreview,
+      summary: includeContent ? sessions.summary : sql<null>`NULL`,
+      listPreview: includeContent ? sessions.listPreview : sql<null>`NULL`,
       pinnedAt: sessions.pinnedAt,
       snoozedUntil: sessions.snoozedUntil,
       snoozedAt: sessions.snoozedAt,
@@ -483,7 +507,7 @@ export async function queryVisibleTaskInboxRows(
       createdBySession: sessions.createdBySession,
       companionBotId: companionBotIdSql,
       companionRole: companionRoleSql,
-      companionName: companionNameSql,
+      companionName: includeContent ? companionNameSql : sql<null>`NULL`,
       ...(targetStatus === 'active'
         ? {
             terminalErrorAt: terminalErrorAtSql,
@@ -878,7 +902,7 @@ export async function readTaskInboxViewFromDb(
     matchedBotIds.size > 0 ||
     Boolean(args.originSessionId);
 
-  const [activeRows, archivedRows, followingSessionIds, ownership] = await Promise.all([
+  const [activeRows, archivedRows, followingSessionIds, ownership, originHidden] = await Promise.all([
     queryVisibleTaskInboxRows(db, {
       sessionIds: args.sessionIds,
       status: 'active',
@@ -889,10 +913,14 @@ export async function readTaskInboxViewFromDb(
           sessionIds: args.sessionIds,
           status: 'archived',
           remoteVisibleOnly,
+          includeContent: args.view === 'archived',
         })
       : Promise.resolve<TaskInboxRow[]>([]),
     queryFollowingSessionIds(db),
     loadBotOwnershipIndex(db, userDataDir, remoteVisibleOnly),
+    remoteVisibleOnly && args.originSessionId && !args.originSessionId.includes('::')
+      ? isRemoteTaskOriginHidden(db, args.originSessionId)
+      : Promise.resolve(false),
   ]);
 
   let archivedCountSql: number | undefined;
@@ -925,8 +953,14 @@ export async function readTaskInboxViewFromDb(
   }
 
   const ownerBotBySessionId = new Map<string, string>();
+  const teammateHidden = Boolean(args.teammateId && ownership.hiddenLocalBotIds.has(args.teammateId));
   const matchesOwnerScope = (row: TaskInboxRow): boolean => {
+    if (originHidden || teammateHidden) return false;
     const createdBy = parseSessionCreatedBy(row.createdBySession ?? null);
+    if (args.originSessionId && (
+      createdBy?.sessionId !== args.originSessionId
+        || (createdBy.botId && ownership.hiddenLocalBotIds.has(createdBy.botId))
+    )) return false;
     const owners = resolveRowOwnerBotIds(row, createdBy, ownership);
     let preferredOwner: string | null = null;
     if (args.teammateId && owners.has(args.teammateId)) {
@@ -947,9 +981,6 @@ export async function readTaskInboxViewFromDb(
       ownerBotBySessionId.set(row.id, preferredOwner);
     }
 
-    if (args.originSessionId && (createdBy?.kind !== 'session' || createdBy.sessionId !== args.originSessionId)) {
-      return false;
-    }
     if (matchedBotIds.size === 0) return true;
     if (row.companionRole === 'canonical' || row.companionRole === 'history') return false;
     return [...owners].some(id => matchedBotIds.has(id));

@@ -90,7 +90,7 @@ describe('list_tasks tool', () => {
       searchChatHistory: vi.fn(),
       listTasks,
       sessionUrl: (id) => `cindy://session/${id}`,
-      remote: { listDevices, query: remoteQuery, captureAccess: () => () => {} },
+      remote: { listDevices, query: remoteQuery, captureAccess: () => () => {}, getLocalDeviceId: () => 'this-mac' },
     };
     registerListTasksTool(registry, { history, getSessionContext: () => ctx });
     return { registry, history, listTasks, remoteQuery };
@@ -227,6 +227,25 @@ describe('list_tasks tool', () => {
     }));
     const crossBot = historyPayload(await s.registry.call('list_tasks', { teammate_id: 'bot-b' })) as Record<string, any>;
     expect(crossBot).toMatchObject({ ok: false, errorCode: 'HISTORY_SCOPE_DENIED' });
+  });
+
+  it('qualifies implicit origins for remote devices and sends resolved filters without scope', async () => {
+    const s = setup();
+    await s.registry.call('list_tasks', { scope: 'mine', device: 'all' });
+    expect(s.listTasks).toHaveBeenLastCalledWith(expect.objectContaining({ originSessionId: 'caller-1' }));
+    expect(s.remoteQuery).toHaveBeenLastCalledWith('studio', 'list_tasks', {
+      device: 'local', view: 'all', limit: 30, origin_session_id: 'this-mac::caller-1',
+    });
+
+    await s.registry.call('list_tasks', { scope: 'mine', device: 'studio', teammate_id: 'local-teammate' });
+    expect(s.remoteQuery).toHaveBeenLastCalledWith('studio', 'list_tasks', {
+      device: 'local', view: 'all', limit: 30, teammate_id: 'local-teammate',
+    });
+
+    await s.registry.call('list_tasks', { scope: 'all', device: 'studio', origin_session_id: 'other::source' });
+    expect(s.remoteQuery).toHaveBeenLastCalledWith('studio', 'list_tasks', {
+      device: 'local', view: 'all', limit: 30, origin_session_id: 'other::source',
+    });
   });
 
   it('resolves scope=mine for bot callers locally and across devices, validates args, and bounds payload bytes', async () => {
