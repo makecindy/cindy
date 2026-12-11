@@ -151,7 +151,8 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
 
   function renderRow(row: ProviderTaskRow) {
     const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
-    const selection = session.modelGroupBinding?.selection;
+    const binding = session.modelGroupBinding;
+    const selection = binding?.pendingSwitch ? undefined : binding?.selection;
     const route = session.runtimeEffective ?? session;
     const modelName = row.modelName ?? displayNameOfStoredModelId(route.model);
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
@@ -189,7 +190,7 @@ export function ProviderTasksDialog({ providerName = '', rows, summary, onClose,
       </div>
       {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
         <span className="min-w-0 break-words">{nextTurnText}</span>
-        {nextTurn && 'routeId' in nextTurn && renderRoutingLabel(nextTurn.routeId)}
+        {nextTurn && nextTurn.kind !== 'pendingSwitch' && renderRoutingLabel(nextTurn.routeId)}
       </div>}
     </div>;
   }

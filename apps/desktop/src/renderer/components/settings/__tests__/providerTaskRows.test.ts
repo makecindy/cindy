@@ -118,6 +118,20 @@ describe('provider tasks in use', () => {
     expect(resolved()).toBeUndefined();
   });
 
+  it('uses a confirmed pending model for a remote route without borrowing the local route or link', () => {
+    const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
+    const config = { routes: [{ id: 'src:remote', name: 'Local model', strategy: 'order' as const, candidates: [] }] };
+    const bound = task('remote-pending', { modelGroupBinding: {
+      selection: { type: 'route', id: 'src:remote', deviceId: 'remote' },
+      routeName: 'Remote provider', isSourceRoute: true, pendingSwitch: true, autoSwitch: true,
+    } });
+    expect(resolveProviderTaskNextTurn(bound, index, config, null)).toBeUndefined();
+    expect(resolveProviderTaskNextTurn({ ...bound, runtimePending: {
+      generation: 2, source: 'agent',
+      profile: { model: 'gpt-5.5', providerId: 'openai', agentKind: 'codex', effort: null, fastMode: false },
+    } }, index, config, null)).toEqual({ kind: 'pendingRoute', modelName: 'gpt-5.5' });
+  });
+
   it('includes only active local routes and folds aliases into the destination pool', () => {
     const sessions = [
       task('default', { providerId: null }), task('explicit'),

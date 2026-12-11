@@ -10,7 +10,7 @@ import { usePublishedAutomationScheduleSessionIndex } from '@/features/cc-agent/
 import { makerChatStore, type AgentSwitchIntentRecord } from '@/lib/makerChatStore';
 import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import type { ProviderView } from '@cindy/model-providers';
-import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskAutoRouteSelection, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
+import { localProviderTaskIndex, rankProviderTasks, providerTaskSummary, attributeProviderTask, providerTaskKey, providerTaskAutoRouteSelection, providerTaskPendingLocalRouteSelection, resolveProviderTaskNextTurn, type ProviderTaskAttribution, type ProviderTaskRow, type ProviderTaskRouteIndex, type ProviderTaskUsage } from './providerTaskRows';
 
 interface ProviderTaskLocalDetails {
   pendingIssueConfirm: boolean;
@@ -67,7 +67,8 @@ function useProviderTaskUsages(
     }
     return { candidates, attributions };
   }, [sessions, providerKey, providerOrRouteId, selfDeviceId, currentIndex]);
-  const watchRoutes = shown && candidates.some(session => providerTaskAutoRouteSelection(session, selfDeviceId) !== null);
+  const watchRoutes = shown && candidates.some(session => providerTaskAutoRouteSelection(session, selfDeviceId)
+    || providerTaskPendingLocalRouteSelection(session, selfDeviceId));
   const { config } = useModelGroups(watchRoutes, { includeHidden: true });
   const getLocalDetails = useMemo(() => {
     let previous = new Map<string, ProviderTaskLocalDetails>();

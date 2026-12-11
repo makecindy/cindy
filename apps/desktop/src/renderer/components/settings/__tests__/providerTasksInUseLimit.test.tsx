@@ -7,6 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import en from '@/i18n/locales/en/common.json';
+import type { Session } from '@/lib/ccAgent.types';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import { addSessionAttention, applyMainSessionAttentionCleared } from '@/lib/sessionAttentionStore';
@@ -84,4 +85,92 @@ describe('provider tasks in use — capped cache', () => {
     }
   });
 
+});
+
+it.each(['idle', 'running'] as const)('separates effective and pending route labels while the task is %s', async (status) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const manualModel = 'claude-sonnet-4-6';
+  const routeAModel = 'claude-opus-4-6';
+  const routeBModel = 'claude-haiku-4-5';
+  const parent = { id: 'auto:anthropic', name: 'Anthropic' };
+  const makeRoute = (id: string, name: string, model: string) => ({
+    id, name, parent, strategy: 'order',
+    candidates: [{ agentKind: 'cc', providerId: 'anthropic', model }],
+  });
+  const routeA = makeRoute('src:a', 'Route A model', routeAModel);
+  const routeB = makeRoute('src:b', 'Route B model', routeBModel);
+  const get = vi.fn().mockResolvedValue({ routes: [routeA, routeB] });
+  const binding = (id: string, pendingSwitch = false): Session['modelGroupBinding'] => ({
+    selection: { type: 'route', id }, routeName: parent.name, parentId: parent.id,
+    isSourceRoute: true, autoSwitch: true, pendingSwitch,
+  });
+  const session = {
+    id: `route-transition-${status}`, title: 'Route transition', agentKind: 'cc', model: manualModel,
+    providerId: 'anthropic', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z',
+    modelGroupBinding: binding(routeA.id, true),
+  } as Session;
+  const list = vi.fn().mockResolvedValue([session]);
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessions: { list } }, modelGroups: { get },
+  } });
+  sessionsStore.reset();
+  if (status === 'running') markSessionStarting(session.id);
+  const update = async (patch: Partial<Session>) => {
+    list.mockResolvedValue([{ ...session, ...patch }]);
+    await act(async () => { await sessionsStore.forceRefresh('active'); });
+  };
+  try {
+    render(<MemoryRouter><I18nextProvider i18n={i18n}><Harness /></I18nextProvider></MemoryRouter>);
+    const label = status === 'running'
+      ? '1 session uses this provider; 1 running. Click to view'
+      : '1 session uses this provider. Click to view';
+    fireEvent.click(await screen.findByRole('button', { name: label }));
+    const dialog = await screen.findByRole('dialog');
+    const row = within(dialog).getByText('Route transition').closest<HTMLElement>('.provider-task-row')!;
+    const current = () => within(row.firstElementChild as HTMLElement);
+    const next = () => within(row.querySelector('[data-provider-task-next-turn]') as HTMLElement);
+
+    await within(row).findByText('Next turn → Route A model');
+    expect(current().getByTitle(manualModel).textContent).toBe('Sonnet 4.6 (catalog)');
+    expect(current().queryByText('Smart routing')).toBeNull();
+    expect(next().getByRole('button', { name: 'Smart routing' })).toBeTruthy();
+    expect(get).toHaveBeenCalled();
+
+    await update({ model: routeAModel, modelGroupBinding: binding(routeA.id) });
+    expect(current().getByTitle(routeAModel)).toBeTruthy();
+    expect(current().getByRole('button', { name: 'Smart routing' })).toBeTruthy();
+    expect(row.querySelector('[data-provider-task-next-turn]')).toBeNull();
+
+    await update({ model: routeAModel, modelGroupBinding: binding(routeB.id, true) });
+    expect(current().getByTitle(routeAModel)).toBeTruthy();
+    expect(current().queryByText('Smart routing')).toBeNull();
+    expect(next().getByText('Next turn → Route B model')).toBeTruthy();
+    expect(next().getByRole('button', { name: 'Smart routing' })).toBeTruthy();
+
+    await update({ model: routeBModel, modelGroupBinding: binding(routeB.id) });
+    expect(current().getByRole('button', { name: 'Smart routing' })).toBeTruthy();
+    expect(row.querySelector('[data-provider-task-next-turn]')).toBeNull();
+
+    await update({
+      model: routeBModel, modelGroupBinding: binding(routeB.id), runtimePending: {
+        generation: 2, source: 'agent', profile: {
+          agentKind: 'claude-code', model: manualModel, providerId: 'anthropic', effort: null, fastMode: false,
+        },
+      },
+    });
+    expect(current().getByTitle(routeBModel)).toBeTruthy();
+    expect(current().getByRole('button', { name: 'Smart routing' })).toBeTruthy();
+    expect(next().getByText('Next turn → Sonnet 4.6 (catalog)')).toBeTruthy();
+    expect(next().queryByText('Smart routing')).toBeNull();
+
+    await update({ model: manualModel, modelGroupBinding: null });
+    expect(current().getByTitle(manualModel)).toBeTruthy();
+    expect(current().queryByText('Smart routing')).toBeNull();
+    expect(row.querySelector('[data-provider-task-next-turn]')).toBeNull();
+  } finally {
+    cleanup();
+    clearSessionStarting(session.id);
+    sessionsStore.reset();
+  }
 });

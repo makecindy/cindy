@@ -18,6 +18,7 @@ type PluginEngineIdentity = Partial<Pick<PluginEngineView, 'name' | 'iconDataUrl
 
 export type ProviderTaskNextTurn = { modelName: string } & (
   | { kind: 'pendingSwitch'; source?: TaskProviderName | string }
+  | { kind: 'pendingRoute'; routeId?: string }
   | { kind: 'sourceDisabled'; routeId: string }
 );
 
@@ -162,6 +163,12 @@ export function providerTaskAutoRouteSelection(session: Session, selfDeviceId: s
   return binding.selection;
 }
 
+export function providerTaskPendingLocalRouteSelection(session: Session, selfDeviceId: string | null) {
+  const binding = session.modelGroupBinding;
+  if (!binding?.pendingSwitch || (binding.selection.deviceId && binding.selection.deviceId !== selfDeviceId)) return null;
+  return binding.selection;
+}
+
 export function resolveProviderTaskNextTurn(
   session: Session,
   index: ProviderTaskRouteIndex,
@@ -171,6 +178,15 @@ export function resolveProviderTaskNextTurn(
   const current = session.runtimeEffective ?? session;
   const currentDeviceId = providerTaskDeviceId(session.agentDeviceId, index);
   const pendingProfile = session.runtimePending?.source === 'agent' ? session.runtimePending.profile : null;
+  const binding = session.modelGroupBinding;
+  if (binding?.pendingSwitch) {
+    const selection = providerTaskPendingLocalRouteSelection(session, index.selfDeviceId);
+    const route = findModelGroupRoute(config, selection);
+    const modelName = route?.name ?? (binding.isSourceRoute
+      ? (pendingProfile && displayNameOfStoredModelId(pendingProfile.model))
+      : binding.routeName);
+    return modelName ? { kind: 'pendingRoute', modelName, ...(selection ? { routeId: selection.id } : {}) } : undefined;
+  }
   const pending = intent?.preparation !== 'failed' && intent
     ? { agentKind: intent.target, model: intent.model, providerId: intent.providerId,
       deviceId: intent.agentDeviceId === undefined ? currentDeviceId : providerTaskDeviceId(intent.agentDeviceId, index) }
@@ -202,7 +218,7 @@ export function resolveProviderTaskNextTurn(
 
   const route = findModelGroupRoute(config, providerTaskAutoRouteSelection(session, index.selfDeviceId));
   if (!route?.parent || !isAutoModelGroupId(route.parent.id)) return undefined;
-  const currentAccountId = session.modelGroupBinding?.currentAccountId;
+  const currentAccountId = binding?.currentAccountId;
   const currentCandidates = route.candidates.filter(candidate => candidate.providerId === current.providerId
     && (!currentAccountId || candidate.accountId === currentAccountId)
     && candidate.model === current.model && candidate.agentKind === normalizeDbEngineKind(current.agentKind)
