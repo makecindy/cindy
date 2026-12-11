@@ -23963,6 +23963,17 @@
       "team": "팀",
       "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Lead에게 메시지 쓰기",
+      "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
+      "recheckTeam": "새 컴퓨터에서 보내기 전에 팀 설정을 확인하세요.",
+      "recheckMember": "새 컴퓨터에서 이 멤버의 설정을 확인하세요.",
+      "teamCount_other": "팀 · {{count}}명",
+      "members": "팀 멤버: {{names}}",
+      "sendAndEnable": "보내고 협업 시작",
+      "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다"
+    },
     "teamProgress": {
       "title": "팀 생성 진행 상황",
       "summary": "{{total}}명 중 {{created}}명 생성됨",
@@ -27188,6 +27199,8 @@
       "only": "지금 쓸 수 있는 유일한 소스",
       "soonest": "모든 소스의 할당량을 다 썼습니다. 이 소스가 가장 먼저 회복됩니다",
       "soonestUntil": "모든 소스의 할당량을 다 썼습니다. 이 소스가 가장 먼저 회복됩니다({{reset}})",
+      "creditsFallback": "구독 한도를 모두 써서 credits로 계속해요",
+      "creditsFallbackSource": "구독 한도를 모두 써서 {{source}}의 credits로 계속해요",
       "standby": "이번에는 선택되지 않음",
       "standbyQuota": "할당량이 {{left}}% 남았고 {{reset}}에야 초기화되어 남겨 둠",
       "off": "이 라우트에서 꺼짐",
@@ -27413,6 +27426,7 @@
     "turnSwitch": {
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "sourceDisabled": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다",
+      "sourceDisabledCredits": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다. 이번에는 credits를 사용합니다",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
       "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
     },

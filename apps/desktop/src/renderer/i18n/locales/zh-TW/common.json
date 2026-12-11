@@ -23963,6 +23963,17 @@
       "team": "團隊",
       "newHint": "新功能：一次編排多位成員，分到多台電腦"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "寫給 Lead 的話",
+      "createTogether": "傳送第一句話時，任務和團隊一起建立",
+      "recheckTeam": "任務電腦已更換，請先核對團隊成員的設定。",
+      "recheckMember": "請在任務電腦上核對這位成員的設定。",
+      "teamCount_other": "團隊 · {{count}} 人",
+      "members": "已設定成員：{{names}}",
+      "sendAndEnable": "傳送並開啟協同",
+      "firstMessageSent": "第一句話已傳給 Lead"
+    },
     "teamProgress": {
       "title": "團隊建立進度",
       "summary": "已建立 {{created}} 位，共 {{total}} 位",
@@ -27187,6 +27198,8 @@
       "only": "現在只有它能用",
       "soonest": "所有來源的配額都用完了，它最早恢復",
       "soonestUntil": "所有來源的配額都用完了，它最早恢復（{{reset}}）",
+      "creditsFallback": "訂閱配額都用完了，改用 credits 繼續",
+      "creditsFallbackSource": "訂閱配額都用完了，用 {{source}} 的 credits 繼續",
       "standby": "這次沒輪到",
       "standbyQuota": "還剩 {{left}}% 配額，{{reset}} 才重設，先留著",
       "off": "已在這個路由裡停用",
@@ -27408,6 +27421,7 @@
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
       "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
+      "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },

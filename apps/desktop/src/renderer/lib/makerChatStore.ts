@@ -886,6 +886,8 @@ interface RemoteOptimisticSendRecord {
   materializationPending: boolean;
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
+  onRemoteAccepted?: SendMessageOpts['onRemoteAccepted'];
+  onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
@@ -1417,6 +1419,8 @@ function registerRemoteOptimisticSend(
     materializationPending,
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
+    onRemoteAccepted: opts?.onRemoteAccepted,
+    onRemoteInputRejected: opts?.onRemoteInputRejected,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
     attachmentUrls: [
       ...new Set([
@@ -1620,6 +1624,9 @@ function markRemoteOptimisticSendAccepted(
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
   removeRemoteOutboxMessage(sessionId, clientId);
+  const onAccepted = record.onRemoteAccepted;
+  record.onRemoteAccepted = undefined;
+  onAccepted?.();
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -11238,6 +11245,11 @@ async function dispatchRemoteOptimisticSend(
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
+    && isDataOwnerGenerationCurrent(record.dataOwner)
+    && extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') {
+    record.onRemoteInputRejected();
+  }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
     try {
       record.onRemoteOptimisticFailure?.(clientId, error);
@@ -14317,6 +14329,9 @@ type SendMessageOpts = {
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   beforeEnqueue?: () => Promise<boolean>;
   onInputCreated?: (clientId: string) => void;
+  onLocalInputRejected?: () => void;
+  onRemoteAccepted?: () => void;
+  onRemoteInputRejected?: () => void;
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
   annotationBurnFailure?: 'abort';
 };
@@ -14512,6 +14527,7 @@ function sendMessage(
             clearGenerationAtStart,
             remoteScopeAtStart,
             files,
+            opts?.firstMessageIdentity,
           ) : false;
         },
       );
@@ -14620,6 +14636,7 @@ async function sendMessageCore(
             (message) => !(message.clientId === queued.clientId && message.isPendingPersist),
           ),
         }));
+        opts.onLocalInputRejected?.();
         return false;
       }
     } catch (err) {
@@ -14714,6 +14731,12 @@ async function sendMessageCore(
         recoverableError: null,
         errorRetryText: null,
       }));
+      if (opts?.onLocalInputRejected && !operation.origin) {
+        const code = extractIpcError(err)?.code;
+        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+          opts.onLocalInputRejected();
+        }
+      }
       return false;
     });
 }

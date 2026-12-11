@@ -23963,6 +23963,17 @@
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Lead にメッセージを書く",
+      "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
+      "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
+      "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
+      "teamCount_other": "チーム · {{count}} 人",
+      "members": "チームメンバー：{{names}}",
+      "sendAndEnable": "送信してコラボレーションを開始",
+      "firstMessageSent": "最初のメッセージを Lead に送信しました"
+    },
     "teamProgress": {
       "title": "チーム作成の進行状況",
       "summary": "{{total}} 人中 {{created}} 人を作成しました",
@@ -27188,6 +27199,8 @@
       "only": "今使えるのはこれだけ",
       "soonest": "すべてのソースのクォータを使い切りました。これが最も早く回復します",
       "soonestUntil": "すべてのソースのクォータを使い切りました。これが最も早く回復します（{{reset}}）",
+      "creditsFallback": "サブスクリプションの枠をすべて使い切ったため、credits で続けます",
+      "creditsFallbackSource": "サブスクリプションの枠をすべて使い切ったため、{{source}} の credits で続けます",
       "standby": "今回は選ばれませんでした",
       "standbyQuota": "残り {{left}}%、リセットは {{reset}} のため温存",
       "off": "このルートではオフ",
@@ -27413,6 +27426,7 @@
     "turnSwitch": {
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
+      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },
