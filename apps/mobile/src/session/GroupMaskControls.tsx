@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import { AtSign, ChevronDown, ChevronRight, CircleAlert, MessagesSquare } from 'lucide-react-native';
-import type { BotGroupFailureAlert, BotGroupThreadSummary, ChatMaskIdentity, ChatMaskMention, ChatMaskOriginal } from '@cindy/maker-shared/botGroupChat';
+import { AtSign, ChevronDown, ChevronRight, MessagesSquare } from 'lucide-react-native';
+import type { BotGroupThreadSummary, ChatMaskIdentity, ChatMaskMention, ChatMaskOriginal } from '@cindy/maker-shared/botGroupChat';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
@@ -13,7 +13,7 @@ import { NativeSwitch, showConfirm } from '@/platform/chrome';
 import { CompanionSheet } from './CompanionSheet';
 import { BotGroupMenu } from './BotGroupMenu';
 import { BotGroupAvatar } from './BotGroupAvatars';
-import { GroupAttentionSection, GroupFailureRows, GroupThreadUpdateRows } from './BotGroupFailureHint';
+import { GroupAttentionSection, GroupThreadUpdateRows } from './BotGroupFailureHint';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
 
 const avatarSizes = { self: 28, companion: 18, reply: 20 } as const;
@@ -95,32 +95,28 @@ export function GroupMaskCatchupSheet({
   visible,
   mask,
   history,
-  failures = [],
   mentions,
   threads = [],
   hasOriginalOnScreen,
   onClose,
   onClosed,
   onLocate,
-  onSelectFailure,
   onSelectThread,
 }: {
   visible: boolean;
   history?: boolean;
   mask: GroupPersonalMask;
-  failures?: readonly BotGroupFailureAlert[];
   mentions?: readonly ChatMaskMention[];
   threads?: readonly BotGroupThreadSummary[];
   hasOriginalOnScreen(mention: ChatMaskMention): boolean;
   onClose(): void;
   onClosed?(): void;
   onLocate(mention: ChatMaskMention): void;
-  onSelectFailure?(alert: BotGroupFailureAlert): void;
   onSelectThread?(thread: BotGroupThreadSummary): void;
 }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles), { colors } = useTheme();
   const displayMentions = mentions ?? mask.mentions;
-  const hasAny = failures.length > 0 || displayMentions.length > 0 || threads.length > 0 || !!mask.error;
+  const hasAny = displayMentions.length > 0 || threads.length > 0 || !!mask.error;
   return <CompanionSheet
     visible={visible}
     title={history ? t(key('catchup.title')) : t('groupChat.attentionTitle')}
@@ -131,16 +127,6 @@ export function GroupMaskCatchupSheet({
     <View style={styles.content}>
       {history ? visible && <MentionHistory mask={mask} hasOriginalOnScreen={hasOriginalOnScreen} onLocate={onLocate} /> : <>
         {!hasAny && <Text style={styles.secondary}>{t(key('catchup.empty'))}</Text>}
-        {failures.length > 0 && onSelectFailure ? (
-          <GroupAttentionSection
-            icon={<CircleAlert size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.statusError} />}
-            title={t('groupChat.failureHint.title')}
-            count={failures.length}
-            testID="botGroup.attention.failures"
-          >
-            <GroupFailureRows failures={failures} onSelect={onSelectFailure} />
-          </GroupAttentionSection>
-        ) : null}
         {displayMentions.length > 0 ? (
           <GroupAttentionSection
             icon={<AtSign size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.botUnread} />}
@@ -151,7 +137,7 @@ export function GroupMaskCatchupSheet({
             <MentionRows entries={displayMentions} onLocate={onLocate} />
             {mask.error ? <MainWindowActionButton action={{ label: t(key('retry')), onPress: mask.retry }} /> : null}
           </GroupAttentionSection>
-        ) : !failures.length && !threads.length && mask.error ? (
+        ) : !threads.length && mask.error ? (
           <MainWindowActionButton action={{ label: t(key('retry')), onPress: mask.retry }} />
         ) : null}
         {threads.length > 0 && onSelectThread ? (

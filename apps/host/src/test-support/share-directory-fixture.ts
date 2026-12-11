@@ -1,4 +1,4 @@
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
@@ -159,12 +159,15 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
   const hosts = Object.fromEntries(await Promise.all(shares.map(async ([shareId, hostDeviceId]) =>
     [`${shareId}@${hostDeviceId}`, await startShareHost(t, relay.url, shareId, hostDeviceId, invoked)] as const)));
   const refuseWrite = () => { throw new Error('A shared computer read attempted a write'); };
+  const startup = new EventEmitter();
+  const connecting = once(startup, 'connecting', { signal: AbortSignal.any([t.signal, AbortSignal.timeout(10_000)]) });
   const link = createHostDeviceLink({
     profileDir: group.profile, worktree: createHostWorktreeLifecycle(group.profile), version: 'fixture', settingsAuthority,
     revocationEvidence: () => evidence.format === undefined ? undefined : { format: evidence.format, counts: { ...evidence.counts } },
     receivedShareHost: shareId => received.guest.list({ retainUnavailable: true }).find(row => row.shareId === shareId)?.hostDeviceId ?? null,
     profileHoldGeneration: () => hold.generation,
-    getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    getWsUrl: () => relay.url, getToken: async () => { startup.emit('connecting'); return 'synthetic-host'; }, canRegister: () => true,
+    createWebSocket: (url, headers) => new WebSocket(url, { headers }) as never,
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
     atContext: () => { throw new Error('Context queries are outside the share directory fixture'); },
     disableShareAvailability: refuseWrite, send: refuseWrite, preparePiSkillRuntime: refuseWrite, createRuntimeSession: refuseWrite, publish: refuseWrite,
@@ -173,6 +176,7 @@ export async function shareDirectoryFixture(t: TestContext, settingsAuthority: '
     isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false, isSessionClaimed: async () => false,
   });
   t.after(() => link.stop());
+  await connecting;
   await until(() => link.state().status === 'online');
   directory = createHostShareDirectory({
     ownerKey: activeOwnerScopeKey, isBoundaryPending: isAppSessionBoundaryPending, holdGeneration: () => hold.generation,

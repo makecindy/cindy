@@ -1,11 +1,10 @@
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { AtSign, ChevronDown, ChevronRight, CircleAlert, MessagesSquare, X } from 'lucide-react-native';
+import { AtSign, ChevronDown, ChevronRight, MessagesSquare, X } from 'lucide-react-native';
 import {
   isBotGroupRuntimeFailureCode,
   readBotGroupRuntimeFailureReason,
   type BotGroupExecutionFailureView,
-  type BotGroupFailureAlert,
   type BotGroupMemberView,
   type BotGroupThreadSummary,
 } from '@cindy/maker-shared/botGroupChat';
@@ -27,7 +26,7 @@ import {
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { CompanionSheet } from './CompanionSheet';
 
-type AttentionKind = 'failure' | 'mention' | 'thread';
+type AttentionKind = 'mention' | 'thread';
 
 interface AttentionSegment {
   kind: AttentionKind;
@@ -134,13 +133,11 @@ export function BotGroupInlineFailureSheet({
 }
 
 export function BotGroupAttentionCapsule({
-  failureCount,
   mentionCount,
   threadCount,
   onPress,
   onDismiss,
 }: {
-  failureCount: number;
   mentionCount: number;
   threadCount: number;
   onPress: () => void;
@@ -151,14 +148,6 @@ export function BotGroupAttentionCapsule({
   const styles = useThemedStyles(makeStyles);
 
   const segments: AttentionSegment[] = [];
-  if (failureCount > 0) {
-    segments.push({
-      kind: 'failure',
-      count: failureCount,
-      label: t('groupChat.failureHint.title'),
-      icon: <CircleAlert size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.statusError} />,
-    });
-  }
   if (mentionCount > 0) {
     segments.push({
       kind: 'mention',
@@ -177,16 +166,13 @@ export function BotGroupAttentionCapsule({
   }
   if (!segments.length) return null;
 
-  const accessibilityLabel = segments
-    .map(segment => (segment.count > 0 ? `${segment.label} ${segment.count}` : segment.label))
-    .join(' · ');
+  const accessibilityLabel = segments.map(segment => `${segment.label} ${segment.count}`).join(' · ');
 
   return (
     <View style={styles.pill} testID="botGroup.attentionHint">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
-        hitSlop={4}
         onPress={onPress}
         style={({ pressed }) => [styles.pillMain, pressed && styles.pressed]}
         testID="botGroup.attentionHint.action"
@@ -194,21 +180,17 @@ export function BotGroupAttentionCapsule({
         {segments.length === 1 ? (
           <View style={styles.singleSegment} testID={`botGroup.attentionHint.segment.${segments[0]!.kind}`}>
             {segments[0]!.icon}
-            <Text numberOfLines={1} style={styles.pillLabel}>
+            <Text numberOfLines={1} ellipsizeMode="tail" style={styles.pillLabel}>
               {segments[0]!.label}
             </Text>
-            {segments[0]!.count > 0 ? (
-              <Text style={styles.pillCountMuted}>{segments[0]!.count}</Text>
-            ) : null}
+            <Text style={styles.pillCountMuted}>{segments[0]!.count}</Text>
           </View>
         ) : (
           <View style={styles.multiSegments}>
             {segments.map(segment => (
               <View key={segment.kind} style={styles.multiSegmentItem} testID={`botGroup.attentionHint.segment.${segment.kind}`}>
                 {segment.icon}
-                {segment.count > 0 ? (
-                  <Text style={styles.pillCountPrimary}>{segment.count}</Text>
-                ) : null}
+                <Text style={styles.pillCountPrimary}>{segment.count}</Text>
               </View>
             ))}
           </View>
@@ -217,13 +199,13 @@ export function BotGroupAttentionCapsule({
       <View style={styles.pillDivider} />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t('groupChat.thread.dismiss')}
+        accessibilityLabel={t('groupChat.thread.hintDismiss')}
         hitSlop={6}
         onPress={onDismiss}
         style={({ pressed }) => [styles.pillDismiss, pressed && styles.pressed]}
         testID="botGroup.attentionHint.dismiss"
       >
-        <X size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
+        <X size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
       </Pressable>
     </View>
   );
@@ -247,56 +229,11 @@ export function GroupAttentionSection({
     <View style={styles.section} testID={testID}>
       <View style={styles.sectionHeader}>
         {icon}
-        <Text numberOfLines={1} style={styles.sectionTitle}>{title}</Text>
+        <Text style={styles.sectionTitle}>{title}</Text>
         {count > 0 ? <Text style={styles.sectionCount}>{count}</Text> : null}
       </View>
       <View style={styles.sectionBody}>{children}</View>
     </View>
-  );
-}
-
-export function GroupFailureRows({
-  failures,
-  onSelect,
-}: {
-  failures: readonly BotGroupFailureAlert[];
-  onSelect: (alert: BotGroupFailureAlert) => void;
-}) {
-  const { t } = useTranslation();
-  const { colors } = useTheme();
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <>
-      {failures.map((alert) => {
-        const name = alert.botName.trim() || t('groupChat.failureHint.title');
-        const scopeLabel = alert.threadRootId !== undefined
-          ? t(`groupChat.mask.catchup.${alert.threadRootId ? 'thread' : 'main'}`)
-          : '';
-        const summary = describeMobileFailureSummary(t, alert.code, alert.reason, alert.botName);
-        return (
-          <Pressable
-            key={alert.key}
-            accessibilityRole="button"
-            accessibilityLabel={scopeLabel ? `${name} · ${scopeLabel} · ${summary}` : `${name} · ${summary}`}
-            onPress={() => onSelect(alert)}
-            style={({ pressed }) => [styles.listRow, pressed && styles.pressed]}
-            testID={`botGroup.failureSheet.item.${alert.key}`}
-          >
-            <View style={styles.listRowBody}>
-              <View style={styles.listRowHeader}>
-                <CircleAlert size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.statusError} />
-                <Text numberOfLines={1} style={styles.listRowTitle}>{name}</Text>
-                {scopeLabel ? <Text numberOfLines={1} style={styles.listRowScope}>· {scopeLabel}</Text> : null}
-              </View>
-              <Text numberOfLines={2} ellipsizeMode="tail" style={styles.listRowSummary}>
-                {summary}
-              </Text>
-            </View>
-            <ChevronRight size={iconSize.xs} strokeWidth={iconStroke.regular} color={colors.textTertiary} />
-          </Pressable>
-        );
-      })}
-    </>
   );
 }
 
@@ -324,7 +261,7 @@ export function GroupThreadUpdateRows({
   };
   return (
     <>
-      {threads.map((thread) => {
+      {threads.map(thread => {
         const title = formatBotGroupThreadRootTitle(thread, titleLabels);
         return (
           <Pressable
@@ -475,45 +412,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   sectionBody: {
     gap: spacing.xs,
-  },
-  listRow: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingVertical: spacing.xs + 2,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
-  listRowBody: {
-    flex: 1,
-    minWidth: 0,
-    gap: spacing.xs,
-  },
-  listRowHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs + 2,
-  },
-  listRowTitle: {
-    flexShrink: 1,
-    fontSize: typeScale.bodySmall,
-    lineHeight: lineHeight.bodySmall,
-    fontWeight: fontWeight.medium,
-    color: colors.textPrimary,
-  },
-  listRowScope: {
-    flexShrink: 0,
-    fontSize: typeScale.caption,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-    color: colors.textTertiary,
-  },
-  listRowSummary: {
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    fontWeight: fontWeight.regular,
-    color: colors.textSecondary,
   },
   threadRow: {
     minHeight: 44,

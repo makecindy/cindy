@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { isCanonicalBase64 } from '@cindy/maker-shared';
 import { ComposerDragTickets, DRAG_TICKET_METHOD, DRAG_TICKETS_INVALIDATED, invalidDragTicket } from './composerDrag.js';
@@ -157,6 +158,7 @@ export interface McpAppsHostDeps {
     signal: AbortSignal,
     source?: { clientId: string; serverId: string; title: string; caller?: string },
   ): Promise<void>;
+  captureNewInput?: () => () => void;
   sendMessage(
     sessionId: string,
     record: McpAppRecord | McpAppMessageSource,
@@ -364,6 +366,8 @@ export function appServerRevision(config: AppServerConfig, key = transientRevisi
 }
 
 export class McpAppsHost {
+  private readonly messageAdmission = new AsyncLocalStorage<() => void>();
+  private readonly suspendedAdmission = new WeakMap<JSONRPCMessage, () => void>();
   private readonly views = new Map<string, View>();
   private readonly retainedViews = new Map<View, { offscreenSince: number; finish(evict: boolean): void }>();
   private readonly waitingForRetention = new Set<{ owner: object; caller: string }>();
@@ -1180,6 +1184,7 @@ export class McpAppsHost {
           return currentResult(client.listPrompts(params, { signal: extra.signal }), extra.signal);
         };
         bridge.onmessage = async (params) => {
+          const check = this.messageAdmission.getStore() ?? this.deps.captureNewInput?.();
           await assertCurrent();
           if (sessionId === null) throw new Error('MCP_APP_TASK_REQUIRED');
           const content = Array.isArray(params.content) ? params.content : [params.content];
@@ -1203,6 +1208,7 @@ export class McpAppsHost {
             await (accepted ? assertView() : assertCurrent());
           };
           const source = record ?? { serverId, title: resourceBinding!.title };
+          check?.();
           if (files.length) await this.deps.sendMessage(sessionId, source, content, assertMessageCurrent, files);
           else await this.deps.sendMessage(sessionId, source, content, assertMessageCurrent);
           accepted = true;
@@ -1653,7 +1659,8 @@ export class McpAppsHost {
     if (JSON.stringify(input).length > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_MESSAGE_TOO_LARGE');
     const view = this.ownedView(caller, sessionId, id);
-    let message = JSONRPCMessageSchema.parse(input);
+    const message = JSONRPCMessageSchema.parse(input);
+    const check = 'method' in message && message.method === 'ui/message' ? this.deps.captureNewInput?.() : undefined;
     if (view.closing && 'method' in message && !isViewStateSave(message)) return;
     if ((view.suspended || view.resuming) && 'method' in message) {
       if (message.method === DRAG_TICKET_METHOD && 'id' in message) {
@@ -1666,14 +1673,16 @@ export class McpAppsHost {
         await this.disposeView(id, view);
         throw new Error('MCP_APP_BACKPRESSURE');
       }
-      view.suspendedMessages.push(JSON.parse(serialized));
+      const queued = JSON.parse(serialized) as JSONRPCMessage;
+      if (check) this.suspendedAdmission.set(queued, check);
+      view.suspendedMessages.push(queued);
       view.suspendedBytes += bytes;
       return;
     }
-    await this.dispatchActive(id, view, message);
+    await this.dispatchActive(id, view, message, check);
   }
 
-  private async dispatchActive(id: string, view: View, message: JSONRPCMessage): Promise<void> {
+  private async dispatchActive(id: string, view: View, message: JSONRPCMessage, check = this.suspendedAdmission.get(message)): Promise<void> {
     const { caller, sessionId } = view;
     this.view(caller, sessionId, id);
     if (
@@ -1719,7 +1728,8 @@ export class McpAppsHost {
         );
       this.deps.audit?.(known || message.method === VIEW_STATE_METHOD ? message.method : 'unknown');
     }
-    view.documentTransport.onmessage?.(message);
+    if (check) this.messageAdmission.run(check, () => view.documentTransport.onmessage?.(message));
+    else view.documentTransport.onmessage?.(message);
   }
 
   async poll(caller: string, sessionId: string | null, id: string, after: number) {

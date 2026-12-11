@@ -133,12 +133,17 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     const key = typeof view.key === 'string' ? view.key : '';
     if (!key || view.providerId !== pluginEngineProviderId(key) || !pluginEngineKeyFromProviderId(view.providerId)) return [];
     if (typeof view.name !== 'string' || !view.name || !Array.isArray(view.models)) return [];
+    if (view.suspended === true) return [];
     const availability = view.availability;
     if (!availability || typeof availability !== 'object' || typeof availability.state !== 'string') return [];
     const remoteUse = view.remoteUse;
     if (!remoteUse || typeof remoteUse !== 'object') return [];
+    const disabledIds = Array.isArray(view.disabledModels)
+      ? view.disabledModels.flatMap((model) => typeof model?.id === 'string' && model.id ? [model.id] : [])
+      : [];
     const models = view.models.filter((model): model is PluginEngineModel =>
-      !!model && typeof model === 'object' && typeof model.id === 'string' && !!model.id && typeof model.displayName === 'string')
+      !!model && typeof model === 'object' && typeof model.id === 'string' && !!model.id && typeof model.displayName === 'string'
+      && !isPluginEngineModelDisabled(model.id, disabledIds))
       .map((model) => ({
         ...model,
         ...(Array.isArray(model.efforts) ? { efforts: model.efforts.filter(isPluginEngineEffort) } : {}),
@@ -160,7 +165,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     const offered: PluginEngineView = {
       ...(view as PluginEngineView),
       models,
-      ...(typeof view.defaultModelAllowed === 'boolean' ? { defaultModelAllowed: view.defaultModelAllowed } : {}),
+      ...(disabledIds.length ? { defaultModelAllowed: false } : {}),
       permissionModes,
       defaultPermissionMode: isPluginEnginePermissionModeId(view.defaultPermissionMode) ? view.defaultPermissionMode : 'ask',
       ...(view.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),

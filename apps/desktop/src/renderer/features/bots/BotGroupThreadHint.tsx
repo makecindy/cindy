@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import { AtSign, ArrowUpRight, ChevronRight, CircleAlert, MessagesSquare, X } from 'lucide-react';
+import { AtSign, ArrowUpRight, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -7,13 +7,7 @@ import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip';
 import * as dataOwnerGeneration from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
-import {
-  isBotGroupRuntimeFailureCode,
-  readBotGroupRuntimeFailureReason,
-  type BotGroupFailureAlert,
-  type BotGroupMemberView,
-  type BotGroupThreadSummary,
-} from '../../../shared/botGroupChat';
+import type { BotGroupThreadSummary } from '../../../shared/botGroupChat';
 import { formatBotGroupThreadRootTitle } from '@cindy/maker-shared/botGroupPresentation';
 import { BotAvatar } from './BotAvatar';
 import type { GroupMaskMention } from './groupMaskPresentation';
@@ -28,12 +22,11 @@ interface SessionDismissal {
 }
 
 interface RetainedAttention {
-  failures: readonly BotGroupFailureAlert[];
   mentions: readonly GroupMaskMention[];
   visited: ReadonlySet<string>;
 }
 
-type AttentionKind = 'failure' | 'mention' | 'thread';
+type AttentionKind = 'mention' | 'thread';
 
 interface AttentionSegment {
   kind: AttentionKind;
@@ -106,7 +99,7 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
         </button>}
       </div>
       <button type="button" data-mention-message={entry.messageId} onClick={onLocate}
-        className={cn('group -mx-1.5 mt-0.5 flex min-h-7 w-[calc(100%+12px)] items-start gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-hover)]', FOCUS)}>
+        className={cn('group mt-0.5 flex min-h-7 w-full items-start gap-2 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-hover)]', FOCUS)}>
         <span className={cn('line-clamp-2 min-w-0 flex-1 break-words text-13 leading-snug', unread ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}>{entry.text}</span>
         <ArrowUpRight size={13} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
       </button>
@@ -117,67 +110,6 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
         <p className="whitespace-pre-wrap break-words text-12 leading-snug text-[var(--text-secondary)]">{entry.reply.text}</p>
       </div>}
     </div>
-  );
-}
-
-function FailureRow({
-  entry,
-  member,
-  onLocate,
-  unread = true,
-}: {
-  entry: BotGroupFailureAlert;
-  member?: BotGroupMemberView;
-  onLocate: () => void;
-  unread?: boolean;
-}) {
-  const { t } = useTranslation();
-  const publicReason = readBotGroupRuntimeFailureReason(entry.code, entry.reason);
-  const code = isBotGroupRuntimeFailureCode(entry.code) ? entry.code : 'RUNTIME_ERROR';
-  const summary = t(
-    publicReason ? `bots.groupChat.notice.runtimeFailureReason.${publicReason}` : `bots.groupChat.notice.runtimeFailure.${code}`,
-    { name: entry.botName },
-  ).split('\n')[0] ?? '';
-  return (
-    <button
-      type="button"
-      data-failure-alert={entry.key}
-      onClick={onLocate}
-      className={cn(
-        'group flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left transition-colors duration-[var(--motion-fast)]',
-        'hover:bg-[var(--surface-hover)] active:opacity-85',
-        FOCUS,
-      )}
-    >
-      <span className="mt-0.5 flex shrink-0 items-center justify-center">
-        {member ? (
-          <BotAvatar bot={member} size="xs" />
-        ) : (
-          <CircleAlert size={14} aria-hidden className="text-[var(--card-status-error)]" />
-        )}
-      </span>
-      <span className="min-w-0 flex-1 space-y-0.5">
-        <span className="flex items-center gap-1.5 text-12 leading-[1.333]">
-          {entry.botName ? (
-            <span className={cn('truncate', unread ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}>{entry.botName}</span>
-          ) : null}
-          {entry.threadRootId !== undefined ? (
-            <span className="shrink-0 text-11 text-[var(--text-tertiary)]">
-              {entry.botName ? <span aria-hidden className="mr-1">·</span> : null}
-              {t(`bots.groupChat.mask.catchup.${entry.threadRootId ? 'thread' : 'main'}`)}
-            </span>
-          ) : null}
-        </span>
-        <span className="line-clamp-2 block break-words text-12 leading-relaxed text-[var(--text-secondary)]">
-          {summary}
-        </span>
-      </span>
-      <ArrowUpRight
-        size={13}
-        aria-hidden
-        className="mt-0.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]"
-      />
-    </button>
   );
 }
 
@@ -196,7 +128,6 @@ function HintSection({ title, displayTitle = title, icon, count, children, testI
 
 export function BotGroupThreadHint({
   groupId,
-  members,
   threads,
   openRootId,
   threadListOpen = false,
@@ -208,12 +139,8 @@ export function BotGroupThreadHint({
   onRetryMentionRead,
   saving = false,
   suppressed = false,
-  failures = [],
-  onLocateFailure,
-  onReadFailures,
 }: {
   groupId?: string;
-  members?: readonly BotGroupMemberView[];
   threads: readonly BotGroupThreadSummary[];
   openRootId: string | null;
   threadListOpen?: boolean;
@@ -225,9 +152,6 @@ export function BotGroupThreadHint({
   onRetryMentionRead?: () => void;
   saving?: boolean;
   suppressed?: boolean;
-  failures?: readonly BotGroupFailureAlert[];
-  onLocateFailure?: (alert: BotGroupFailureAlert) => void;
-  onReadFailures?: (alerts: readonly BotGroupFailureAlert[]) => void;
 }) {
   const { t } = useTranslation();
   const scope = sessionScopeKey(groupId);
@@ -262,7 +186,6 @@ export function BotGroupThreadHint({
     }
   }, [onRetryMentionRead, dismissal.readError, scope]);
 
-  const activeFailures = failures;
   const hinted = useMemo(() => botGroupHintThreads(threads, openRootId), [threads, openRootId]);
   const unread = useMemo(
     () => mentions.filter(entry => !dismissal.mentions.has(entry.messageId)),
@@ -274,43 +197,31 @@ export function BotGroupThreadHint({
   );
   const retry = !!onRetryMentionRead && !dismissal.readError;
 
-  const retainedUnvisitedFailures = useMemo(
-    () => (retained ? retained.failures.filter(item => !retained.visited.has(`f:${item.key}`)) : []),
-    [retained],
-  );
   const retainedUnvisitedMentions = useMemo(
     () => (retained ? retained.mentions.filter(item => !retained.visited.has(`m:${item.messageId}`)) : []),
     [retained],
-  );
-  const pillFailures = useMemo(
-    () => mergeUnique(activeFailures, retainedUnvisitedFailures, item => item.key),
-    [activeFailures, retainedUnvisitedFailures],
   );
   const pillMentions = useMemo(
     () => mergeUnique(unread, retainedUnvisitedMentions, item => item.messageId),
     [unread, retainedUnvisitedMentions],
   );
 
-  const total = pillFailures.length + pillMentions.length + updates.length;
-  const hasInboxItems = Boolean(retained?.failures.length || retained?.mentions.length || updates.length || retry);
+  const total = pillMentions.length + updates.length;
+  const hasInboxItems = Boolean(retained?.mentions.length || updates.length || retry);
 
   useEffect(() => {
     if (open && (suppressed || !hasInboxItems)) setOpen(false);
   }, [open, suppressed, hasInboxItems]);
 
-  const memberByBotId = useMemo(() => new Map(members?.map(member => [member.botId, member])), [members]);
   if (suppressed || (!isOpen && total === 0 && !retry)) return null;
 
   const buildSegment = (kind: AttentionKind, count: number): AttentionSegment => (
-    kind === 'failure'
-      ? { kind, count, label: t('bots.groupChat.failureHint.title'), icon: <CircleAlert size={13} className="shrink-0 text-[var(--card-status-error)]" aria-hidden /> }
-      : kind === 'mention'
-        ? { kind, count, label: t('bots.groupChat.mask.catchup.me'), icon: <AtSign size={13} className="shrink-0 text-[var(--bot-unread-bg)]" aria-hidden /> }
-        : { kind, count, label: t(key('indexTitle')), icon: <MessagesSquare size={13} className="shrink-0 text-[var(--text-secondary)]" aria-hidden /> }
+    kind === 'mention'
+      ? { kind, count, label: t('bots.groupChat.mask.catchup.me'), icon: <AtSign size={13} className="shrink-0 text-[var(--bot-unread-bg)]" aria-hidden /> }
+      : { kind, count, label: t(key('indexTitle')), icon: <MessagesSquare size={13} className="shrink-0 text-[var(--text-secondary)]" aria-hidden /> }
   );
 
   const segments: AttentionSegment[] = [
-    ...(pillFailures.length > 0 ? [buildSegment('failure', pillFailures.length)] : []),
     ...(pillMentions.length > 0 || retry ? [buildSegment('mention', pillMentions.length)] : []),
     ...(updates.length > 0 ? [buildSegment('thread', updates.length)] : []),
   ];
@@ -326,32 +237,29 @@ export function BotGroupThreadHint({
     setOpen(false);
     setRetained(prev => {
       if (!prev) return null;
-      const nextFailures = prev.failures.filter(item => !prev.visited.has(`f:${item.key}`));
       const nextMentions = prev.mentions.filter(item => !prev.visited.has(`m:${item.messageId}`));
-      return nextFailures.length || nextMentions.length
-        ? { failures: nextFailures, mentions: nextMentions, visited: new Set() }
+      return nextMentions.length
+        ? { mentions: nextMentions, visited: new Set() }
         : null;
     });
   };
 
   const toggleInbox = () => {
     if (open) { close(); return; }
-    setRetained({ failures: pillFailures, mentions: pillMentions, visited: new Set() });
+    setRetained({ mentions: pillMentions, visited: new Set() });
     setOpen(true);
-    if (activeFailures.length) onReadFailures?.(activeFailures);
     if (unread.length) onReadMentions?.(unread.map(entry => entry.messageId));
   };
 
   const visitItem = (id: string, inThread: boolean) => {
     if (!retained) { setOpen(false); return; }
     const nextVisited = new Set(retained.visited).add(id);
-    const remFailures = retained.failures.filter(item => !nextVisited.has(`f:${item.key}`));
     const remMentions = retained.mentions.filter(item => !nextVisited.has(`m:${item.messageId}`));
-    const remaining = remFailures.length + remMentions.length + updates.length;
+    const remaining = remMentions.length + updates.length;
     if (!inThread || remaining === 0) {
       setOpen(false);
-      setRetained(remFailures.length || remMentions.length
-        ? { failures: remFailures, mentions: remMentions, visited: new Set() }
+      setRetained(remMentions.length
+        ? { mentions: remMentions, visited: new Set() }
         : null);
     } else {
       setRetained({ ...retained, visited: nextVisited });
@@ -366,7 +274,6 @@ export function BotGroupThreadHint({
     };
     writeSessionDismissal(scope, next);
     setDismissal(next);
-    if (activeFailures.length) onReadFailures?.(activeFailures);
     setOpen(false);
     setRetained(null);
   };
@@ -418,15 +325,6 @@ export function BotGroupThreadHint({
           if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true });
         }}
         className="max-h-[min(360px,var(--radix-popover-content-available-height))] w-[336px] max-w-[calc(100vw-32px)] divide-y divide-[var(--border-default)] overflow-y-auto p-1.5">
-        {!!retained?.failures.length && <HintSection title={t('bots.groupChat.failureHint.title')} count={retained.failures.length} testId="group-failure-list"
-          icon={<CircleAlert size={13} className="text-[var(--card-status-error)]" />}>
-          {retained.failures.map(entry => <FailureRow key={entry.key} entry={entry} member={memberByBotId.get(entry.botId)}
-            unread={!retained.visited.has(`f:${entry.key}`)}
-            onLocate={() => {
-              visitItem(`f:${entry.key}`, Boolean(entry.threadRootId));
-              onLocateFailure?.(entry);
-            }} />)}
-        </HintSection>}
         {(!!retained?.mentions.length || retry) && <HintSection title={mentionTitle} displayTitle={stripLeadingAt(mentionTitle)} count={retained?.mentions.length ?? 0} testId="group-mention-list"
           icon={<AtSign size={13} className="text-[var(--bot-unread-bg)]" />}>
           {retry && <ErrorNotice role="alert" message={t('bots.groupChat.mask.catchup.markReadFailed')}

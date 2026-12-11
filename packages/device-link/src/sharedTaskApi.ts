@@ -12,7 +12,11 @@ export type SharedTaskAccountCommand =
   | { action: 'owned'; fresh?: true }
   | { action: 'close'; sharedTaskId?: string; all?: true }
   | { action: 'get' | 'leave'; sharedTaskId: string }
-  | { action: 'join'; invitation: string; displayName: string };
+  | { action: 'join'; invitation: string; displayName: string }
+  | { action: 'settings'; guestDelegation?: boolean };
+export interface SharedTaskSettings {
+  guestDelegation: boolean;
+}
 export interface SharedTaskHostState {
   available: boolean;
   detail: SharedTaskDetail | null;

@@ -128,6 +128,7 @@ import { installPeerStreamTransport } from './peerFileRegistry';
 import { mobileAgentNetTransportProof } from './agentNetMode';
 import { ensureMobileAgentNetIdentity, hasStoredMobileOfficialAgentNetIdentity,
   loadExistingMobileAgentNetModeIdentity } from './agentNetIdentity';
+import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
 import { MobileAgentNetEngine } from './agentNetNative';
 import { registerMobileDeviceRejoin, rejoinRemovedMobileDevice, restartMobileConnectionAfterRejoin } from './deviceRejoin';
 import { currentSelfHostedRelayFrameAuth } from './selfHostedRelayFrameAuth';
@@ -242,6 +243,7 @@ import {
   clearDeviceResponsivenessTrackingFor,
   createDeviceSendCohort,
   DEVICE_RESPONSIVENESS_PROBE_CHANNEL,
+  expediteDeviceResponsivenessProbe,
   isDeviceProbeDue,
   noteAppLifecycleState,
   resetDeviceResponsivenessTracking,
@@ -615,6 +617,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   }, [auth.accountGeneration, auth.isAuthenticated, auth.user?.id]);
   const clientRef = useRef<PeerLinks | null>(null);
   const routedRef = useRef<RoutedDeviceLinkClient | null>(null);
+  const sessionLinksRef = useRef<AgentNetSessionLinks | null>(null);
   const sessionUpgradeRef = useRef<MobileAgentNetSessionUpgradeController | null>(null);
   const readConnectionsRef = useRef<ReadDeviceConnections | null>(null);
   const getDeviceConnections = useCallback<ReadDeviceConnections>(
@@ -1139,17 +1142,20 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const probeUnresponsiveDevice = useCallback(
     async (client: PeerLinks, deviceId: string): Promise<void> => {
       try {
+        const sessionLinks = sessionLinksRef.current;
+        const refreshLink = client.needsLinkRecovery(deviceId)
+          || Boolean(sessionLinks?.available(deviceId) && !sessionLinks.ownsOutbound(deviceId));
         if (isSharedTaskPeer(deviceId)) {
           const owner = getMobileAuthOwner();
           await probeSharedTaskHost(deviceId, {
             isCurrent: () => clientRef.current === client && isMobileAuthOwnerCurrent(owner),
             get: (sharedTaskId) => sharedTaskApi.get(sharedTaskId),
-            openLink: () => sendOpenLinkOnce(client, deviceId, true).request,
+            openLink: () => sendOpenLinkOnce(client, deviceId, true, refreshLink).request,
             invoke: (channel, args) => sendInvokeWithAccessHandling(client, deviceId, channel, args, { allowProbe: true }),
           });
           return;
         }
-        await sendOpenLinkOnce(client, deviceId, true).request;
+        await sendOpenLinkOnce(client, deviceId, true, refreshLink).request;
         await sendInvokeWithAccessHandling(
           client,
           deviceId,
@@ -1644,8 +1650,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       handlers: (deviceId) => {
         const handlers = sessionLinks.handlers(deviceId);
         queueMicrotask(() => {
-          if (!disposed && !isScopedPeer(deviceId) && mobileAgentNetSession(deviceId)) {
-            sessionUpgrade?.noteSessionReady(deviceId);
+          if (disposed || !mobileAgentNetSession(deviceId)) return;
+          if (!isScopedPeer(deviceId)) sessionUpgrade?.noteSessionReady(deviceId);
+          if (
+            !backgroundReleaseInFlightRef.current
+            && getEffectiveAppState() === 'active'
+            && unresponsiveDevicesStore.has(deviceId)
+          ) {
+            expediteDeviceResponsivenessProbe(deviceId);
+            void rehydrate(deviceId);
           }
         });
         return handlers;
@@ -1715,6 +1728,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     });
     clientRef.current = client;
     routedRef.current = routed;
+    sessionLinksRef.current = sessionLinks;
     readConnectionsRef.current = ids => readDeviceConnections(
       ids, routed.getPeerLinkSnapshots(),
       id => (primaryEncrypted && routed.connectionFor(id) === routed)
@@ -1772,6 +1786,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const recoverNetwork = (urgent: boolean) => {
       const replaceOldPath = networkPathChanged;
       networkPathChanged = false;
+      if (urgent || replaceOldPath) resetMobileAgentNetMediaRoutes();
       if (agentNetEnabled && (urgent || replaceOldPath)) notifyMobileAgentNetNetworkChanged({ routeChanged: replaceOldPath });
       if (replaceOldPath) sessionUpgrade?.noteNetworkChanged();
       if (replaceOldPath && client.getStatus() === 'online') {
@@ -2372,6 +2387,11 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             }
           }
         }
+        for (const deviceId of unresponsiveDevicesStore.getSnapshot()) {
+          if (resumingFromBackground || sessionLinks?.available(deviceId)) {
+            expediteDeviceResponsivenessProbe(deviceId);
+          }
+        }
         restorePendingReplyLinks(client, resumingFromBackground);
         void rehydrate();
         if (resumingFromBackground) {
@@ -2505,6 +2525,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       offSessionUpgradeAccepted();
       sessionUpgrade?.dispose();
       if (sessionUpgradeRef.current === sessionUpgrade) sessionUpgradeRef.current = null;
+      if (sessionLinksRef.current === sessionLinks) sessionLinksRef.current = null;
       useMobileAgentNetSessions(null);
       offFileStreams();
       if (routedRef.current === routed) {
