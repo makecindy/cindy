@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { createCodexResponsesCompatibilityAdapter, normalizeProviderRequest, prepareResponsesCompatibility, resolveProviderCompatibilityProfile, sanitizeXaiTools, hasCacheOnlySearchProhibition } from '../index';
 import { createResponsesCustomToolFunctionAdapter } from '../cindy/custom-tool-function-adapter';
+import { mapReasoningEffort } from '../upstream/reasoning-effort';
 
 async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
   const output: Buffer[] = [];
@@ -731,5 +732,76 @@ describe('official OpenCode Go inference endpoint', () => {
     });
     const zen = 'https://opencode.ai/inference/openai/v1';
     expect(normalizeProviderRequest(body, { ...route, upstreamBase: zen })).toEqual(body);
+  });
+});
+
+describe('persistent reasoning effort compatibility', () => {
+  it('preserves persistent on native OpenAI Codex Responses targets while downgrading unsupported providers and protocols', () => {
+    const req = { model: 'gpt-6.3-astra', reasoning: { effort: 'persistent' } };
+    expect(normalizeProviderRequest(req, {
+      harness: 'codex',
+      protocol: 'openai-responses',
+      upstreamBase: 'https://chatgpt.com/backend-api/codex',
+      model: 'gpt-6.3-astra',
+    })).toEqual(req);
+    expect(normalizeProviderRequest(req, {
+      harness: 'codex',
+      protocol: 'openai-responses',
+      upstreamBase: 'https://api.openai.com/v1',
+      model: 'gpt-6.3-astra',
+    })).toEqual(req);
+
+    expect(normalizeProviderRequest({ model: 'gpt-6.3-astra', reasoning_effort: 'persistent' }, {
+      harness: 'codex',
+      protocol: 'openai-chat',
+      upstreamBase: 'https://api.openai.com/v1',
+      model: 'gpt-6.3-astra',
+    })).toEqual({ model: 'gpt-6.3-astra', reasoning_effort: 'max' });
+
+    expect(normalizeProviderRequest({ model: 'glm-5', reasoning: { effort: 'persistent' } }, {
+      harness: 'codex',
+      protocol: 'openai-responses',
+      upstreamBase: 'https://open.bigmodel.cn/api/v1',
+      model: 'glm-5',
+    })).toEqual({ model: 'glm-5', reasoning: { effort: 'max' } });
+
+    expect(normalizeProviderRequest({ model: 'doubao-seed', reasoning: { effort: 'persistent' } }, {
+      harness: 'codex',
+      protocol: 'openai-responses',
+      upstreamBase: 'https://ark.cn-beijing.volces.com/api/plan/v3',
+      model: 'doubao-seed',
+    })).toEqual({ model: 'doubao-seed', reasoning: { effort: 'max' } });
+
+    expect(normalizeProviderRequest({ model: 'muse-spark-1.3', reasoning: { effort: 'persistent' } }, {
+      harness: 'codex',
+      protocol: 'openai-responses',
+      upstreamBase: 'https://api.meta.ai/v1',
+      model: 'muse-spark-1.3',
+    })).toEqual({ model: 'muse-spark-1.3', reasoning: { effort: 'max' } });
+
+    expect(normalizeProviderRequest({ model: 'mimo-v2.6-pro', reasoning_effort: 'persistent' }, {
+      harness: 'pi',
+      protocol: 'openai-chat',
+      upstreamBase: 'https://api.xiaomimimo.com/v1',
+      model: 'mimo-v2.6-pro',
+    })).toEqual({ model: 'mimo-v2.6-pro', thinking: { type: 'enabled' } });
+
+    expect(mapReasoningEffort({
+      adapter: 'openai-responses',
+      baseUrl: 'https://custom.example/v1',
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+    }, 'model-a', 'persistent')).toBe('xhigh');
+
+    expect(mapReasoningEffort({
+      adapter: 'openai-responses',
+      baseUrl: 'https://custom.example/v1',
+      reasoningEfforts: ['low', 'high', 'persistent'],
+    }, 'model-a', 'persistent')).toBe('persistent');
+
+    expect(mapReasoningEffort({
+      adapter: 'openai-responses',
+      baseUrl: 'https://custom.example/v1',
+      reasoningEffortMap: { max: 'high', persistent: 'xhigh' },
+    }, 'model-a', 'persistent')).toBe('xhigh');
   });
 });

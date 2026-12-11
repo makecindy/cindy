@@ -6823,6 +6823,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         return mutableEffort;
       },
 
+      getEffectiveEffort() {
+        return mutableEffort ? clampEffortForClaude(mutableEffort) : null;
+      },
+
       getFastMode() {
         return mutableFastMode;
       },

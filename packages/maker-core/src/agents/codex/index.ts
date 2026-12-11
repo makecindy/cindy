@@ -13832,6 +13832,10 @@ assertRouteCurrent();
         return mutableEffort;
       },
 
+      getEffectiveEffort() {
+        return currentWireEffort() ?? null;
+      },
+
       async setPermissionMode(newMode: PermissionMode) {
         if (hardReadOnly) {
           log.debug('setPermissionMode ignored for host-owned hard read-only session', {

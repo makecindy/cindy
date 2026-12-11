@@ -52,7 +52,7 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
         if (profileModelValue(profile.modelSupportsReasoningSummaries, route.model) === false) delete reasoning.summary;
         const wire = profileModelValue(profile.modelWireDefaults, route.model);
         if ((profile.adapter === 'openai-responses' || (isPlainObject(wire) && wire.wire === 'openai-responses')) && typeof reasoning.effort === 'string') {
-          const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, reasoning.effort);
+          const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, reasoning.effort, { preservePersistent: true });
           if (mapped !== undefined) reasoning.effort = mapped;
         }
         if (JSON.stringify(reasoning) !== JSON.stringify(next.reasoning)) set('reasoning', Object.keys(reasoning).length ? reasoning : undefined);
@@ -72,7 +72,7 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
       const originalEffort = typeof next.reasoning_effort === 'string' ? next.reasoning_effort : undefined;
       const omitWithTools = Array.isArray(next.tools) && next.tools.length > 0 && profileModelListed(profile.omitReasoningEffortWithToolsModels, route.model);
       const wireMap = profileModelValue(profile.modelReasoningEffortMap, route.model) ?? profile.reasoningEffortMap;
-      const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, originalEffort);
+      const mapped = mapReasoningEffort(profile as unknown as OcxProviderConfig, route.model, originalEffort, { preservePersistent: false });
       const explicitOmission = originalEffort !== undefined && isPlainObject(wireMap)
         && wireMap[originalEffort === 'ultra' || originalEffort === 'persistent' ? 'max' : originalEffort] === REASONING_EFFORT_OMIT_SENTINEL;
       const effort = omitWithTools ? undefined : options.reasoningEffortAlreadyMapped ? originalEffort

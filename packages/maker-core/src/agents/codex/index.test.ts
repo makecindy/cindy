@@ -38788,4 +38788,75 @@ describe('live review app-server transport', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('exposes clamped effective effort and enforces strict hosted confirmation for persistent tier', async () => {
+    const oldAgent = new CodexAgent(createDeps());
+    const oldHost = installFakeHost(oldAgent, (method) => {
+      if (method === Method.ThreadSettingsUpdate) return {};
+      return undefined;
+    }, { userAgent: 'codex-rs/0.176.9' });
+    const oldHandle = await oldAgent.startSession({
+      sessionId: 'persistent-effective-old',
+      workingDir: '/repo',
+      model: 'gpt-6.3-astra',
+      effort: 'persistent',
+    });
+    try {
+      expect(oldHandle.getEffort?.()).toBe('persistent');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('ultra');
+      await oldHandle.setEffort?.('high');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('high');
+      await oldHandle.setEffort?.('persistent');
+      expect(oldHandle.getEffort?.()).toBe('persistent');
+      expect(oldHandle.getEffectiveEffort?.()).toBe('ultra');
+      await expect(oldHandle.applyHostedRuntimeSelection!('gpt-6.3-astra', {
+        providerId: 'fp',
+        effort: 'persistent',
+        fastMode: false,
+      })).rejects.toThrow('Codex cannot apply the requested effort');
+      const hostedUpdatesOnOld = oldHost.request.mock.calls.filter(([method]) => method === Method.ThreadSettingsUpdate);
+      expect(hostedUpdatesOnOld.map(([, params]) => params)).toEqual([
+        { threadId: 'start-thread-id', effort: 'high' },
+        { threadId: 'start-thread-id', effort: 'ultra' },
+      ]);
+    } finally {
+      await oldHandle.close();
+      await oldAgent.dispose();
+    }
+
+    const newAgent = new CodexAgent(createDeps());
+    const newHost = installFakeHost(newAgent, (method) => {
+      if (method === Method.ConfigRead) return { config: { model_provider: 'openai' } };
+      if (method !== Method.ThreadSettingsUpdate) return undefined;
+      newHost.getThreadHandlers()!.threadSettingsUpdated!({
+        threadId: 'start-thread-id',
+        threadSettings: {
+          model: 'gpt-6.3-astra',
+          modelProvider: 'openai',
+          effort: 'persistent',
+          serviceTier: null,
+        },
+      });
+      return {};
+    }, { userAgent: 'codex-rs/0.177.1' });
+    const newHandle = await newAgent.startSession({
+      sessionId: 'persistent-effective-new',
+      workingDir: '/repo',
+      model: 'gpt-6.3-astra',
+      effort: 'high',
+      confirmHostedRuntimeSelection: true,
+    });
+    try {
+      await expect(newHandle.applyHostedRuntimeSelection!('gpt-6.3-astra', {
+        providerId: 'fp',
+        effort: 'persistent',
+        fastMode: false,
+      })).resolves.toEqual({ model: 'gpt-6.3-astra', effort: 'persistent', fastMode: false });
+      expect(newHandle.getEffort?.()).toBe('persistent');
+      expect(newHandle.getEffectiveEffort?.()).toBe('persistent');
+    } finally {
+      await newHandle.close();
+      await newAgent.dispose();
+    }
+  });
 });

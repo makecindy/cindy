@@ -139,23 +139,51 @@ export function reasoningEffortMapFor(provider: OcxProviderConfig, modelId: stri
   return modelRecordValue(provider.modelReasoningEffortMap, modelId) ?? provider.reasoningEffortMap;
 }
 
-export function mapReasoningEffort(provider: OcxProviderConfig, modelId: string, requested: string | undefined): string | undefined {
+function isNativeCodexPersistentProfile(provider: OcxProviderConfig): boolean {
+  if (provider.adapter !== "openai-responses") return false;
+  const profileId = (provider as { id?: unknown }).id;
+  if (profileId === "openai" || profileId === "openai-apikey") return true;
+  try {
+    const url = new URL(provider.baseUrl);
+    const normalizedPath = url.pathname.replace(/\/+$/, "");
+    return (url.origin === "https://chatgpt.com" && normalizedPath === "/backend-api/codex")
+      || (url.origin === "https://api.openai.com" && normalizedPath === "/v1");
+  } catch {
+    return false;
+  }
+}
+
+export function mapReasoningEffort(
+  provider: OcxProviderConfig,
+  modelId: string,
+  requested: string | undefined,
+  options?: { preservePersistent?: boolean },
+): string | undefined {
   if (!requested) return undefined;
   if (modelInList(provider.noReasoningModels, modelId)) return undefined;
 
-  const boundary = requested === "ultra" || requested === "persistent" ? "max" : requested;
-
   const wireMap = reasoningEffortMapFor(provider, modelId);
+  if (requested === "persistent" && options?.preservePersistent !== false
+    && wireMap && Object.prototype.hasOwnProperty.call(wireMap, "persistent")) {
+    const mapped = wireMap.persistent;
+    return mapped === REASONING_EFFORT_OMIT_SENTINEL ? undefined : mapped;
+  }
+
+  const supported = configuredReasoningEfforts(provider, modelId);
+  const persistentSupported = requested === "persistent" && options?.preservePersistent !== false && (
+    supported !== undefined ? supported.includes("persistent") : isNativeCodexPersistentProfile(provider)
+  );
+  const boundary = requested === "ultra" || (requested === "persistent" && !persistentSupported) ? "max" : requested;
+
   if (wireMap && Object.prototype.hasOwnProperty.call(wireMap, boundary)) {
     const mapped = wireMap[boundary];
     return mapped === REASONING_EFFORT_OMIT_SENTINEL ? undefined : mapped;
   }
 
-  const supported = configuredReasoningEfforts(provider, modelId);
   const codexEffort = supported !== undefined ? clampToSupportedCodexEffort(boundary, supported) : requestToCodexEffort(boundary);
   if (!codexEffort) return undefined;
 
-  const wire = codexEffort === "ultra" || codexEffort === "persistent" ? "max" : codexEffort;
+  const wire = codexEffort === "ultra" || (codexEffort === "persistent" && !persistentSupported) ? "max" : codexEffort;
   if (wireMap && Object.prototype.hasOwnProperty.call(wireMap, wire)) {
     const mapped = wireMap[wire];
     return mapped === REASONING_EFFORT_OMIT_SENTINEL ? undefined : mapped;

@@ -7582,6 +7582,10 @@ export class PiAgent extends BaseAgent {
         return mutableEffort;
       },
 
+      getEffectiveEffort() {
+        return mutableEffort ? effortToPiThinkingLevel(mutableEffort) : null;
+      },
+
       async setThinkingEnabled(enabled: boolean): Promise<void> {
         if (reviewMode) return;
         await runExclusivePiRpc(() => applyThinkingEnabled(enabled));

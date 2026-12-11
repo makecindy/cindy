@@ -72,7 +72,7 @@ export type SettingsWebCommand = z.infer<typeof settingsWebCommandSchema>;
 export const settingsWebConnectSchema = z.strictObject({ runtimeId: id, domains: batchDomains, readBatch: z.literal(true).optional(), managementV1: z.literal(true).optional(),
   channels: z.array(channelName).min(1).max(SETTINGS_WEB_CHANNELS.length).refine(names => new Set(names).size === names.length).optional(),
   desktopV1: z.literal(true).optional() });
-const modelOption = z.strictObject({ harness: newTask.shape.harness, providerId: routeId, providerName: z.string().min(1).max(256), modelId: routeId, modelName: z.string().min(1).max(256), efforts: z.array(effort).max(7), supportsFast: z.boolean(), supportsThinkingToggle: z.boolean() });
+const modelOption = z.strictObject({ harness: newTask.shape.harness, providerId: routeId, providerName: z.string().min(1).max(256), modelId: routeId, modelName: z.string().min(1).max(256), efforts: z.array(effort).max(8), supportsFast: z.boolean(), supportsThinkingToggle: z.boolean() });
 const readyBase = { status: z.literal('ready'), revision, operationId: id, customizedKeys: z.array(z.string().max(32)).max(8), isCustomized: z.boolean() };
 const promptState = z.strictObject({ isCustomized: z.boolean() });
 const nativeReady = z.discriminatedUnion('domain', [

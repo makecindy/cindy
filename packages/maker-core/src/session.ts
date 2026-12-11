@@ -3034,8 +3034,11 @@ export class Session {
       return;
     }
     const now = Date.now();
+    const effectiveEffort = this.handle.getEffectiveEffort
+      ? this.handle.getEffectiveEffort()
+      : this.handle.getEffort?.();
     this.armedTurnStallMs =
-      !this.hasExplicitTurnStallMs && this.handle.getEffort?.() === 'persistent'
+      !this.hasExplicitTurnStallMs && effectiveEffort === 'persistent'
         ? Math.max(this.turnStallMs, PERSISTENT_TURN_STALL_MS)
         : this.turnStallMs;
     for (const wait of this.projectImportWaits) {

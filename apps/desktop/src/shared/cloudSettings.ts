@@ -85,7 +85,7 @@ export const cloudSettingsStateSchema = z
                 label: z.string().max(512),
                 efforts: z
                   .array(z.enum(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']))
-                  .max(7)
+                  .max(8)
                   .optional(),
                 supportsFast: z.boolean().optional(),
               }),

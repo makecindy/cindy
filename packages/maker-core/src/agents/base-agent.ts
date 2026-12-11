@@ -1644,6 +1644,7 @@ export interface AgentSessionHandle {
 
   getFastMode?(): boolean | 'ultrafast';
   getEffort?(): Effort | null;
+  getEffectiveEffort?(): Effort | null;
 
   previewRewindFiles?(userUuid: string): Promise<RewindFilesResult>;
 

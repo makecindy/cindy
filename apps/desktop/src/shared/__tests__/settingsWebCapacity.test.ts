@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cloudSettingsStateSchema } from '../cloudSettings.js';
 import { settingsWebResultSchema, settingsWebUpdateSchema } from '../settingsWeb.js';
 
 function result(count: number, label = 'Model') {
@@ -29,5 +30,75 @@ describe('settings catalog choice capacity', () => {
         providerId: 'fixture', modelId: `model-${i}`, harness: 'pi', enabled: true,
       })) },
     }).success).toBe(false);
+  });
+  it('accepts all eight effort tiers in newTaskDefaults models and cloudSettings choices', () => {
+    const allEfforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
+    const operationId = '00000000-0000-4000-8000-000000000001';
+    const newTaskDefaultsPayload = {
+      ok: true,
+      settings: {
+        domain: 'newTaskDefaults',
+        status: 'ready',
+        revision: 'fixture-revision',
+        operationId,
+        customizedKeys: [],
+        isCustomized: false,
+        value: {
+          harness: 'codex',
+          providerId: 'openai',
+          modelId: 'gpt-6.3-astra',
+          effort: 'persistent',
+          fast: false,
+          thinking: true,
+          worktree: false,
+          planMode: false,
+        },
+        defaults: {
+          harness: 'codex',
+          providerId: 'openai',
+          modelId: 'gpt-6.3-astra',
+          effort: 'high',
+          fast: false,
+          thinking: true,
+          worktree: false,
+          planMode: false,
+        },
+        models: [
+          {
+            harness: 'codex',
+            providerId: 'openai',
+            providerName: 'OpenAI',
+            modelId: 'gpt-6.3-astra',
+            modelName: 'GPT-6.3 Astra',
+            efforts: [...allEfforts],
+            supportsFast: true,
+            supportsThinkingToggle: false,
+          },
+        ],
+      },
+    };
+    expect(settingsWebResultSchema.parse(newTaskDefaultsPayload)).toEqual(newTaskDefaultsPayload);
+
+    const cloudChoiceState = {
+      domain: 'subagentModel',
+      status: 'ready',
+      revision: 'fixture-revision',
+      operationId,
+      customizedKeys: [],
+      isCustomized: false,
+      value: { claudeCode: null, codexSmartSubagentRouting: false },
+      defaults: { claudeCode: null, codexSmartSubagentRouting: false },
+      choices: {
+        models: [
+          {
+            value: 'gpt-6.3-astra',
+            label: 'GPT-6.3 Astra',
+            efforts: [...allEfforts],
+            supportsFast: true,
+          },
+        ],
+      },
+    };
+    expect(cloudSettingsStateSchema.parse(cloudChoiceState)).toEqual(cloudChoiceState);
   });
 });
