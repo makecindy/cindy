@@ -43,15 +43,16 @@ function findGrant(projects: readonly string[], requested: string) {
   }];
 }
 
-export async function listAtResourceProjectRoots(requested: string, check: () => void) {
+export async function listAtResourceProjectRoots(requested: string, check: () => void, checkMigration = check) {
   const registered = await listRegisteredProjectPaths();
   check();
   const found = findGrant(registered, requested);
   if (found.length) return found;
-  return withProjectRootLock(check, async () => {
+  const write = () => { check(); checkMigration(); };
+  return withProjectRootLock(write, async () => {
     const current = await listRegisteredProjectPaths();
     check();
-    await resolveAtResourceRoot(current, requested, check);
+    await resolveAtResourceRoot(current, requested, write);
     check();
     return findGrant(current, requested);
   });

@@ -425,6 +425,14 @@ describe('额度类终态错误', () => {
     );
   });
 
+  it('按结构化原因向渠道说明本次请求超出预算', () => {
+    const message = 'This request exceeds the available budget.';
+    const error = { reason: 'request_budget_exceeded', message };
+    expect(terminalErrorText(error, PERSONAL)).toBe('本次请求超出可用预算。');
+    expect(terminalErrorText(error)).toBe('本次请求超出可用预算。');
+    expect(terminalErrorText({ message }, PERSONAL)).toBe(message);
+  });
+
   it('不外发上游原文，显示标签中的敏感信息仍脱敏', () => {
     const text = terminalErrorText({ message: 'insufficient_quota for key sk-abcdefghijklmnop' },
       { ...PERSONAL, taskLabel: 'key sk-abcdefghijklmnop' });
@@ -562,6 +570,12 @@ it('keeps unrelated providers, status codes and generic 401s out of subscription
 });
 
 describe('远端电脑与设备互联终态错误本地化', () => {
+  it.each(['', 'LAZY_CREATE_FAILED: '])('keeps ACP resume timeout guidance in the same task (%s)', prefix => {
+    const error = new Error(`${prefix}[PLUGIN_ENGINE_RESUME_TIMEOUT] ACP session/load did not answer within 60000 ms`);
+    expect(terminalErrorText(error, { surface: 'official', supportsNewCommand: true }))
+      .toBe('插件引擎未及时响应。请检查网络或 Proxy 设置，然后在此任务中重试。');
+  });
+
   const OFFLINE_RAW =
     '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=2c64537c; channel=maker:remote-agent:v1';
 

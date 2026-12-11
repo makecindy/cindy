@@ -98,6 +98,14 @@ export class MakerMemoryStore {
     return records;
   }
 
+  async readCoreMemory(): Promise<MemoryRecord | null> {
+    this.assertScopeOk();
+    await this.init();
+    const record = await this.storage.readCoreMemory();
+    this.assertScopeOk();
+    return record;
+  }
+
   async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();

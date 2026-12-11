@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { auditPackages, check, physical } from './package-checks.ts';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { realpathSync } from 'node:fs';
 import { probeHelper, type WindowsTarget } from './ntfs-helper.ts';
 
 type SignedInputs = {
@@ -34,7 +35,7 @@ export function qualificationResult<T extends { status: string }>(evidence: T) {
   const status = evidence.status === 'failed' ? 'failed' : 'blocked';
   return { receipt: { ...evidence, status, credentials, refresh }, exitCode: status === 'blocked' ? 2 : 1 };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   const evidence = await main().catch((err: unknown) => ({
     status: 'failed',
     reason: err instanceof Error && /^[a-z][a-z0-9-]+$/.test(err.message) ? err.message : 'qualification-error',

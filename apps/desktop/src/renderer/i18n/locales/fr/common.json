@@ -81,7 +81,7 @@
       "connect": "Connecter Bailian",
       "disconnect": "Déconnecter Bailian",
       "cliMissing": "Installez la CLI officielle Bailian (bl) pour vous connecter.",
-      "note": "Affiche le quota du compte Bailian connecté. La correspondance avec la clé du modèle n’est pas vérifiée. L’autorisation ne vaut que pour cette session.",
+      "note": "Affiche le quota du compte Bailian autorisé pour cette connexion. La correspondance avec la clé du modèle n’est pas vérifiée. Une nouvelle autorisation est nécessaire après avoir quitté l’application.",
       "error": {
         "no-credentials": "Connectez un compte Bailian pour afficher son quota.",
         "auth": "Bailian n’a pas pu autoriser la session de la CLI officielle. Reconnectez le compte.",
@@ -1564,6 +1564,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modèle non changé : Cindy prépare déjà le contexte de cette tâche. Attendez la fin, puis réessayez.",
     "SESSION_RUNNING": "Cette tâche est actuellement en cours d’exécution. Réessayez dans un instant.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "La saisie d'images n'est pas activée pour le modèle actuel. Passez à un modèle prenant en charge les images, ou activez « Prend en charge la saisie d'images » dans les paramètres du modèle puis réessayez.",
     "CREDENTIAL_SWITCH_BUSY": "Une autre tâche Codex est toujours en cours d'exécution ; ce changement de fournisseur n'a donc pas été appliqué (la tâche conserve son fournisseur précédent). Réessayez une fois ces tâches terminées.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Le rechargement du catalogue de modèles n'a pas été confirmé ; cette tâche a donc été arrêtée. Rouvrez la tâche et changez à nouveau de modèle.",
     "REMOTE_WORKDIR_INVALID": "Le chemin du projet distant est invalide. Choisissez à nouveau le répertoire du projet.",
@@ -2919,9 +2920,9 @@
           "hint": "Le bouton Touch ID et ⌃⌘Q ouvrent aussi d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
           "change": "Modifier",
           "set": "Définir un raccourci",
-          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité",
           "grant": "Autoriser",
-          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé."
+          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé"
         }
       }
     },
@@ -4086,6 +4087,7 @@
         "imported": "Déjà importées",
         "sourceError": "Impossible de lire l’historique de {{name}}"
       },
+      "directoryUnconfirmed": "État du dossier à confirmer",
       "missingDir": "Dossier introuvable",
       "groupTasks_one": "{{count}} tâche",
       "groupTasks_other": "{{count}} tâches",
@@ -4274,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Images uniquement",
       "tasksInUse": {
+        "nextTurnTarget": "Prochain tour → {{target}}",
         "count": {
           "running_many": "{{count}} en cours",
           "running_one": "{{count}} en cours",
@@ -7574,6 +7577,7 @@
       },
       "toast": {
         "revoked": "Accès révoqué pour cet appareil",
+        "databasePending": "Paramètres enregistrés, confirmation de la base de données en attente",
         "revokeFailed": "Échec de la révocation de l'accès",
         "restored": "Accès rétabli pour cet appareil",
         "restoreFailed": "Échec du rétablissement de l'accès"
@@ -7601,6 +7605,7 @@
         "description": "Connectez Slack, Telegram, Feishu / Lark et d'autres canaux au même Cindy. Les messages sont transmis à cet appareil et partagent sa liste de projets et son exécuteur de tâches ; le modèle et les autorisations de chaque projet sont partagés par tous les canaux, et chaque canal conserve sa propre liaison de compte.",
         "slackDescription": "Associez des espaces de travail Slack et confiez des tâches à Cindy depuis Slack.",
         "slackDisabledHint": "Activez l'interrupteur pour lancer l'autorisation Slack ; une fois l'association faite, vous pourrez envoyer des tâches depuis Slack.",
+        "slackPluginHint": "Pour rechercher, lire ou envoyer des messages Slack sur plusieurs ordinateurs sans reprendre le bot, installez le plugin Slack autonome dans « Plugins ».",
         "slackBoundHint": "Association terminée. Désactiver l'interrupteur dissocie cet appareil ; le réactiver nécessite une nouvelle autorisation.",
         "lifecycleAnnouncement": {
           "label": "Notifications en ligne/hors ligne",
@@ -9300,7 +9305,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
+          "description": "Masque immédiatement tous les écrans pendant que l’IA continue de travailler ; une touche ou un clic verrouille le Mac"
         },
         "region-screenshot": {
           "label": "Capture d'écran",
@@ -9835,7 +9840,7 @@
       },
       "openCompanion": {
         "label": "Ouvrir la conversation de l’ami",
-        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie."
+        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie"
       },
       "quickSwitchRange": {
         "label": "Accès rapide aux tâches visibles 1–9",
@@ -10492,6 +10497,8 @@
         "libraryPersist": "Peut utiliser une bibliothèque persistante (fichiers volumineux et bases de données)",
         "libraryPersistDetail": "Il dispose d'un espace de stockage géré par Cindy pour votre travail (canevas, images, bases de données), sans le quota habituel des données de plugin. Toutes les opérations sur les fichiers et les bases de données sont exécutées par l'hôte ; le plugin n'utilise que des chemins relatifs à l'intérieur de sa propre bibliothèque et ne peut pas toucher à vos autres fichiers. Il peut aussi demander à Cindy d'afficher un fichier de la bibliothèque dans le Finder ou l'Explorateur, ou d'ouvrir la boîte de dialogue Enregistrer sous du système pour que vous choisissiez où placer une copie ; annuler Enregistrer sous ne copie rien. Il peut également écrire une image PNG dans le presse-papiers du système sans boîte de dialogue de confirmation ; cela remplace le contenu actuel du presse-papiers. Désinstaller le plugin ne supprime pas ces données ; leur suppression requiert une confirmation distincte dans les paramètres de Cindy.",
         "networkHost": "Accède à la destination réseau {{host}}",
+        "downloadHost": "Télécharger depuis {{host}}",
+        "downloadHostApproval": "Cindy demandera votre accord avant le téléchargement.",
         "networkHosts": "Destinations réseau",
         "networkSecret": "Nécessite un identifiant de votre part : « {{name}} »",
         "networkSecretGhostInputDetail": "L'identifiant est saisi dans l'interface de paramètres propre à ce plugin ; la page du plugin voit la valeur au moment de la saisie. Il est ensuite transmis à l'hôte en une seule étape pour un stockage chiffré ; une fois enregistré, le plugin ne peut plus jamais le relire, et l'hôte ne l'injecte que pour les domaines qu'il déclare.",
@@ -10961,6 +10968,16 @@
         "incomplete": "Des champs obligatoires sont vides",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Le plugin « {{name}} » vous demande de remplir ce formulaire"
+      },
+      "downloadConsent": {
+        "unavailable": "Impossible d’ouvrir la confirmation du téléchargement. Ouvrez une fenêtre Cindy et réessayez.",
+        "title": "Autoriser ce téléchargement ?",
+        "host": "Source : {{host}}",
+        "filename": "Fichier : {{filename}}",
+        "size": "Taille : {{size}}",
+        "unknown": "Inconnue",
+        "pluginNote": "Note du plugin : {{note}}",
+        "download": "Télécharger"
       },
       "confirm": {
         "dialogTitle": "Le plugin « {{name}} » a besoin de votre confirmation"
@@ -13377,6 +13394,7 @@
       "hintWork": "Une fois terminé, {{appName}} poursuivra la tâche automatiquement",
       "hintService": "Les services restent en cours d'exécution et ne s’arrêtent pas d’eux-mêmes",
       "hintEnded": "{{appName}} a reçu ce résultat",
+      "outputMissingRecord": "Aucun enregistrement de tâche ne permet de lire la sortie de cette commande.",
       "outputUnavailableTitle": "Sortie indisponible"
     },
     "resourceUsage": {
@@ -14957,7 +14975,14 @@
           "topicPostPermissionManagers": "Propriétaire et administrateurs uniquement",
           "topicPostPermissionAllHint": "Tous les membres du groupe peuvent lancer de nouveaux sujets.",
           "topicPostPermissionManagersHint": "Seuls le propriétaire et les administrateurs peuvent lancer de nouveaux sujets ; les autres membres peuvent répondre dans les sujets existants.",
-          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire."
+          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire.",
+          "leaveAndDissolveHint": "Aucun autre membre ; dissout et retire de votre liste",
+          "transferLeaveTitle": "Transférer la propriété et quitter",
+          "transferLeaveDescription": "Choisissez un nouveau responsable du groupe avant de quitter. Vos amis quitteront aussi ce groupe.",
+          "transferLeaveLabel": "Nouveau responsable",
+          "transferLeaveConfirm": "Transférer et quitter",
+          "transferLeaveRowHint": "Choisir un remplaçant et quitter en une étape",
+          "hideQuiet": "Masquer uniquement de ma liste"
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
@@ -14985,7 +15010,7 @@
       },
       "lifecycle": {
         "dissolve": "Dissoudre le groupe",
-        "dissolveNote": "Cette action est irréversible. La messagerie s'arrêtera pour tout le monde, le travail en cours s'arrêtera et les invitations expireront. Les membres conservent l'accès à l'historique qu'ils peuvent déjà lire.",
+        "dissolveNote": "Cette action est irréversible. Les messages et travaux en cours seront arrêtés pour tout le monde, les invitations expireront et le groupe sera retiré de votre liste. L’historique reste accessible via les groupes masqués ou la recherche.",
         "hide": "Retirer de ma liste",
         "hiddenGroups": "Discussions de groupe masquées",
         "hiddenGroupsEmpty": "Aucune discussion de groupe masquée",
@@ -14998,7 +15023,9 @@
         "unavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
         "dissolved": "Ce groupe a été dissous. Vous pouvez toujours lire l'historique disponible.",
         "failed": "Impossible d'effectuer cette action. Réessayez.",
-        "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter."
+        "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter.",
+        "leaveAndDissolve": "Quitter et dissoudre le groupe",
+        "leaveAndDissolveNote": "Aucun autre membre ne reste dans ce groupe. Quitter le dissoudra et le retirera de votre liste. L’historique reste accessible via les groupes masqués ou la recherche."
       },
       "memberCount_many": "{{count}} membres",
       "externalBadge": "Externe",
@@ -15085,6 +15112,7 @@
         "description": "Lorsque cet ami rencontre une connexion, un mot de passe ou un code qu'il ne peut pas saisir lui-même, il peut vous demander de le saisir sur l'un de vos appareils. Les valeurs saisies ne lui sont jamais communiquées."
       },
       "intro": "Choisissez les skills, outils et serveurs MCP que cet ami peut utiliser. Les changements s’appliquent dès le prochain message.",
+      "projectIntro": "Cet ami hérite des skills des plugins locaux de son projet.",
       "alwaysOn": "Toujours actif",
       "core": {
         "group": "Skill de base",
@@ -15316,6 +15344,8 @@
       "desktopSkillTargetOutdated_skill": "« {{device}} » ne peut pas recevoir le skill « {{slug}} ». Son contenu fait {{bodyBytes, number}} octets et dépasse la limite de 64 KB. {{name}} continue de fonctionner sur l’ordinateur d’origine. Mettez Cindy à jour sur cet ordinateur ou choisissez-en un autre.",
       "shadowTitle": "Cet ami s'exécute désormais sur « {{device}} »",
       "shadowHint": "Cet ordinateur conserve sa conversation en lecture seule. Ouvrez-la sur l’ordinateur principal pour voir les messages suivants.",
+      "localRestorePendingTitle": "La restauration de cet ami sur cet ordinateur n’est pas terminée",
+      "localRestorePendingHint": "Cet ordinateur conserve sa conversation en lecture seule. Relancez la restauration ici pour continuer.",
       "openOnHome": "Ouvrir sur « {{device}} »",
       "runsOn": "S'exécute sur « {{device}} »",
       "runsHere": "S'exécute sur cet ordinateur",
@@ -16511,6 +16541,7 @@
           "awaitingPlan": "En attente de revue · vous devez confirmer le plan",
           "awaitingFallback": "En attente de votre confirmation",
           "cancelledBeforeRun": "La tâche a été arrêtée par l'utilisateur : ce message n'a pas été exécuté.",
+          "sessionBusyUndelivered": "La tâche est restée occupée par d'autres travaux : ce message n'a pas été envoyé. Renvoyez-le dans un instant.",
           "liveSessionDirUnmapped": "Cette tâche s'exécute dans un répertoire qui n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez ce répertoire comme projet dans la barre latérale, ou fermez cette tâche dans l'application de bureau puis renvoyez le message.",
           "interactionExpired": "La tâche est terminée : cette interaction n'est plus valide.",
           "telegramOfficialBot": "bot officiel Telegram"
@@ -18172,6 +18203,18 @@
       "switchToQueue": "File d'attente par défaut"
     },
     "pluginEngines": {
+      "byokManaged": "Géré par le fournisseur BYOK {{name}}",
+      "byokManagedInstallation": "Installé par votre organisation",
+      "byokPermissionsBlocked": "Indisponible : ce plugin demande des autorisations supplémentaires.",
+      "byokEnterpriseManaged": "Géré par l’entreprise",
+      "byokBindingRequired": "Aucune association BYOK n’est disponible pour ce compte. Demandez à votre administrateur de vérifier l’association au fournisseur et votre accès aux modèles.",
+      "byokInstalling": "Installation en cours",
+      "byokInstallFailed": "Échec de l’installation",
+      "byokUnsupported": "Non pris en charge sur cet appareil",
+      "byokBindingUnconfirmed": "Impossible de confirmer l’association au fournisseur. Réessayez plus tard.",
+      "byokConfirmationRequired": "Installation soumise à approbation",
+      "byokReviewInstall": "Examiner et installer",
+      "byokRetryInstall": "Réessayer l’installation",
       "group": "Moteurs de plugins",
       "genericName": "Moteur de plugin",
       "defaultModel": "Modèle par défaut",
@@ -18289,6 +18332,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Nettoyer worktrees et branches inactifs",
+      "branchOnlyTitle": "Nombreuses branches locales",
+      "branchOnlyEmpty": "Ce rappel est lié au nombre de branches locales. Aucun worktree à nettoyer directement.",
       "entryUrgentTitle": "Nettoyer les worktrees inactifs",
       "entrySub": "{{cindyBranches}} branches historiques et {{idleWorktrees}} copies inactives",
       "entrySubWithFailed": "{{cindyBranches}} branches, {{idleWorktrees}} inactives et {{failed}} reliquat(s)",
@@ -18769,6 +18814,7 @@
       "acpImagePromptTooLarge": "Votre message n’a pas été envoyé. Envoyez moins d’images à la fois ou réduisez leur taille, puis réessayez.",
       "piRetryHistoryTooLarge": "Message non envoyé. En lisant l’historique nécessaire au nouvel essai, Pi a rencontré une trame dépassant la limite locale de 16 MiB. Vous pouvez continuer dans une nouvelle tâche.",
       "piRetryHistoryUnavailable": "Message non envoyé. Pi n’a pas pu lire l’historique nécessaire à l’envoi. Vous pouvez réessayer ou continuer dans une nouvelle tâche.",
+      "requestBudgetExceeded": "Cette requête dépasse le budget disponible.",
       "upstreamServerError": "Le service du fournisseur de modèles a renvoyé une erreur (server_error). La réponse n’a pas pu aboutir.",
       "upstreamStatusError": "Le service du fournisseur de modèles a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
       "messageNotSent": "Message non envoyé.",
@@ -18776,6 +18822,8 @@
       "sharedTurnStopped": "Message non envoyé. L'ordinateur qui exécute l'Agent l'a arrêté avant l'envoi.",
       "acpPluginUpdateInterrupted": "Le plugin du moteur a été arrêté pour une mise à jour, interrompant cette réponse. Vous pouvez continuer dans cette tâche après son redémarrage.",
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
+      "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
+      "chooseAnotherModel": "Choisir un autre modèle",
       "replyFailed": "Impossible de terminer la réponse",
       "queuedSendRecovery": "Ton message n’a pas été envoyé. Sélectionne « Réessayer » pour le renvoyer tel quel. Si tu envoies un nouveau message, il remplacera le précédent.",
       "retryTitle": "Renvoyer le dernier message",
@@ -19420,6 +19468,10 @@
         "labelNeutral": "Reconnexion",
         "labelUsageReset": "Limite d'utilisation réinitialisée, reprise automatique",
         "labelNetworkRecovered": "Réseau rétabli — repris automatiquement",
+        "labelStreamInterrupted": "Réponse interrompue en cours de route — reprise automatique",
+        "labelNoResponse": "Aucune réponse depuis un moment — reprise automatique",
+        "labelServerError": "Erreur temporaire du service — reprise automatique",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motif de l'interruption",
           "attempt": "Tentative {{attempt}}/{{total}}",
@@ -19498,6 +19550,9 @@
         "directory": "Répertoire : ",
         "baseline": "Branche de base : ",
         "additionalDirectories": "Également : ",
+        "deliverySent": "Conclusions transmises à la tâche d’origine.",
+        "deliveryNotSent": "Les conclusions n’ont pas été envoyées à la tâche d’origine.",
+        "deliveryUnknown": "La réception est incertaine. Consultez la tâche d’origine avant tout nouvel envoi.",
         "unverifiedResult": "Le relecteur a produit ces constats, mais leur validité n'a pas pu être vérifiée."
       }
     },
@@ -19766,6 +19821,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Cet ordinateur ne peut pas restaurer l’état précédent de la tâche. Choisissez un modèle d’un autre ordinateur ou fournisseur pour continuer avec un transfert de contexte. Les messages existants sont conservés.",
       "REMOTE_AGENT_INVALID": "Un problème est survenu lors de la communication avec l'ordinateur qui exécute l'Agent. Réessayez ; si le problème persiste, mettez à jour Cindy sur les deux ordinateurs.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "Le moteur du plugin n’a pas pu restaurer la conversation précédente. Vos messages sont conservés. Choisissez un autre moteur ou démarrez une nouvelle tâche.",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "Le moteur du plugin n’a pas répondu à temps. Vérifiez les paramètres réseau ou proxy et réessayez dans cette tâche.",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Ce moteur de plugin ne peut pas utiliser les outils de l’ordinateur où se trouve la tâche : il ne peut donc pas encore l’exécuter depuis un autre ordinateur. Choisissez un autre moteur ou un autre modèle.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Ce moteur de plugin ne peut exécuter que les tâches de cet ordinateur. Les autres ordinateurs ne peuvent pas encore l’utiliser.",
       "REMOTE_AGENT_RESUME_REJECTED": "L’ordinateur qui exécute le modèle ne peut pas reprendre cette tâche. Créez une nouvelle tâche depuis la liste des tâches et copiez le contenu nécessaire pour continuer. La tâche d’origine et les messages en attente sont conservés.",
@@ -19809,6 +19865,7 @@
     },
     "turnChanges": {
       "title": "{{count}} fichiers modifiés",
+      "recordedTitle": "Fichiers enregistrés : {{count}}",
       "partialTitle": "Les modifications de fichiers n'ont pas été entièrement capturées",
       "review": "Vérifier",
       "undo": "Annuler",
@@ -20768,7 +20825,6 @@
         "dirtyWorktreeWarning": "Cette tâche contient des modifications de fichiers non validées. Par défaut, elles sont enregistrées lors de l’archivage. Vous pourrez les restaurer depuis la tâche.",
         "unmergedWorktreeWarning": "Cette tâche contient des conflits de fusion Git non résolus. L’archivage conserve le répertoire du worktree pour vous permettre de les résoudre, ou cochez ci-dessous pour ignorer les modifications non validées.",
         "gitOperationWorktreeWarning": "Cette tâche comporte une opération Git en cours ou des conflits non résolus. L’archivage enregistre cet état par défaut afin que vous puissiez le restaurer plus tard depuis la tâche.",
-        "timedOutWorktreeWarning": "Impossible de vérifier à temps l’état du worktree de cette tâche. L’archivage préserve le worktree par défaut afin que vous puissiez le restaurer plus tard.",
         "unknownWorktreeWarning": "Impossible de vérifier l’état du worktree de cette tâche. L’archivage préserve le worktree par défaut afin que vous puissiez le restaurer plus tard.",
         "discardChanges": "Ignorer les modifications non validées",
         "discardWarning": "Les modifications non validées et les nouveaux fichiers seront perdus.",
@@ -21805,6 +21861,8 @@
       "tipProjectTotal": "Worktrees utilisés : {{size}} ({{count}})",
       "tipReclaimable": "Nettoyable : {{size}} ({{count}})",
       "tipDiskLow": "Espace libre : {{free}} ({{percent}} %)",
+      "footerReclaimable": "Nettoyable : {{size}}",
+      "footerDiskLow": "Espace libre : {{free}}",
       "riskLinkedTask": "Lié à la tâche {{title}}",
       "lockClickForceHint": "Cliquer pour forcer la suppression",
       "forceConfirmTitle": "Forcer la suppression · {{name}}",
@@ -24358,6 +24416,19 @@
       "team": "Équipe",
       "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Écrire au Lead",
+      "createTogether": "Le premier message crée la tâche et son équipe",
+      "members": "Membres de l’équipe : {{names}}",
+      "sendAndEnable": "Envoyer et lancer la collaboration",
+      "firstMessageSent": "Premier message envoyé au Lead",
+      "recheckTeam": "Vérifiez les réglages de l’équipe avant l’envoi sur le nouvel ordinateur.",
+      "recheckMember": "Vérifiez les réglages de ce membre pour le nouvel ordinateur.",
+      "teamCount_one": "Équipe · {{count}} membre",
+      "teamCount_many": "Équipe · {{count}} membres",
+      "teamCount_other": "Équipe · {{count}} membres"
+    },
     "teamProgress": {
       "title": "Progression de la création de l’équipe",
       "summary": "{{created}} membres créés sur {{total}}",
@@ -24392,7 +24463,57 @@
         "first-member-uncertain": "Le résultat du premier membre est incertain."
       }
     },
+    "teamChatCard": {
+      "creating": "Création de l’équipe",
+      "finished": "Équipe prête",
+      "partial": "Une partie de l’équipe est prête",
+      "incomplete": "Création de l’équipe inachevée",
+      "count": "{{ready}} / {{total}} prêts",
+      "readyWaiting": "Prêt · En attente",
+      "readyWorking": "Prêt · Travail commencé",
+      "readyQueued": "Prêt · Première tâche en file d’attente",
+      "failed": "Création impossible : {{reason}}",
+      "unconfirmed": "À vérifier : {{reason}}",
+      "notStarted": "Non démarré : {{reason}}",
+      "branchUnavailable": "Branche indisponible",
+      "companionModel": "Modèle de l’ami",
+      "leadMemberUpdates": "Le responsable sera informé des changements dans l’équipe et pourra consulter la liste complète des membres",
+      "viewProgress": "Voir la progression",
+      "retryFailed": "Réessayer pour les membres en échec"
+    },
     "teamView": {
+      "favorites": {
+        "title": "Favoris",
+        "navigation": "Favoris et modèles",
+        "new": "Nouveau favori",
+        "empty": "Aucun favori pour le moment.",
+        "unavailable": "Cet ordinateur ne peut pas enregistrer de favoris d’équipe.",
+        "customized": "Personnalisé",
+        "save": "Enregistrer l’équipe dans les favoris",
+        "saved": "Enregistré dans les favoris",
+        "remove": "Retirer l’équipe des favoris",
+        "removeNamed": "Retirer {{name}} des favoris",
+        "rename": "Renommer",
+        "renameNamed": "Renommer {{name}}",
+        "name": "Nom du favori",
+        "limit": "Vous pouvez enregistrer jusqu’à 50 favoris. Retirez-en un pour en enregistrer un autre.",
+        "invalid": "Certains paramètres sont à vérifier.",
+        "writeFailed": "Impossible d’enregistrer les modifications des favoris.",
+        "fix": {
+          "executionDevice": "Vérifiez l’ordinateur utilisé pour ce membre.",
+          "companion": "Vérifiez l’ami sélectionné.",
+          "model": "Vérifiez le modèle et les autorisations.",
+          "project": "Choisissez un dossier de projet disponible.",
+          "directoryUnchecked": "Ce dossier doit encore être vérifié. Appliquez de nouveau le favori quand l’ordinateur sera en ligne.",
+          "worktree": "Choisissez une branche de worktree disponible."
+        },
+        "blank": "Configuration vierge",
+        "modified": "Modifié",
+        "saveChanges": "Enregistrer les modifications",
+        "restore": "Restaurer la version enregistrée",
+        "removeModifiedWarning": "Ce favori contient des modifications non enregistrées. Le retirer effacera aussi ces modifications.",
+        "keepFavorite": "Garder"
+      },
       "templates": "Modèles d’équipe",
       "developmentReview": "Développement + revue",
       "developmentTest": "Développement + tests",
@@ -24719,6 +24840,7 @@
     "toast": {
       "failed": "Impossible de démarrer la revue",
       "remoteUnsupported": "Cette version ne peut passer en revue que les tâches locales",
+      "acceptanceUnconfirmed": "Le démarrage de la révision reste à confirmer. Réessayez sur cette page pour vérifier cette même révision.",
       "agentDeviceUnsupported": "La revue n'est pas encore disponible pour les tâches dont l'Agent s'exécute sur un autre ordinateur"
     },
     "externalArtifactConfirm": {
@@ -27629,6 +27751,8 @@
       "only": "La seule disponible pour l'instant",
       "soonest": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier",
       "soonestUntil": "Toutes les sources ont épuisé leur quota ; celle-ci revient en premier ({{reset}})",
+      "creditsFallback": "Le quota de tous les abonnements est épuisé ; on continue avec des crédits",
+      "creditsFallbackSource": "Le quota de tous les abonnements est épuisé ; on continue avec les crédits de {{source}}",
       "standby": "Ce n'est pas son tour",
       "standbyQuota": "Il lui reste {{left}} % de quota, réinitialisé seulement le {{reset}} : elle est gardée pour plus tard",
       "off": "Désactivée dans cette route",
@@ -27708,6 +27832,8 @@
       "coveredByMerged": "Fait déjà partie du fournisseur intelligent {{name}} ; compté une seule fois",
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
+      "allowCredits": "Continuer avec des crédits quand le quota est épuisé",
+      "poolCreditsNote": "Les groupes de comptes utilisent les credits selon leurs propres règles. Ce réglage ne peut pas être modifié ici.",
       "useSource": "Autoriser cette route à utiliser {{name}}",
       "sourceOffHint": "Une fois désactivée, les nouvelles tâches ne l’utilisent plus. Les tâches qui l’utilisent ne sont pas interrompues et passent automatiquement à une autre source dès leur prochain message.",
       "sourceOffHintNoAlternative": "Aucune autre source ne peut la remplacer pour l’instant. Une fois désactivée, les tâches qui l’utilisent continuent avec elle pour le moment et changent automatiquement dès qu’une autre source est disponible ; les nouvelles tâches utilisent le modèle que vous aviez choisi.",
@@ -27786,6 +27912,8 @@
         "off": "Non utilisé",
         "memberNote": "{{name}} : {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} crédits",
+        "creditsDisabled": "{{left}} % · {{credits}} credits désactivés",
+        "creditsDisabledHint": "Le routage intelligent n’utilisera pas ces credits. Tu peux les activer dans les paramètres de la route.",
         "creditsUnlimited": "{{left}}% · crédits illimités"
       },
       "recentTitle": "Choix récents",
@@ -27862,6 +27990,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
       "sourceDisabled": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source",
+      "sourceDisabledCredits": "Vous avez désactivé {{source}} dans le Routage intelligent ; passage automatique à une autre source. Cette fois, des crédits sont utilisés",
       "imageInput": "Le message contient des images ; bascule vers une source compatible vision",
       "cacheExpired": "Tâche reprise après une longue pause ; source réévaluée selon la route"
     },

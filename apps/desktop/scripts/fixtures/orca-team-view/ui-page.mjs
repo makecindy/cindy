@@ -4,6 +4,7 @@ export default {
   name: 'orca-team-view',
   entry: './fixture.tsx',
   authRegion: 'dev',
+  orcaTeamMode: true,
   viewport: { width: 1320, height: 840 },
   real: 'Team canvas, role and Buddy pickers, per-member draft state, shared Worker fields, themes and translations',
   notCovered: 'Actual collaboration start, live devices and Buddy discovery, filesystem access and Worker creation',
@@ -18,6 +19,7 @@ export default {
     'add-member': { about: 'Add a Worker, a custom role, or a Buddy from the same picker' },
     'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
     'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
+    'favorites-local': { about: 'Save and rename a local team, then reapply it after its folder changes projects' },
     'many-companions': { about: 'The last long-named Buddy is reachable in a short window', viewport: { width: 360, height: 600 } },
     keyboard: { about: 'Open by keyboard, keep the dialog during IME composition and restore focus on Escape', viewport: { width: 360, height: 600 } },
     invalid: { about: 'An invalid draft blocks submission even while its editor is unmounted' },
@@ -63,6 +65,8 @@ export default {
     await ui.capture('opened');
 
     if (ui.case === 'default') {
+      await dialog.getByRole('navigation', { name: await ui.t('orca.teamView.favorites.navigation') })
+        .getByText(await ui.t('orca.teamView.favorites.unavailable'), { exact: true }).waitFor();
       const template = await ui.t('orca.teamView.developmentReview');
       await dialog.getByRole('button', { name: template, exact: true }).click();
       await selectMember('developer');
@@ -85,6 +89,52 @@ export default {
       assert.deepEqual(members.map(({ values }) => values.initialTask), ['Review the package changes.', '']);
       assert.equal(new Set(members.map(({ id }) => id)).size, 2);
       await ui.capture('template-two-members');
+      return;
+    }
+
+    if (ui.case === 'favorites-local') {
+      const nav = dialog.getByRole('navigation', { name: await ui.t('orca.teamView.favorites.navigation') });
+      await nav.getByText(await ui.t('orca.teamView.favorites.empty'), { exact: true }).waitFor();
+      await selectMember('reviewer');
+      await pickModel('Fixture Model');
+      await task.fill('Only use this task once.');
+      await settings.getByRole('button', { name: await ui.t('orca.workerProject.current'), exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('newChat.folderPicker.browseProjectFolder'), exact: true }).click();
+      await settings.getByRole('button', { name: 'design-system', exact: true }).waitFor();
+      await dialog.getByText(await ui.t('orca.teamView.favorites.customized'), { exact: true }).waitFor();
+      await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.blank'), exact: true }).waitFor();
+      await ui.capture('customized-team');
+
+      const autoName = await role('reviewer');
+      const savedName = 'Release review';
+      await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).click();
+      await nav.getByRole('button', { name: autoName, exact: true }).waitFor();
+      await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.renameNamed', { name: autoName }), exact: true }).click();
+      const nameInput = page.getByRole('textbox', { name: await ui.t('orca.teamView.favorites.name') });
+      await nameInput.fill(savedName);
+      await nameInput.press('Enter');
+      await nameInput.waitFor({ state: 'hidden' });
+      const favorite = nav.getByRole('button', { name: savedName, exact: true });
+      await favorite.waitFor();
+      await ui.capture('saved-and-renamed');
+
+      await nav.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+      await favorite.getByText(await ui.t('orca.teamView.favorites.modified'), { exact: true }).waitFor();
+      await favorite.click();
+      await emptyPrompt.waitFor();
+      await (await start(1)).click();
+      const [member] = await readSubmitted();
+      assert.equal(member.values.model, 'fixture-model');
+      assert.equal(member.values.initialTask, 'Only use this task once.');
+      assert.equal(member.values.project.target.directory, '/projects/design-system/packages/ui');
+
+      await page.evaluate(() => window.orcaTeamView.moveFavoriteProject());
+      await favorite.click();
+      await nav.getByRole('img', { name: await ui.t('orca.teamView.favorites.invalid'), exact: true }).waitFor();
+      await selectMember('reviewer');
+      await settings.getByText(await ui.t('orca.teamView.favorites.fix.project'), { exact: true }).waitFor();
+      assert.equal(await (await start(1)).isDisabled(), true);
+      await ui.capture('favorite-project-changed');
       return;
     }
 

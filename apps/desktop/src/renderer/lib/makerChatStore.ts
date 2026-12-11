@@ -11,7 +11,7 @@ import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
 import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
 import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import {
-  asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay,
+  asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, codexImportUserContentForDisplay, formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
   type AskQuestionResponder,
@@ -36,7 +36,7 @@ import { createPluginSecretPresentation, createPluginConnectionPresentation } fr
 import { TOOL_RESULT_PERSIST_CONTENT_LIMIT } from '../../shared/toolResultPersistCap';
 import { parsePluginConnectionInput, type InputHandoffSnapshot } from '@cindy/device-link';
 
-import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_VERSION, HISTORY_WORK_PATCH_CHANNEL, HistoryViewController, historyViewErrorCode, isHistoryViewUnavailable, mapHistoryViewMessages, historyViewLeaves, historyWorkSummaries, historyPrefetchVersion, historySnapshotCovers, historySnapshotForCache, selectHistoryPrefetchSessions, type HistoryViewPage, type HistoryDetailPage, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import type { CindyRegion } from '@cindy/maker-shared/brand-identity';
 import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFollows, mergeHistoryPrefetchRequest, readContinuousHistoryPage, type HistoryCacheReceipt, type HistoryPrefetchRequest } from '@cindy/maker-shared/message-window';
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
@@ -567,6 +567,7 @@ export interface ChatMessage {
     | 'cmd'
     | 'goal-complete'
     | 'goal-resumed'
+    | 'orca-team-enable'
     | 'cindy-make-complete'
     | 'learn'
     | 'review'
@@ -884,6 +885,8 @@ interface RemoteOptimisticSendRecord {
   materializationPending: boolean;
   steerDispatchUncertain: boolean;
   authRetryPersistOnProjectionError?: SendMessageOpts['authRetryPersistOnProjectionError'];
+  onRemoteAccepted?: SendMessageOpts['onRemoteAccepted'];
+  onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
@@ -1415,6 +1418,8 @@ function registerRemoteOptimisticSend(
     materializationPending,
     steerDispatchUncertain: false,
     authRetryPersistOnProjectionError: opts?.authRetryPersistOnProjectionError,
+    onRemoteAccepted: opts?.onRemoteAccepted,
+    onRemoteInputRejected: opts?.onRemoteInputRejected,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
     attachmentUrls: [
       ...new Set([
@@ -1618,6 +1623,9 @@ function markRemoteOptimisticSendAccepted(
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
   removeRemoteOutboxMessage(sessionId, clientId);
+  const onAccepted = record.onRemoteAccepted;
+  record.onRemoteAccepted = undefined;
+  onAccepted?.();
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -2368,6 +2376,7 @@ export interface SessionChatState {
   fastMode: boolean | 'ultrafast';
   planModeEnabled: boolean;
   planModeRev: number;
+  contextReadingRevision?: number;
   lastStopWasSideTask: boolean;
   lastStopWasPrivateReply?: boolean;
   lastStopWasIm?: boolean;
@@ -2450,6 +2459,48 @@ export type SessionChatLightState = Pick<
 };
 
 const EMPTY_WINDOW_ISLANDS: readonly LoadedWindowIsland[] = [];
+
+const windowSystemCards = new Map<string, Map<string, ChatMessage>>();
+
+function projectWindowSystemCards(
+  sessionId: string,
+  messages: ChatMessage[],
+  rows: readonly { createdAt?: string }[],
+  { atBeginning, atEnd, before, replace, work = [] }: {
+    atBeginning?: boolean;
+    atEnd?: boolean;
+    before?: string;
+    replace?: boolean;
+    work?: readonly { startedAtMs: number; endedAtMs: number }[];
+  } = {},
+): ChatMessage[] {
+  const cards = windowSystemCards.get(sessionId);
+  if (!cards?.size) return messages;
+  const boundary = Date.parse(before ?? '');
+  let start = atBeginning ? -Infinity : Infinity;
+  let end = atEnd ? Infinity : Number.isFinite(boundary) ? boundary : -Infinity;
+  for (const row of rows) {
+    const time = Date.parse(row.createdAt ?? '');
+    if (!Number.isFinite(time)) continue;
+    start = Math.min(start, time);
+    end = Math.max(end, time);
+  }
+  for (const summary of work) {
+    start = Math.min(start, summary.startedAtMs);
+    end = Math.max(end, summary.endedAtMs);
+  }
+  const eligible = new Map<string, ChatMessage>();
+  for (const [id, card] of cards) {
+    const time = Date.parse(card.createdAt ?? '');
+    if (time >= start && time <= end) eligible.set(id, card);
+  }
+  const outsideRange = (message: ChatMessage) => cards.has(message.clientId) && !eligible.has(message.clientId);
+  const retained = replace && messages.some(outsideRange) ? messages.filter(message => !outsideRange(message)) : messages;
+  for (const message of retained) eligible.delete(message.clientId);
+  return eligible.size > 0
+    ? mergeMessages([...eligible.values()], retained)
+    : retained;
+}
 
 function createInitialState(): SessionChatState {
   return {
@@ -2756,6 +2807,7 @@ function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatSt
     prev.queueInteractionLocks !== next.queueInteractionLocks ||
     prev.queueAbortPending !== next.queueAbortPending ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev.agentSwitchIntent !== next.agentSwitchIntent ||
     prev._authRetryInFlight !== next._authRetryInFlight ||
     prev.pendingTaskWake !== next.pendingTaskWake ||
     prev.taskUpdates !== next.taskUpdates ||
@@ -3069,8 +3121,9 @@ function isBeforeOrAtRendererClearBoundary(sessionId: string, createdAt: string)
 
 function _purgeSession(
   sessionId: string,
-  opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean },
+  opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean; keepWindowCards?: boolean },
 ): void {
+  if (!opts?.keepWindowCards) windowSystemCards.delete(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
   clearIssueConfirmDraftsForSession(sessionId);
@@ -3130,7 +3183,7 @@ function _evictLruIfNeeded(protectSessionId?: string): void {
       );
     });
     if (!candidate) break;
-    _purgeSession(candidate, { keepPersistedOutbox: true });
+    _purgeSession(candidate, { keepPersistedOutbox: true, keepWindowCards: true });
   }
 }
 
@@ -3176,6 +3229,13 @@ function oldestMessageOfMainContiguousRun(
   islands: readonly LoadedWindowIsland[],
 ): ChatMessage | null {
   return messages[mainContiguousRunStartIndex(messages, islands)] ?? null;
+}
+
+function historyPageBoundaryTime(state: SessionChatState): string | undefined {
+  const cursor = state.oldestMessageId;
+  const boundary = cursor ? state.messages.find(row => messageMatchesHistoryCursor(row, cursor))
+    : oldestMessageOfMainContiguousRun(state.messages, state.historyWindowIslands);
+  return boundary?.createdAt;
 }
 
 function absorbIslandsCrossedByPaging(
@@ -4157,15 +4217,21 @@ function _softEvictIdleSessions(): void {
   const candidates: Candidate[] = [];
   const selfHeal: Candidate[] = [];
   for (const [sessionId, state] of sessions) {
+    const cards = windowSystemCards.get(sessionId);
+    let count = 0;
     let size = 0;
-    for (const message of state.messages) size += _messageCharacters(message);
-    messageCount += state.messages.length;
+    for (const message of state.messages) {
+      if (cards?.has(message.clientId)) continue;
+      count++;
+      size += _messageCharacters(message);
+    }
+    messageCount += count;
     characters += size;
-    if (!_isSoftEvictionCandidate(sessionId, state)) continue;
+    if (count === 0 || !_isSoftEvictionCandidate(sessionId, state)) continue;
     const candidate = {
       sessionId,
       lastViewed: _lastViewedAt.get(sessionId) ?? now,
-      messages: state.messages.length,
+      messages: count,
       characters: size,
     };
     if (_needsRemoteTaskSelfHeal(sessionId, state, now)) selfHeal.push(candidate);
@@ -6809,6 +6875,7 @@ function applyBackgroundStatus(
   let contextTokens = state.agentStatus.contextTokens;
   let contextWindow = state.agentStatus.contextWindow;
   let contextWindowFromRuntime = state.agentStatus.contextWindowFromRuntime;
+  let contextReadingRevision = state.contextReadingRevision;
   if (
     typeof data.contextWindow === 'number' &&
     data.contextWindow > 0 &&
@@ -6818,9 +6885,11 @@ function applyBackgroundStatus(
     contextTokens = data.contextTokens;
     contextWindow = data.contextWindow;
     contextWindowFromRuntime = true;
+    contextReadingRevision = (contextReadingRevision ?? 0) + 1;
   }
   return {
     ...state,
+    contextReadingRevision,
     agentStatus: {
       ...state.agentStatus,
       status,
@@ -6899,6 +6968,7 @@ function handleStatusUpdate(
 
   return {
     ...state,
+    contextReadingRevision: hasContextSnapshot ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -11180,6 +11250,11 @@ async function dispatchRemoteOptimisticSend(
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
+    && isDataOwnerGenerationCurrent(record.dataOwner)
+    && extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') {
+    record.onRemoteInputRejected();
+  }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
     try {
       record.onRemoteOptimisticFailure?.(clientId, error);
@@ -11742,6 +11817,10 @@ function createRemoteHistoryView(sessionId: string) {
         new Set(available.filter((message) => message.role === 'user').map((message) => message.clientId)),
         new Set(available.map(message => message.clientId)),
       );
+      const work = windowSystemCards.has(sessionId) ? historyWorkSummaries(snapshot.items) : [];
+      messages = projectWindowSystemCards(sessionId, messages, available, {
+        atBeginning: !snapshot.hasMore, atEnd: true, replace: true, work,
+      });
       if (!snapshot.stale && !snapshot.error) {
         const availableIds = new Set(available.map(row => row.clientId));
         const running = historyWorkSummaries(snapshot.items).some(summary => summary.isStreaming);
@@ -11901,6 +11980,7 @@ function ensureInitialMessages(sessionId: string): void {
   const isCurrentHistoryLoad = () =>
     isCurrentHistoryFetch(sessionId, historyFetchToken, historyOriginAtStart, historyEpochAtStart);
   const planModeRevAtFetchStart = state.planModeRev;
+  const contextReadingAtFetchStart = state.contextReadingRevision;
 
   _historyFetchInFlight.add(sessionId);
   emitStateNotifications(sessionId);
@@ -11955,8 +12035,11 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            contextTokens: session.contextTokens || s.agentStatus.contextTokens,
-            contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            ...((!isPluginEngineKind(session.agentKind) || s.contextReadingRevision === contextReadingAtFetchStart) && {
+              contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0
+                ? session.contextTokens : session.contextTokens || s.agentStatus.contextTokens,
+              contextWindow: session.contextWindow || s.agentStatus.contextWindow,
+            }),
           };
         }
         return Object.keys(updates).length > 0 ? { ...s, ...updates } : s;
@@ -12043,9 +12126,9 @@ function ensureInitialMessages(sessionId: string): void {
         if (!isCurrentHistoryLoad()) return;
         setState(sessionId, (s) => ({
           ...s,
-          messages: s.messages.some((m) => m.cacheHydrated === true)
+          messages: projectWindowSystemCards(sessionId, s.messages.some((m) => m.cacheHydrated === true)
             ? s.messages.filter((m) => m.cacheHydrated !== true)
-            : s.messages,
+            : s.messages, [], { atBeginning: true, atEnd: true }),
           historyLoaded: true,
           historyReadSource: confirmRawHistory(s.historyReadSource),
           hasMoreMessages: false,
@@ -12101,13 +12184,18 @@ function ensureInitialMessages(sessionId: string): void {
         setState(sessionId, (s) => ({
           ...s,
           historyLoaded: false,
-          messages: mergeMessages(
-            initialMapped,
-            s.messages.some((m) => m.cacheHydrated === true)
-              ? s.messages.filter((m) => m.cacheHydrated !== true)
-              : s.messages,
-            {},
-            'newest-first',
+          messages: projectWindowSystemCards(
+            sessionId,
+            mergeMessages(
+              initialMapped,
+              s.messages.some((m) => m.cacheHydrated === true)
+                ? s.messages.filter((m) => m.cacheHydrated !== true)
+                : s.messages,
+              {},
+              'newest-first',
+            ),
+            existing,
+            { atBeginning: !hasMore, atEnd: true, replace: s.historyWindowIslands.length === 0 },
           ),
           isFirstMessage: false,
           oldestMessageId:
@@ -12196,13 +12284,18 @@ function ensureInitialMessages(sessionId: string): void {
       settleCacheHydration(sessionId);
       if (!isCurrentHistoryLoad()) return;
       setState(sessionId, (s) => {
-        const messages = mergeMessages(
-          mapped,
-          s.messages.some((m) => m.cacheHydrated === true)
-            ? s.messages.filter((m) => m.cacheHydrated !== true)
-            : s.messages,
-          {},
-          'newest-first',
+        const messages = projectWindowSystemCards(
+          sessionId,
+          mergeMessages(
+            mapped,
+            s.messages.some((m) => m.cacheHydrated === true)
+              ? s.messages.filter((m) => m.cacheHydrated !== true)
+              : s.messages,
+            {},
+            'newest-first',
+          ),
+          merged,
+          { atBeginning: !hasMore, atEnd: true, replace: s.historyWindowIslands.length === 0 },
         );
         return {
           ...s,
@@ -12525,6 +12618,14 @@ type HistoryViewForceFlight = {
 
 const _historyViewForceInFlight = new Map<string, HistoryViewForceFlight>();
 
+function observeHistoryViewRead<T>(sessionId: string, read: 'latest' | 'older', run: Promise<T>): Promise<T> {
+  void run.catch((error) => log.warn('history view read failed', {
+    hostRef: remoteProjectsStore.getSessionDeviceId(sessionId)?.slice(0, 8) ?? 'local',
+    sessionRef: sessionId.slice(0, 8), read, code: historyViewErrorCode(error),
+  }));
+  return run;
+}
+
 function reconcileRemoteMessages(sessionId: string, opts?: {
   force?: boolean;
   repair?: boolean;
@@ -12620,7 +12721,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
         return snapshot.ready;
       });
     };
-    if (!opts?.force) return runHistoryView();
+    if (!opts?.force) return observeHistoryViewRead(sessionId, 'latest', runHistoryView());
     const existing = _historyViewForceInFlight.get(sessionId);
     if (existing) {
       existing.rerun = true;
@@ -12933,7 +13034,7 @@ function loadOlderMessages(
   if (view?.getSnapshot().ready) {
     const before = view.getSnapshot().nextCursor;
     const epoch = _messagesEpoch.get(sessionId) ?? 0;
-    return view.refresh(true).then(() => {
+    return observeHistoryViewRead(sessionId, 'older', view.refresh(true).then(() => {
       if (getRemoteHistoryView(sessionId) !== view) return false;
       if (isHistoryViewUnavailable(view.getSnapshot().error)) {
         releaseRemoteHistoryView(sessionId, view);
@@ -12943,7 +13044,7 @@ function loadOlderMessages(
       const snapshot = view.getSnapshot();
       return getRemoteHistoryView(sessionId) === view && snapshot.ready && view.isActive()
         && (_messagesEpoch.get(sessionId) ?? 0) === epoch && snapshot.nextCursor !== before;
-    });
+    }));
   }
   const state = getOrCreateState(sessionId);
   if (state.isLoadingMore || !state.hasMoreMessages) return Promise.resolve(false);
@@ -12964,6 +13065,7 @@ function loadOlderMessages(
   } else {
     return Promise.resolve(false);
   }
+  const before = historyPageBoundaryTime(state);
 
   setState(sessionId, (s) => ({ ...s, isLoadingMore: true }));
 
@@ -13005,6 +13107,7 @@ function loadOlderMessages(
       if (collected.length === 0) {
         setState(sessionId, (s) => ({
           ...s,
+          messages: projectWindowSystemCards(sessionId, s.messages, [], { atBeginning: !hasMore, before }),
           hasMoreMessages: hasMore ? s.hasMoreMessages : false,
           isLoadingMore: false,
         }));
@@ -13014,7 +13117,9 @@ function loadOlderMessages(
       const mapped = mapServerMessages(collected);
       let didAdvanceWindow = false;
       setState(sessionId, (s) => {
-        const messages = mergeMessages(mapped, s.messages, {}, 'newest-first');
+        const messages = projectWindowSystemCards(
+          sessionId, mergeMessages(mapped, s.messages, {}, 'newest-first'), collected, { atBeginning: !hasMore, before },
+        );
         const nextOldestMessageId = oldestId ?? s.oldestMessageId;
         didAdvanceWindow =
           messages.length > s.messages.length || nextOldestMessageId !== s.oldestMessageId;
@@ -13078,13 +13183,26 @@ async function backfillHistoryUntil(
   const collected: Message[] = [];
   const collectedIds = new Set<string>();
   let cursorId: string | null = getOrCreateState(sessionId).oldestMessageId;
+  const before = cursorId ? historyPageBoundaryTime(stateBeforeFetch) : undefined;
   let hasMoreAtEnd = true;
 
   const publishCollected = (): void => {
-    if (collected.length === 0) return;
+    if (collected.length === 0) {
+      if (!hasMoreAtEnd) {
+        setState(sessionId, (s) => ({
+          ...s,
+          messages: projectWindowSystemCards(sessionId, s.messages, [], { before, atBeginning: true }),
+          hasMoreMessages: false,
+        }));
+      }
+      return;
+    }
     const mapped = mapServerMessages(collected);
     setState(sessionId, (s) => {
-      const messages = mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first');
+      const messages = projectWindowSystemCards(
+        sessionId, mergeMessages(mapped, s.messages, { addOnly: true }, 'newest-first'),
+        collected, { before, atBeginning: !hasMoreAtEnd },
+      );
       return {
         ...s,
         messages,
@@ -13119,7 +13237,6 @@ async function backfillHistoryUntil(
       if (rows.length === 0) {
         hasMoreAtEnd = false;
         publishCollected();
-        setState(sessionId, (s) => ({ ...s, hasMoreMessages: false }));
         return { outcome: 'exhausted', ownsPagingLock: true };
       }
 
@@ -13176,7 +13293,7 @@ function commitAroundWindow(
   hydrateClientId: string | null,
 ): void {
   setState(sessionId, (s) => {
-    const messages = mergeMessages(
+    const merged = mergeMessages(
       mapped,
       s.messages,
       {
@@ -13185,6 +13302,7 @@ function commitAroundWindow(
       },
       'oldest-first',
     );
+    const messages = projectWindowSystemCards(sessionId, merged, rows);
     if (!ownsPagingLock) {
       if (outcome === 'covered') {
         return messages === s.messages ? s : { ...s, messages };
@@ -14217,6 +14335,9 @@ type SendMessageOpts = {
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   beforeEnqueue?: () => Promise<boolean>;
   onInputCreated?: (clientId: string) => void;
+  onLocalInputRejected?: () => void;
+  onRemoteAccepted?: () => void;
+  onRemoteInputRejected?: () => void;
   onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
   annotationBurnFailure?: 'abort';
 };
@@ -14409,6 +14530,7 @@ function sendMessage(
             clearGenerationAtStart,
             remoteScopeAtStart,
             files,
+            opts?.firstMessageIdentity,
           ),
       );
     },
@@ -14516,6 +14638,7 @@ async function sendMessageCore(
             (message) => !(message.clientId === queued.clientId && message.isPendingPersist),
           ),
         }));
+        opts.onLocalInputRejected?.();
         return false;
       }
     } catch (err) {
@@ -14610,6 +14733,12 @@ async function sendMessageCore(
         recoverableError: null,
         errorRetryText: null,
       }));
+      if (opts?.onLocalInputRejected && !operation.origin) {
+        const code = extractIpcError(err)?.code;
+        if (code === 'INVALID_PARAMS' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED_CAPABILITY') {
+          opts.onLocalInputRejected();
+        }
+      }
       return false;
     });
 }
@@ -15549,6 +15678,7 @@ async function clearSessionAfterGuard(sessionId: string, clearedAt: string): Pro
 
 async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string): Promise<void> {
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
+  windowSystemCards.delete(sessionId);
   noteRendererClearBoundary(sessionId, clearedAt);
   invalidateMessageHistoryWindow(sessionId);
   bumpInteractionReconcileEpoch(sessionId);
@@ -15632,11 +15762,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       .map((record) => record.queued.clientId),
   );
 
+  const cardsAddedAfterClear = windowSystemCards.get(sessionId);
   setState(sessionId, (s) => {
     return {
       ...s,
       messages: s.messages.filter(
-        (message) => message.isPendingPersist && postClearOptimisticClientIds.has(message.clientId),
+        (message) => cardsAddedAfterClear?.has(message.clientId)
+          || (message.isPendingPersist && postClearOptimisticClientIds.has(message.clientId)),
       ),
       taskUpdates: new Map(),
       pendingTaskWake: 0,
@@ -15720,11 +15852,13 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
 function insertSystemCard(
   sessionId: string,
   cardType:
-    | 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'compact' | 'cmd' | 'learn' | 'cindy-make-doctor' | 'cindy-make',
+    | 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'compact' | 'cmd' | 'learn' | 'cindy-make-doctor' | 'cindy-make' | 'orca-team-enable',
   data?: Record<string, unknown>,
+  windowPlacement?: { clientId: string; createdAt: string },
 ): string | null {
   if (!sessionId) return null;
-  const clientId = crypto.randomUUID();
+  const placement = cardType === 'orca-team-enable' ? windowPlacement : undefined;
+  const clientId = placement?.clientId ?? crypto.randomUUID();
   setState(sessionId, (s) => {
     if (cardType === 'learn' && data?.runId != null) {
       const exists = s.messages.some(
@@ -15732,22 +15866,23 @@ function insertSystemCard(
       );
       if (exists) return s;
     }
-    return {
-      ...s,
-      messages: [
-        ...s.messages,
-        {
-          clientId,
-          role: 'assistant' as const,
-          content: '',
-          isStreaming: false,
-          systemCardType: cardType,
-          systemCardData: data,
-          isLocalSystemCard: cardType !== 'cindy-make' && cardType !== 'cindy-make-doctor',
-          createdAt: new Date().toISOString(),
-        },
-      ],
+    if (placement && s.messages.some((message) => message.clientId === clientId)) return s;
+    const message: ChatMessage = {
+      clientId,
+      role: 'assistant',
+      content: '',
+      isStreaming: false,
+      systemCardType: cardType,
+      systemCardData: data,
+      isLocalSystemCard: cardType !== 'cindy-make' && cardType !== 'cindy-make-doctor',
+      createdAt: placement?.createdAt ?? new Date().toISOString(),
     };
+    if (placement) {
+      const cards = windowSystemCards.get(sessionId) ?? new Map<string, ChatMessage>();
+      cards.set(clientId, message);
+      windowSystemCards.set(sessionId, cards);
+    }
+    return { ...s, messages: [...s.messages, message] };
   });
   if (
     (cardType === 'cindy-make' || cardType === 'cindy-make-doctor') &&
@@ -15756,6 +15891,16 @@ function insertSystemCard(
     enqueueCindyMakeCardPersistence(sessionId, clientId, cardType, data ?? {}, true);
   }
   return clientId;
+}
+
+function forgetWindowSystemCard(sessionId: string, clientId: string): void {
+  const cards = windowSystemCards.get(sessionId);
+  if (!cards?.delete(clientId)) return;
+  if (cards.size === 0) windowSystemCards.delete(sessionId);
+  if (!sessions.has(sessionId)) return;
+  setState(sessionId, (state) => state.messages.some((message) => message.clientId === clientId)
+    ? { ...state, messages: state.messages.filter((message) => message.clientId !== clientId) }
+    : state);
 }
 
 const CINDY_MAKE_CARD_MARKER = '__cindyMakeCard';
@@ -17215,12 +17360,7 @@ function noteAgentSwitchIntent(
 }
 
 function clearAgentSwitchIntent(sessionId: string): void {
-  if (!sessionId) return;
-  setState(sessionId, (s) =>
-    s.agentSwitchIntent === null
-      ? s
-      : { ...s, agentSwitchIntent: null, agentSwitchIntentRev: s.agentSwitchIntentRev + 1 },
-  );
+  mirrorAgentSwitchIntent(sessionId, null);
 }
 
 function getAgentSwitchIntent(sessionId: string): AgentSwitchIntentRecord | null {
@@ -17280,17 +17420,16 @@ function agentSwitchIntentEquals(
   );
 }
 
-function mirrorAgentSwitchIntent(sessionId: string, value: unknown): void {
+function mirrorAgentSwitchIntent(sessionId: string, value: unknown, options?: { invalidatePendingRead: true }): void {
   if (!sessionId) return;
   const next = normalizeAgentSwitchIntent(value);
-  if (agentSwitchIntentEquals(sessions.get(sessionId)?.agentSwitchIntent ?? null, next)) return;
-  if (!next) {
-    clearAgentSwitchIntent(sessionId);
-    return;
-  }
+  const current = getAgentSwitchIntent(sessionId);
+  const unchanged = agentSwitchIntentEquals(current, next);
+  const supersedesRead = options?.invalidatePendingRead && (next !== null || value === null);
+  if (unchanged && !supersedesRead) return;
   setState(sessionId, (s) => ({
     ...s,
-    agentSwitchIntent: next,
+    agentSwitchIntent: unchanged ? current : next,
     agentSwitchIntentRev: s.agentSwitchIntentRev + 1,
   }));
 }
@@ -17542,6 +17681,7 @@ export const makerChatStore = {
   leaveView,
   pinVisibleSurfaceSession,
   insertSystemCard,
+  forgetWindowSystemCard,
   moveLearnCardToEnd,
   updateLastSystemCardData,
   updateSystemCardData,
@@ -18461,7 +18601,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           },
         };
       }
-      const parsed = parseUserContent(m.content);
+      const parsed = parseUserContent(codexImportUserContentForDisplay(m.clientId, m.content));
       if (isAsyncQuestionReplyClientId(m.clientId)) parsed.text = asyncQuestionReplyDisplayText(parsed.text);
       const automationOrigin = toMessageAutomationOrigin(m.agentMeta?.origin);
       const delivery = m.agentMeta?.delivery;

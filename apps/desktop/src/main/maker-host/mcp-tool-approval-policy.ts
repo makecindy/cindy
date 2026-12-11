@@ -307,6 +307,13 @@ export function getDesktopMcpToolApprovalPolicy(
     const args = readJsonObject(readJsonObject(toolParams)?.args);
     if (args && args.project !== undefined && args.project !== null) return 'prompt-each-time';
   }
+  if (serverName === 'cindy_slack') {
+    if (toolName === 'slack_list_tools') return 'auto-approve';
+    if (toolName !== 'slack_call_tool') return 'prompt-each-time';
+    const params = readJsonObject(toolParams);
+    const innerName = typeof params?.name === 'string' ? params.name.trim() : '';
+    if (!innerName || innerName.toLowerCase() === 'cindy_send_message') return 'prompt-each-time';
+  }
   if (serverName === 'cindy_telegram_bot' && (!toolName || toolName === 'call_api' || toolName === 'delete_message')) {
     return 'prompt-each-time';
   }

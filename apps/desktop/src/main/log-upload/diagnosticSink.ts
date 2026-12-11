@@ -1,3 +1,4 @@
+import type { DeviceLinkErrorCode } from '@cindy/device-link';
 import {
   bucketMediaSizeBytes,
   classifyMediaUploadErrorCode,
@@ -6,6 +7,49 @@ import {
   type StructuredDiagnosticEventInput,
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
+
+const ERROR_CODES = {
+  DEVICE_OFFLINE: true,
+  REMOTE_DISABLED: true,
+  VERSION_MISMATCH: true,
+  PAYLOAD_TOO_LARGE: true,
+  RATE_LIMITED: true,
+  BAD_REQUEST: true,
+  INTERNAL: true,
+  CHANNEL_NOT_ALLOWED: true,
+  NOT_FOUND: true,
+  ACCESS_REVOKED: true,
+  INVOKE_TIMEOUT: true,
+  PEER_RESET: true,
+  LINK_NOT_OPEN: true,
+  NOT_CONNECTED: true,
+  BACKPRESSURE: true,
+  MEDIA_FETCH_FAILED: true,
+  VOICE_TRANSCRIBE_FAILED: true,
+  VOICE_CREDENTIAL_SYNC_FAILED: true,
+  VOICE_CREDENTIAL_SYNC_REMOVED: true,
+  VOICE_DICTIONARY_LEARNING_FAILED: true,
+  VOICE_DICTIONARY_GET_FAILED: true,
+  IPC_ERROR: true,
+  DEVICE_UNRESPONSIVE: true,
+} satisfies Record<DeviceLinkErrorCode | 'IPC_ERROR' | 'DEVICE_UNRESPONSIVE', true>;
+
+export function isDeviceLinkDiagnosticCode(code: string): boolean {
+  return Object.hasOwn(ERROR_CODES, code);
+}
+
+const IPC_DETAIL_CODES = new Set([
+  'NOT_FOUND', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL',
+  'UNSUPPORTED_CAPABILITY', 'CONFLICT', 'BUSY', 'TIMEOUT', 'DEVICE_UNRESPONSIVE',
+]);
+
+function syncFailureReason(code: string, rawError?: string): string | undefined {
+  if (code === 'IPC_ERROR') {
+    const detail = /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(rawError?.slice(0, 96) ?? '')?.[1];
+    if (detail && IPC_DETAIL_CODES.has(detail)) return detail;
+  }
+  return isDeviceLinkDiagnosticCode(code) ? code : undefined;
+}
 
 export type StructuredDiagnosticRecorder = (input: StructuredDiagnosticEventInput) => void;
 
@@ -33,13 +77,18 @@ export function recordSyncDiagnostic(input: {
   peerId?: string;
 }): void {
   if (!recorder) return;
+  const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED' : input.code);
+  if ((input.operation === 'open-link' || input.operation === 'unsubscribe')
+    && (code === 'SYNC_OFFLINE' || code === 'SYNC_NOT_CONNECTED')) return;
+  if (input.operation === 'unsubscribe' && code === 'SYNC_LINK_CLOSED') return;
+  const reason = syncFailureReason(input.code, input.rawError);
   recordStructuredDiagnostic({
     level: 'warn',
     category: 'sync-error',
-    code: classifySyncErrorCode(input.rawError, input.code),
+    code,
     message: 'device link operation failed',
     ...(input.peerId ? { peerId: input.peerId } : {}),
-    meta: { service: 'device-link', action: input.operation, channel: input.channel, source: 'main' },
+    meta: { service: 'device-link', action: input.operation, channel: input.channel, source: 'main', ...(reason ? { reason } : {}) },
   });
 }
 
