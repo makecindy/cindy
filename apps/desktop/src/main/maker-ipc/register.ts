@@ -859,7 +859,7 @@ import {
   isOrphanedTeamInit,
   linkBotToCollabSession,
   listWorkersByLead,
-  markTeamEnded,
+  markTeamEnded as markStoredTeamEnded,
   markWorkersStatusByTeam,
   markWorkerIdleIfStatus,
   restoreWorkerDoneIfIdle,
@@ -1382,7 +1382,7 @@ import {
   withRemoteWorkerDiagnostics,
 } from './orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from './orcaTurnErrorQuery.js';
-import { createSavedTeamWorkerWithPermissionGate, startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
+import { approveSavedTeamBatch, startOrcaTeamWithPermissionGate } from './orcaStartTeamPermissionGate.js';
 import { registerWorkerCreationPrefsIpc } from './workerCreationPrefsIpc.js';
 import {
   containsManagedAttachment,
@@ -4681,6 +4681,7 @@ interface OrcaCollabService {
     dispatchOutcome?: CollabDispatchOutcome;
   }>;
   disableOrca: (leadSessionId: string) => Promise<{ ok: true }>;
+  approveSavedTeamBatch: NonNullable<import('@cindy/mcps').OrcaMcpDeps['approveSavedTeamBatch']>;
   startTeam: (params: {
     leadSessionId: string;
     workerPermissionMode?: OrcaWorkerPermissionMode;
@@ -18481,7 +18482,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           };
           return completeOperation ? completeOperation(start) : start();
         };
-        if (persistWorkerPermissionMode === false) return await startTeam({ leadSessionId, workerPermissionMode, persistWorkerPermissionMode });
+        if (savedTeam || persistWorkerPermissionMode === false) return await startTeam({
+          leadSessionId, workerPermissionMode, persistWorkerPermissionMode: savedTeam?.persistWorkerPermissionMode ?? persistWorkerPermissionMode,
+        });
         return await startOrcaTeamWithPermissionGate(
           { leadSessionId, workerPermissionMode },
           {
@@ -18491,8 +18494,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               orcaWorkerPermissionConfirmBridge.request(sessionId, {
                 title: t('newChat.chatInput.fullAccessConfirmation.title'),
                 description: `${t('newChat.chatInput.fullAccessConfirmation.description')} ${t('newChat.chatInput.fullAccessConfirmation.note')}`,
-                ...(savedTeam ? { action: { toolName: 'mcp__cindy_orca__start_team', input: savedTeam.approval,
-                  confirmation: 'orca_worker_full_access' } } : {}),
               }, () => ownerEpoch !== undefined && !isAppSessionBoundaryPending()
                 && getCurrentDbClientSnapshot()?.clientEpoch === ownerEpoch),
             startTeam,
@@ -19708,6 +19709,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
 
+  const markTeamEnded: typeof markStoredTeamEnded = async (id, status) => {
+    await markStoredTeamEnded(id, status);
+    orcaWorkerPermissionConfirmBridge.cleanupForTeam(id);
+  };
   const disableOrcaInternal = createOrcaTeamEnd({
     getActiveTeamByLead, getSessionOrcaRole, listWorkersByLead,
     clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),
@@ -20427,7 +20432,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     getActiveTeamByLead,
     isOrphanedTeamInit,
-    createActiveTeam: async (leadSessionId) => createActiveTeam({ leadSessionId }),
+    createActiveTeam: async (leadSessionId) => {
+      const cleanup = orcaWorkerPermissionConfirmBridge.captureCleanupForReplacedTeam(leadSessionId);
+      const created = await createActiveTeam({ leadSessionId });
+      cleanup(created.id);
+      return created;
+    },
     setTeamWorkerPermissionMode: (teamId, mode) => setTeamWorkerPermissionMode(teamId, mode),
     getWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
     getLeadPermissionMode: async (leadSessionId) => {
@@ -22392,31 +22402,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     moveWorkerQueuedMessage: (params) => orcaTeamService.moveWorkerQueuedMessage(params),
     holdWorkerQueuedMessage: (params) => orcaTeamService.holdWorkerQueuedMessage(params),
     releaseOwnQueueHold: (params) => orcaTeamService.releaseOwnQueueHold(params),
+    approveSavedTeamBatch: batch => approveSavedTeamBatch(batch, {
+      confirm: orcaWorkerPermissionConfirmBridge,
+      getCurrentWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
+      getLeadPermissionMode: id => maker.getSession(id)?.stablePermissionModeState?.mode ?? getSessionRowSnapshotStrict(id).then(row => row?.permissionMode),
+      copy: {
+        title: t('newChat.chatInput.fullAccessConfirmation.title'),
+        description: `${t('newChat.chatInput.fullAccessConfirmation.description')} ${t('newChat.chatInput.fullAccessConfirmation.note')}`,
+      },
+    }),
     startTeam: ({ leadSessionId, workerPermissionMode, savedTeam }) => startOrcaTeamForCaller(leadSessionId, workerPermissionMode, undefined, undefined, undefined, savedTeam),
     createWorker: async ({ savedTeam, ...params }) => {
       try {
         await assertLeadCollabProjectEnabled(params.leadSessionId);
         if (!savedTeam) return await orcaLifecycleService.createWorker({ ...params, useCreationPrefs: true });
-        return await createSavedTeamWorkerWithPermissionGate(params.leadSessionId, savedTeam.permissionMode, savedTeam.assertCurrent, {
-          isTeamCurrent: () => savedTeam.isTeamCurrent(savedTeam.teamId),
-          checkRevision: savedTeam.checkRevision,
-          getLeadPermissionMode: id => maker.getSession(id)?.stablePermissionModeState?.mode ?? getSessionRowSnapshotStrict(id).then(row => row?.permissionMode),
-          requestFullAccessConfirmation: id => orcaWorkerPermissionConfirmBridge.request(id, {
-            title: t('newChat.chatInput.fullAccessConfirmation.title'),
-            description: t('newChat.chatInput.fullAccessConfirmation.description'),
-            action: {
-              toolName: 'mcp__cindy_orca__create_workers',
-              input: { ...savedTeam.approval, worker_permission_mode: 'bypassPermissions' },
-              confirmation: 'orca_worker_full_access',
-            },
-          }, () => {
-            try { savedTeam.assertCurrent(); return true; } catch { return false; }
-          }),
-          createWorker: mode => orcaLifecycleService.createWorker({
-            ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: mode, workerDialogue: savedTeam.workerDialogue,
-            followsWorkerPermissionDefault: savedTeam.followsWorkerPermissionDefault, useCreationPrefs: false,
-          }, savedTeam.assertCurrent),
-        });
+        return await orcaLifecycleService.createWorker({
+          ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue,
+          followsWorkerPermissionDefault: savedTeam.followsWorkerPermissionDefault, useCreationPrefs: false,
+        }, savedTeam.assertCurrent);
       } catch (err) {
         return {
           ok: false,

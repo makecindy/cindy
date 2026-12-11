@@ -2710,6 +2710,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       }),
       authorizeCall: authorizeTaskToolCall,
+      approveSavedTeamBatch: wrap((s, params) => s.approveSavedTeamBatch(params)),
       startTeam: wrap((s, params) => s.startTeam(params)),
       createWorker: wrap((s, params) => s.createWorker(params)),
       listWorkers: wrap((s, params) => s.listWorkers(params)),

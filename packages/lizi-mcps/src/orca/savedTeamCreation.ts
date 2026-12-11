@@ -16,16 +16,31 @@ export interface SavedTeamWorkerCreation {
   permissionMode?: 'auto' | 'bypassPermissions';
   followsWorkerPermissionDefault?: true;
   assertCurrent(): void;
-  isTeamCurrent(teamId: string): Promise<boolean>;
-  checkRevision(): Promise<boolean>;
-  approval: Record<string, unknown>;
 }
 
 export interface SavedTeamStart {
   assertCurrent(): void;
   checkRevision(): Promise<boolean>;
-  approval: Record<string, unknown>;
+  confirmedUpgrade: boolean;
+  persistWorkerPermissionMode?: false;
 }
+
+export interface SavedTeamBatchApproval {
+  leadSessionId: string;
+  batchId: string;
+  teamId?: string;
+  tool: 'start_team' | 'create_workers';
+  workerPermissionMode?: 'auto' | 'bypassPermissions';
+  approval: Record<string, unknown>;
+  fullAccessWorkers: readonly Record<string, unknown>[];
+  assertCurrent(): void;
+  isTeamCurrent(): Promise<boolean>;
+  signal?: AbortSignal;
+}
+
+export type SavedTeamBatchApprovalResult =
+  | { ok: true; confirmedUpgrade: boolean; persistWorkerPermissionMode?: false }
+  | { ok: false; errorCode: string; message: string };
 
 export type SavedTeamBatchMember = CreateWorkerSpec & {
   savedTeam?: SavedTeamWorkerCreation;
@@ -89,7 +104,7 @@ export function savedTeamBatchMembers(
     return {
       ...parsed.data, approval,
       savedTeam: {
-        teamId, assertCurrent: template.assertCurrent, isTeamCurrent: template.isTeamCurrent, checkRevision: template.checkRevision, approval,
+        teamId, assertCurrent: template.assertCurrent,
         workerDialogue: member.workerDialogue,
         permissionMode: member.followsWorkerPermissionDefault ? undefined : member.workerPermissionMode,
         followsWorkerPermissionDefault: member.followsWorkerPermissionDefault,

@@ -155,6 +155,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     captureRosterReceipt: id => store.orcaTeamRosterNotes.captureReceipt(id),
     withInputAttempt: orca.withInputAttempt,
     getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),
+    approveSavedTeamBatch: params => fromLead(params.leadSessionId, () => orca.approveSavedTeamBatch(params)),
     startTeam: ({ leadSessionId, workerPermissionMode, savedTeam }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode, savedTeam)),
     createWorker: ({ savedTeam, ...params }) => fromLead(params.leadSessionId, async () => {
       if (!savedTeam) {

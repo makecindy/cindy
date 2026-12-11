@@ -42,13 +42,14 @@ import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
 import type { SendToWorkerDeps } from '../xdt-helper/send_to_worker.js';
 import type { OrcaRosterReceipt } from './rosterReceipt.js';
 import { createSavedTeamCaller, type SavedTeamRequestIdentity } from './savedTeamCall.js';
-import type { SavedTeamLookup, SavedTeamStart, SavedTeamWorkerCreation } from './savedTeamCreation.js';
+import type { SavedTeamBatchApproval, SavedTeamBatchApprovalResult, SavedTeamLookup, SavedTeamStart, SavedTeamWorkerCreation } from './savedTeamCreation.js';
 import { registerSavedTeamsTools, type SavedTeamsToolPort } from './savedTeams.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
 export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   authorizeCall?: ToolCallAuthorizer;
   savedTeams?: SavedTeamsToolPort;
+  approveSavedTeamBatch?(params: SavedTeamBatchApproval): Promise<SavedTeamBatchApprovalResult>;
   isSavedTeamsSupported?(): boolean;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   logger?: import('../types.js').LiziMcpLogger;
@@ -454,7 +455,7 @@ export function createOrcaMcpServer(
 
   const getSessionContext = () => resolveLiziMcpSessionContext(ctx);
   const savedTeams = deps.savedTeams && deps.isSavedTeamsSupported?.() !== false ? deps.savedTeams : undefined;
-  const lookupSavedTeam: SavedTeamLookup | undefined = savedTeams && (async (id, expectedRevision, signal) => {
+  const lookupSavedTeam: SavedTeamLookup | undefined = savedTeams && deps.approveSavedTeamBatch ? (async (id, expectedRevision, signal) => {
     const context = getSessionContext();
     if (!context.sessionId) return { ok: false, errorCode: 'LEAD_NOT_SUPPORTED', message: '当前 MCP 调用没有绑定任务。' };
     const result = await savedTeams({ ...context, sessionId: context.sessionId }, { kind: 'use', id, expectedRevision }, signal);
@@ -465,7 +466,7 @@ export function createOrcaMcpServer(
         assertCurrent: result.assertCurrent, assertReplayCurrent: result.assertReplayCurrent,
         checkRevision: result.checkRevision, isTeamCurrent: result.isTeamCurrent }
       : { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '当前宿主不支持用常用团队创建成员。' };
-  });
+  }) : undefined;
   const sink = new DirectToolSink(server, deps.authorizeCall, () => getSessionContext().sessionId, deps.withInputAttempt,
     lookupSavedTeam ? createSavedTeamCaller(deps, lookupSavedTeam, getSessionContext) : undefined);
   const batch = {

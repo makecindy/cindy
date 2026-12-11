@@ -17,7 +17,10 @@ import { formatToolInput } from '../components/new-chat/PermissionPrompt';
 import { createFavoriteProjectCheck, restoreWorkerTeamFavoriteMember } from '../features/cc-agent/workerTeamFavoriteDraft';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../../main/maker-ipc/botGroupToolAuthorizationCore';
 import { installDesktopInteractionHandler } from '../../main/maker-ipc/interactionRouter';
-import { createSavedTeamWorkerWithPermissionGate } from '../../main/maker-ipc/orcaStartTeamPermissionGate';
+import { approveSavedTeamBatch } from '../../main/maker-ipc/orcaStartTeamPermissionGate';
+import { MAKER_PUSH } from '../../main/maker-ipc/channels';
+import { createOrcaTeamEnd } from '../../main/maker-ipc/orcaTeamEnd';
+import { OrcaWorkerPermissionConfirmBridge } from '../../main/maker-ipc/orcaWorkerPermissionConfirmBridge';
 import { createTaskActionConfirmation } from '../../main/maker-ipc/taskActionConfirmation';
 import type { SessionRowSnapshot } from '../../main/localDb/sessionDispatchSnapshot';
 import type { OrcaWorkerRecord } from '../../main/localDb/orcaTeamStore';
@@ -42,10 +45,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function withFixture(run: (fixture: Awaited<ReturnType<typeof setup>>) => Promise<void>, supported = true) {
+async function withFixture(run: (fixture: Awaited<ReturnType<typeof setup>>) => Promise<void>, supported = true, timeoutMs?: number) {
   const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-saved-team-tools-'));
   try {
-    const fixture = await setup(profileDir, supported);
+    const fixture = await setup(profileDir, supported, timeoutMs);
     try {
       await run(fixture);
     } finally {
@@ -57,7 +60,7 @@ async function withFixture(run: (fixture: Awaited<ReturnType<typeof setup>>) => 
   }
 }
 
-async function setup(profileDir: string, supported: boolean) {
+async function setup(profileDir: string, supported: boolean, timeoutMs?: number) {
   const listeners = new Set<() => void>();
   const activeOwner = () => {
     const { dataOwnerId, generation } = getDataOwnerGeneration();
@@ -115,9 +118,42 @@ async function setup(profileDir: string, supported: boolean) {
     createWorker: vi.fn<OrcaMcpDeps['createWorker']>(), endTeam: vi.fn(), sendToWorker: vi.fn(), archiveWorker: vi.fn(),
   };
   const authorizeCall = vi.fn<NonNullable<OrcaMcpDeps['authorizeCall']>>(async () => ({ ok: true }));
+  const broadcast = vi.fn();
+  const confirm = new OrcaWorkerPermissionConfirmBridge({ broadcast, timeoutMs });
+  const approveBatch = vi.fn<NonNullable<OrcaMcpDeps['approveSavedTeamBatch']>>(batch => approveSavedTeamBatch(batch, {
+    confirm, getCurrentWorkerPermissionMode: () => 'auto', getLeadPermissionMode: () => 'auto',
+    copy: { title: 'Full access', description: 'Confirm these workers' },
+  }));
+  const endTeam = createOrcaTeamEnd({
+    getActiveTeamByLead: async () => team.active ? { id: team.active } : null,
+    getSessionOrcaRole: async () => 'lead',
+    listWorkersByLead: async () => [],
+    clearAutoBridgeState() {},
+    cancelWorkerResume() {},
+    getSession: () => null,
+    closeSession: async () => {},
+    reconcileInactiveTeamWorkersForLead: async () => [],
+    captureSessionRecycleScope: () => undefined,
+    recycleSessionWorktreeForStatusChange: async () => {},
+    cleanupPendingInteractionsForSession() {},
+    forgetKnownOrcaWorkerSession() {},
+    async markTeamEnded(id) {
+      if (team.active === id) team.active = undefined;
+      confirm.cleanupForTeam(id);
+    },
+    markWorkersStatusByTeam: async () => {},
+    archiveWorkersByTeam: async () => [],
+    clearLeadOrcaRoleState: async () => {},
+    log: { info() {}, warn() {} },
+  });
+  const readConfirmation = async () => {
+    await waitFor(() => expect(confirm.pendingSnapshots('lead')).toHaveLength(1));
+    return confirm.pendingSnapshots('lead')[0]!.request;
+  };
+  const approve = (requestId: string) => confirm.resolve(requestId, { kind: 'permission', behavior: 'allow' });
   const ownerToken = {};
   const server = createOrcaMcpServer({
-    ...lifecycle, authorizeCall,
+    ...lifecycle, authorizeCall, approveSavedTeamBatch: approveBatch,
     getWorkerBatchStore: createWorkerBatchStore(() => ownerToken),
     listWorkers: async () => ({ ok: true, workers: [] }),
     isSavedTeamsSupported: () => supported,
@@ -152,6 +188,7 @@ async function setup(profileDir: string, supported: boolean) {
   return {
     client, server, clientTransport, serverTransport, call, authorizeCall, profileFile: ownerScopedPath(profileDir, owner, 'orca-saved-teams.json'),
     caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, worktrees, profileDir, team,
+    broadcast, confirm, readConfirmation, approve, endTeam,
   };
 }
 
@@ -670,10 +707,9 @@ it('starts a team from one saved member and adds twenty in order without dispatc
     expect(lifecycle.sendToWorker).not.toHaveBeenCalled();
   }));
 
-it('keeps created members and reports model, directory, device and permission failures separately', () =>
+it('keeps created members and reports model, directory, and device failures separately', () =>
   withFixture(async ({ call, lifecycle, team, worker }) => {
     team.active = worker.teamId;
-    const confirmed = vi.fn(async () => ({ confirmed: false, reason: 'cancelled' }) as const);
     const create = vi.fn<OrcaMcpDeps['createWorker']>(async params => {
       const failure = params.model === 'unavailable-model' ? 'PROVIDER_ROUTE_UNAVAILABLE'
         : params.workingDir === '/missing' ? 'INVALID_PARAMS'
@@ -682,37 +718,25 @@ it('keeps created members and reports model, directory, device and permission fa
       return failure ? { ok: false as const, errorCode: failure, message: `host rejected ${params.role}` }
         : { ok: true as const, workerId: params.label, workerSessionId: params.label };
     });
-    lifecycle.createWorker.mockImplementation(params => {
-      const saved = params.savedTeam!;
-      return createSavedTeamWorkerWithPermissionGate(params.leadSessionId, saved.permissionMode, saved.assertCurrent, {
-        isTeamCurrent: () => saved.isTeamCurrent(saved.teamId),
-        checkRevision: saved.checkRevision,
-        getLeadPermissionMode: () => 'auto',
-        requestFullAccessConfirmation: confirmed,
-        createWorker: () => create(params),
-      });
-    });
+    lifecycle.createWorker.mockImplementation(create);
     const members = [
       { ...toolMember, role: 'first' },
       { ...toolMember, role: 'model', model: 'unavailable-model' },
       { ...toolMember, role: 'directory', working_dir: '/missing' },
       { ...toolMember, role: 'device', execution_device_id: 'revoked-device' },
-      { ...toolMember, role: 'upgrade', worker_permission_mode: 'bypassPermissions' },
       { ...toolMember, role: 'last', worker_dialogue: true },
     ];
     const saved = await call('save_team', { name: 'Mixed', members });
     expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
-      ok: true, success_count: 2, failure_count: 4,
+      ok: true, success_count: 2, failure_count: 3,
       results: [
         { role: 'first', status: 'created' },
         { role: 'model', error_code: 'PROVIDER_ROUTE_UNAVAILABLE' },
         { role: 'directory', error_code: 'INVALID_PARAMS' },
         { role: 'device', error_code: 'DEVICE_LINK_ACCESS_REVOKED' },
-        { role: 'upgrade', error_code: 'USER_CANCELLED' },
         { role: 'last', status: 'created', initial_task_state: 'none' },
       ],
     });
-    expect(confirmed).toHaveBeenCalledOnce();
     expect(create.mock.calls.map(([params]) => params.role)).toEqual(['first', 'model', 'directory', 'device', 'last']);
     expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ savedTeam: expect.objectContaining({ workerDialogue: true }) }));
     expect(lifecycle.archiveWorker).not.toHaveBeenCalled();
@@ -734,7 +758,7 @@ it('preserves explicit batch and start responses when no template is requested',
   }));
 
 it('shows the complete expanded snapshot before authorizing template creation and keeps it for Full access', () =>
-  withFixture(async ({ call, team, worker, lifecycle, authorizeCall }) => {
+  withFixture(async ({ call, team, worker, lifecycle, authorizeCall, readConfirmation, approve }) => {
     team.active = worker.teamId;
     const members = Array.from({ length: 20 }, (_, i) => ({
       ...toolMember, role: `member-${i + 1}`,
@@ -746,8 +770,9 @@ it('shows the complete expanded snapshot before authorizing template creation an
     lifecycle.createWorker.mockImplementation(async params => ({
       ok: true, workerId: params.label, workerSessionId: params.label,
     }));
-    const reply = await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id });
-    expect(reply.ok).toBe(true);
+    const pending = call('create_workers', { saved_team_id: saved.saved_team.saved_team_id });
+    const extra = await readConfirmation();
+    expect(lifecycle.createWorker).not.toHaveBeenCalled();
     const expanded = authorizeCall.mock.calls[0]![0].args as Record<string, unknown>;
     expect(expanded).toMatchObject({ saved_team_id: saved.saved_team.saved_team_id, expected_revision: saved.saved_team.revision });
     expect(expanded.workers).toHaveLength(20);
@@ -755,9 +780,10 @@ it('shows the complete expanded snapshot before authorizing template creation an
     expect(prompt).toContain('/remote/project');
     expect(prompt).toContain('remote-20');
     expect(prompt).toContain('review-base');
-    const perWorker = lifecycle.createWorker.mock.lastCall![0].savedTeam!.approval;
-    expect(formatToolInput('mcp__cindy_orca__create_workers', perWorker)).toContain('/remote/project');
-    expect(perWorker).toMatchObject({ workers: [{ execution_device_id: 'remote-20', worker_permission_mode: 'bypassPermissions' }] });
+    expect(formatToolInput(extra.toolName, extra.input)).toContain('/remote/project');
+    expect(extra.input).toMatchObject({ workers: [{ execution_device_id: 'remote-20', worker_permission_mode: 'bypassPermissions' }] });
+    expect(approve(extra.requestId)).toBe(true);
+    expect(await pending).toMatchObject({ ok: true, success_count: 20 });
     expect(lifecycle.createWorker.mock.calls[18]![0]).toMatchObject({
       workingDir: '/local/project', worktree: { sourceBranch: 'review-base' },
     });
@@ -826,58 +852,131 @@ it.each(['start_team', 'create_workers'])('lists a fast, partial-failure %s batc
     });
   }));
 
-it('marks the remaining members skipped when the bound team ends, before any more confirmations', () =>
-  withFixture(async ({ call, team, worker, lifecycle }) => {
+it('marks the remaining members skipped when the bound team changes between creations', () =>
+  withFixture(async ({ call, team, worker, lifecycle, readConfirmation, approve, broadcast }) => {
     team.active = worker.teamId;
-    const confirm = vi.fn(async () => ({ confirmed: true }) as const);
-    lifecycle.createWorker.mockImplementation(params => {
-      const saved = params.savedTeam!;
-      return createSavedTeamWorkerWithPermissionGate(params.leadSessionId, saved.permissionMode, saved.assertCurrent, {
-        isTeamCurrent: () => saved.isTeamCurrent(saved.teamId),
-        checkRevision: saved.checkRevision,
-        getLeadPermissionMode: () => 'auto',
-        requestFullAccessConfirmation: confirm,
-        createWorker: async () => {
-          team.active = 'replacement-team';
-          return { ok: true, workerId: params.label, workerSessionId: params.label };
-        },
-      });
+    lifecycle.createWorker.mockImplementation(async params => {
+      team.active = 'replacement-team';
+      return { ok: true, workerId: params.label, workerSessionId: params.label };
     });
     const saved = await call('save_team', {
       name: 'Review', members: ['first', 'second', 'third'].map(role => ({ ...toolMember, role, worker_permission_mode: 'bypassPermissions' })),
     });
-    expect(await call('create_workers', { saved_team_id: saved.saved_team.saved_team_id })).toMatchObject({
+    const pending = call('create_workers', { saved_team_id: saved.saved_team.saved_team_id });
+    expect(approve((await readConfirmation()).requestId)).toBe(true);
+    expect(await pending).toMatchObject({
       ok: true, success_count: 1, skipped_count: 2, attempted_count: 1, stop_reason: 'TEAM_ENDED_SKIPPED',
       results: [{ role: 'first', status: 'created' }, { role: 'second', status: 'skipped', error_code: 'TEAM_ENDED_SKIPPED' },
         { role: 'third', status: 'skipped', error_code: 'TEAM_ENDED_SKIPPED' }],
     });
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(broadcast.mock.calls.filter(([channel]) => channel === MAKER_PUSH.INTERACTION_REQUEST)).toHaveLength(1);
     expect(lifecycle.createWorker).toHaveBeenCalledOnce();
   }));
 
-it('rechecks the saved revision after the extra Full access approval before creating the first Worker', () =>
-  withFixture(async ({ call, team, worker, lifecycle, service }) => {
-    team.active = worker.teamId;
-    const saved = await call('save_team', { name: 'Review', members: [{ ...toolMember, worker_permission_mode: 'bypassPermissions' }] });
+it.each(['start_team', 'create_workers'])('checks the revision after the entire mixed-permission %s batch is approved', tool =>
+  withFixture(async ({ call, team, worker, lifecycle, service, readConfirmation, approve, broadcast }) => {
+    if (tool === 'create_workers') team.active = worker.teamId;
+    const saved = await call('save_team', { name: 'Review', members: [
+      { ...toolMember, role: 'auto', worker_permission_mode: 'auto' },
+      { ...toolMember, role: 'remote', worker_permission_mode: 'bypassPermissions', working_dir: '/remote/project', execution_device_id: 'remote-id' },
+      { ...toolMember, role: 'local', worker_permission_mode: 'bypassPermissions', working_dir: '/local/project', worktree: { source_branch: 'main' } },
+    ] });
     const { saved_team_id, revision } = saved.saved_team;
-    const create = vi.fn(async () => ({ ok: true, workerId: 'worker', workerSessionId: 'worker-session' }) as const);
-    lifecycle.createWorker.mockImplementation(params => {
-      const member = params.savedTeam!;
-      return createSavedTeamWorkerWithPermissionGate(params.leadSessionId, member.permissionMode, member.assertCurrent, {
-        isTeamCurrent: () => member.isTeamCurrent(member.teamId), checkRevision: member.checkRevision,
-        getLeadPermissionMode: () => 'auto',
-        requestFullAccessConfirmation: async () => {
-          expect(await service()!.apply({ kind: 'rename', id: saved_team_id, expectedRevision: revision, name: 'Updated' }))
-            .toMatchObject({ ok: true });
-          return { confirmed: true };
-        },
-        createWorker: create,
-      });
+    const pending = call(tool, { saved_team_id, ...(tool === 'start_team' ? { worker_permission_mode: 'bypassPermissions' } : {}) });
+    const extra = await readConfirmation();
+    expect(extra.input).toMatchObject({ saved_team_id, expected_revision: revision, workers: [
+      { role: 'remote', working_dir: '/remote/project', execution_device_id: 'remote-id' },
+      { role: 'local', working_dir: '/local/project', new_worktree: { source_branch: 'main' } },
+    ] });
+    expect(lifecycle.startTeam).not.toHaveBeenCalled();
+    expect(lifecycle.createWorker).not.toHaveBeenCalled();
+    expect(await service()!.apply({ kind: 'rename', id: saved_team_id, expectedRevision: revision, name: 'Updated' }))
+      .toMatchObject({ ok: true });
+    expect(approve(extra.requestId)).toBe(true);
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+    expect(lifecycle.startTeam).not.toHaveBeenCalled();
+    expect(lifecycle.createWorker).not.toHaveBeenCalled();
+    expect(broadcast.mock.calls.filter(([channel]) => channel === MAKER_PUSH.INTERACTION_REQUEST)).toHaveLength(1);
+  }));
+
+it('does not start a team or create any member when the mixed-permission batch is denied', () =>
+  withFixture(async ({ call, lifecycle, readConfirmation, confirm }) => {
+    const saved = await call('save_team', { name: 'Review', members: [
+      { ...toolMember, role: 'auto', worker_permission_mode: 'auto' },
+      { ...toolMember, role: 'full', worker_permission_mode: 'bypassPermissions' },
+    ] });
+    const pending = call('start_team', { saved_team_id: saved.saved_team.saved_team_id });
+    expect(confirm.resolve((await readConfirmation()).requestId, { kind: 'permission', behavior: 'deny' })).toBe(true);
+    expect(await pending).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(lifecycle.startTeam).not.toHaveBeenCalled();
+    expect(lifecycle.createWorker).not.toHaveBeenCalled();
+  }));
+
+it('does not start a team or create any member when the mixed-permission confirmation times out', () =>
+  withFixture(async ({ call, lifecycle, confirm }) => {
+    const saved = await call('save_team', { name: 'Review', members: [
+      { ...toolMember, role: 'auto', worker_permission_mode: 'auto' },
+      { ...toolMember, role: 'full', worker_permission_mode: 'bypassPermissions' },
+    ] });
+    expect(await call('start_team', { saved_team_id: saved.saved_team.saved_team_id }))
+      .toMatchObject({ ok: false, errorCode: 'CONFIRM_TIMEOUT' });
+    expect(confirm.pendingSnapshots('lead')).toEqual([]);
+    expect(lifecycle.startTeam).not.toHaveBeenCalled();
+    expect(lifecycle.createWorker).not.toHaveBeenCalled();
+  }, true, 20));
+
+it('uses one confirmation for both the new team default and its Full access members', () =>
+  withFixture(async ({ call, worker, team, lifecycle, readConfirmation, approve, broadcast }) => {
+    lifecycle.startTeam.mockImplementation(async params => {
+      expect(params.workerPermissionMode).toBe('bypassPermissions');
+      expect(params.savedTeam?.confirmedUpgrade).toBe(true);
+      team.active = worker.teamId;
+      return { ok: true, teamId: worker.teamId, workerPermissionMode: 'bypassPermissions' };
     });
-    expect(await call('create_workers', { saved_team_id })).toMatchObject({
-      ok: false, errorCode: 'CONFLICT', data: { batch_id: expect.any(String), success_count: 0, stop_reason: 'CONFLICT' },
+    lifecycle.createWorker.mockImplementation(async params => ({ ok: true, workerId: params.label, workerSessionId: params.label }));
+    const saved = await call('save_team', { name: 'Review', members: [
+      { ...toolMember, role: 'auto', worker_permission_mode: 'auto' },
+      { ...toolMember, role: 'full', worker_permission_mode: 'bypassPermissions' },
+    ] });
+    const pending = call('start_team', { saved_team_id: saved.saved_team.saved_team_id, worker_permission_mode: 'bypassPermissions' });
+    const extra = await readConfirmation();
+    expect(extra.input).toMatchObject({ worker_permission_mode: 'bypassPermissions', workers: [{ role: 'full' }] });
+    expect(approve(extra.requestId)).toBe(true);
+    expect(await pending).toMatchObject({ ok: true, success_count: 2 });
+    expect(lifecycle.createWorker.mock.calls.map(([params]) => params.savedTeam?.permissionMode))
+      .toEqual(['auto', 'bypassPermissions']);
+    expect(broadcast.mock.calls.filter(([channel]) => channel === MAKER_PUSH.INTERACTION_REQUEST)).toHaveLength(1);
+  }));
+
+it('dismisses the ending team confirmation, settles the old batch, and lets the next team open a new card', () =>
+  withFixture(async ({ call, team, worker, lifecycle, readConfirmation, approve, broadcast, endTeam }) => {
+    team.active = worker.teamId;
+    lifecycle.createWorker.mockImplementation(async params => ({ ok: true, workerId: params.label, workerSessionId: params.label }));
+    const saved = await call('save_team', { name: 'Review', members: [
+      { ...toolMember, role: 'auto', worker_permission_mode: 'auto' },
+      { ...toolMember, role: 'full', worker_permission_mode: 'bypassPermissions' },
+    ] });
+    const args = { saved_team_id: saved.saved_team.saved_team_id };
+    const pending = call('create_workers', args);
+    const old = await readConfirmation();
+    await endTeam('lead');
+    expect(broadcast).toHaveBeenCalledWith(MAKER_PUSH.INTERACTION_DISMISSED, expect.objectContaining({ requestId: old.requestId }));
+    expect(approve(old.requestId)).toBe(false);
+
+    team.active = 'replacement-team';
+    const next = call('create_workers', args);
+    const fresh = await readConfirmation();
+    expect(fresh.requestId).not.toBe(old.requestId);
+    expect(await pending).toMatchObject({
+      ok: true, status: 'completed', batch_id: expect.any(String), skipped_count: 2, attempted_count: 0,
+      stop_reason: 'TEAM_ENDED_SKIPPED',
+      results: [{ role: 'auto', error_code: 'TEAM_ENDED_SKIPPED' }, { role: 'full', error_code: 'TEAM_ENDED_SKIPPED' }],
     });
-    expect(create).not.toHaveBeenCalled();
+    expect(lifecycle.createWorker).not.toHaveBeenCalled();
+    expect(approve(fresh.requestId)).toBe(true);
+    expect(await next).toMatchObject({ ok: true, success_count: 2 });
+    expect(lifecycle.createWorker.mock.calls.map(([params]) => params.savedTeam?.teamId))
+      .toEqual(['replacement-team', 'replacement-team']);
   }));
 
 it('reports cancelling a template read without referring to deletion', () =>

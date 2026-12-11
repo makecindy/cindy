@@ -35,6 +35,8 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
     const expected = typeof args.expected_revision === 'number' ? args.expected_revision : undefined;
     const mode = args.worker_permission_mode === 'auto' || args.worker_permission_mode === 'bypassPermissions'
       ? args.worker_permission_mode : undefined;
+    const approveBatch = deps.approveSavedTeamBatch;
+    if (!approveBatch) return errorPayload('UNSUPPORTED_CAPABILITY', '当前宿主不支持确认常用团队成员的权限。');
     const store = deps.getWorkerBatchStore?.();
     if (!store) return errorPayload('HOST_NOT_READY', '宿主尚不能记录常用团队创建批次。');
     let requests = requestsByStore.get(store);
@@ -72,11 +74,27 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
         ...args, expected_revision: template.team.revision,
         workers: workers.map(worker => worker.approval),
       };
-      workers.forEach(worker => {
-        if (worker.savedTeam) worker.savedTeam.approval = { saved_team_id: id, expected_revision: template.team.revision, workers: [worker.approval] };
-      });
+      const isTeamCurrent = () => activeTeamId ? template.isTeamCurrent(activeTeamId) : Promise.resolve(true);
+      const runBatch = (teamIsCurrent: () => Promise<boolean>, teamReceipt?: Record<string, unknown>) =>
+        runWorkerCreationBatch({
+          sessionId: lead, createWorker: deps.createWorker,
+          getWorkerBatchStore: () => store,
+          requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
+          captureRosterReceipt: deps.captureRosterReceipt,
+        }, lead, workers, { batchId, isTeamCurrent: teamIsCurrent, teamReceipt });
 
       return withToolCallAuthority(deps.authorizeCall, { sessionId: lead, server: 'cindy_orca', tool, args: approval }, async () => {
+        const preflight = await approveBatch({
+          leadSessionId: lead, batchId, teamId: activeTeamId, tool, workerPermissionMode: mode, approval,
+          fullAccessWorkers: workers.flatMap(worker =>
+            worker.savedTeam?.permissionMode === 'bypassPermissions' && worker.approval ? [worker.approval] : []),
+          assertCurrent: template.assertCurrent, isTeamCurrent, signal: request?.signal,
+        });
+        if (!preflight.ok) {
+          if (preflight.errorCode === 'TEAM_ENDED_SKIPPED') return runBatch(async () => false);
+          return errorPayload(preflight.errorCode, preflight.message);
+        }
+        if (!await isTeamCurrent()) return runBatch(async () => false);
         if (!await template.checkRevision()) return errorPayload('CONFLICT', '常用团队在确认期间发生变化，请重新读取并确认。');
         template.assertCurrent();
         let teamId = activeTeamId;
@@ -84,7 +102,10 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
         if (tool === 'start_team') {
           const started = await deps.startTeam({
             leadSessionId: lead, workerPermissionMode: mode,
-            savedTeam: { assertCurrent: template.assertCurrent, checkRevision: template.checkRevision, approval },
+            savedTeam: {
+              assertCurrent: template.assertCurrent, checkRevision: template.checkRevision,
+              confirmedUpgrade: preflight.confirmedUpgrade, persistWorkerPermissionMode: preflight.persistWorkerPermissionMode,
+            },
           });
           if (!started.ok) return errorPayload(started.errorCode, started.message);
           if (started.reused) return errorPayload('ALREADY_ENABLED', '当前协同已开启，请使用 create_workers。');
@@ -96,12 +117,7 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
           if (worker.savedTeam) worker.savedTeam = { ...worker.savedTeam, teamId };
         }
         const batchTeamId = teamId;
-        return runWorkerCreationBatch({
-          sessionId: lead, createWorker: deps.createWorker,
-          getWorkerBatchStore: () => store,
-          requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
-          captureRosterReceipt: deps.captureRosterReceipt,
-        }, lead, workers, { batchId, isTeamCurrent: () => template.isTeamCurrent(batchTeamId), teamReceipt });
+        return runBatch(() => template.isTeamCurrent(batchTeamId), teamReceipt);
       });
     };
     const reply = Promise.resolve().then(run).catch(() => request?.signal?.aborted
