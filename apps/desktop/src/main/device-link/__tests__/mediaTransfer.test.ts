@@ -1315,6 +1315,38 @@ describe('putPresignedToOss — 慢速探测与 30 分钟加速路由记忆', ()
     expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL, PRIMARY_URL]);
   });
 
+  it('无路由记忆时主路较慢（8 秒）且加速挂起，加速超时后回退主路按完整预算完成上传', async () => {
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            resolve({ ok: true, status: 200, text: async () => '' });
+          }, 8_000);
+          init.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new DOMException('aborted', 'AbortError'));
+          }, { once: true });
+        });
+      }
+      return new Promise((_, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(new DOMException('aborted', 'AbortError')),
+        );
+      });
+    });
+
+    const upload = uploadLocalFile('/fixture/slow-primary-stalled-acc.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL, PRIMARY_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect(upload).resolves.toMatchObject({ key: KEY });
+  });
+
   it('超 64 MiB 流式上传在 6 秒慢速探测后切加速并销毁主路流，不将大文件整包读入内存', async () => {
     const size = __testing.STREAM_THRESHOLD + 1;
     statMock.mockResolvedValue({ isFile: () => true, size });

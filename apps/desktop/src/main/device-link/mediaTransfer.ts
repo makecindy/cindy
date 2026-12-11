@@ -475,42 +475,51 @@ async function putPresignedToOss(
         ? `OSS PUT preferred accelerate route stalled host=${hostOf(accelerateUrl)}; falling back to default host=${hostOf(presigned.putUrl)}`
         : `OSS PUT preferred accelerate route failed host=${hostOf(accelerateUrl)}; falling back to default host=${hostOf(presigned.putUrl)}`,
     );
-    try {
-      await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+    const primaryFallback = await putWithStallTimeout(
+      presigned.putUrl,
+      bodySource,
+      contentType,
+      opts,
+      'full-budget',
+    );
+    if (primaryFallback.ok) {
       commitRouteDecision(() => route.clearAccelerate(), true);
       commitRouteDecision(() => route.notePrimaryHealthy(), false);
       log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
       return;
-    } catch (primaryErr) {
-      if (
-        opts.signal?.aborted ||
-        !preferred.timedOut ||
-        opts.reportsProgress ||
-        !(primaryErr instanceof OssPutNetworkUnavailableError)
-      ) {
-        if (!opts.signal?.aborted && !isOssPutHttpError(preferred.error) && !(primaryErr instanceof OssPutNetworkUnavailableError)) {
-          commitRouteDecision(() => route.clearAccelerate(), true);
-        }
-        throw primaryErr;
-      }
-      opts.assertCurrent?.();
-      log.warn(`OSS PUT default route unavailable after preferred accelerate timeout host=${hostOf(presigned.putUrl)}; retrying accelerate with full budget host=${hostOf(accelerateUrl)}`);
-      const retry = await putWithStallTimeout(
-        accelerateUrl,
-        bodySource,
-        contentType,
-        opts,
-        'full-budget',
-      );
-      if (!retry.ok) {
-        throw retry.timedOut
-          ? new OssPutNetworkUnavailableError('OSS 上传失败（ETIMEDOUT）')
-          : retry.error;
-      }
-      commitRouteDecision(() => route.noteAccelerateHealthy(), false);
-      log.info(`OSS PUT completed via accelerate host=${hostOf(accelerateUrl)}`);
-      return;
     }
+    const primaryErr = primaryFallback.timedOut
+      ? new OssPutNetworkUnavailableError('OSS 上传失败（ETIMEDOUT）')
+      : primaryFallback.error;
+    if (
+      opts.signal?.aborted ||
+      !preferred.timedOut ||
+      opts.reportsProgress ||
+      primaryFallback.timedOut ||
+      !(primaryErr instanceof OssPutNetworkUnavailableError)
+    ) {
+      if (!opts.signal?.aborted && !isOssPutHttpError(preferred.error) && !(primaryErr instanceof OssPutNetworkUnavailableError)) {
+        commitRouteDecision(() => route.clearAccelerate(), true);
+      }
+      throw primaryErr;
+    }
+    opts.assertCurrent?.();
+    log.warn(`OSS PUT default route unavailable after preferred accelerate timeout host=${hostOf(presigned.putUrl)}; retrying accelerate with full budget host=${hostOf(accelerateUrl)}`);
+    const retry = await putWithStallTimeout(
+      accelerateUrl,
+      bodySource,
+      contentType,
+      opts,
+      'full-budget',
+    );
+    if (!retry.ok) {
+      throw retry.timedOut
+        ? new OssPutNetworkUnavailableError('OSS 上传失败（ETIMEDOUT）')
+        : retry.error;
+    }
+    commitRouteDecision(() => route.noteAccelerateHealthy(), false);
+    log.info(`OSS PUT completed via accelerate host=${hostOf(accelerateUrl)}`);
+    return;
   }
 
   const primary = await putWithStallTimeout(
@@ -540,22 +549,48 @@ async function putPresignedToOss(
       ? `OSS PUT default route slow host=${hostOf(presigned.putUrl)}; retrying via accelerate host=${hostOf(accelerateUrl)}`
       : `OSS PUT default route unavailable host=${hostOf(presigned.putUrl)}; retrying via accelerate host=${hostOf(accelerateUrl)}`,
   );
-  try {
-    await putBytesToOss(accelerateUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+  const accAttempt = await putWithStallTimeout(
+    accelerateUrl,
+    bodySource,
+    contentType,
+    opts,
+    primaryFailureKind === 'probe-timeout' ? 'preferred-accelerate' : 'full-budget',
+  );
+  if (accAttempt.ok) {
     commitRouteDecision(() => route.preferAccelerate(), true);
     log.info(`OSS PUT recovered via accelerate host=${hostOf(accelerateUrl)}`);
-  } catch (accErr) {
-    if (opts.signal?.aborted || !isAccelerateFallbackError(accErr)) throw accErr;
-    if (primaryFailureKind !== 'probe-timeout') throw accErr;
-    opts.assertCurrent?.();
-    log.warn(`OSS PUT accelerate route failed after slow probe host=${hostOf(accelerateUrl)}; retrying default host=${hostOf(presigned.putUrl)}`);
-    await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
-    if (accErr instanceof OssPutNetworkUnavailableError) {
-      commitRouteDecision(() => route.clearAccelerate(), true);
-    }
-    commitRouteDecision(() => route.notePrimaryHealthy(), false);
-    log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
+    return;
   }
+  const accErr = accAttempt.timedOut
+    ? new OssPutNetworkUnavailableError('OSS 上传失败（ETIMEDOUT）')
+    : accAttempt.error;
+  if (opts.signal?.aborted || (!accAttempt.timedOut && !isAccelerateFallbackError(accErr))) {
+    throw accErr;
+  }
+  if (primaryFailureKind !== 'probe-timeout') throw accErr;
+  opts.assertCurrent?.();
+  log.warn(
+    accAttempt.timedOut
+      ? `OSS PUT accelerate route stalled after slow probe host=${hostOf(accelerateUrl)}; retrying default host=${hostOf(presigned.putUrl)}`
+      : `OSS PUT accelerate route failed after slow probe host=${hostOf(accelerateUrl)}; retrying default host=${hostOf(presigned.putUrl)}`,
+  );
+  const primaryRetry = await putWithStallTimeout(
+    presigned.putUrl,
+    bodySource,
+    contentType,
+    opts,
+    'full-budget',
+  );
+  if (!primaryRetry.ok) {
+    throw primaryRetry.timedOut
+      ? new OssPutNetworkUnavailableError('OSS 上传失败（ETIMEDOUT）')
+      : primaryRetry.error;
+  }
+  if (accAttempt.timedOut || accErr instanceof OssPutNetworkUnavailableError) {
+    commitRouteDecision(() => route.clearAccelerate(), true);
+  }
+  commitRouteDecision(() => route.notePrimaryHealthy(), false);
+  log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
 }
 
 async function uploadLocalFile(
