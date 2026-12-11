@@ -684,7 +684,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!remoteDeviceId && window.electronAPI?.hostClientMode) {
       const key = scopedKey(fromHostDraftSessionKey(event.sessionKey));
       if ((lastRevisionByKey.get(hostRevisionKey(key)) ?? -1) >= event.revision) return;
-      if (event.op === 'clear' && !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey))) return;
+      if (event.op === 'clear' && !canWithdrawProjection(fromHostDraftSessionKey(event.sessionKey))) {
+        retainLocalDraftOverClear(event.sessionKey, event.revision);
+        return;
+      }
     }
     if (activeImeCompositions.size > 0) {
       deferredIncomingEvents.push({ event, remoteDeviceId, ownerStamp });
@@ -701,6 +704,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       revision: event.revision,
       updatedAt: event.updatedAt,
     }, event.op, remoteDeviceId);
+  }
+
+  function retainLocalDraftOverClear(sessionKey: string, revision: number): void {
+    const key = scopedKey(fromHostDraftSessionKey(sessionKey));
+    const revKey = hostRevisionKey(key);
+    if (!isDraftSnapshotCurrent(revKey, revision)) return;
+    lastRevisionByKey.set(revKey, revision);
+    rememberSyncedText(revKey, revision, '', 'null');
+    syncedAttachmentIdsByKey.delete(key);
   }
 
   function canWithdrawProjection(localKey: string): boolean {
@@ -1153,8 +1165,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         const revisionKey = hostRevisionKey(prefix + key);
         const seen = revisions.get(revisionKey);
         if (seen !== undefined && seen === lastRevisionByKey.get(revisionKey) && seen <= listed.revision
-          && local(sessionKey) && canWithdrawProjection(key)) {
-          applyClearEvent(sessionKey, listed.revision);
+          && local(sessionKey)) {
+          if (canWithdrawProjection(key)) applyClearEvent(sessionKey, listed.revision);
+          else retainLocalDraftOverClear(sessionKey, listed.revision);
         }
       }
     } catch (err) {

@@ -40,6 +40,7 @@ import {
   setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 describe('composerDraftSyncBridge', () => {
   let ownerId = 'user-1';
@@ -173,6 +174,31 @@ describe('composerDraftSyncBridge', () => {
     await bridge.pushText('clean', plainTextToComposerDocument('first edit after reconnect'));
     expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({
       op: 'setText', text: 'first edit after reconnect', baseRevision: 6,
+    }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
+    await bridge.pushText('edited', original);
+    expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({
+      op: 'setText', text: 'hello', baseRevision: 6,
+    }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
+  });
+
+  it('advances the Host clear revision when a live clear arrives while local edits are retained', async () => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: true });
+    const bridge = createBridge();
+    localList.mockResolvedValueOnce({ revision: 2, clearedBySessionKey: {}, drafts: [
+      { sessionKey: 'kept', text: 'hello', revision: 2, attachments: [], updatedAt: Date.now() },
+    ] });
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    pendingLocalTimerKeys.add('kept');
+    activeText.set('kept', plainTextToComposerDocument('hello again'));
+    localPushCb?.({
+      sessionKey: 'kept', op: 'clear', draft: null, revision: 7, updatedAt: 3000, clearedAt: 3000,
+    }, { dataOwnerId: ownerId, ownerGeneration: 1 });
+    expect(composerDocumentToPlainText(activeText.get('kept') ?? null)).toBe('hello again');
+    pendingLocalTimerKeys.delete('kept');
+    await bridge.pushText('kept', activeText.get('kept') ?? null);
+    expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({
+      op: 'setText', text: 'hello again', baseRevision: 7,
     }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
   });
 

@@ -236,6 +236,40 @@ test('held image reads use the current ledger or the precise historical task att
   assert.deepEqual(fingerprint(f.root, { ignoreShm: true }), before);
 });
 
+test('pre-ledger integration images need an exact local reference in the current account history', async t => {
+  const f = await fixture(t);
+  const peer = f.openLedger('fixture-owner-b');
+  const referenced = 'xdt-image://lizi-art-media-images/a.png';
+  const peerOnly = 'xdt-image://lizi-art-media-images/b.png';
+  const remoteOnly = 'xdt-image://lizi-art-media-images/c.png';
+  const linked = 'xdt-image://lizi-art-media-images/d.png';
+  for (const db of [f.db, peer.db]) {
+    db.exec(`CREATE TABLE sessions(id TEXT PRIMARY KEY, remote_host_id TEXT, agent_device_id TEXT);
+      CREATE TABLE messages(id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT)`);
+    db.prepare('INSERT INTO sessions(id) VALUES (?)').run('local-task');
+  }
+  f.db.prepare("INSERT INTO sessions(id, remote_host_id) VALUES ('remote-task', 'other-host')").run();
+  const add = f.db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?)');
+  add.run('art', 'local-task', 'tool_result', JSON.stringify(JSON.stringify({ xdt_image_urls: [referenced, linked] })));
+  add.run('remote', 'remote-task', 'tool_result', JSON.stringify(JSON.stringify({ xdt_image_url: remoteOnly })));
+  peer.db.prepare("INSERT INTO messages VALUES ('peer', 'local-task', 'user', ?)").run(JSON.stringify({ images: [{ url: peerOnly }] }));
+  peer.db.prepare("INSERT INTO messages VALUES ('copied', 'local-task', 'user', ?)").run(JSON.stringify({ text: referenced }));
+  const directory = path.join(f.profile, 'cc-agent', 'lizi-art-media', 'images');
+  for (const name of ['a.png', 'b.png', 'c.png']) put(path.join(directory, name), 'art');
+  const outside = path.join(f.profile, 'unrelated', 'art.png');
+  put(outside, 'art');
+  const canLink = tryLink(t, outside, path.join(directory, 'd.png'));
+  const before = fingerprint(f.root, { ignoreShm: true });
+  assert.deepEqual(await f.readImage(referenced), { base64: Buffer.from('art').toString('base64'), mimeType: 'image/png' });
+  for (const url of [peerOnly, remoteOnly, ...(canLink ? [linked] : [])]) {
+    await assert.rejects(f.readImage(url), { code: 'NOT_FOUND' });
+  }
+  f.attachOwner('fixture-owner-b', peer.client);
+  await assert.rejects(f.readImage(referenced), { code: 'NOT_FOUND' });
+  assert.deepEqual(await f.readImage(peerOnly), { base64: Buffer.from('art').toString('base64'), mimeType: 'image/png' });
+  assert.deepEqual(fingerprint(f.root, { ignoreShm: true }), before);
+});
+
 test('image read rejects changed blob contents and a linked historical image', async t => {
   const f = await fixture(t);
   const hash = createHash('sha256').update('bytes').digest('hex');

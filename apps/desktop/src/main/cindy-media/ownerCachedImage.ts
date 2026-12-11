@@ -12,12 +12,12 @@ function unavailable(): never {
   throwIpcError('NOT_FOUND', 'Image is unavailable for this account');
 }
 
-async function hasHistoricalImage(db: LedgerDb, sessionId: string, url: string) {
+async function hasHistoricalImage(db: LedgerDb, sessionId: string | null, url: string) {
   const content = messages.content;
   const payload = sql`CASE WHEN json_valid(${content}) THEN json_extract(${content}, '$') END`;
   const row = await db.select({ id: messages.id }).from(messages)
     .innerJoin(sessions, eq(sessions.id, messages.sessionId))
-    .where(and(eq(sessions.id, sessionId), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
+    .where(and(sessionId === null ? undefined : eq(sessions.id, sessionId), isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId),
       sql`CASE WHEN json_valid(${payload}) THEN CASE ${messages.role}
         WHEN 'user' THEN EXISTS (
           SELECT 1 FROM json_each(${payload}, '$.images') AS image
@@ -43,7 +43,9 @@ async function readLegacyImage(db: LedgerDb, profileDir: string, url: string, ch
   const info = await getBlobInfo(hash, db);
   check();
   if (info?.mimeType !== target.mimeType || info.bytes !== bytes.length) {
-    if (!images.toSessionImageCacheKey(url) || !await hasHistoricalImage(db, decodeURIComponent(parsed.hostname), url)) return unavailable();
+    const sessionId = images.toSessionImageCacheKey(url) ? decodeURIComponent(parsed.hostname) : null;
+    if (sessionId === null && !images.isReservedImageUrl(url)) return unavailable();
+    if (!await hasHistoricalImage(db, sessionId, url)) return unavailable();
     check();
   }
   return { base64: bytes.toString('base64'), mimeType: target.mimeType };
