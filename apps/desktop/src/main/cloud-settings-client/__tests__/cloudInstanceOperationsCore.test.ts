@@ -101,5 +101,8 @@ it('does not adopt an active upgrade for a newer release while an earlier one is
   expect(await h.operations.upgrade(h.caller, 'cloud-a', next)).toEqual(h.operation);
   h.state.active = true;
   expect(await h.operations.upgrade(h.caller, 'cloud-a', randomUUID())).toMatchObject({ operationId: 'other-operation', active: true });
+  await expect(h.operations.upgrade(h.caller, 'cloud-a', original)).rejects.toThrow('SAVE_UNCONFIRMED');
+  h.state.active = false;
+  await expect(h.operations.upgrade(h.caller, 'cloud-a', original)).rejects.toThrow('SAVE_UNCONFIRMED');
   expect(h.state.posts).toEqual([{ requestId: original }, { requestId: next }]);
 });

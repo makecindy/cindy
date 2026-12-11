@@ -22,6 +22,7 @@ export function createCloudInstanceOperations(deps: {
   const active = new Map<AbortController, number>();
   const mutations = new Set<string>();
   const unconfirmed = new Map<string, string>();
+  const superseded = new Set<string>();
   async function perform<T>(
     caller: CloudClientCaller,
     deviceId: string,
@@ -98,9 +99,9 @@ export function createCloudInstanceOperations(deps: {
           throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
         const attempt = JSON.stringify([ownerKey, target.instanceId, requestId]);
         const release = JSON.stringify([ownerKey, target.instanceId, current.latestReleaseTag]);
-        const pending = [...unconfirmed].filter(([, value]) => {
+        const pending = [...unconfirmed].filter(([key, value]) => {
           const [owner, instance] = JSON.parse(value) as [string, string];
-          return owner === ownerKey && instance === target.instanceId;
+          return owner === ownerKey && instance === target.instanceId && !superseded.has(key);
         });
         if (
           unconfirmed.has(attempt) ||
@@ -124,7 +125,7 @@ export function createCloudInstanceOperations(deps: {
         try {
           const receipt = parse(cloudUpgradeReceiptSchema, await call(path, 'POST', { requestId }));
           unconfirmed.delete(attempt);
-          for (const [key] of pending) unconfirmed.delete(key);
+          for (const [key] of pending) superseded.add(key);
           return receipt.operation;
         } catch (error) {
           if (
