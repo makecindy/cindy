@@ -2116,6 +2116,10 @@ export class AgentIslandService {
     return this.silencedRelayHolds.applySnapshots(buildAllSessionActivitySnapshots(this.state, Date.now()));
   }
 
+  getHeldLocalTaskActivities(): AgentIslandSessionActivity[] {
+    return this.silencedRelayHolds.heldActivities();
+  }
+
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
     const now = Date.now();
     const rows = buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections());

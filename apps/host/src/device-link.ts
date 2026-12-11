@@ -2608,6 +2608,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     getKnownDeviceName: (id: string) => current() ? dispatch.getControllerDisplayName(id) ?? null : null,
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getHeldSessionProbeRows: () => (current() ? activityTracker.getHeldSessionProbeRows() : []),
     getSessionActivitySnapshot: (sessionId: string) =>
       current() ? activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId) ?? null : null,
     acknowledgeSessionRead: (sessionId: string, intent?: 'passive' | 'explicit') => (

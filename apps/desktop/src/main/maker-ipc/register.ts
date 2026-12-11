@@ -1383,6 +1383,7 @@ import {
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService } from '../agent-island/service.js';
+import { heldSessionProbeRows } from '../agent-island/silencedRelayHold.js';
 import { createOrcaTeamEnd } from './orcaTeamEnd.js';
 import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
 import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from './orcaLifecycleService.js';
@@ -26094,6 +26095,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         worktreeProvisioningStartedAt: prov.startedAt,
         ...(prov.error ? { worktreeProvisioningError: prov.error } : {}),
       });
+    }
+    for (const row of heldSessionProbeRows(activityService?.getHeldLocalTaskActivities() ?? [])) {
+      if (activeIds.has(row.sessionId) || provisioningById.has(row.sessionId)) continue;
+      sessionsList.push(row);
     }
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true

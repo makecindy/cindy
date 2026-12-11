@@ -6,6 +6,8 @@ import { toSessionActivity } from '../../../desktop/src/main/agent-island/sessio
 import {
   SilencedRelayHoldRegistry,
   createSilencedHoldRunningActivity,
+  heldSessionProbeRows,
+  type HeldSessionProbeRow,
 } from '../../../desktop/src/main/agent-island/silencedRelayHold.js';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import type { AgentIslandSessionActivity, AgentIslandSessionPhase } from '../../../desktop/src/shared/agentIsland.js';
@@ -470,7 +472,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     const map = new Map<string, HostSessionActivitySummary>();
     if (disposed) return map;
     pruneAgentIslandSessions(state, now());
-    for (const snapshot of buildAllSessionActivitySnapshots(state)) {
+    for (const snapshot of silencedRelayHolds.applySnapshots(buildAllSessionActivitySnapshots(state))) {
       map.set(snapshot.sessionId, {
         phase: snapshot.phase,
         attention: snapshot.attention,
@@ -844,6 +846,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
     getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
       return ids ? readSessionActivityFlags(state, ids, now()) : buildActivityMap();
+    },
+
+    getHeldSessionProbeRows(): HeldSessionProbeRow[] {
+      return heldSessionProbeRows(silencedRelayHolds.heldActivities());
     },
 
     releaseSilentTurnHold(sessionId: string): void {

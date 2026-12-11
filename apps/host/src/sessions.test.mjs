@@ -89,6 +89,30 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
   });
 });
 
+test('listRunningSessions keeps a relay-held run in the v2 snapshot so the controller does not drop its running mirror', () => {
+  const maker = { listActiveSessions: () => [
+    { id: 'live-1', agentKind: 'codex', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
+  ] };
+  const heldRows = () => [
+    { sessionId: 'held-1', agentKind: 'claude-code', workDir: '', capabilities: undefined, isTurnRunning: false, activityPhase: 'running', activityAttention: false, activityStartedAtMs: 5, activityLastActivityAtMs: 6 },
+    { sessionId: 'live-1', agentKind: 'claude-code', workDir: '', capabilities: undefined, isTurnRunning: false, activityPhase: 'running', activityAttention: false },
+  ];
+  const v2 = listRunningSessions(maker, { summary: true, snapshotVersion: 2 }, () => new Map(), () => [], heldRows);
+  assert.equal(v2.format, 'active-sessions-v2');
+  assert.deepEqual(v2.sessions.map((s) => s.sessionId), ['live-1', 'held-1']);
+  assert.deepEqual(v2.sessions[1], {
+    sessionId: 'held-1',
+    agentKind: 'claude-code',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: 'running',
+    activityAttention: false,
+    activityStartedAtMs: 5,
+    activityLastActivityAtMs: 6,
+  });
+});
+
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
   const owner = { userId: 'u1', clientEpoch: 1 };
   let blocked = true;

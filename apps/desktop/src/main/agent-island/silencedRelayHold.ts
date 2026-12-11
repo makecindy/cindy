@@ -37,6 +37,34 @@ function heldSnapshot(sessionId: string, activity: AgentIslandSessionActivity): 
   };
 }
 
+export type HeldSessionProbeRow = {
+  sessionId: string;
+  agentKind: 'claude-code';
+  workDir: '';
+  capabilities: undefined;
+  isTurnRunning: false;
+  activityPhase: AgentIslandSessionActivity['phase'];
+  activityAttention: boolean;
+  activityStartedAtMs?: number;
+  activityLastActivityAtMs?: number;
+};
+
+export function heldSessionProbeRows(
+  held: readonly AgentIslandSessionActivity[],
+): HeldSessionProbeRow[] {
+  return held.map((activity) => ({
+    sessionId: activity.sessionId,
+    agentKind: 'claude-code',
+    workDir: '',
+    capabilities: undefined,
+    isTurnRunning: false,
+    activityPhase: activity.phase,
+    activityAttention: activity.attention === true,
+    ...(typeof activity.startedAtMs === 'number' ? { activityStartedAtMs: activity.startedAtMs } : {}),
+    ...(typeof activity.lastActivityAtMs === 'number' ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+  }));
+}
+
 export function createSilencedHoldRunningActivity(
   sessionId: string,
   now: number,
@@ -120,6 +148,10 @@ export class SilencedRelayHoldRegistry {
 
   has(sessionId: string): boolean {
     return this.entries.has(sessionId);
+  }
+
+  heldActivities(): AgentIslandSessionActivity[] {
+    return [...this.entries.values()].map((entry) => entry.activity);
   }
 
   apply(activities: readonly AgentIslandSessionActivity[]): AgentIslandSessionActivity[] {

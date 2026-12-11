@@ -5509,6 +5509,37 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('reports the held relay run so the phase probe can still list it after the maker process closed', async () => {
+    vi.useFakeTimers();
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
+      void state;
+      void frameOrFrames;
+      return true;
+    });
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    try {
+      syncEnabledForTest(service, publish);
+      const meta = { sessionId: 's-quiet-held', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-held', runId: 'run-held', sessionId: meta.sessionId });
+      service.handleUserPrompt(meta, 'Quiet check');
+      service.handleAgentEvent(meta, doneEvent());
+      service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+
+      const held = service.getHeldLocalTaskActivities();
+      expect(held.map((activity) => [activity.sessionId, activity.phase])).toEqual([[meta.sessionId, 'running']]);
+
+      service.handleSessionStatusChanged(meta.sessionId, 'archived');
+      expect(service.getHeldLocalTaskActivities()).toEqual([]);
+    } finally {
+      service.resetRuntimeState();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not play transition sounds when Agent Island sounds are disabled', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
