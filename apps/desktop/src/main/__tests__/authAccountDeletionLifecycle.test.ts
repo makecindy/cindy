@@ -81,8 +81,8 @@ describe('desktop auth account-deletion lifecycle', () => {
       'export async function getAccountDeletionStatus()',
       '\n}\n\nexport function clearAccountDeletionReceipt',
     );
-    const query = statusBody.indexOf('createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken)');
-    const discover = statusBody.indexOf('await loadClientEndpointsForRealm(receipt.realm)');
+    const query = statusBody.indexOf('createAuthClient(receipt.realm, endpoints.authApiBaseUrl).getAccountDeletionStatus(receipt.receiptToken)');
+    const discover = statusBody.indexOf("await loadClientEndpointsForRealm(receipt.realm, 'read-only')");
     expect(discover).toBeGreaterThan(-1);
     expect(query).toBeGreaterThan(discover);
     expect(statusBody.indexOf('requireLifecycleSession(isCurrent)', discover)).toBeGreaterThan(discover);

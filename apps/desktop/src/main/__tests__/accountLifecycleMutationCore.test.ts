@@ -6,7 +6,7 @@ import { createBlobStore } from '../cindy-media/blobStore.js';
 import { syncDesktopOrgSplashCache } from '../orgSplashCache.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { AuthApiError, serializeAccountDeletionReceiptRecord } from '@cindy/auth-client';
-import { readLifecycleDeletionReceipt } from '../accountLifecycleReadCore.js';
+import { queryLifecycleDeletionStatus, readLifecycleDeletionReceipt } from '../accountLifecycleReadCore.js';
 import { expect, it, vi } from 'vitest';
 import {
   assertLifecycleWriteCurrent, commitLifecycleMutation, createLifecycleFlight,
@@ -112,6 +112,39 @@ it.each([true, false])('invalidates only the rejected auth session even after ca
   });
   expect(invalidateSession).toHaveBeenCalledTimes(current ? 1 : 0);
   expect(cleanup).toHaveBeenCalledTimes(current ? 1 : 0);
+});
+
+it.each(['none', 'discovery', 'status'] as const)('rechecks the signed-out receipt query around endpoint discovery and status, owner change=%s', async changedAt => {
+  const receipt = { version: 2 as const, realm: 'global' as const, receiptToken: 'synthetic-receipt', authIdentity: 'fixture-owner' };
+  const status = { status: 'pending' };
+  const baseUrl = 'https://auth.example.invalid';
+  let current = true;
+  const loadClientEndpointsForRealm = vi.fn(async () => {
+    if (changedAt === 'discovery') current = false;
+    return { authApiBaseUrl: baseUrl };
+  });
+  const query = vi.fn(async () => {
+    if (changedAt === 'status') current = false;
+    return status;
+  });
+  const createAuthClient = vi.fn(() => ({ getAccountDeletionStatus: query }));
+  const requireLifecycleSession = productionFunction('authManager', 'requireLifecycleSession', { AuthApiError });
+  const getStatus = productionFunction('authManager', 'getAccountDeletionStatus', {
+    activeAuthRealm: 'cn', captureLifecycleSession: () => () => current, queryLifecycleDeletionStatus,
+    readPersistedAccountDeletionReceipt: () => receipt, currentAccountDeletionAuthIdentity: () => null,
+    loadClientEndpointsForRealm, requireLifecycleSession, createAuthClient,
+  });
+  const result = getStatus();
+  if (changedAt === 'none') await expect(result).resolves.toBe(status);
+  else await expect(result).rejects.toMatchObject({ code: 'AUTH_FLOW_SUPERSEDED' });
+  expect(loadClientEndpointsForRealm).toHaveBeenCalledExactlyOnceWith('global', 'read-only');
+  if (changedAt === 'discovery') {
+    expect(createAuthClient).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  } else {
+    expect(createAuthClient).toHaveBeenCalledExactlyOnceWith('global', baseUrl);
+    expect(query).toHaveBeenCalledExactlyOnceWith(receipt.receiptToken);
+  }
 });
 
 it('rechecks deletion authority inside the projection lock before publishing or tearing down', async () => {

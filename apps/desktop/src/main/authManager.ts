@@ -389,6 +389,7 @@ const desktopAuthFetch: typeof fetch = (input, init) => net.fetch(input instance
 
 function createAuthClient(
   realm: AuthRegion = pendingAuthRealm ?? activeAuthRealm,
+  baseUrl: string = authServerUrl(realm),
 ): CindyAuthClient {
   const scenarioFetch = resolveLoginScenarioFetch({
     devModeActive: !app.isPackaged,
@@ -396,7 +397,7 @@ function createAuthClient(
     region: realm,
   });
   return new CindyAuthClient({
-    baseUrl: authServerUrl(realm),
+    baseUrl,
     region: realm,
     deviceId,
     clientType: 'desktop',
@@ -4551,9 +4552,9 @@ export async function getAccountDeletionStatus(): Promise<AccountDeletionStatus 
     realm: activeAuthRealm,
     isCurrent,
     query: async receipt => {
-      await loadClientEndpointsForRealm(receipt.realm);
+      const endpoints = await loadClientEndpointsForRealm(receipt.realm, 'read-only');
       requireLifecycleSession(isCurrent);
-      return createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken);
+      return createAuthClient(receipt.realm, endpoints.authApiBaseUrl).getAccountDeletionStatus(receipt.receiptToken);
     },
   });
 }

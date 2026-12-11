@@ -70,9 +70,10 @@ describe('account deletion receipt reads', () => {
 
 describe('contact change membership reads', () => {
   const owner = { realm: 'cn' as const, passportId: 'A', membershipId: 'member', epoch: 7 };
-  const normal = JSON.stringify({ version: 2, resources: {}, passports: {
+  const vault = { version: 2, resources: {}, passports: {
     '["cn","A"]': { realm: 'cn', passportId: 'A', memberships: [], accountRefreshToken: 'fixture' },
-  } });
+  } };
+  const normal = JSON.stringify(vault);
   it.each([
     ['backup only', normal, '.bak', true],
     ['damaged JSON', '{', '', false],
@@ -82,7 +83,7 @@ describe('contact change membership reads', () => {
     ['logged out', normal, '', false],
     ['unreadable tombstone', normal, '', false],
     ['invalid tombstone key', normal, '', false],
-    ['invalid timestamp', normal.replace('{', '{"signedOutAt":"bad",'), '', false],
+    ['invalid timestamp', JSON.stringify({ ...vault, signedOutAt: 'bad' }), '', false],
   ] as const)('reads %s without modifying the vault or tombstone', (_name, content, suffix, available) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'contact-read-'));
     try {
