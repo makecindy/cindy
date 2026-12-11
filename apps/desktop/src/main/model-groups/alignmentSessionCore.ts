@@ -103,8 +103,8 @@ function alignmentDetails(
   };
   for (const row of rows) {
     const task = taskById.get(row.id);
-    const binding = selected.get(row.id)!;
-    if (binding.alignment) {
+    const binding = selected.get(row.id);
+    if (binding?.alignment) {
       const target = destination(row.id, binding.alignment.targetKey);
       pending.push({ ...view(row, task), planId: binding.alignment.id, destination: target });
       if (task?.source === target.source && before.has(target.source)) {
@@ -118,7 +118,7 @@ function alignmentDetails(
         }
       }
     }
-    if (!task || proposedIds.has(row.id) || binding.alignment) continue;
+    if (!task || proposedIds.has(row.id) || binding?.alignment) continue;
     const source = task.source ? countBySource.get(task.source) : undefined;
     const unmet = (key: string) => {
       const target = countBySource.get(key);
