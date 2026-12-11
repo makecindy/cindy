@@ -540,6 +540,7 @@
     "hintMany_one": "Novas respostas em {{count}} tópico",
     "hintMany_many": "Novas respostas em {{count}} tópicos",
     "hintMany_other": "Novas respostas em {{count}} tópicos",
+    "hintDismiss": "Agora não",
     "syncingHistory": "Carregando tópicos anteriores…",
     "loadMore": "Carregar mais tópicos",
     "loadingMore": "Carregando mais tópicos…",

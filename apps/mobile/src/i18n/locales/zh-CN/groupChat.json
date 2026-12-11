@@ -530,6 +530,7 @@
     "hintOne": "话题有新回复",
     "hintMany_one": "{{count}} 个话题有新回复",
     "hintMany_other": "{{count}} 个话题有新回复",
+    "hintDismiss": "先不看",
     "syncingHistory": "正在追溯更早话题…",
     "loadMore": "加载更多话题",
     "loadingMore": "正在加载更多话题…",

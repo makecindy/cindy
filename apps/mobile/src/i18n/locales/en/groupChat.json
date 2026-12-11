@@ -530,6 +530,7 @@
     "hintOne": "New replies in a thread",
     "hintMany_one": "New replies in {{count}} thread",
     "hintMany_other": "New replies in {{count}} threads",
+    "hintDismiss": "Not now",
     "syncingHistory": "Loading earlier threads…",
     "loadMore": "Load more threads",
     "loadingMore": "Loading more threads…",

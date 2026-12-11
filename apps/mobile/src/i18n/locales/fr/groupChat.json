@@ -540,6 +540,7 @@
     "hintMany_one": "Nouvelles réponses dans {{count}} fil",
     "hintMany_many": "Nouvelles réponses dans {{count}} fils",
     "hintMany_other": "Nouvelles réponses dans {{count}} fils",
+    "hintDismiss": "Pas maintenant",
     "syncingHistory": "Chargement des fils précédents…",
     "loadMore": "Charger plus de fils",
     "loadingMore": "Chargement d’autres fils…",

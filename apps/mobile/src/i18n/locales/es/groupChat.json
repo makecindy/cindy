@@ -540,6 +540,7 @@
     "hintMany_one": "Nuevas respuestas en {{count}} hilo",
     "hintMany_many": "Nuevas respuestas en {{count}} hilos",
     "hintMany_other": "Nuevas respuestas en {{count}} hilos",
+    "hintDismiss": "Ahora no",
     "syncingHistory": "Cargando hilos anteriores…",
     "loadMore": "Cargar más hilos",
     "loadingMore": "Cargando más hilos…",

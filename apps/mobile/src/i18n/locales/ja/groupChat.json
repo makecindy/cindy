@@ -530,6 +530,7 @@
     "hintOne": "スレッドに新しい返信があります",
     "hintMany_one": "{{count}} 件のスレッドに新しい返信",
     "hintMany_other": "{{count}} 件のスレッドに新しい返信",
+    "hintDismiss": "あとで見る",
     "syncingHistory": "以前のスレッドを読み込み中…",
     "loadMore": "さらにスレッドを読み込む",
     "loadingMore": "スレッドを読み込み中…",

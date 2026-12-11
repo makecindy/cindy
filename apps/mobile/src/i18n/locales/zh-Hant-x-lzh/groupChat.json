@@ -530,6 +530,7 @@
     "hintOne": "話題有新覆",
     "hintMany_one": "{{count}} 話題有新覆",
     "hintMany_other": "{{count}} 話題有新覆",
+    "hintDismiss": "且擱下",
     "syncingHistory": "方溯舊話…",
     "loadMore": "載更多舊話",
     "loadingMore": "方載舊話…",
