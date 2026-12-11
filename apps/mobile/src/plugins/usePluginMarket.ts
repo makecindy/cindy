@@ -12,7 +12,7 @@ import {
 } from "./pluginManagementTypes";
 import {
   PLUGIN_MARKET_QUERY_MAX, pluginMarketErrorKey, pluginMarketMatchesFilter, pluginMarketOrganizationErrorKey,
-  pluginMarketRequest, pluginMarketSourceUnverified, type PluginMarketCounts, type PluginMarketFilter, type PluginMarketPage,
+  pluginMarketFilterCount, pluginMarketRequest, pluginMarketSourceUnverified, type PluginMarketCounts, type PluginMarketFilter, type PluginMarketPage,
 } from "./pluginMarketCatalog";
 import { usePluginCheckConclusions, usePluginManagement, usePluginPendingChecks } from "./usePluginManagement";
 import { pluginManagementSlotFor, pluginOperationHold, usePluginManagementSlot, type PluginSlotToken } from "./pluginManagementSlot";
@@ -334,16 +334,16 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   const marketCounts = countEntry?.counts ?? null;
   const customSourceNames = list?.meta?.customSourceNames.length ? list.meta.customSourceNames : countEntry?.customSourceNames ?? [];
   const filters: Array<{ value: PluginMarketFilter; count?: number }> = (["all", "official", "community", "organization", "custom"] as const)
-    .filter((value) => value === "organization" ? (marketCounts?.organization ?? 0) > 0 || filter === value
+    .filter((value) => value === "organization" ? (pluginMarketFilterCount(marketCounts, value) ?? 0) > 0 || filter === value
       : value === "custom" ? customSourceNames.length > 0 || filter === value : true)
-    .map((value) => ({ value, count: marketCounts?.[value] }));
+    .map((value) => ({ value, count: pluginMarketFilterCount(marketCounts, value) }));
   const setFilter = useCallback((value: PluginMarketFilter) => setFilterState(value), []);
   const effectiveFilter: PluginMarketFilter = searching ? "all" : filter;
   const items = settled ? (list?.items ?? []).filter((item) => pluginMarketMatchesFilter(item, effectiveFilter)
     && (category === "all" || pluginMarketCategory(item) === category)) : [];
   const total = !settled ? undefined : category !== "all"
     ? list?.status === "ready" && !list.nextCursor ? items.length : undefined
-    : searching ? marketCounts?.all : marketCounts?.[filter];
+    : searching ? marketCounts?.all : pluginMarketFilterCount(marketCounts, filter);
 
   const status: PluginMarketStatus = !targets.length ? "noComputer" : !deviceId ? "loading" : !online ? "offline"
     : probeStatus === "outdated" ? "outdated" : probeStatus === "failed" ? "failed"

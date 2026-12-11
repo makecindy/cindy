@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import { MessageChannel } from 'node:worker_threads';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { createLogger } from '../../logger.js';
@@ -14,7 +16,39 @@ import { createDbClientForHandle } from './createDbClientForHandle.js';
 import { invalidateAgentSwitchAttributionCache } from '../agentSwitchRows.js';
 import { invalidateSessionGetFlight, sqlMayAffectSessionGet } from '../ipc/sessionGetSingleFlight.js';
 
+async function sendGuardedGoalEdit(
+  transport: DbTransport, args: DbTxArgsByName['goal.edit'], assertCurrent: () => void,
+) {
+  const { port1, port2 } = new MessageChannel();
+  const decision = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  let refusal: unknown;
+  port1.once('message', () => {
+    let allowed = false;
+    try {
+      assertCurrent();
+      allowed = true;
+    } catch (error) {
+      refusal = error;
+    }
+    Atomics.compareExchange(decision, 0, 0, allowed ? 1 : -1);
+    Atomics.notify(decision, 0);
+  });
+  try {
+    return await transport.send('tx', {
+      name: 'goal.edit', args: { ...args, admission: { port: port2, decision } },
+    }, [port2], assertCurrent);
+  } catch (error) {
+    throw refusal ?? error;
+  } finally {
+    Atomics.compareExchange(decision, 0, 0, -1);
+    Atomics.notify(decision, 0);
+    port1.close();
+    port2.close();
+  }
+}
+
 export interface DbClient {
+  withMemberDatabase?<T>(operation: (db: Database.Database) => T): T;
   readLocalWorktreeReferences?(): Promise<LocalWorktreeReference[]>;
   query<T = unknown>(sql: string, params?: unknown[]): Promise<T[]>;
   queryOne<T = unknown>(sql: string, params?: unknown[]): Promise<T | undefined>;
@@ -93,6 +127,12 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   rebindTerminationHandler();
 
   const client: DbClient = {
+    withMemberDatabase: operation => {
+      if (disposed || unavailableError || !opts.dbPath) throw new Error('Member database unavailable');
+      boundary.assertAvailable();
+      const db = new Database(opts.dbPath, { fileMustExist: true, timeout: 0, nativeBinding: opts.nativeBinding });
+      try { return operation(db); } finally { db.close(); }
+    },
     readLocalWorktreeReferences: () =>
       withTransport('worktreeReferences', () => transport.send('worktreeReferences')),
     query: (sql, params) =>
@@ -111,6 +151,9 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
     tx: (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
       invalidateSessionGetFlight();
       try {
+        if (name === 'goal.edit' && preSend) {
+          return await withTransport('tx', () => sendGuardedGoalEdit(transport, args as DbTxArgsByName['goal.edit'], preSend));
+        }
         return await withTransport('tx', () => transport.send('tx', { name, args }, transferList, preSend));
       } finally {
         invalidateSessionGetFlight();

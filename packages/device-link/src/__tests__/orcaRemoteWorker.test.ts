@@ -109,10 +109,19 @@ describe('parseOrcaRemoteWorkerOpenRequest', () => {
     expect(parseOrcaRemoteWorkerOpenRequest({ ...base, useCompanionModelDefaults: true })).toEqual(base);
   });
 
+  it('preserves optional hidden flag only when true', () => {
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, hidden: true })).toEqual({
+      ...base,
+      hidden: true,
+    });
+    expect(parseOrcaRemoteWorkerOpenRequest({ ...base, hidden: false })).toEqual(base);
+  });
+
   it.each([
     ['unsafe session id', { ...base, sessionId: '../x' }],
     ['unsafe bot id', { ...base, botId: '../bot' }],
     ['non-boolean useCompanionModelDefaults', { ...base, botId: 'bot_1', useCompanionModelDefaults: 'yes' }],
+    ['non-boolean hidden', { ...base, hidden: 'yes' }],
     ['unknown agent', { ...base, agentKind: 'gpt' }],
     ['unsupported permission mode', { ...base, permissionMode: 'ask' }],
     ['missing title', { ...base, title: ' ' }],

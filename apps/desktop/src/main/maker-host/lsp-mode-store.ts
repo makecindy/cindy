@@ -1,5 +1,5 @@
 import { app } from 'electron';
-import fs from 'node:fs';
+import { createLspPreferences } from '../stage5LocalPreferencesCore.js';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -28,38 +28,13 @@ function normalize(raw: unknown): LspModeSettings {
   };
 }
 
-let cached: LspModeSettings | null = null;
-
+const preferences = createLspPreferences(settingsFilePath, log);
 export function readLspModeSettings(): LspModeSettings {
-  if (cached) return cached;
-  const file = settingsFilePath();
-  try {
-    if (fs.existsSync(file)) {
-      const text = fs.readFileSync(file, 'utf-8');
-      const parsed = JSON.parse(text);
-      cached = normalize(parsed);
-      log.info('lsp mode settings loaded', { ...cached, path: file });
-      return cached;
-    }
-  } catch (err) {
-    log.warn('lsp-mode-settings.json read failed → falling back to defaults', {
-      error: err instanceof Error ? err.message : String(err),
-      path: file,
-    });
-    try { fs.unlinkSync(file); } catch { }
-  }
-  cached = { ...DEFAULTS };
-  return cached;
+  return preferences.read(() => {});
 }
 
-export function writeLspModeEnabled(enabled: boolean): void {
-  const next: LspModeSettings = { ...readLspModeSettings(), enabled };
-  const file = settingsFilePath();
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
-  cached = next;
-  log.info('lsp mode setting written', { enabled });
+export function writeLspModeEnabled(enabled: boolean, check = () => {}): void {
+  preferences.write(enabled, check);
 }
 
 export function inspectLspModeSettings() {
@@ -72,7 +47,7 @@ const cloudStore = createOverrideSettingsFile<LspModeSettings>({
   preserveUnreadableFile: true,
   validateOverrides: raw => validateOptionalSettingsFields(raw, { enabled: isSettingBoolean }),
 });
-cloudStore.onChanged(() => { cached = null; });
+cloudStore.onChanged(preferences.invalidate);
 export function getLspSettingsStore() { return cloudStore; }
 
 export const lspModePortableSettings = portableOverrideSettings(cloudStore);

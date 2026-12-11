@@ -1,10 +1,24 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ProviderView } from '@cindy/model-providers';
+import type { ReactNode } from 'react';
+import type { Session } from '@/lib/ccAgent.types';
+import { sessionsStore } from '@/lib/sessionsStore';
+import { makerChatStore } from '@/lib/makerChatStore';
+import { ProviderTasksDialog } from '../ProviderTasksInUse';
+import { providerTaskKey, type ProviderTaskRouteIndex } from '../providerTaskRows';
+import { useProviderTasksInUse } from '../useProviderTasksInUse';
 
+import type { SubscriptionAccountCommand } from '../../../../shared/subscriptionAccounts';
 import type { ProviderGroupConfig } from '../../../../shared/providerGroup';
 
 const h = vi.hoisted(() => ({
+  file: '',
   groups: {} as Record<string, unknown>,
   localPluginEngines: [] as unknown[],
   sharedPluginDevices: [] as Array<{ deviceId: string; name: string }>,
@@ -16,10 +30,16 @@ const h = vi.hoisted(() => ({
   ] as Array<Record<string, unknown>>,
 }));
 
+vi.mock('../../../../main/ownerContext.js', () => ({ ownerScopedPath: () => h.file }));
+vi.mock('../../../../main/maker-host/logger-adapter.js', () => ({
+  desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
+}));
+
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({
-    t: (key: string, args?: { count?: number; time?: string }) => {
+    t: (key: string, args?: { count?: number; time?: string; target?: string }) => {
+      if (args?.target) return `${key}:${args.target}`;
       return args?.time ?? (args?.count !== undefined ? `${key}:${args.count}` : key);
     },
     i18n: { language: 'zh-CN' },
@@ -57,9 +77,12 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
   useDevicesProviders: () => new Map(),
 }));
 vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({}) }));
-vi.mock('react-router-dom', () => ({ useInRouterContext: () => false }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({ ProviderMark: () => null, ModelSelector: () => null }));
+vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/ui/tooltip')>()),
+  Tip: ({ text, children }: { text?: string | null; children: ReactNode }) => <span data-tip={text ?? ''}>{children}</span>,
+}));
 vi.mock('../ModelGroupRoutePreview', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../ModelGroupRoutePreview')>();
   return {
@@ -77,7 +100,11 @@ import { ProviderAllocationRows, SourceRouteDetail, SourceRouteRow, useSourceOpt
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { modelGroupSourceKey, normalizeModelGroupsConfig, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import { ProviderOpenerContext } from '../ProviderLink';
-import { useModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { SubscriptionAccountsSection } from '../SubscriptionAccountsSection';
+import { ModelGroupsSection } from '../ModelGroupsSection';
+import { createModelGroupHandlers } from '../../../../main/model-groups/handlersCore';
+import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../../../main/model-groups/store';
+import { refreshModelGroups, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
 afterEach(() => cleanup());
 
@@ -827,6 +854,36 @@ it('shows a billing hold and preserves its weight while waiting for an unknown s
   expect(screen.getByText('modelGroups.settings.invalidKey')).toBeTruthy();
 });
 
+it('tells on the source switch what happens to sessions, depending on whether another source can take over', () => {
+  const a = { providerId: 'a' };
+  const b = { providerId: 'b' };
+  const route: ModelGroupSourceRoute = { id: 'auto:hint', auto: true, name: 'Demo', strategy: 'order', sources: [a, b] };
+  const options: SourceOption[] = [
+    { key: modelGroupSourceKey(a), ...a, label: 'A', usable: true },
+    { key: modelGroupSourceKey(b), ...b, label: 'B', usable: true },
+  ];
+  const detail = (next: ModelGroupSourceRoute, nextOptions = options) => <SourceRouteDetail route={next}
+    config={{ routes: [], sourceRoutes: [next] }} options={nextOptions} localProvidersLoaded
+    save={async () => true} onBack={() => {}} />;
+  const view = render(detail(route));
+  const hintOf = (index: number) => view.container
+    .querySelector(`[data-source-route-member="${index}"] [role="switch"]`)!
+    .closest('[data-tip]')!
+    .getAttribute('data-tip');
+
+  expect(hintOf(0)).toBe('modelGroups.settings.sourceOffHint');
+  expect(hintOf(1)).toBe('modelGroups.settings.sourceOffHint');
+
+  view.rerender(detail({ ...route, sources: [a, { ...b, off: true }] }));
+  expect(hintOf(0)).toBe('modelGroups.settings.sourceOffHintNoAlternative');
+  expect(hintOf(1)).toBe('modelGroups.settings.sourceOffHint');
+
+  view.rerender(detail(route, [options[0]!]));
+  expect(view.container.querySelector('[data-source-route-member="1"]')!.textContent).toContain('modelGroups.settings.notConnected');
+  expect(hintOf(0)).toBe('modelGroups.settings.sourceOffHintNoAlternative');
+  expect(hintOf(1)).toBe('modelGroups.settings.sourceOffHint');
+});
+
 it('marks a removed local provider and named account once their catalogs are known', () => {
   const route = { id: 'auto:demo', name: 'Demo', strategy: 'order' as const, sources: [
     { providerId: 'deleted' }, { providerId: 'pool', accountId: 'gone' }, { providerId: 'remote', agentDeviceId: 'elsewhere' },
@@ -846,13 +903,30 @@ it('marks a removed local provider and named account once their catalogs are kno
   expect(row(2).textContent).not.toContain('modelGroups.settings.notConnected');
 });
 
+it.each([true, false])('shows the pool credits note only while an account has credits (%s)', hasCredits => {
+  const source = { providerId: 'pool' };
+  const options: SourceOption[] = [{
+    key: modelGroupSourceKey(source), ...source, label: 'Pool', usable: true,
+    pool: { providerId: 'pool', kind: 'openai', configured: true, strategy: 'order', accounts: [
+      { id: 'sub', status: 'limited', weight: 1, limit: 1, paused: false, running: 0, directory: '',
+        usage: { codex: { buckets: {}, credits: { hasCredits, unlimited: false, balance: hasCredits ? '10' : '0' } } } },
+      { id: 'other', status: 'ready', weight: 1, limit: 1, paused: false, running: 0, directory: '' },
+    ] },
+  }];
+  render(<SourceRouteDetail config={{ routes: [] }}
+    route={{ id: 'auto:pool', name: 'Pool', strategy: 'order', sources: [source] }}
+    options={options} save={async () => true} onBack={() => {}} />);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(Boolean(screen.queryByText('modelGroups.settings.poolCreditsNote'))).toBe(hasCredits);
+});
+
 it('shows the quota reset until the subscription recovers', () => {
   const source = { providerId: 'pool', accountId: 'sub' };
   const ready = { providerId: 'other' };
   const route = { id: 'auto:pool', name: 'Pool', strategy: 'rotate' as const, sources: [source, ready] };
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const time = new Date(reset * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset) => {
+  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset, allowCredits?: true) => {
     const bucket = (id: string, usedPercent: number) => ({
       limitId: id, limitName: id, updatedAt: Date.now(), secondary: null, primary: { windowMinutes: 300, usedPercent, resetsAt },
     });
@@ -866,19 +940,30 @@ it('shows the quota reset until the subscription recovers', () => {
       { key: modelGroupSourceKey(source), ...source, label: 'Subscription', usable: true },
       { key: modelGroupSourceKey(ready), ...ready, label: 'Other', usable: true },
     ];
-    return <SourceRouteDetail config={{ routes: [] }} route={route} options={options} save={async () => true} onBack={() => {}} />;
+    return <SourceRouteDetail config={{ routes: [] }} route={{ ...route, sources: [{ ...source, allowCredits }, ready] }}
+      options={options} save={async () => true} onBack={() => {}} />;
   };
+  const shown = new RegExp(`${time}$`);
+  const member = () => view.container.querySelector('[data-source-route-member="0"]')!;
   const view = render(renderDetail('limited'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.getByText(shown)).toBeTruthy();
   view.rerender(renderDetail('ready'));
-  expect(screen.queryByText(time)).toBeNull();
+  expect(screen.queryByText(shown)).toBeNull();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  view.rerender(renderDetail('ready', 'available'));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'available'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.queryByText(shown)).toBeNull();
+  expect(member().className).toContain('opacity-60');
+  view.rerender(renderDetail('limited', 'available', reset, true));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
-  expect(screen.getByText(time)).toBeTruthy();
+  expect(screen.getByText(shown)).toBeTruthy();
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
-  expect(view.container.querySelector('[data-source-route-member="0"]')!.className).not.toContain('opacity-60');
+  expect(member().className).not.toContain('opacity-60');
 });
 
 it('strips stale generated single-account email suffixes, honors account labels, and shows container hints only when non-redundant', async () => {
@@ -1090,4 +1175,297 @@ it('lets users rename an automatic smart provider inline and restore its default
   expect(changes).toHaveLength(2);
   expect(changes[1]!.autoName).toEqual({});
   expect(normalizeModelGroupsConfig(changes[1]!).autoName).toBeUndefined();
+});
+
+it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider members on disk after a settings %s', async (edit) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-settings-'));
+  h.file = path.join(dir, 'model-groups.json');
+  const previous = window.electronAPI;
+  const whole = { providerId: 'openai', weight: 3 };
+  const manual = { id: 'fixture-route', name: 'Fixture pool', strategy: 'order' as const, sources: [whole] };
+  const pinned = { ...manual, id: 'pinned-route', name: 'Pinned slot', sources: [{ providerId: 'openai', accountId: 'slot-a' }] };
+  const slots = ['slot-a', 'slot-b'].map((id, index) => ({
+    id, label: id, identity: id, paused: index === 1, status: 'ready' as const,
+    limit: 4, weight: 1, directory: path.join(dir, id), running: 0,
+  }));
+  const publishSlots = () => setModelGroupSourceCatalog({
+    views: [], agents: [], available: () => true, localAccounts: new Map([['openai', slots.map(slot => ({ ...slot }))]]),
+  });
+  const command = vi.fn(async (input: SubscriptionAccountCommand) => {
+    if (input.action === 'configure' && input.paused !== undefined) {
+      slots.find(slot => slot.id === input.accountId)!.paused = input.paused;
+      publishSlots();
+    }
+    return { providerId: 'openai', configured: true, strategy: 'order', accounts: slots };
+  });
+  const handlers = createModelGroupHandlers({
+    readTaskAccount: () => undefined,
+    isDeviceLink: () => false,
+    runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(), autoModelPriorities: vi.fn() }),
+  } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+  const get = vi.fn(() => handlers.get());
+  const readReply = Promise.withResolvers<ModelGroupsConfig>();
+  const saveReply = Promise.withResolvers<void>();
+  const set = vi.fn(async (value: unknown) => {
+    const saved = handlers.set(value);
+    await saveReply.promise;
+    return saved;
+  });
+  const onDisk = (id = manual.id) => (JSON.parse(fs.readFileSync(h.file, 'utf8')) as ModelGroupsConfig).sourceRoutes!.find(route => route.id === id)!;
+  const shown = () => readModelGroupsConfig().sourceRoutes![0]!.sources.map(source => source.accountId);
+  try {
+    setDataOwnerGeneration('fixture-settings', 1);
+    Object.assign(window, { electronAPI: {
+      modelGroups: { get, set, decisions: async () => [] },
+      subscriptionAccounts: { command, onChanged: () => () => {} },
+      maker: { listProviders: async () => ({ providers: [] }) },
+    } });
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [manual, pinned] });
+    publishSlots();
+    const before = onDisk();
+    expect(before.sources).toEqual([whole]);
+    expect(shown()).toEqual(['slot-a']);
+    const view = render(<ModelGroupsSection />);
+    await waitFor(() => expect(view.container.querySelector('[data-source-route="fixture-route"]')).toBeTruthy());
+    fireEvent.click(view.container.querySelector('[data-source-route="fixture-route"]')!);
+    const detail = await screen.findByTestId('model-groups-source-route');
+    expect(detail.querySelectorAll('[data-source-route-member]')).toHaveLength(1);
+    const stale = await handlers.get();
+    const readStarted = Promise.withResolvers<void>();
+    get.mockImplementationOnce(() => { readStarted.resolve(); return readReply.promise; });
+    const pendingRead = refreshModelGroups();
+    await readStarted.promise;
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...manual, strategy: 'weighted' }, pinned] });
+    if (edit === 'rename') {
+      fireEvent.click(detail.querySelector('[data-model-group-title-edit]')!);
+      const input = detail.querySelector('[data-model-group-title-input]')!;
+      fireEvent.change(input, { target: { value: 'Renamed pool' } });
+      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+      expect(onDisk().name).toBe('Renamed pool');
+    } else if (edit === 'sourceSwitch') {
+      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.useSource' })); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a', off: true }]);
+      expect(onDisk().sources).toEqual([whole]);
+    } else {
+      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' })); });
+      expect(onDisk().autoSwitch).toBe(false);
+    }
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(onDisk().strategy).toBe('weighted');
+    view.rerender(<ModelGroupsSection focusRoute={{ routeId: pinned.id, at: 1 }} />);
+    const activeRoute = () => screen.getByTestId('model-groups-source-route').getAttribute('data-source-route');
+    expect(activeRoute()).toBe(pinned.id);
+    if (edit === 'rename') {
+      await act(async () => { saveReply.resolve(); await set.mock.results[0]!.value; });
+      readReply.resolve(stale);
+    } else {
+      await act(async () => { readReply.resolve(stale); await readReply.promise; });
+      saveReply.resolve();
+    }
+    await act(async () => { await pendingRead; });
+    expect(activeRoute()).toBe(pinned.id);
+    expect(onDisk(pinned.id)).toEqual(pinned);
+    view.rerender(<ModelGroupsSection focusRoute={{ routeId: manual.id, at: 2 }} />);
+    expect(activeRoute()).toBe(manual.id);
+    expect(screen.getByTestId('model-groups-source-route').querySelector('[data-model-group-title-edit]')?.textContent)
+      .toContain(edit === 'rename' ? 'Renamed pool' : manual.name);
+    if (edit === 'sourceSwitch') {
+      const toggle = within(screen.getByTestId('model-groups-source-route')).getByRole('switch', { name: 'modelGroups.settings.useSource' });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      await act(async () => { fireEvent.click(toggle); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a' }]);
+      expect(onDisk()).toEqual({ ...before, strategy: 'weighted' });
+    }
+    const saved = onDisk();
+    view.unmount();
+    const accounts = render(<SubscriptionAccountsSection providerId="openai" />);
+    const rows = await screen.findAllByTestId('subscription-account');
+    const paused = rows.find(row => row.textContent?.includes('slot-b'))!;
+    await act(async () => { fireEvent.click(within(paused).getByRole('switch', { name: 'providerGroup.member.assignAria' })); });
+    expect(command).toHaveBeenCalledWith({ action: 'configure', providerId: 'openai', accountId: 'slot-b', paused: false });
+    accounts.unmount();
+    await act(async () => { render(<ModelGroupsSection focusRoute={{ routeId: manual.id, at: 3 }} />); });
+    expect({ members: saved.sources, resumed: shown(), rows: screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]').length })
+      .toEqual({ members: before.sources, resumed: ['slot-a', 'slot-b'], rows: 2 });
+    if (edit === 'sourceSwitch') {
+      slots.push({ ...slots[0]!, id: 'slot-c' });
+      publishSlots();
+      await act(async () => { await refreshModelGroups(); });
+      expect(screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]')).toHaveLength(3);
+      expect(readModelGroupsConfig().sourceRoutes!.find(route => route.id === pinned.id)!.sources).toEqual(pinned.sources);
+    }
+  } finally {
+    readReply.resolve({ routes: [] });
+    saveReply.resolve();
+    cleanup();
+    setDataOwnerGeneration(null, 0);
+    Object.assign(window, { electronAPI: previous });
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('shows and moves only sessions managed by this automatic route, using the supplier panel attribution', async () => {
+  const provider = (id: string) => ({
+    id, name: id, agents: ['codex'], connected: true, remoteInvocationEnabled: true,
+    models: { codex: [{ id: 'gpt-6.2-sol', name: 'Catalog model for ' + id }] },
+  }) as ProviderView;
+  const local = provider('local');
+  const remote = provider('remote');
+  const share = provider('shared');
+  const account = provider('account-pool');
+  const groupMember = provider('group-member');
+  const routeId = 'auto:openai';
+  const binding = (id: string, parentId?: string, deviceId?: string): Session['modelGroupBinding'] => ({
+    selection: { type: 'route', id, deviceId }, parentId, routeName: 'OpenAI', autoSwitch: true,
+  });
+  const session = (title: string, providerId: string, modelGroupBinding?: Session['modelGroupBinding'], agentDeviceId?: string) => ({
+    id: title, title, status: 'active', workspaceKind: 'dialogue', agentKind: 'codex', model: 'gpt-6.2-sol',
+    providerId, agentDeviceId, modelGroupBinding, updatedAt: '2026-12-09T00:00:00Z',
+  }) as Session;
+  const sessions = [
+    session('Managed child', local.id, binding('src:child', routeId)),
+    { ...session('Managed pending', local.id, binding('src:child', routeId)), runtimePending: {
+      generation: 1, source: 'agent', profile: { providerId: account.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
+    } } satisfies Session,
+    session('Managed remote', remote.id, binding(routeId), 'other-computer'),
+    session('Managed share', share.id, binding(routeId), 'share:alex'),
+    session('Selected directly', local.id),
+    session('Other route', local.id, binding('other-route')),
+    session('Detached from routing', local.id, null),
+    session('Remote route with same ID', local.id, binding('src:child', routeId, 'other-computer')),
+    session('Managed subscription account', account.id, binding(routeId)),
+    session('Managed computer group member', groupMember.id, binding(routeId), 'other-computer'),
+  ];
+  const sources = [
+    { providerId: local.id, off: true },
+    { providerId: remote.id, agentDeviceId: 'other-computer' },
+    { providerId: share.id, agentDeviceId: 'share:alex' },
+    { providerId: account.id, accountId: 'sub' },
+    { providerId: groupMember.id, agentDeviceId: 'other-computer' },
+  ];
+  const route: ModelGroupSourceRoute = { id: routeId, name: 'OpenAI', strategy: 'rotate', auto: true, sources };
+  const options: SourceOption[] = sources.map((source, index) => ({
+    ...source, key: modelGroupSourceKey(source), label: source.providerId, usable: true,
+    provider: [local, remote, share, account, groupMember][index],
+  }));
+  const taskRouteIndex: ProviderTaskRouteIndex = {
+    selfDeviceId: null,
+    local: [local, account],
+    remote: new Map([
+      ['other-computer', { providers: [remote, groupMember] }],
+      ['share:alex', { providers: [share] }],
+    ]),
+    shares: [{ shareId: 'alex', providerId: share.id }],
+    engines: [],
+    visible: new Set(sources.map((source) => providerTaskKey(source.agentDeviceId ?? null, source.providerId))),
+    foldedInto: new Map(),
+    groupMembers: new Map([[providerTaskKey('other-computer', groupMember.id), { deviceId: null, providerId: 'group' }]]),
+  };
+  const previous = window.electronAPI;
+  const config = { routes: [{
+    id: 'src:child', name: 'Route catalog model', parent: { id: routeId, name: 'OpenAI' }, strategy: 'rotate' as const,
+    candidates: [
+      { providerId: local.id, agentKind: 'codex' as const, model: 'gpt-6.2-sol', off: true },
+      { providerId: remote.id, agentKind: 'codex' as const, model: 'gpt-6.2-sol', agentDeviceId: 'other-computer' },
+    ],
+  }] };
+  window.electronAPI = {
+    localDb: { sessions: { list: async () => sessions } },
+    modelGroups: { get: async () => config },
+  } as unknown as typeof window.electronAPI;
+  sessionsStore.reset();
+  const props = { config, options, taskRouteIndex, save: async () => true, onBack: () => undefined };
+  const pill = (row: number) => within(document.querySelector(`[data-source-route-member="${row}"]`) as HTMLElement);
+  const useCount = (count: number) => `settings.providers.tasksInUse.tip:${count}`;
+  const taskRow = (dialog: HTMLElement, title = 'Managed child') =>
+    within(dialog).getByText(title).closest<HTMLElement>('.provider-task-row')!;
+  const managedTaskDetails = (dialog: HTMLElement, title = 'Managed child') => {
+    const row = taskRow(dialog, title);
+    return {
+      status: within(row).getByText(/^settings\.providers\.tasksInUse\.status\./).textContent,
+      modelName: within(row).getByTitle('gpt-6.2-sol').textContent,
+      engine: row.querySelector('[data-provider-task-engine]')?.textContent,
+      nextTurn: row.querySelector('[data-provider-task-next-turn] > span')?.textContent,
+    };
+  };
+  function LocationSearch() {
+    return <output data-testid="route-task-location">{useLocation().search}</output>;
+  }
+  function SupplierPanelDialog({ deviceId = null, provider = local }: { deviceId?: string | null; provider?: ProviderView }) {
+    const { rows, summary } = useProviderTasksInUse(providerTaskKey(deviceId, provider.id), taskRouteIndex.local, taskRouteIndex);
+    return <ProviderTasksDialog rows={rows} summary={summary} onClose={() => undefined} returnFocus={{ current: null }} />;
+  }
+  try {
+    const view = render(<MemoryRouter><LocationSearch /><SourceRouteDetail {...props} route={route} /></MemoryRouter>);
+    const localPill = await pill(0).findByRole('button', { name: useCount(2) });
+    expect(pill(1).getByRole('button', { name: useCount(1) })).toBeTruthy();
+    expect(pill(2).getByRole('button', { name: useCount(1) })).toBeTruthy();
+    for (const row of [3, 4]) expect(pill(row).queryByRole('button', { name: useCount(1) })).toBeNull();
+    fireEvent.click(localPill);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'settings.providers.tasksInUse.routeTitle' })).toBeTruthy();
+    expect(within(dialog).getByText('Managed child')).toBeTruthy();
+    for (const title of ['Selected directly', 'Other route', 'Detached from routing', 'Remote route with same ID']) {
+      expect(within(dialog).queryByText(title)).toBeNull();
+    }
+    await waitFor(() => expect(managedTaskDetails(dialog).nextTurn).toBe('settings.providers.tasksInUse.nextTurnTarget:Route catalog model'));
+    const routingLabel = { name: 'settings.providers.tasksInUse.smartRouting' };
+    const labels = within(taskRow(dialog)).getAllByRole('button', routingLabel);
+    expect(labels).toHaveLength(2);
+    expect(labels[0].className).toBe(labels[1].className);
+    expect(within(dialog).getByText('settings.providers.tasksInUse.hint')).toBeTruthy();
+    const routeRowMarkup = taskRow(dialog).innerHTML;
+    const sourceDisabledDetails = managedTaskDetails(dialog);
+    const pendingDetails = managedTaskDetails(dialog, 'Managed pending');
+    expect(pendingDetails).toEqual({
+      status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for local', engine: 'Codex',
+      nextTurn: 'settings.providers.tasksInUse.nextTurnTarget:Catalog model for account-pool · account-pool',
+    });
+    fireEvent.click(labels[1]);
+    expect(new URLSearchParams(screen.getByTestId('route-task-location').textContent!).get('route')).toBe('src:child');
+    view.rerender(<MemoryRouter key="supplier"><LocationSearch /><SupplierPanelDialog /></MemoryRouter>);
+    const localProviderDialog = await screen.findByRole('dialog');
+    expect(taskRow(localProviderDialog).innerHTML).toEqual(routeRowMarkup);
+    expect(within(localProviderDialog).getByText('settings.providers.tasksInUse.hint')).toBeTruthy();
+    fireEvent.click(within(taskRow(localProviderDialog)).getAllByRole('button', routingLabel)[1]);
+    expect(new URLSearchParams(screen.getByTestId('route-task-location').textContent!).get('route')).toBe('src:child');
+    expect(managedTaskDetails(localProviderDialog)).toEqual(sourceDisabledDetails);
+    expect(managedTaskDetails(localProviderDialog, 'Managed pending')).toEqual(pendingDetails);
+    expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBeUndefined();
+    act(() => makerChatStore.noteAgentSwitchIntent('Selected directly', 'codex', { model: 'gpt-6.2-sol', providerId: account.id }));
+    expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBe(pendingDetails.nextTurn);
+    act(() => makerChatStore.noteAgentSwitchIntent('Selected directly', 'codex', { model: 'gpt-6.3', providerId: local.id }));
+    expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBe('settings.providers.tasksInUse.nextTurnTarget:gpt-6.3');
+    act(() => makerChatStore.clearAgentSwitchIntent('Selected directly'));
+    expect(managedTaskDetails(localProviderDialog, 'Selected directly').nextTurn).toBeUndefined();
+    view.rerender(<MemoryRouter><SourceRouteDetail {...props} route={route} /></MemoryRouter>);
+    fireEvent.click(await pill(0).findByRole('button', { name: useCount(2) }));
+    const reopened = await screen.findByRole('dialog');
+
+    act(() => sessionsStore.patchLocal('Managed child', {
+      agentDeviceId: 'other-computer',
+      runtimeEffective: { providerId: remote.id, agentKind: 'codex', model: 'gpt-6.2-sol', effort: null, fastMode: false },
+    }));
+    await waitFor(() => expect(within(reopened).queryByText('Managed child')).toBeNull());
+    fireEvent.click(within(reopened).getByRole('button', { name: 'settings.providers.tasksInUse.close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(pill(0).getByRole('button', { name: useCount(1) })).toBeTruthy();
+    fireEvent.click(await pill(1).findByRole('button', { name: useCount(2) }));
+    const routeDetails = managedTaskDetails(await screen.findByRole('dialog'));
+    expect(routeDetails).toEqual({ status: 'settings.providers.tasksInUse.status.idle', modelName: 'Catalog model for remote', engine: 'Codex', nextTurn: undefined });
+    view.rerender(<MemoryRouter><SourceRouteDetail {...props} route={{ ...route, auto: undefined }} /></MemoryRouter>);
+    expect(pill(1).queryByRole('button', { name: useCount(2) })).toBeNull();
+    view.rerender(<MemoryRouter><SupplierPanelDialog deviceId="other-computer" provider={remote} /></MemoryRouter>);
+    const remoteProviderDialog = await screen.findByRole('dialog');
+    expect(within(remoteProviderDialog).getByRole('heading', { name: 'settings.providers.tasksInUse.title' })).toBeTruthy();
+    expect(managedTaskDetails(remoteProviderDialog)).toEqual(routeDetails);
+    view.rerender(<MemoryRouter><SupplierPanelDialog /></MemoryRouter>);
+    const providerDialog = await screen.findByRole('dialog');
+    expect(within(providerDialog).getByText('Selected directly')).toBeTruthy();
+    expect(within(providerDialog).getAllByRole('button', { name: 'settings.providers.tasksInUse.smartRouting' })).toHaveLength(2);
+  } finally {
+    cleanup();
+    window.electronAPI = previous;
+    sessionsStore.reset();
+  }
 });

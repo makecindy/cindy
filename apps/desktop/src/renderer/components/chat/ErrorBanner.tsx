@@ -25,6 +25,7 @@ import { providerDisplayNameById } from '@/lib/providerDisplayName';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import {
   canOfferCodexHistoryRecovery,
+  ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   isAcpAccountVerificationRequiredError,
   isAcpSignInRequiredStartupError,
   isAccountUsageLimitReachedText,
@@ -75,7 +76,11 @@ import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
   CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON,
 } from '../../../shared/claudeGatewayError';
-import { isPiImageInputUnsupportedError } from '../../../shared/inputError';
+import {
+  isImageInputUnsupportedError,
+  isModelImageInputUnsupportedError,
+  isPiImageInputUnsupportedError,
+} from '../../../shared/inputError';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 
@@ -94,6 +99,7 @@ interface ErrorBannerProps {
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
   inputNotDispatched?: boolean;
+  failedLocalCodexProviderId?: string;
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
@@ -158,6 +164,7 @@ export function ErrorBanner({
   getRecoveryClientId,
   queuedSendRecovery,
   inputNotDispatched = false,
+  failedLocalCodexProviderId,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -310,6 +317,11 @@ export function ErrorBanner({
     /\bcodex not authenticated: user_disconnected\b/.test(error);
   const canReloginLocalCodex =
     isLocalAuthSession && (isCodexSharedAuthLinkUnavailable || isDefaultCodexDisconnected);
+  const codexStartupAuthBlocked = agentKind === 'codex' && inputNotDispatched && !isRecoverable
+    && error === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth';
+  const localStartupAuthProvider = codexStartupAuthBlocked && isLocalAuthSession
+    && failedLocalCodexProviderId === normalizedProviderId && normalizedProviderId === authProviderId && hasExplicitOpenAiProvider
+    ? normalizedProviderId : null;
   const isOpenAiAuthFailure = isOpenAiConnectionExpired || isCodexLocalOAuthAuthMissing;
   const {
     state: openAiAuthState,
@@ -365,7 +377,8 @@ export function ErrorBanner({
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
   const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
     && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
-  const reselectModel = windowRefused || companionModelRequired ? onReselectFailedModel : undefined;
+  const byokBindingRemoved = errorReason === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON;
+  const reselectModel = windowRefused || companionModelRequired || byokBindingRemoved ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -425,7 +438,7 @@ export function ErrorBanner({
     message: error,
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
-  const hideRetry = !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
+  const hideRetry = byokBindingRemoved || !!reselectModel || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) ||
     isProviderSafetyRefusal ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
@@ -550,6 +563,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexResumeNotReady');
   } else if (isPiImageInputUnsupportedError(error)) {
     displayError = t('ipcError.PI_IMAGE_INPUT_UNSUPPORTED');
+  } else if (isModelImageInputUnsupportedError(error)) {
+    displayError = t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED');
   } else if (isCredentialSwitchBusy) {
     displayError = t('chat.errorBanner.credentialSwitchBusy');
   } else if (isAccountBoundaryPending) {
@@ -558,6 +573,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexAppServerRetired');
   } else if (isCodexThreadStale) {
     displayError = t('chat.errorBanner.codexThreadStale');
+  } else if (codexStartupAuthBlocked) {
+    displayError = t('chat.errorBanner.codexStartupAuthBlocked');
   } else if (isDefaultCodexDisconnected) {
     displayError = t('chat.errorBanner.codexTaskLoginDisconnected');
   } else if (isCodexSharedAuthLinkUnavailable) {
@@ -735,7 +752,10 @@ export function ErrorBanner({
     } else {
       if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
         && !localizedReasonError && preconditionMessage === undefined) {
-        displayError = t('newChat.pendingQueue.queued');
+        const hasInvalidMcpTransport = /\binvalid configuration:\s*invalid transport\s+in `mcp_servers\.[^`\r\n]+`/i.test(error)
+          || /\bfailed to load configuration:[^\r\n]+[/\\]\.codex[/\\]config\.toml:\d+:\d+:\s*invalid transport\b/i.test(error);
+        displayError = t(hasInvalidMcpTransport
+          ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
         displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
@@ -755,6 +775,7 @@ export function ErrorBanner({
     explain = undefined;
   }
   const canShowErrorDetails =
+    codexStartupAuthBlocked ||
     isReconnectStalled ||
     piCloudContextRecovery ||
     certificateFailure ||
@@ -769,7 +790,7 @@ export function ErrorBanner({
     isClaudeGatewayOpusPlanMismatch ||
     isClaudeSubscriptionOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
-    isPiImageInputUnsupportedError(error) ||
+    isImageInputUnsupportedError(error) ||
     isCodexAppServerForceRetired ||
     isCodexThreadStale ||
     isDefaultCodexDisconnected ||
@@ -933,7 +954,7 @@ export function ErrorBanner({
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>
-              {t('chat.forkRecovery.selectModel')}
+              {t(byokBindingRemoved ? 'chat.errorBanner.chooseAnotherModel' : 'chat.forkRecovery.selectModel')}
             </Button>
           )}
           {sharedRecoveryReason && onChooseComputer && !isRecoverable && (
@@ -966,6 +987,9 @@ export function ErrorBanner({
           )}
           {isCodexLocalOAuthAuthMissing && !isOpenAiConnectionExpired && !openAiConnectionRecoveredSinceError && (
             <OpenAiConnectionSettingsAction providerId={authProviderId ?? 'openai'} />
+          )}
+          {localStartupAuthProvider && (
+            <OpenAiConnectionSettingsAction providerId={localStartupAuthProvider} />
           )}
           {canReloginLocalCodex && (
             <Button

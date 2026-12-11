@@ -529,17 +529,18 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.equal(host.if, "needs.changes.outputs.host == 'true'");
   assert.deepEqual(host.strategy.matrix.os, ['ubuntu-latest', 'windows-latest', 'macos-latest']);
   assert.equal(host['continue-on-error'], undefined);
-  assert.deepEqual(host.strategy.matrix.shard, [1, 2]);
+  assert.deepEqual(host.strategy.matrix.shard, [1, 2, 3, 4]);
+  assert.equal(host.name, 'Host regressions (${{ matrix.os }}, ${{ matrix.shard }}/4)');
   assert.equal(host['timeout-minutes'], 20);
   assert.equal(host.steps.find(s => s.name === 'Run Host regressions')?.run,
-    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/2');
+    'pnpm --filter @cindy/host test:shard ${{ matrix.shard }}/4');
   const hostAcceptanceShards = {
-    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 1',
-    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
-    'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 1',
-    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 2',
-    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 1',
-    'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 2",
+    'pnpm --filter @cindy/host test:companion-integration': 'matrix.shard == 2',
+    'node scripts/check-e2e-imports.mjs': "matrix.os == 'ubuntu-latest' && matrix.shard == 4",
+    'node --import tsx --import ./src/loaders/register-raw.mjs scripts/provider-config.e2e.mjs': 'matrix.shard == 3',
+    'pnpm --filter @cindy/host test:scheduler': 'matrix.shard == 3',
+    'pnpm --filter @cindy/host test:ipc-route': 'matrix.shard == 4',
+    'pnpm --filter @cindy/host test:lifecycle': "matrix.os != 'windows-latest' && matrix.shard == 1",
     'pnpm --filter @cindy/host typecheck': "matrix.os == 'ubuntu-latest' && matrix.shard == 1",
     'pnpm check:host-channels': "matrix.os == 'ubuntu-latest' && matrix.shard == 2",
   };

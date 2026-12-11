@@ -17,6 +17,7 @@ import {
 import { capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
+import { creditsBackupOf, mergeCreditsBackups, type CreditsBackup } from './creditsBackup';
 
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import type { ProviderOpener } from '@/components/settings/ProviderLink';
@@ -106,6 +107,7 @@ export interface MapNode {
   resetSoon?: ResetSoonAccount[];
   scopedResetSoon?: ResetSoonAccount[];
   sameAs?: string;
+  credits?: CreditsBackup | null;
 }
 export type ResetSoonAccount = UsageCardExpiring;
 export interface StandaloneProvider {
@@ -195,6 +197,7 @@ export interface MapEdge {
   off?: boolean;
   unavailable?: string;
   back?: boolean;
+  creditsManagedByPool?: true;
   scopedMembers?: readonly string[];
   scopedMemberAccounts?: Readonly<Record<string, readonly string[]>>;
 }
@@ -324,6 +327,33 @@ export function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: 
     out.set(account, left);
   }
   return out;
+}
+
+export function reachableCredits(edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): (id: string) => CreditsBackup | null {
+  const next = new Map<string, MapEdge[]>();
+  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
+  const cache = new Map<string, CreditsBackup | null>();
+  return (id) => {
+    const cached = cache.get(id);
+    if (cached !== undefined) return cached;
+    const found = new Map<string, CreditsBackup>();
+    const visited = new Set<string>();
+    const walk = (at: string, scope: EdgeScope | null) => {
+      const key = `${at}\u0000${scope?.key ?? ''}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      const own = nodes.get(at)?.credits;
+      if (own) found.set(at, own);
+      for (const edge of next.get(at) ?? []) {
+        if (edge.off || edge.unavailable || !forwardAllowed(edge, scope)) continue;
+        walk(edge.to, scopeFromEdge(edge) ?? scope);
+      }
+    };
+    walk(id, null);
+    const merged = mergeCreditsBackups(found.values());
+    cache.set(id, merged);
+    return merged;
+  };
 }
 
 
@@ -540,7 +570,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const soon = account && !account.paused ? accountResetSoon(account, now, model, options) : null;
       return soon ? { resetSoon: [{ key: '', name, ...soon }] } : {};
     };
-    const leaf = (from: string, key: string, make: () => Omit<MapNode, 'id' | 'kind'>, paused: boolean, unavailable?: string): MapNode => {
+    const leaf = (from: string, key: string, make: () => Omit<MapNode, 'id' | 'kind'>, paused: boolean, unavailable?: string, creditsManagedByPool?: true): MapNode => {
       let node = accounts.get(key);
       if (!node) {
         const made = make();
@@ -549,7 +579,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         node = { id, kind: 'account', ...made, ...(poolMembers ? { poolMembers } : {}), icon: made.icon ?? <UserRound size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> };
         accounts.set(key, node);
       }
-      list.push({ from, to: node.id, off: paused, unavailable });
+      list.push({ from, to: node.id, off: paused, unavailable, ...(creditsManagedByPool ? { creditsManagedByPool } : {}) });
       return node;
     };
     const addAccounts = (from: string, providerId: string, providerName: string, only?: ReadonlyMap<string, boolean>, allOff = false): Landing => {
@@ -563,7 +593,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? input.availability.source({ providerId, accountId: account.id }) ?? (account.paused ? t('settings.remoteControl.v2.providers.status.paused') : undefined)
           : undefined;
         const node = leaf(from, `${providerId}\u0000${account.id}`, accountCell(providerId, providerName, account, index),
-          routeOff || account.paused, reason ?? undefined);
+          routeOff || account.paused, reason ?? undefined, !only ? true : undefined);
         if (node.left != null) read = true;
       });
       return { drawn: true, read };
@@ -669,6 +699,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel, matchOptions)],
         usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
         ...resetSoonOf(account, label, scopedModel, matchOptions),
+        ...(where ? {} : { credits: creditsBackupOf(account) }),
         icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
       };
@@ -751,6 +782,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: groupName, label, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, label),
+            credits: creditsBackupOf(only),
             icon: (member.kind === 'local' ? providerIcon(member.providerId) : null) ?? providerIcon(groupId), ...openAccounts(groupId, groupName),
           };
         }, member.paused);
@@ -787,6 +819,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             left: only ? accountLeftPercent(only, t, now, scopedModel) : null,
             usageCard: only ? accountUsageCard(only, { providerName: name, label: only.identity || where, t, nowMs: now, locale }) : null,
             ...resetSoonOf(only, only?.identity || where),
+            credits: creditsBackupOf(only),
             icon: <Monitor size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />, ...openAccounts(providerId, name),
           }), off);
           landed = { drawn: true, read: node.left != null };
@@ -1192,6 +1225,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         : [];
       node.usageCard = scopedAccountCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale, model }, matchOptions);
       Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model, matchOptions));
+      node.credits = creditsBackupOf(only);
     }
     for (const node of [...sources.values(), ...members.values()]) {
       const candidate = node.candidate;

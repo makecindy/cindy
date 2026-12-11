@@ -143,6 +143,50 @@ function handlerBody(source: string, channel: string, nextChannel: string): stri
   return source.slice(start, end);
 }
 
+describe('live shared quota route admissions', () => {
+  it('revokes recovery before credential registration can wait on persistence', async () => {
+    const controller = new AbortController();
+    const owner = { cancelLiveQuotaRecovery: vi.fn(() => controller.abort()) };
+    const registerPending = vi.fn(async () => { expect(controller.signal.aborted).toBe(true); });
+    const source = handlerBody(registerSource, 'export async function registerPendingCredentialSwitchForSession(',
+      'export function clearPendingCredentialSwitchForSession(').replace('export ', '');
+    const compiled = ts.transpileModule(source + '\nreturn registerPendingCredentialSwitchForSession;', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const register = new Function('agentInputCoordinatorHolder', 'registerPendingCredentialSwitchWith',
+      'pendingCredentialSwitchPorts', compiled)(owner, registerPending, () => ({}));
+
+    await register('task', { model: 'alternative', providerId: 'provider' });
+    expect(owner.cancelLiveQuotaRecovery).toHaveBeenCalledExactlyOnceWith('task');
+    expect(registerPending).toHaveBeenCalledOnce();
+  });
+
+  it('revokes recovery before an admitted provider-group reassignment waits for the old turn', async () => {
+    const controller = new AbortController();
+    const owner = { cancelLiveQuotaRecovery: vi.fn(() => controller.abort()) };
+    const superseded = 'Provider group switch superseded';
+    const waiting = new Error('Reached the idle boundary');
+    const waitForIdle = vi.fn(async () => {
+      expect(controller.signal.aborted).toBe(true);
+      throw waiting;
+    });
+    const source = handlerBody(registerSource, '    switchAgentLocation: async (sessionId, route, switchOptions) => {',
+      '    isTurnRunning: (sessionId) => maker.getSession(sessionId)?.isTurnRunning() ?? false,');
+    const compiled = ts.transpileModule('return ({' + source + '}).switchAgentLocation;', {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const reassign = new Function('agentInputCoordinatorHolder', 'waitForProviderGroupTurnIdle',
+      'PROVIDER_GROUP_SUPERSEDED_ERROR', compiled)(owner, waitForIdle, superseded);
+
+    await expect(reassign('task', {}, { isCurrent: () => false })).rejects.toThrow(superseded);
+    expect(owner.cancelLiveQuotaRecovery).not.toHaveBeenCalled();
+    await expect(reassign('task', {}, { isCurrent: () => true })).rejects.toBe(waiting);
+    expect(owner.cancelLiveQuotaRecovery).toHaveBeenCalledExactlyOnceWith('task');
+    expect(waitForIdle).toHaveBeenCalledExactlyOnceWith('task');
+  });
+});
+
+
 const axisHandlers = new Map<string, string>();
 const registerAst = ts.createSourceFile('register.ts', registerSource, ts.ScriptTarget.Latest, true);
 const switchAst = ts.createSourceFile('sessionAgentSwitchHandler.ts', readFileSync(
@@ -612,14 +656,14 @@ describe('session runtime control wiring', () => {
       'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true)',
     );
     expect(updateText).toContain('if (!remote) assertTrustedAppRendererEvent(event);');
-    expect(updateText).toContain('stampQueuedEditProvenance(sid, updated, remote, editor)');
+    expect(updateText).toContain('stampQueuedEditProvenance(sid, updated, remote, editor, previous)');
     const updateContent = handlerBody(
       registerSource,
       'MAKER_INVOKE.INPUT_UPDATE_CONTENT,',
       'MAKER_INVOKE.INPUT_MOVE,',
     );
     expect(updateContent).toContain('if (!remote) assertTrustedAppRendererEvent(event);');
-    expect(updateContent).toContain('stampQueuedEditProvenance(sid, updated, remote, editor)');
+    expect(updateContent).toContain('stampQueuedEditProvenance(sid, updated, remote, editor, previous)');
     const enqueue = handlerBody(
       registerSource,
       'MAKER_INVOKE.INPUT_ENQUEUE,',
@@ -1967,9 +2011,12 @@ describe('scheduled session bootstrap wiring', () => {
     expect(wiringBlock()).toContain(WIRING_ANCHOR);
   });
 
-  it('forwards the owner assertion into the startup funnel', () => {
+  it('forwards the owner assertion and ordinary desktop personalization opt-in into the startup funnel', () => {
     expect(wiringBlock()).toContain(
-      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess)',
+      'createScheduledSessionBootstrap((options, assertAccess, inheritDesktopPrompt) =>',
+    );
+    expect(wiringBlock()).toContain(
+      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt)',
     );
   });
 

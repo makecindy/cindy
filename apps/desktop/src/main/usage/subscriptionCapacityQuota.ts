@@ -20,6 +20,8 @@ import {
   createWarmingCapacityEstimate,
   selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
+  type CodexCapacitySource,
+  type GoogleCapacityPlan,
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   isXaiWeeklyUsageCurrent,
@@ -41,6 +43,7 @@ const WEEK_MINUTES = 10_080;
 const FIVE_HOUR_MINUTES = 300;
 
 export interface LiveCapacityWindow {
+  quotaSource?: CodexCapacitySource;
   poolKey: string;
   poolLabel?: string;
   windowMinutes: number;
@@ -526,12 +529,14 @@ export function extractCodexCapacityWindows(
   const genericBucket = buckets && Object.keys(buckets).length > 0
     ? selectCodexGenericCapacityBucket(codex, null, nowMs)
     : codex;
-  const primaryBucket = genericBucket ?? codex.webSnapshot;
-  const chosen = selectCodexCapacityWindow(genericBucket, nowMs)
-    ?? selectCodexCapacityWindow(codex.webSnapshot, nowMs);
+  const genericWindow = selectCodexCapacityWindow(genericBucket, nowMs);
+  const primaryBucket = genericWindow ? genericBucket : codex.webSnapshot;
+  const chosen = genericWindow ?? selectCodexCapacityWindow(codex.webSnapshot, nowMs);
   if (!chosen) return [];
   const { poolKey, windowMinutes, usedPercent, resetsAtMs } = chosen;
-  const out: LiveCapacityWindow[] = [{ poolKey, windowMinutes, usedPercent, resetsAtMs, percentPrecision: 'integer' }];
+  const quotaSource: CodexCapacitySource = !genericWindow || primaryBucket?.source === 'openai-web'
+    ? 'openai-web' : 'codex-app-server';
+  const out: LiveCapacityWindow[] = [{ poolKey, windowMinutes, usedPercent, resetsAtMs, percentPrecision: 'integer', quotaSource }];
   if (options?.includeShort && poolKey !== CAPACITY_FIVE_HOUR_POOL_KEY && primaryBucket) {
     for (const slot of ['primary', 'secondary'] as const) {
       const win = primaryBucket[slot];
@@ -547,6 +552,7 @@ export function extractCodexCapacityWindows(
         windowMinutes: mins,
         usedPercent: win.usedPercent,
         resetsAtMs: shortResetMs,
+        quotaSource,
         percentPrecision: 'integer',
       });
       break;
@@ -717,6 +723,7 @@ function observeLiveWindows(
       resetsAtMs: w.resetsAtMs,
       windowMinutes: w.windowMinutes,
       atMs,
+      ...(w.quotaSource && { quotaSource: w.quotaSource }),
       ...(w.percentPrecision ? { percentPrecision: w.percentPrecision } : {}),
       ...(localTurnInFlight ? { localTurnInFlight } : {}),
     });
@@ -773,20 +780,40 @@ export function observeCodexProviderCapacityQuota(
   }
 }
 
+function codexCapacityProviderAccount(providerId: string): string | null {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  return ref ? resolveLocalSubscriptionAccountId(ref) : providerId === 'openai' ? 'default' : null;
+}
+
+export function reconcileCodexProviderCapacityAccount(providerId: string | undefined, accountId: string | null, cachedAccountId: string | null): boolean {
+  if (isAppSessionBoundaryPending()) return false;
+  const id = codexCapacityProviderAccount(providerId ?? 'openai');
+  return !!id && defaultStore.reconcileCodexAccount(codexCapacityAccountKey(id), accountId, cachedAccountId);
+}
+
 export function clearCodexProviderCapacityQuota(
   providerId: string | null | undefined,
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   const effectiveProvider = providerId?.trim() || 'openai';
-  const poolRef = resolveSubscriptionPoolProvider(effectiveProvider);
-  if (poolRef) {
-    const accountId = resolveLocalSubscriptionAccountId(poolRef);
-    if (accountId) clearCodexAccountCapacity(accountId, store);
-    return;
+  const accountId = codexCapacityProviderAccount(effectiveProvider);
+  if (accountId) clearCodexAccountCapacity(accountId, store);
+}
+
+export function reconcilePluginCapacityPlan(
+  engineKey: string, accountId: string, email: string, label: string, atMs: number,
+): GoogleCapacityPlan | undefined {
+  if (!isAntigravityProviderId(`acp-plugin:${engineKey}`) || isAppSessionBoundaryPending()) return;
+  const tier = /^(?:google\s+(?:ai\s+)?)?(pro|ultra)$/i.exec(label.trim())?.[1]?.toLowerCase();
+  if (!tier) return;
+  const scope = pluginCapacityAccountKey(engineKey, accountId);
+  const previous = defaultStore.googlePlan(scope);
+  const plan = defaultStore.reconcileGooglePlan(scope, email, tier, atMs);
+  if (previous && previous !== plan) {
+    ensurePluginWindowsOwner();
+    latestPluginWindowsByAccount.delete(scope);
   }
-  if (effectiveProvider === 'openai') {
-    clearCodexAccountCapacity('default', store);
-  }
+  return plan;
 }
 
 export function observePluginEngineCapacityQuota(
@@ -795,9 +822,14 @@ export function observePluginEngineCapacityQuota(
   usage: GhostHarnessUsage | null | undefined,
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
+  observedPlan?: GoogleCapacityPlan,
 ): void {
   if (isAppSessionBoundaryPending() || !usage) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
+  if (isAntigravityProviderId(`acp-plugin:${baseEngineKey}`)) {
+    const plan = store.googlePlan(scopeKey);
+    if (plan !== observedPlan || (plan && !(usage.updatedAt > plan.changedAtMs && usage.updatedAt <= nowMs))) return;
+  }
   ensurePluginWindowsOwner();
   if (usage.windows?.length) {
     latestPluginWindowsByAccount.set(scopeKey, usage.windows);
@@ -805,7 +837,7 @@ export function observePluginEngineCapacityQuota(
   observeLiveWindows(
     scopeKey,
     extractPluginCapacityWindows(usage, nowMs, { includeShort: true }),
-    pluginUsageObservedAtMs(usage, nowMs),
+    observedPlan ? usage.updatedAt : pluginUsageObservedAtMs(usage, nowMs),
     store,
     `plugin:${baseEngineKey}`,
   );

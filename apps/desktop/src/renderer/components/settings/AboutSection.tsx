@@ -18,13 +18,21 @@ import {
   deserializeAutoUpdateWindow,
   serializeAutoUpdateWindow,
 } from '@/features/device-link/autoUpdateWindowOptions';
-import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import {
+  SETTINGS_HINT,
+  SettingsBlock,
+  SettingsCard,
+  SettingsField,
+  SettingsRow,
+  SettingsSection,
+} from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
 import { useAutoUpdateSettings } from '@/hooks/useAutoUpdateSettings';
 import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
+import { useStructuredDiagnosticsStatus } from '@/hooks/useStructuredDiagnosticsStatus';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
@@ -43,6 +51,16 @@ import {
 } from './DefaultOverrideControls';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
+import type {
+  AutoDiagnosticsDefaultSource,
+  StructuredDiagnosticsStatusPayload,
+} from '../../../shared/logUpload';
+import {
+  DEFAULT_SCHEDULED_RELAUNCH,
+  formatScheduledRelaunchHour,
+  SCHEDULED_RELAUNCH_WEEKDAY_ORDER,
+  type ScheduledRelaunchSetting,
+} from '../../../shared/scheduledRelaunch';
 
 type AgentKind = 'claude-code' | 'codex' | 'pi';
 
@@ -358,7 +376,7 @@ export function AboutSection() {
             title={window.electronAPI.appDisplayVersionDetail}
           />
         )}
-        <AutoUpdateToggleRow />
+        <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
         <AgentVersionsRows />
         <DebugLogToggleRow />
@@ -588,10 +606,165 @@ function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number][
   );
 }
 
-export function AutoUpdateToggleRow() {
+const SCHEDULED_RELAUNCH_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+
+function ScheduledRelaunchWeekdays({
+  weekdays,
+  disabled,
+  onChange,
+}: {
+  weekdays: readonly number[];
+  disabled: boolean;
+  onChange: (weekdays: number[]) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      id={aboutSettings.scheduledRelaunchDaysLabel.targetId}
+      role="group"
+      aria-label={t(aboutSettings.scheduledRelaunchDaysLabel.titleKey)}
+      className="flex flex-wrap items-center gap-1"
+    >
+      {SCHEDULED_RELAUNCH_WEEKDAY_ORDER.map((day) => {
+        const active = weekdays.includes(day);
+        const lastSelected = active && weekdays.length === 1;
+        return (
+          <button
+            key={day}
+            type="button"
+            data-setting-id={aboutSettings.scheduledRelaunchDaysLabel.id}
+            aria-pressed={active}
+            aria-label={t(`scheduler.presentation.weekday.full.${day}`)}
+            disabled={disabled || lastSelected}
+            onClick={() =>
+              onChange(active ? weekdays.filter((item) => item !== day) : [...weekdays, day].sort((a, b) => a - b))
+            }
+            className={cn(
+              'flex h-7 min-w-8 items-center justify-center rounded-full border px-1.5 text-12 transition-colors',
+              'disabled:cursor-default',
+              active
+                ? 'border-transparent bg-[var(--accent-cta-bg)] font-medium text-[var(--surface-on-card)]'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)]',
+            )}
+          >
+            {t(`scheduler.presentation.weekday.short.${day}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ScheduledRelaunchRows({
+  setting,
+  timeZone,
+  disabled,
+  onSave,
+}: {
+  setting: ScheduledRelaunchSetting | null;
+  timeZone: string | null;
+  disabled: boolean;
+  onSave: (setting: ScheduledRelaunchSetting | null, successKey: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { confirm } = useConfirmDialog();
+
+  const handleToggle = async (next: boolean) => {
+    if (!next) {
+      await onSave(null, 'settings.about.scheduledRelaunchDisabledToast');
+      return;
+    }
+    const confirmed = await confirm({
+      title: t('settings.about.scheduledRelaunchConfirmTitle'),
+      description: t('settings.about.scheduledRelaunchConfirmDescription', {
+        time: formatScheduledRelaunchHour(DEFAULT_SCHEDULED_RELAUNCH.hour),
+      }),
+      confirmText: t('settings.about.scheduledRelaunchConfirm'),
+      confirmVariant: 'destructive',
+    });
+    if (!confirmed) return;
+    await onSave(
+      { hour: DEFAULT_SCHEDULED_RELAUNCH.hour, weekdays: [...DEFAULT_SCHEDULED_RELAUNCH.weekdays] },
+      'settings.about.scheduledRelaunchEnabledToast',
+    );
+  };
+
+  const handleHourChange = async (value: string) => {
+    const hour = Number(value);
+    if (!setting || !Number.isInteger(hour) || hour < 0 || hour > 23) return;
+    await onSave({ ...setting, hour }, 'settings.about.scheduledRelaunchTimeSavedToast');
+  };
+
+  const handleWeekdaysChange = async (weekdays: number[]) => {
+    if (!setting || weekdays.length === 0) return;
+    await onSave({ ...setting, weekdays }, 'settings.about.scheduledRelaunchDaysSavedToast');
+  };
+
+  const hourOptions = SCHEDULED_RELAUNCH_HOURS.map((option) => ({
+    value: String(option),
+    label: formatScheduledRelaunchHour(option),
+  }));
+
+  return (
+    <SettingsField
+      title={
+        <span id={aboutSettings.scheduledRelaunchLabel.targetId}>
+          {t(aboutSettings.scheduledRelaunchLabel.titleKey)}
+        </span>
+      }
+      hint={t(aboutSettings.scheduledRelaunchLabel.descriptionKey)}
+      action={
+        <Switch
+          data-setting-id={aboutSettings.scheduledRelaunchLabel.id}
+          checked={setting !== null}
+          disabled={disabled}
+          onCheckedChange={handleToggle}
+          aria-label={t(aboutSettings.scheduledRelaunchLabel.titleKey)}
+        />
+      }
+    >
+      {setting !== null && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <ScheduledRelaunchWeekdays
+              weekdays={setting.weekdays}
+              disabled={disabled}
+              onChange={handleWeekdaysChange}
+            />
+            <div id={aboutSettings.scheduledRelaunchTimeLabel.targetId} className="shrink-0">
+              <Select
+                data-setting-id={aboutSettings.scheduledRelaunchTimeLabel.id}
+                label={t(aboutSettings.scheduledRelaunchTimeLabel.titleKey)}
+                value={String(setting.hour)}
+                options={hourOptions}
+                onValueChange={handleHourChange}
+                disabled={disabled}
+                size="compact"
+                width="sm"
+              />
+            </div>
+          </div>
+          <p className={SETTINGS_HINT}>
+            {timeZone
+              ? t('settings.about.scheduledRelaunchTimeDescriptionWithTimezone', { timeZone })
+              : t(aboutSettings.scheduledRelaunchTimeLabel.descriptionKey)}
+          </p>
+        </div>
+      )}
+    </SettingsField>
+  );
+}
+
+export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showScheduledRelaunch?: boolean } = {}) {
   const { t } = useTranslation();
   const isLinux = window.electronAPI?.platform === 'linux';
-  const { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, reset } = useAutoUpdateSettings();
+  const {
+    state,
+    setAutoRelaunchOnIdle,
+    setAutoUpdateWindow,
+    setScheduledRelaunch,
+    reset,
+  } = useAutoUpdateSettings();
   const [saving, setSaving] = useState(false);
 
   if (isLinux && state.unattendedInstallSupported !== true) {
@@ -639,6 +812,18 @@ export function AutoUpdateToggleRow() {
       toast.success(t('settings.defaults.restored'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.defaults.restoreFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveScheduledRelaunch = async (setting: ScheduledRelaunchSetting | null, successKey: string) => {
+    setSaving(true);
+    try {
+      await setScheduledRelaunch(setting);
+      toast.success(t(successKey));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
     } finally {
       setSaving(false);
     }
@@ -692,6 +877,14 @@ export function AutoUpdateToggleRow() {
               width="sm"
             />
           }
+        />
+      )}
+      {showScheduledRelaunch && (
+        <ScheduledRelaunchRows
+          setting={state.scheduledRelaunch ?? null}
+          timeZone={state.timeZone}
+          disabled={disabled}
+          onSave={saveScheduledRelaunch}
         />
       )}
     </>
@@ -855,6 +1048,7 @@ function CrashAutoUploadToggleRow() {
 
   const blocked = !state.targetConfigured || !state.privacyConsentAccepted;
   const disabled = state.loading || saving || blocked;
+  const statusVisible = !state.loading && !blocked && state.crashAutoUploadEnabled;
 
   return (
     <CrashAutoUploadToggleView
@@ -864,6 +1058,8 @@ function CrashAutoUploadToggleRow() {
       resetting={state.loading || saving}
       handleReset={handleReset}
       handleToggle={handleToggle}
+      defaultSource={state.autoDiagnosticsDefaultSource}
+      footer={statusVisible ? <StructuredDiagnosticsStatusBar refreshKey={state.crashAutoUploadEnabled} /> : null}
     />
   );
 }
@@ -875,6 +1071,8 @@ export function CrashAutoUploadToggleView({
   resetting,
   handleReset,
   handleToggle,
+  defaultSource,
+  footer,
 }: {
   customized: boolean;
   enabled: boolean;
@@ -882,28 +1080,131 @@ export function CrashAutoUploadToggleView({
   resetting: boolean;
   handleReset: () => Promise<void>;
   handleToggle: (next: boolean) => Promise<void>;
+  defaultSource?: AutoDiagnosticsDefaultSource;
+  footer?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const followsPrereleaseDefault = !customized && defaultSource !== undefined && defaultSource !== 'stable';
+  const title = (
+    <span id={aboutSettings.logUploadCrashAutoLabel.targetId}>{t(aboutSettings.logUploadCrashAutoLabel.titleKey)}</span>
+  );
+  const hint = followsPrereleaseDefault
+    ? t('settings.about.logUpload.crashAutoPrereleaseDefault')
+    : t('settings.about.logUpload.crashAutoDescription');
+  const trailing = (
+    <div className="flex shrink-0 items-center gap-2">
+      <DefaultOverrideControls
+        isCustomized={customized}
+        disabled={resetting}
+        onReset={handleReset}
+      />
+      <Switch data-setting-id={aboutSettings.logUploadCrashAutoLabel.id}
+        checked={enabled}
+        disabled={disabled}
+        onCheckedChange={handleToggle}
+        aria-label={t(aboutSettings.logUploadCrashAutoLabel.titleKey)}
+      />
+    </div>
+  );
+  if (footer === undefined) {
+    return <SettingsRow title={title} hint={hint} trailing={trailing} />;
+  }
   return (
-    <SettingsRow
-      title={<span id={aboutSettings.logUploadCrashAutoLabel.targetId}>{t(aboutSettings.logUploadCrashAutoLabel.titleKey)}</span>}
-      hint={t('settings.about.logUpload.crashAutoDescription')}
-      trailing={
-        <div className="flex shrink-0 items-center gap-2">
-          <DefaultOverrideControls
-            isCustomized={customized}
-            disabled={resetting}
-            onReset={handleReset}
-          />
-          <Switch data-setting-id={aboutSettings.logUploadCrashAutoLabel.id}
-            checked={enabled}
-            disabled={disabled}
-            onCheckedChange={handleToggle}
-            aria-label={t(aboutSettings.logUploadCrashAutoLabel.titleKey)}
-          />
-        </div>
+    <SettingsField title={title} hint={hint} action={trailing}>
+      {footer}
+    </SettingsField>
+  );
+}
+
+function formatDiagnosticsTime(timestamp: number, locale: string): string {
+  const date = new Date(timestamp);
+  const sameDay = new Date().toDateString() === date.toDateString();
+  return sameDay
+    ? date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleString(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+export function StructuredDiagnosticsStatusSummary({
+  status,
+  locale,
+}: {
+  status: StructuredDiagnosticsStatusPayload;
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const parts: string[] = [t('settings.about.logUpload.status.pending', { count: status.pendingCount })];
+  if (status.uploading) {
+    parts.push(t('settings.about.logUpload.status.uploading'));
+  } else if (status.pendingCount > 0 && status.lastError === 'network') {
+    parts.push(t('settings.about.logUpload.status.awaitingNetwork'));
+  }
+  if (status.lastUploadedAt !== null && status.lastBatchId) {
+    parts.push(
+      t('settings.about.logUpload.status.lastUploaded', {
+        time: formatDiagnosticsTime(status.lastUploadedAt, locale),
+        batchId: status.lastBatchId,
+      }),
+    );
+  } else if (!status.uploading) {
+    parts.push(t('settings.about.logUpload.status.noUploads'));
+  }
+  return (
+    <span className="min-w-0 truncate" title={parts.join(' · ')}>
+      {parts.join(' · ')}
+    </span>
+  );
+}
+
+function StructuredDiagnosticsStatusBar({ refreshKey }: { refreshKey: unknown }) {
+  const { t, i18n } = useTranslation();
+  const status = useStructuredDiagnosticsStatus(refreshKey);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+
+  if (!status || !status.targetConfigured) return null;
+
+  const handleSnapshot = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const receipt = await window.electronAPI.sendStructuredDiagnosticsSnapshot();
+      if (receipt.state === 'sent') {
+        toast.success(t('settings.about.logUpload.status.snapshotSent', { batchId: receipt.batchId }));
+      } else if (receipt.state === 'queued') {
+        toast.info(t('settings.about.logUpload.status.snapshotQueued'));
+      } else {
+        toast.error(t('settings.about.logUpload.status.snapshotUnavailable'));
       }
-    />
+    } catch {
+      toast.error(t('settings.about.logUpload.status.snapshotUnavailable'));
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      aria-label={t('settings.about.logUpload.status.aria')}
+      className="flex min-w-0 items-center justify-between gap-3 rounded-lg bg-[var(--surface-chip)] px-3 py-1.5 text-12 text-[var(--text-secondary)]"
+    >
+      <StructuredDiagnosticsStatusSummary status={status} locale={i18n.language} />
+      <Button
+        type="button"
+        data-settings-search-action="Send a current diagnostics status snapshot"
+        variant="secondary"
+        size="sm"
+        compact
+        className="shrink-0"
+        disabled={sending || status.uploading || !status.enabled}
+        title={t('settings.about.logUpload.status.snapshotTooltip')}
+        onClick={() => void handleSnapshot()}
+      >
+        {sending ? t('settings.about.logUpload.status.uploading') : t('settings.about.logUpload.status.snapshotButton')}
+      </Button>
+    </div>
   );
 }
 

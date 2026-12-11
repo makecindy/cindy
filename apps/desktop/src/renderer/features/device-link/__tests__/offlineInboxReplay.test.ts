@@ -4,6 +4,7 @@ import type { OfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-inten
 import { toast } from '@/lib/toast';
 import type { Session } from '@/lib/ccAgent.types';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { undoQueuedOfflineArchive } from '@/features/cc-agent/lib/offlineSessionArchive';
 import {
   getOfflineInboxIntent,
   getOfflineInboxIntentsForDevice,
@@ -146,6 +147,66 @@ describe('offlineInboxIntents projection & replay', () => {
     expect(deps.notifyRejected).not.toHaveBeenCalled();
   });
 
+  it.each(['restore', 'owner-changed', 'write-rejected'] as const)(
+    'orders undo after a dispatched archive on the exact device (%s)',
+    async (outcome) => {
+      const hostSession = makeSession();
+      remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+      await queueOfflineSessionArchive('dev-1', 'sess-1', hostSession);
+      await queueOfflineSessionArchive('dev-2', 'sess-1', hostSession);
+      const dispatched = Promise.withResolvers<void>();
+      const archiveWrite = Promise.withResolvers<Session>();
+      const deps = makeDeps({ patchMeta: () => {
+        dispatched.resolve();
+        return archiveWrite.promise;
+      } });
+      const replay = replayOfflineInboxIntentsForDevice('dev-1', deps);
+      await dispatched.promise;
+
+      const unarchive = vi.fn(async () => undefined);
+      await expect(undoQueuedOfflineArchive('dev-2', 'sess-1', unarchive)).resolves.toBe(true);
+      expect(unarchive).not.toHaveBeenCalled();
+      const undo = undoQueuedOfflineArchive('dev-1', 'sess-1', unarchive);
+      const secondUndo = undoQueuedOfflineArchive('dev-1', 'sess-1', unarchive);
+      expect(getOfflineInboxIntent('dev-1', 'sess-1')).toBeUndefined();
+      expect(unarchive).not.toHaveBeenCalled();
+
+      if (outcome === 'owner-changed') setDataOwnerGeneration('owner-2', 2);
+      if (outcome === 'write-rejected') archiveWrite.reject(new Error('write rejected after Undo'));
+      else archiveWrite.resolve(makeSession({ status: 'archived' }));
+      await expect(undo).resolves.toBe(true);
+      await expect(secondUndo).resolves.toBe(true);
+      await replay;
+      if (outcome === 'owner-changed') expect(unarchive).not.toHaveBeenCalled();
+      else expect(unarchive).toHaveBeenCalledExactlyOnceWith('sess-1', { kind: 'device-link', deviceId: 'dev-1' });
+      expect(deps.notifyRejected).not.toHaveBeenCalled();
+      expect(remoteProjectsStore.getDeviceSessions('dev-1')[0]?.status).toBe('active');
+    },
+  );
+
+  it('cancels before dispatch without writing either status to the host', async () => {
+    const hostSession = makeSession();
+    remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
+    await queueOfflineSessionArchive('dev-1', 'sess-1', hostSession);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<'clean'>();
+    const patchMeta = vi.fn();
+    const replay = replayOfflineInboxIntentsForDevice('dev-1', makeDeps({
+      preflightWorktree: () => {
+        started.resolve();
+        return finish.promise;
+      },
+      patchMeta,
+    }));
+    await started.promise;
+    const unarchive = vi.fn();
+    await expect(undoQueuedOfflineArchive('dev-1', 'sess-1', unarchive)).resolves.toBe(true);
+    finish.resolve('clean');
+    await replay;
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(unarchive).not.toHaveBeenCalled();
+  });
+
   it('fails closed when host session is IM-attached, shared, dirty, or precondition checks are unknown', async () => {
     const hostSession = makeSession();
     remoteProjectsStore.setDeviceSessions('dev-1', 'Office Mac', [hostSession], 'active');
@@ -259,6 +320,7 @@ describe('offlineInboxIntents projection & replay', () => {
 
   it.each([
     { error: '[DEVICE_LINK_TIMEOUT] invoke timed out', queued: true },
+    { error: '[DEVICE_LINK_BUSY] local remote invoke queue is full', queued: true },
     { error: 'PRECONDITION_FAILED', queued: false },
   ])('handles a failed offline Done receipt: $error', async ({ error, queued }) => {
     const hostSession = makeSession({ pinnedAt: '2026-11-26T09:00:00.000Z', inboxHandledAt: null });

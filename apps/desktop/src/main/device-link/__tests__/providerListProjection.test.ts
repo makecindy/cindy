@@ -241,6 +241,18 @@ describe('projectInvokeResultForTunnel — maker:provider:list 投影', () => {
     expect(result.providers[0].models['claude-code'][0]).toMatchObject({ contextWindow: 200_000, contextWindowOverride: 1_000_000 });
     expect(remoteInvocationModels(result.providers[0]).models['claude-code']![0].contextWindow).toBe(1_000_000);
   });
+  it('preserves the source of equal custom Pi windows for the owner picker', () => {
+    const models = [
+      { id: 'discovered', contextWindow: 500_000 },
+      { id: 'reported', contextWindow: 500_000, contextWindowVerified: true },
+      { id: 'configured', contextWindow: 500_000, contextWindowOverride: 500_000 },
+    ];
+    const provider = { id: 'custom', source: 'user', agents: ['pi'], models: { pi: models } };
+    const result = __testing.projectInvokeResultForTunnel('maker:provider:list', { providers: [provider] }, true, [], true);
+    const [projected] = JSON.parse(JSON.stringify(result)).providers;
+    expect(projected.source).toBe('user');
+    expect(projected.models.pi).toEqual(models);
+  });
   it('advertises the bounded directory budget and keeps a shorter upstream remainder', () => {
     expect(project({ providers: [] }).providerContinuity)
       .toEqual({ stale: false, remainingMs: PROVIDER_METADATA_TRUST_MS });
@@ -650,14 +662,14 @@ describe('active runtime summary projection', () => {
   it('keeps only the canonical activity flags needed to clear stale mobile dots', () => {
     const projected = __testing.projectInvokeResultForTunnel(
       'maker:list-active', [{
-        ...rows[0], activityPhase: 'running', activityAttention: false,
+        ...rows[0], activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '  正在运行工具  ',
       }, {
         ...rows[1], activityPhase: 'idle', activityAttention: false,
       }], false, [{ summary: true }],
     );
     expect(projected).toEqual([{
       sessionId: 'session-0', isTurnRunning: true,
-      activityPhase: 'running', activityAttention: false,
+      activityPhase: 'running', activityAttention: false, activityCurrentActionSummary: '正在运行工具',
     }, {
       sessionId: 'session-1', isTurnRunning: false,
       activityPhase: 'idle', activityAttention: false,
