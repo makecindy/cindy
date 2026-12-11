@@ -6,7 +6,7 @@ import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../sh
 import { workingDirEquals } from '../../../shared/workingDir';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
-import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue } from './workerFormDraft';
+import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDevice } from './workerTeamDraft';
 
 export interface WorkerTeamFavoritesContext {
@@ -22,6 +22,10 @@ export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | 
 
 type ProjectField = WorkerFavoriteProjectIssue['field'];
 export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | ProjectField;
+
+export const workerTeamDraftSignature = (members: readonly WorkerMemberDraft[], withTasks = true) => JSON.stringify(members.map(({ values }) => [
+  withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
+]));
 
 export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
   const { pluginEngine, executionDeviceId, project } = values;

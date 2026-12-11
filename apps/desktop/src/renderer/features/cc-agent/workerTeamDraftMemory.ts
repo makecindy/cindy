@@ -25,6 +25,7 @@ export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {
 
 interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
+  confirmedDraft?: WorkerTeamDraft;
   unsavedDraft?: readonly WorkerMemberDraft[];
   favoriteDrafts?: ReadonlyMap<string, ParkedFavoriteDraft>;
   selection?: ({ favoriteId: string } & FavoriteDraftBaseline) | { favoriteId: null; signature: string };

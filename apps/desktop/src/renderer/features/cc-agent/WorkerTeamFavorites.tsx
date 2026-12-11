@@ -35,16 +35,13 @@ import {
   favoriteFieldValue,
   restoreWorkerTeamFavoriteMember,
   snapshotWorkerTeamMember,
+  workerTeamDraftSignature as draftSignature,
   type FavoriteMemberField,
   type WorkerTeamFavoritesContext,
 } from './workerTeamFavoriteDraft';
 
 type Members = readonly WorkerMemberDraft[];
 type Failure = Extract<OrcaTeamFavoriteWriteResult<unknown>, { ok: false }>['reason'];
-
-const draftSignature = (members: Members, withTasks = true) => JSON.stringify(members.map(({ values }) => [
-  withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
-]));
 
 function favoriteProjectOf(snapshot: OrcaTeamFavoriteMember, directory = snapshot.workingDir ?? snapshot.projectPath) {
   return directory && snapshot.projectPath && !snapshot.executionDeviceId && !snapshot.workerDialogue

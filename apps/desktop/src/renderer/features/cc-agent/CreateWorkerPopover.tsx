@@ -151,6 +151,7 @@ import {
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
 import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
+import { workerTeamDraftSignature } from './workerTeamFavoriteDraft';
 import {
   buildWorkerRequest,
   canCreateWorker,
@@ -380,10 +381,10 @@ function CreateWorkerPopoverForm({
       if (previous === next) return memory;
       if (teamDraftScope && !next.members.length && (previous.members.length || !next.pinnedDevices.length)) {
         const { unsavedDraft, favoriteDrafts, selection } = memory;
-        if (!selection?.favoriteId) return { unsavedDraft, favoriteDrafts };
+        if (!selection?.favoriteId) return { confirmedDraft: memory.confirmedDraft, unsavedDraft, favoriteDrafts };
         const remaining = new Map(favoriteDrafts);
         remaining.delete(selection.favoriteId);
-        return { unsavedDraft, favoriteDrafts: remaining.size ? remaining : undefined };
+        return { confirmedDraft: memory.confirmedDraft, unsavedDraft, favoriteDrafts: remaining.size ? remaining : undefined };
       }
       return { ...memory, draft: next };
     });
@@ -419,7 +420,16 @@ function CreateWorkerPopoverForm({
   useEffect(() => {
     if (open && teamAvailable) {
       const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope);
-      if (editDraft && (!newTaskTeam || !restored?.draft)) setTeamDraft(editDraft);
+      if (editDraft) {
+        if (newTaskTeam && teamDraftScope) {
+          updateTeamMemory((memory) => memory.confirmedDraft === editDraft && memory.draft ? memory : {
+            ...memory,
+            draft: editDraft,
+            confirmedDraft: editDraft,
+            selection: { favoriteId: null, signature: workerTeamDraftSignature(editDraft.members) },
+          });
+        } else setTeamDraft(editDraft);
+      }
       if (newTaskTeam && !editDraft) return;
       setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.unsavedDraft?.length || restored?.favoriteDrafts?.size));
       setShowPermissionConflicts(false);
@@ -429,7 +439,7 @@ function CreateWorkerPopoverForm({
       setPreparedMembers(new Map());
       setShowPermissionConflicts(false);
     }
-  }, [editDraft, open, teamAvailable, newTaskTeam, owner, teamDraftScope, setTeamDraft]);
+  }, [editDraft, open, teamAvailable, newTaskTeam, owner, teamDraftScope, setTeamDraft, updateTeamMemory]);
   useEffect(() => {
     if (!open || !teamDraftScope) return;
     return () => {
@@ -2509,7 +2519,11 @@ function CreateWorkerPopoverForm({
                   ? { ...request, workerPermissionMode: sharedDefaultPermission } : request,
               };
             });
-            if (teamEnable.onSubmit(queued, { ...teamDraft, members })) {
+            const confirmedDraft = { ...teamDraft, members };
+            if (teamEnable.onSubmit(queued, confirmedDraft)) {
+              if (newTaskTeam && teamDraftScope) updateTeamMemory(memory => ({
+                ...memory, draft: confirmedDraft, confirmedDraft,
+              }));
               for (const { entry, values } of prepared) entry?.remember(values.initialTask);
             }
           }}
