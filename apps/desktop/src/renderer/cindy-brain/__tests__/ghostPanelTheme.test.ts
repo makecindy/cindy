@@ -121,6 +121,59 @@ describe('createGhostThemeInjector · webview 主题注入状态机', () => {
     expect(webview.insertCSS).not.toHaveBeenCalled();
   });
 
+  it('旧请求失败不会让已注入的相同主题失去去重', async () => {
+    const webview = mockWebview();
+    const first = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(first.promise);
+    let css = 'light';
+    const injector = createGhostThemeInjector(webview, () => css);
+    injector.inject();
+    css = 'dark';
+    injector.inject();
+    await flush();
+    css = 'light';
+    injector.inject();
+    await flush();
+
+    first.reject(new Error('Guest detached'));
+    await flush();
+    injector.inject();
+
+    expect(webview.insertCSS).toHaveBeenCalledTimes(3);
+  });
+
+  it('旧请求晚于新主题完成时只移除旧请求的样式', async () => {
+    const webview = mockWebview();
+    const first = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(first.promise);
+    let css = 'light';
+    const injector = createGhostThemeInjector(webview, () => css);
+    injector.inject();
+    css = 'dark';
+    injector.inject();
+    await flush();
+
+    first.resolve('old-key');
+    await flush();
+
+    expect(webview.removeInsertedCSS).toHaveBeenCalledExactlyOnceWith('old-key');
+  });
+
+  it('旧页面的注入结果不会移除新页面的样式', async () => {
+    const webview = mockWebview();
+    const previousDocument = Promise.withResolvers<string>();
+    webview.insertCSS.mockReturnValueOnce(previousDocument.promise);
+    const injector = createGhostThemeInjector(webview, () => 'light');
+    injector.onDomReady();
+    injector.onDomReady();
+    await flush();
+
+    previousDocument.resolve('old-document-key');
+    await flush();
+
+    expect(webview.removeInsertedCSS).not.toHaveBeenCalled();
+  });
+
   it('insertCSS 同步抛出未附着异常时不外泄，且附着后可重试注入', async () => {
     const webview = mockWebview();
     webview.insertCSS

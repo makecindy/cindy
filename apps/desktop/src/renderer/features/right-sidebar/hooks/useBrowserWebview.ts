@@ -205,7 +205,6 @@ export function useBrowserWebview(
       setFavicon(selectPersistableFavicon(e.favicons));
     };
     const onDidNavigate = (e: Electron.DidNavigateEvent) => {
-      navigationSeqRef.current += 1;
       const previousUrl = urlRef.current;
       const accepted = setObservedUrl(e.url);
       if (accepted && previousUrl && !isSameNavigationUrl(previousUrl, e.url)) {
@@ -223,7 +222,6 @@ export function useBrowserWebview(
       setResourceAlert(null);
     };
     const onStopLoading = () => {
-      navigationSeqRef.current += 1;
       setIsLoading(false);
       refreshNav();
     };
@@ -245,11 +243,10 @@ export function useBrowserWebview(
       }
     };
     const onFailLoad = (e: Electron.DidFailLoadEvent) => {
-      if (e.isMainFrame !== false) {
-        navigationSeqRef.current += 1;
-      }
+      if (e.isMainFrame === false) return;
+      const suppress = suppressStaleUrlRef.current;
+      if (suppress && e.validatedURL && isSameNavigationUrl(e.validatedURL, suppress.staleUrl)) return;
       if (e.errorCode === -3) {
-        const suppress = suppressStaleUrlRef.current;
         if (suppress) {
           suppressStaleUrlRef.current = null;
           try {
@@ -379,16 +376,8 @@ export function useBrowserWebview(
       return;
     }
     setIsLoading(true);
-    let srcFallbackUsed = false;
-    const tryFallbackToSrc = (): boolean => {
-      if (srcFallbackUsed || !isWebviewLive(wv)) return false;
-      srcFallbackUsed = true;
-      try {
-        wv.setAttribute('src', nextUrl);
-        return true;
-      } catch {
-        return false;
-      }
+    const fallbackToSrc = () => {
+      if (isWebviewLive(wv)) callWebviewSafely(() => wv.setAttribute('src', nextUrl));
     };
     try {
       const pending = wv.loadURL(nextUrl);
@@ -402,16 +391,13 @@ export function useBrowserWebview(
           ) {
             return;
           }
-          if (shouldFallbackToSrc(wv, reason) && tryFallbackToSrc()) {
-            return;
-          }
           setIsLoading(false);
+          if (shouldFallbackToSrc(wv, reason)) fallbackToSrc();
         });
       }
     } catch {
-      if (!tryFallbackToSrc()) {
-        setIsLoading(false);
-      }
+      setIsLoading(false);
+      fallbackToSrc();
     }
   }, [isWebviewLive]);
   const reload = useCallback(() => {

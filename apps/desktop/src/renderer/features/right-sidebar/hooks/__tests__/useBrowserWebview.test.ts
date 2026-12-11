@@ -740,6 +740,32 @@ describe('useBrowserWebview', () => {
     }
   });
 
+  it.each(['did-navigate', 'did-stop-loading', 'did-fail-load'])(
+    'recovers the current guest after a late %s from the previous load',
+    async (event) => {
+      const pending = Promise.withResolvers<void>();
+      mockWebview.loadURL.mockReturnValueOnce(pending.promise);
+      let result: UseBrowserWebviewResult | null = null;
+      render(createElement(HookProbe, { visible: true, onResult: (next) => { result = next; } }));
+
+      act(() => result!.navigate('https://example.com/recover'));
+      act(() => {
+        mockWebview.dispatch(event, {
+          url: 'https://www.taptap.cn/',
+          validatedURL: 'https://www.taptap.cn/',
+          errorCode: -3,
+          isMainFrame: true,
+        });
+        mockWebview.dispatch('did-start-loading');
+      });
+      await act(async () => pending.reject(new Error('Invalid guestInstanceId: 7')));
+
+      expect(result!.url).toBe('https://example.com/recover');
+      expect(mockWebview.setAttribute).toHaveBeenCalledExactlyOnceWith('src', 'https://example.com/recover');
+      expect(result!.isLoading).toBe(false);
+    },
+  );
+
   it('falls back once to src attribute when loadURL rejects with Invalid guestInstanceId on a connected unattached webview', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
@@ -770,7 +796,11 @@ describe('useBrowserWebview', () => {
       expect(unhandled).toEqual([]);
       expect(mockWebview.setAttribute).toHaveBeenCalledTimes(1);
       expect(mockWebview.setAttribute).toHaveBeenCalledWith('src', 'https://example.com/recover');
+      expect(result!.isLoading).toBe(false);
+      act(() => mockWebview.dispatch('did-start-loading'));
       expect(result!.isLoading).toBe(true);
+      act(() => mockWebview.dispatch('did-stop-loading'));
+      expect(result!.isLoading).toBe(false);
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
@@ -906,7 +936,7 @@ describe('useBrowserWebview', () => {
       'src',
       'https://example.com/sync-fallback',
     );
-    expect(result!.isLoading).toBe(true);
+    expect(result!.isLoading).toBe(false);
 
     mockWebview.setAttribute.mockClear();
     mockWebview.loadURL.mockClear();
