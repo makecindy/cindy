@@ -15782,6 +15782,44 @@ describe('可靠层 ACK 编码（ack-v2）', () => {
       vi.useRealTimers();
     }
   });
+
+  it('输入确认类推送（maker:input:projection / local-db:messages:created）不等待 200ms 延迟 ACK 窗口，立即确认', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    const settle = () => vi.advanceTimersByTimeAsync(1);
+    try {
+      h.client.start(); await settle(); h.current().ack();
+      const streamId = 'remote-stream-0123456789';
+      const linked = establishInboundReliableLink(h, streamId, 1, 'dev-b', [
+        DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+        DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE,
+        DEVICE_LINK_CAPABILITY_TRANSPORT_ACK_V2,
+      ]);
+      await settle(); await linked;
+      const acks = () => h.current().sent.map(parseTransportAck).filter((ack) => ack && !ack.linkRequestId);
+      const prefix = streamId.slice(0, 12);
+
+      encodeReliableFrames({
+        v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b',
+        payload: { channel: 'maker:input:projection', payload: { sessionId: 's1', pendingQueue: [] } },
+      }, streamId, 1).forEach((frame) => h.current().push(frame));
+      await settle();
+      expect(acks()).toEqual([{ streamId: prefix, ackSeq: 1, streamPrefix: true }]);
+
+      encodeReliableFrames({
+        v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b',
+        payload: { channel: 'local-db:messages:created', payload: { sessionId: 's1', message: { id: 'm1' } } },
+      }, streamId, 2).forEach((frame) => h.current().push(frame));
+      await settle();
+      expect(acks()).toEqual([
+        { streamId: prefix, ackSeq: 1, streamPrefix: true },
+        { streamId: prefix, ackSeq: 2, streamPrefix: true },
+      ]);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it('keeps history validators across twelve uncached MCP opens and polls while retaining gzip', async () => {

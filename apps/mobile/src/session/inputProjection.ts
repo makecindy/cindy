@@ -134,6 +134,11 @@ export function normalizeInputProjection(value: unknown, fallbackSessionId = '')
     credentialSwitchWait: readCredentialSwitchWait(record?.credentialSwitchWait),
     usageLimitWait: readUsageLimitWait(record?.usageLimitWait),
     networkRecoveryWait: readNetworkRecoveryWait(record?.networkRecoveryWait),
+    ...(record?.inputDeliveryVersion === 1 ? { inputDeliveryVersion: 1 as const } : {}),
+    ...(record?.clearBoundaryMs === null
+      || (typeof record?.clearBoundaryMs === 'number' && Number.isFinite(record.clearBoundaryMs))
+      ? { clearBoundaryMs: record.clearBoundaryMs }
+      : {}),
   };
 }
 

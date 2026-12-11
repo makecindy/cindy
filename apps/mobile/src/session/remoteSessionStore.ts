@@ -4727,6 +4727,10 @@ export const remoteSessionStore = {
     return inputProjectionRemoteEpochs.get(sessionId) ?? inputProjectionRemoteEpochFloor;
   },
 
+  hasAuthoritativeQueuedItem(sessionId: string, clientId: string): boolean {
+    return inputProjectionRemoteQueuedEvidence.get(sessionId)?.has(clientId) === true;
+  },
+
   hasAuthoritativeQueuedItemSince(sessionId: string, clientId: string, expectedRemoteEpoch: number): boolean {
     return Math.abs(inputProjectionRemoteQueuedEvidence.get(sessionId)?.get(clientId) ?? 0)
       > expectedRemoteEpoch;

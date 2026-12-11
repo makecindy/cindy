@@ -295,6 +295,8 @@ export interface InputProjection {
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait?: { resumeAt: number } | null;
   networkRecoveryWait?: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
+  inputDeliveryVersion?: 1;
+  clearBoundaryMs?: number | null;
 }
 
 export interface PendingInteraction {

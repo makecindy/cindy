@@ -187,6 +187,10 @@ const SOCKET_SEND_CREDIT_BYTES = 64 * 1024;
 const RELAY_BURST_INTERVAL_MS = 25;
 const RELIABLE_ACK_BATCH_MESSAGES = 2;
 const RELIABLE_ACK_BATCH_BYTES = 256 * 1024;
+const IMMEDIATE_ACK_PUSH_CHANNELS = new Set([
+  'maker:input:projection',
+  'local-db:messages:created',
+]);
 const RECOVERY_TRACE_WINDOW_MS = 30_000;
 const RELIABLE_RETRY_BYTES_PER_INTERVAL = 16 * 1024;
 const RELIABLE_UNDERLAY_ACK_PATIENCE_MS = 120_000;
@@ -4037,7 +4041,12 @@ export class DeviceLinkClient {
           deliveredBytesSinceAck += deliveredBytes;
           stream.unackedMessages = (stream.unackedMessages ?? 0) + 1;
           stream.unackedBytes = (stream.unackedBytes ?? 0) + deliveredBytes;
-          if (logical.kind !== 'push') stream.unackedNonPush = true;
+          const pushChannel = logical.kind === 'push' && logical.payload && typeof logical.payload === 'object'
+            ? (logical.payload as { channel?: unknown }).channel
+            : undefined;
+          if (logical.kind !== 'push' || (typeof pushChannel === 'string' && IMMEDIATE_ACK_PUSH_CHANNELS.has(pushChannel))) {
+            stream.unackedNonPush = true;
+          }
           const delayThisAck = delayAck && !stream.unackedNonPush;
           if (
             (delayThisAck
