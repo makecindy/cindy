@@ -191,6 +191,23 @@ test('the workspace sync reports admission loss even if it returns without writi
     [{ directory: '/fixture/project' }], ctx), { code: 'WRITER_ADMISSION_LOST' });
 });
 
+test('adding a project refuses its final view when the same owner loses the writer admission after the sync settles', async () => {
+  const admission = lease();
+  const { ports, registration } = officialPorts(admission);
+  let synced = false;
+  let finalSnapshots = 0;
+  ports.syncProjectWorkspaces = async assertCurrent => { assertCurrent(); synced = true; };
+  ports.captureOwner = () => () => { if (synced) admission.revoke(); };
+  const { manager } = ports.settings()!;
+  const snapshot = manager.snapshot;
+  manager.snapshot = () => { finalSnapshots += 1; return snapshot(); };
+  registration.open({ ok: true });
+  await assert.rejects(async () => createImOfficialBindings(ports)['maker:hook-control:add-project']!(
+    [{ directory: '/fixture/project' }], ctx), { code: 'WRITER_ADMISSION_LOST' });
+  assert.equal(synced, true);
+  assert.equal(finalSnapshots, 0);
+});
+
 test('removing a teammate connection keeps its record and credentials when the writer admission is lost mid-removal', async () => {
   const admission = lease();
   const { ports, calls, archive } = personalPorts(admission);

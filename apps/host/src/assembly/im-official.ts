@@ -129,7 +129,10 @@ export function createImOfficialBindings(ports: ImOfficialPorts): Record<(typeof
             return false;
           }
         },
-        view: () => scope.settings.manager.snapshot(),
+        view: () => {
+          scope.assertSame();
+          return scope.settings.manager.snapshot();
+        },
       }, payload);
     },
   };

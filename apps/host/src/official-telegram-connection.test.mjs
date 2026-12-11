@@ -9,7 +9,7 @@ import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM,
-  makeProviderBindState, makeProviderBindUpdate, makeWelcome, parseHookMessage, serializeHookMessage,
+  makePong, makeProviderBindState, makeProviderBindUpdate, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.ts';
@@ -53,6 +53,7 @@ async function hookRelay(t, options = {}) {
     }).setProviderEnabled('telegram', true);
   }
   const frames = [];
+  let hellos = 0;
   const initialState = Promise.withResolvers();
   const send = (socket, frame) => {
     const payload = serializeHookMessage(frame);
@@ -74,11 +75,14 @@ async function hookRelay(t, options = {}) {
           socket.close(4001, CANARY);
           return;
         }
+        hellos += 1;
+        if (hellos === options.revokeAdmissionBeforeWelcomeOnHello) lease.current = false;
         send(socket, makeWelcome({ serverName: 'Fixture hook', features: [
           HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
           HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM,
         ] }));
         send(socket, makeProviderBindState(options.binding ?? CURRENT));
+        relay.emit('fixture-welcomed', socket);
         initialState.resolve(socket);
       }
       if (frame.type === 'provider.bind.start') {
@@ -111,6 +115,7 @@ async function hookRelay(t, options = {}) {
     agents: ['codex'],
     ...(lease && { admission: lease }),
     ...(options.explicitSettings && { settingsFile }),
+    ...(options.dispatcher && { assemble: () => ({ dispatcher: options.dispatcher }) }),
   });
   t.after(async () => {
     host.close();
@@ -215,6 +220,40 @@ test('an official connection drops late binding updates and refuses writes throu
   assert.equal(manager.snapshot().telegram.binding.bindingId, binding.bindingId);
   assert.throws(() => store.setProviderEnabled('telegram', false), { code: 'WRITER_ADMISSION_LOST' });
   assert.equal(await readFile(settingsFile, 'utf8'), before);
+});
+
+test('a reconnect welcomed after the writer admission was lost stays disconnected and flushes no buffered results', { timeout: 8_000 }, async t => {
+  const connectedSends = [];
+  const dispatcher = {
+    onConnected(connectionId, sendBuffered) { connectedSends.push(connectionId); sendBuffered(makePong()); },
+    onDisconnected() {},
+    activateAccount() {},
+    async deactivateAccount() {},
+    dispose() {},
+    setEmojiReactionsMode() {},
+    settleAckReactions() {},
+    onMessageOpResult() {},
+  };
+  const { host, relay, frames, initialState } = await hookRelay(t, {
+    admission: true, explicitSettings: true, enabled: true, dispatcher, revokeAdmissionBeforeWelcomeOnHello: 2,
+    binding: {
+      ...CURRENT, state: 'confirmed', bindingId: 'current-binding', principalId: 'fixture-user',
+      scopeId: 'fixture-scope', scopeName: 'cindy_fixture_bot', actions: ['revoke'],
+    },
+  });
+  const first = await initialState;
+  await flushRelayFrames(first);
+  assert.equal(connectedSends.length, 1);
+  assert.equal(host.status().status, 'connected');
+  const reconnected = once(relay, 'fixture-welcomed');
+  first.close(1012, 'fixture restart');
+  const [second] = await reconnected;
+  const framesAtLateWelcome = frames.length;
+  await Promise.race([flushRelayFrames(second), once(second, 'close')]);
+  assert.equal(frames.at(framesAtLateWelcome - 1).type, 'hello');
+  assert.equal(frames.length, framesAtLateWelcome);
+  assert.equal(connectedSends.length, 1);
+  assert.notEqual(host.status().status, 'connected');
 });
 
 test('a replacement confirmation seen after the writer admission was lost sends no cancel', { timeout: 5_000 }, async t => {
