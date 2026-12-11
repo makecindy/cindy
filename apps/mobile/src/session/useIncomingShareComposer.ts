@@ -48,7 +48,7 @@ export function useIncomingShareComposer(options: {
       : latest.current.destination;
     if (previous?.destination && !currentDestinations.includes(previous.destination)) {
       pendingBatch.current = null;
-      abandonIncomingShareBatch(previous.id, previous.payloads);
+      abandonIncomingShareBatch(previous.id, previous.payloads, previous.destination);
     }
     if (focused) pendingBatch.current = batch;
   }, [batch, destinationKey, focused]);
@@ -57,7 +57,7 @@ export function useIncomingShareComposer(options: {
     const abandoned = pendingBatch.current;
     pendingBatch.current = null;
     if (abandoned && abandoned.destination !== latest.current.canonicalRedirect?.current) {
-      abandonIncomingShareBatch(abandoned.id, abandoned.payloads);
+      abandonIncomingShareBatch(abandoned.id, abandoned.payloads, abandoned.destination);
     }
   }, []);
 

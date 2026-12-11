@@ -15,6 +15,13 @@ import type { RemoteSessionListItem } from '../session/sessionList';
 import { collectVisibleHomeSessionItems } from '../session/sessionRemovalNavigation';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
+import {
+  __resetIncomingShareForTest,
+  currentIncomingShareBatch,
+  incomingShareDestination,
+  selectIncomingShareDestination,
+  stageIncomingShareBatch,
+} from '@/session/incomingShare';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const state = vi.hoisted(() => ({
@@ -33,6 +40,7 @@ const state = vi.hoisted(() => ({
   outboxRecords: [] as DurableOutboxRecord[],
   outboxListeners: new Set<() => void>(),
   companionHomeTarget: null as { deviceId: string; deviceName?: string; botId: string; sessionId?: string } | null,
+  canonicalDeviceMap: {} as Record<string, string>,
   sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; canonicalDeviceId?: string; source?: string }>,
   gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
   resolverCalls: [] as Array<{ deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void }>,
@@ -70,6 +78,8 @@ vi.mock('../session/remoteSessionStore', () => ({
     getSessions: () => state.sessions,
     getSessionDeviceId: (sessionId: string) =>
       state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? 'host',
+    resolveCanonicalDeviceId: (deviceId: string | null | undefined) =>
+      deviceId ? (state.canonicalDeviceMap[deviceId] ?? deviceId) : null,
     getCompanionHomeTarget: () => state.companionHomeTarget,
     getCompanionHomeDeviceId: () => state.companionHomeTarget?.deviceId ?? null,
     onSessionRemoved: (listener: (deviceId: string, sessionId: string) => void) => {
@@ -139,14 +149,17 @@ describe('side chat task lifecycle', () => {
     state.replaceParams.mockReset();
     state.outboxRecords = [];
     state.companionHomeTarget = null;
+    state.canonicalDeviceMap = {};
     state.sessions = [];
     state.gateCalls = [];
     state.resolverCalls = [];
+    __resetIncomingShareForTest();
     host = document.createElement('div');
     root = createRoot(host);
   });
   afterEach(() => {
     act(() => root.unmount());
+    __resetIncomingShareForTest();
     expect(state.listeners.size).toBe(0);
     expect(state.outboxListeners.size).toBe(0);
   });
@@ -837,5 +850,67 @@ describe('side chat task lifecycle', () => {
     expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'old-main' }]);
     expect(state.resolverCalls).toEqual([]);
     expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it('keeps requested sessionId when a desktop relink canonicalizes the origin device to the same home', () => {
+    state.source = 'bot';
+    state.canonicalDeviceMap = { 'retired-mac': 'relinked-mac' };
+    state.companionHomeTarget = {
+      deviceId: 'relinked-mac',
+      deviceName: 'Mac Mini',
+      botId: 'bot-1',
+      sessionId: 'stale-old-main',
+    };
+    state.route = { deviceId: 'retired-mac', sessionId: 'live-main', resourceKind: 'bot', resourceId: 'bot-1' };
+    let receivedResolvedSessionId: string | undefined;
+    act(() => root.render(
+      <SessionTaskLayout>
+        {({ resolvedSessionId }) => {
+          receivedResolvedSessionId = resolvedSessionId;
+          return <textarea aria-label="RelinkedDesktop" />;
+        }}
+      </SessionTaskLayout>,
+    ));
+    expect(state.gateCalls).toEqual([{ deviceId: 'relinked-mac', sessionId: 'live-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(receivedResolvedSessionId).toBeUndefined();
+    expect(state.setParams).toHaveBeenCalledWith({
+      deviceId: 'relinked-mac',
+      deviceName: 'Mac Mini',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    });
+  });
+
+  it('retargets a pending incoming share from the old companion host to the resolved home destination', () => {
+    state.source = 'bot';
+    const oldDest = incomingShareDestination('old-mac', 'old-main', {
+      collectionId: 'teammates',
+      kind: 'bot',
+      id: 'bot-1',
+    });
+    const newDest = incomingShareDestination('new-mini', 'new-main', {
+      collectionId: 'teammates',
+      kind: 'bot',
+      id: 'bot-1',
+    });
+    const batch = stageIncomingShareBatch(
+      [{ value: 'https://example.com', shareType: 'url', contentUri: 'https://example.com', contentType: 'website', contentMimeType: 'text/uri-list', originalName: 'example.com', contentSize: null }],
+      vi.fn(),
+      'share-migrated-bot',
+    )!;
+    expect(selectIncomingShareDestination(batch.id, oldDest)).toBe(true);
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = {
+      deviceId: 'old-mac',
+      sessionId: 'old-main',
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="MigratedShare" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'new-mini', sessionId: 'new-main' }]);
+    expect(currentIncomingShareBatch()?.destination).toBe(newDest);
   });
 });

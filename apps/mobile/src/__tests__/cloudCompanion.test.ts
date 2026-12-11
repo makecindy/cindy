@@ -5,7 +5,11 @@ import {
   CLOUD_SWITCH_TIMEOUT_MS, cloudActorForRow, cloudCompanionMessages, cloudSwitchAfterSetHome, cloudSwitchCandidates,
   cloudSwitchTick, cloudCompanionRows, cloudHomeTargets, type CloudSwitchState,
 } from '@/chat/cloudCompanion';
-import { dedupeMigratedTeammateRows, resolveCompanionHomeTarget } from '@/session/companionHomeResolution';
+import {
+  dedupeMigratedTeammateRows,
+  evaluateCompanionHomeMove,
+  resolveCompanionHomeTarget,
+} from '@/session/companionHomeResolution';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -273,6 +277,42 @@ describe('Chat Server client for companions', () => {
       deviceName: 'Mac new-mini',
       botId: 'bot-local',
       sessionId: 'sess-same',
+    });
+  });
+
+  it('canonicalizes the origin device before deciding that a companion moved across computers', () => {
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'retired-mac',
+      listedDeviceId: 'retired-mac',
+      listedCanonicalDeviceId: 'relinked-mac',
+      targetDeviceId: 'relinked-mac',
+      knownOnTarget: false,
+      canonicalizeDeviceId: (deviceId) => (deviceId === 'retired-mac' ? 'relinked-mac' : deviceId ?? null),
+    })).toEqual({
+      movedAcrossDevices: false,
+      canonicalOriginDeviceId: 'relinked-mac',
+    });
+
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'retired-mac',
+      targetDeviceId: 'relinked-mac',
+      knownOnTarget: false,
+      canonicalizeDeviceId: (deviceId) => (deviceId === 'retired-mac' ? 'relinked-mac' : deviceId ?? null),
+    })).toEqual({
+      movedAcrossDevices: false,
+      canonicalOriginDeviceId: 'relinked-mac',
+    });
+
+    expect(evaluateCompanionHomeMove({
+      linkedDeviceId: 'old-mac',
+      listedDeviceId: 'new-mini',
+      listedCanonicalDeviceId: 'new-mini',
+      targetDeviceId: 'new-mini',
+      knownOnTarget: false,
+      canonicalizeDeviceId: (deviceId) => deviceId ?? null,
+    })).toEqual({
+      movedAcrossDevices: true,
+      canonicalOriginDeviceId: 'old-mac',
     });
   });
 });

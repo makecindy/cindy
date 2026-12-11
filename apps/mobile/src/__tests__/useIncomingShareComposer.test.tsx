@@ -3,7 +3,17 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
-import { __resetIncomingShareForTest, currentIncomingShareBatch, discardIncomingShareBatch, receiveIncomingShare, stageIncomingShareBatch, selectIncomingShareDestination, incomingShareBatchId, incomingShareDestination } from '@/session/incomingShare';
+import {
+  __resetIncomingShareForTest,
+  currentIncomingShareBatch,
+  discardIncomingShareBatch,
+  receiveIncomingShare,
+  retargetIncomingShareDestination,
+  stageIncomingShareBatch,
+  selectIncomingShareDestination,
+  incomingShareBatchId,
+  incomingShareDestination,
+} from '@/session/incomingShare';
 import { setMobileAuthOwner, __testing as ownerTesting } from '@/auth/authOwnerGeneration';
 import type { ResolvedSharePayload } from 'expo-sharing';
 const h = vi.hoisted(() => ({ focused: true, auth: { isAuthenticated: true, user: { id: 'a' }, getAccessToken: async () => 'token' } }));
@@ -260,4 +270,24 @@ it('abandons an unclaimed share when switching tasks in place or unmounting', ()
   act(() => root.unmount());
   expect(discardThird).toHaveBeenCalledOnce();
   root = createRoot(document.createElement('div'));
+});
+
+it('preserves a pending share retargeted to a migrated companion home across keyed remount', () => {
+  const resource = { collectionId: 'teammates', kind: 'bot', id: 'alice' };
+  const oldDest = incomingShareDestination('old-mac', 'old-main', resource);
+  const newDest = incomingShareDestination('new-mini', 'new-main', resource);
+  const ack = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], ack, 'retargeted-home')!;
+  selectIncomingShareDestination(batch.id, oldDest);
+  act(() => root.render(<Composer key="old-mac:old-main" destination={oldDest} ready={false} />));
+  act(() => {
+    expect(retargetIncomingShareDestination([oldDest], newDest)).toBe(true);
+    root.render(<Composer key="new-mini:new-main" destination={newDest} ready={false} />);
+  });
+  expect(ack).not.toHaveBeenCalled();
+  expect(currentIncomingShareBatch()?.destination).toBe(newDest);
+  act(() => root.render(<Composer key="new-mini:new-main" destination={newDest} />));
+  expect(ack).toHaveBeenCalledOnce();
+  expect(appendText).toHaveBeenCalledExactlyOnceWith(link.value);
+  expect(enqueueUploads).toHaveBeenCalledOnce();
 });

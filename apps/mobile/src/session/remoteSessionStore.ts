@@ -3939,6 +3939,20 @@ export const remoteSessionStore = {
     return !deviceId || pinnedDevice === deviceId;
   },
 
+  resolveCanonicalDeviceId(deviceId: string | null | undefined, deviceName?: string | null): string | null {
+    const raw = deviceId?.trim() ?? '';
+    if (!raw) return null;
+    const directoryDevices = deviceDirectory?.devices ?? [];
+    const identityDevices = deviceList ?? directoryDevices;
+    if (!identityDevices.length) return raw;
+    const identity = buildDeviceIdentity(
+      identityDevices,
+      [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })),
+    );
+    const resolvedName = deviceName?.trim() || shards.get(raw)?.deviceName || null;
+    return resolveCanonicalDeviceId(raw, resolvedName, identity) ?? raw;
+  },
+
   getCompanionHomeTarget(
     sessionId: string,
     routeBotId?: string | null,
@@ -3951,14 +3965,20 @@ export const remoteSessionStore = {
       ? buildDeviceIdentity(identityDevices, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
       : null;
     const onlineLookup = (id: string) => {
-      const canonical = identity ? resolveCanonicalDeviceId(id, undefined, identity) ?? id : id;
+      const canonical = identity
+        ? resolveCanonicalDeviceId(id, shards.get(id)?.deviceName, identity) ?? id
+        : id;
       const matched = directoryDevices.find((device) => device.deviceId === canonical)
         ?? directoryDevices.find((device) => device.deviceId === id);
       return matched?.online ?? null;
     };
     const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
     if (!resolved || !identity) return resolved;
-    const canonicalDeviceId = resolveCanonicalDeviceId(resolved.deviceId, resolved.deviceName, identity);
+    const canonicalDeviceId = resolveCanonicalDeviceId(
+      resolved.deviceId,
+      resolved.deviceName ?? shards.get(resolved.deviceId)?.deviceName,
+      identity,
+    );
     if (!canonicalDeviceId || canonicalDeviceId === resolved.deviceId) return resolved;
     const canonicalName = identityDevices.find((device) => device.deviceId === canonicalDeviceId)?.name;
     return {

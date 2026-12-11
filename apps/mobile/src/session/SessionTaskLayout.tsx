@@ -5,13 +5,15 @@ import type { Href } from 'expo-router';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import {
   peekRemoteResourceSnapshot,
   readRemoteResourceSnapshot,
   remoteResourceCacheRevision,
   subscribeRemoteResourceCache,
 } from '@/device-link/remoteResourceCache';
+import { evaluateCompanionHomeMove } from './companionHomeResolution';
+import { incomingShareDestination, retargetIncomingShareDestination } from './incomingShare';
 import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
@@ -176,17 +178,18 @@ export function SessionTaskLayout({ children }: {
           || item.canonicalDeviceId === companionHomeTarget.deviceId),
     ) ?? false),
   );
-  const companionOriginDeviceId = linkedDeviceId
-    || listedSession?.deviceLinkDeviceId
-    || remoteSessionStore.getSessionDeviceId(sessionId)
-    || null;
-  const switchedCompanionDevice = Boolean(
-    companionHomeTarget
-    && (
-      (companionOriginDeviceId && companionOriginDeviceId !== companionHomeTarget.deviceId)
-      || (!companionOriginDeviceId && !knownOnCompanionHome)
-    ),
-  );
+  const { movedAcrossDevices: switchedCompanionDevice } = companionHomeTarget
+    ? evaluateCompanionHomeMove({
+        linkedDeviceId,
+        listedDeviceId: listedSession?.deviceLinkDeviceId,
+        listedCanonicalDeviceId: listedSession?.canonicalDeviceId,
+        sessionDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
+        originDeviceName: readRouteParam(params.deviceName),
+        targetDeviceId: companionHomeTarget.deviceId,
+        knownOnTarget: knownOnCompanionHome,
+        canonicalizeDeviceId: (id, name) => remoteSessionStore.resolveCanonicalDeviceId?.(id, name) ?? id ?? null,
+      })
+    : { movedAcrossDevices: false };
   const resolvedCompanionSessionId = switchedCompanionDevice
     ? (companionHomeTarget?.sessionId
       || (companionLookupScope && resolvedCanonical?.scope === companionLookupScope ? resolvedCanonical.sessionId : null))
@@ -208,6 +211,47 @@ export function SessionTaskLayout({ children }: {
         remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
       ) ?? '')
     : '';
+  useLayoutEffect(() => {
+    if (!focused || !companionHomeTarget || !activeDeviceId || !activeSessionId) return;
+    const originDevices = [...new Set([
+      linkedDeviceId,
+      listedSession?.deviceLinkDeviceId,
+      listedSession?.canonicalDeviceId,
+      deviceId,
+    ].filter((value): value is string => Boolean(value)))];
+    const resourceCollectionId = routeResourceCollectionId || 'teammates';
+    const targetResource = { collectionId: resourceCollectionId, kind: 'bot', id: companionHomeTarget.botId };
+    const resourceTargetDestination = incomingShareDestination(activeDeviceId, activeSessionId, targetResource);
+    const resourceOrigins = originDevices.flatMap((originDeviceId) => {
+      const origins = [incomingShareDestination(originDeviceId, sessionId, targetResource)];
+      if (routeResourceId && routeResourceId !== companionHomeTarget.botId) {
+        origins.push(incomingShareDestination(originDeviceId, sessionId, {
+          collectionId: resourceCollectionId,
+          kind: routeResourceKind || 'bot',
+          id: routeResourceId,
+        }));
+      }
+      return origins;
+    });
+    retargetIncomingShareDestination(resourceOrigins, resourceTargetDestination);
+    const taskTargetDestination = incomingShareDestination(activeDeviceId, activeSessionId);
+    const taskOrigins = [...new Set([...originDevices, activeDeviceId])]
+      .map((originDeviceId) => incomingShareDestination(originDeviceId, sessionId));
+    retargetIncomingShareDestination(taskOrigins, taskTargetDestination);
+  }, [
+    activeDeviceId,
+    activeSessionId,
+    companionHomeTarget,
+    deviceId,
+    focused,
+    linkedDeviceId,
+    listedSession?.canonicalDeviceId,
+    listedSession?.deviceLinkDeviceId,
+    routeResourceCollectionId,
+    routeResourceId,
+    routeResourceKind,
+    sessionId,
+  ]);
   useEffect(() => {
     if (!focused || !companionHomeTarget || needsCompanionCanonicalLookup) return;
     const needsDeviceUpdate = activeDeviceId !== linkedDeviceId;

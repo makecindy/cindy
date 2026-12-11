@@ -385,6 +385,26 @@ export function selectIncomingShareDestination(id: string, destination: string, 
   return true;
 }
 
+export function retargetIncomingShareDestination(
+  fromDestinations: readonly string[],
+  toDestination: string,
+): boolean {
+  if (!toDestination || fromDestinations.length === 0 || getMobileAuthOwner().switching) return false;
+  const sources = new Set(fromDestinations.filter((item) => item && item !== toDestination));
+  if (sources.size === 0) return false;
+  let changed = false;
+  for (let index = 0; index < pendingBatches.length; index += 1) {
+    const batch = pendingBatches[index]!;
+    if (!batch.destination || !sources.has(batch.destination) || !isMobileAuthOwnerCurrent(batch.owner)) continue;
+    pendingBatches[index] = { ...batch, destination: toDestination };
+    changed = true;
+  }
+  if (!changed) return false;
+  refreshCurrentBatch();
+  emit();
+  return true;
+}
+
 export function incomingShareText(payloads: readonly ResolvedSharePayload[]): string {
   return payloads.filter(payload => payload.shareType === 'text' || payload.shareType === 'url')
     .map(payload => payload.value).filter(value => value.trim()).join('\n\n');
@@ -500,10 +520,12 @@ export function discardIncomingShareBatch(id: string): boolean {
 export function abandonIncomingShareBatch(
   id: string,
   expectedPayloads?: IncomingShareBatch['payloads'],
+  expectedDestination?: string,
 ): boolean {
   if (getMobileAuthOwner().switching) return false;
   const index = pendingBatches.findIndex((item) => item.id === id
-    && (!expectedPayloads || item.payloads === expectedPayloads));
+    && (!expectedPayloads || item.payloads === expectedPayloads)
+    && (!expectedDestination || item.destination === expectedDestination));
   if (index < 0) return false;
   const batch = pendingBatches[index]!;
   if (!batch.destination || !batch.owner.accountKey || !isMobileAuthOwnerCurrent(batch.owner)) return false;

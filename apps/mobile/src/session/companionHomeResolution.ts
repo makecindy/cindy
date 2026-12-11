@@ -237,3 +237,40 @@ export function readCachedCompanionHomeTarget(
   }
   return remembered;
 }
+
+export interface CompanionHomeMoveInput {
+  linkedDeviceId?: string | null;
+  listedDeviceId?: string | null;
+  listedCanonicalDeviceId?: string | null;
+  sessionDeviceId?: string | null;
+  originDeviceName?: string | null;
+  targetDeviceId: string;
+  knownOnTarget: boolean;
+  canonicalizeDeviceId?: (deviceId: string | null | undefined, deviceName?: string | null) => string | null;
+}
+
+export function evaluateCompanionHomeMove(input: CompanionHomeMoveInput): {
+  movedAcrossDevices: boolean;
+  canonicalOriginDeviceId: string | null;
+} {
+  const canonicalize = (id: string | null | undefined, name?: string | null): string | null => {
+    const trimmed = id?.trim() ?? '';
+    if (!trimmed) return null;
+    return input.canonicalizeDeviceId?.(trimmed, name) ?? trimmed;
+  };
+  const target = canonicalize(input.targetDeviceId) ?? input.targetDeviceId;
+  const linked = input.linkedDeviceId?.trim() || null;
+  const listed = input.listedDeviceId?.trim() || null;
+  const listedCanonical = input.listedCanonicalDeviceId?.trim() || null;
+  const rawOrigin = linked || listed || input.sessionDeviceId?.trim() || null;
+  const matchingListedCanonical = listedCanonical && (!linked || linked === listed)
+    ? listedCanonical
+    : null;
+  const canonicalOrigin = matchingListedCanonical
+    || canonicalize(rawOrigin, input.originDeviceName);
+  const movedAcrossDevices = Boolean(
+    (canonicalOrigin && canonicalOrigin !== target)
+    || (!canonicalOrigin && !input.knownOnTarget),
+  );
+  return { movedAcrossDevices, canonicalOriginDeviceId: canonicalOrigin };
+}
