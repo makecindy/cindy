@@ -38,6 +38,7 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
     if (!store) return;
     if (store.get().projectCatalogMigrated !== true) {
       const ready = await deps.loadCatalog();
+      if (disposed) return;
       assertCurrent?.();
       if (!ready || !ready.isCurrent() || deps.getStore() !== store) return;
       let failed = false;
@@ -52,6 +53,7 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
             `project registration for a configured IM directory failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+        if (disposed) return;
         assertCurrent?.();
       }
       if (failed) return;
@@ -60,6 +62,7 @@ export function createProjectWorkspaceSync(deps: ProjectWorkspaceSyncDeps): Proj
       store.markProjectCatalogMigrated();
     }
     const catalog = await deps.loadCatalog();
+    if (disposed) return;
     assertCurrent?.();
     if (!catalog || !catalog.isCurrent() || deps.getStore() !== store) return;
     const state = store.get();

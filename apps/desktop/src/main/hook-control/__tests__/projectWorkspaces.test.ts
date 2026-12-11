@@ -184,6 +184,51 @@ function memoryStore(initial: Partial<SlackHookConfigState>) {
 }
 
 describe('createProjectWorkspaceSync', () => {
+  it.each(['迁移前读取目录', '登记目录', '迁移后读取目录'])(
+    '%s期间销毁同步器后，不再更新存储或通知调用方',
+    async (phase) => {
+      const workspaces: Record<string, string> = phase === '登记目录' ? { legacy: '/code/legacy' } : {};
+      const mem = memoryStore({ projectCatalogMigrated: false, workspaces });
+      const started = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const catalog: ProjectCatalogSnapshot = {
+        projects: [{ path: '/code/cindy', name: 'cindy' }],
+        isCurrent: () => true,
+        isRemoved: () => false,
+      };
+      const onSynced = vi.fn();
+      let catalogReads = 0;
+      const sync = createProjectWorkspaceSync({
+        getStore: () => mem.store,
+        loadCatalog: async () => {
+          catalogReads += 1;
+          if ((phase === '迁移前读取目录' && catalogReads === 1)
+            || (phase === '迁移后读取目录' && catalogReads === 2)) {
+            started.resolve();
+            await resume.promise;
+          }
+          return catalog;
+        },
+        registerDirectory: async () => {
+          started.resolve();
+          await resume.promise;
+        },
+        onSynced,
+        log: { warn: () => {} },
+      });
+
+      const pending = sync.run();
+      await started.promise;
+      sync.dispose();
+      resume.resolve();
+      await pending;
+
+      expect.soft(mem.state().projectCatalogMigrated).toBe(phase === '迁移后读取目录');
+      expect.soft(mem.state().workspaces).toEqual(workspaces);
+      expect(onSynced).not.toHaveBeenCalled();
+    },
+  );
+
   it('写租约失效时返回原错误，并继续处理队列中的后续同步', async () => {
     const mem = memoryStore({ projectCatalogMigrated: true });
     const reading = Promise.withResolvers<void>();
