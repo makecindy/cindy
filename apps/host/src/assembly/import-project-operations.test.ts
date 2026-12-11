@@ -142,7 +142,7 @@ test('imported PR references keep historical links and check admission at databa
   assert.deepEqual(links(), [1, 2]);
 });
 
-for (const mode of ['retire', 'complete', 'resume']) test('two real import workers complete before resource release (' + mode + ')', async t => {
+for (const mode of ['retire', 'complete', 'resume', 'cancel-before-abort', 'cancel-during-abort']) test('two real import workers complete before resource release (' + mode + ')', async t => {
   const retire = mode === 'retire';
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'session-owner-')));
   const dbFile = path.join(root, 'account.db');
@@ -257,6 +257,39 @@ for (const mode of ['retire', 'complete', 'resume']) test('two real import worke
     const recovered = await imports.status(job.requestId);
     assert.deepEqual(recovered?.items.map(item => item.status), ['ready', 'ready']);
     assert.equal(reader.prepare('SELECT count(*) FROM sessions WHERE hidden_at IS NULL').pluck().get(), 2);
+  } else if (mode === 'cancel-before-abort' || mode === 'cancel-during-abort') {
+    const tx = client.tx.bind(client);
+    const abortEntered = Promise.withResolvers<void>();
+    const abortRelease = Promise.withResolvers<void>();
+    let aborts = 0;
+    if (mode === 'cancel-during-abort') {
+      client.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+        if (name === 'sessionImport.execute') {
+          const { action } = args as { action: string };
+          if (action === 'messages') throw Error('message write interrupted');
+          if (action === 'abort') {
+            if (++aborts === 2) abortEntered.resolve();
+            await abortRelease.promise;
+          }
+        }
+        return tx(name, args, transferList, preSend);
+      }) as typeof client.tx;
+      gates.forEach(gate => gate.resolve());
+      await abortEntered.promise;
+    }
+    const cancelled = await imports.cancel(job.requestId);
+    generation++;
+    gates.forEach(gate => gate.resolve());
+    abortRelease.resolve();
+    await closed.promise;
+    client.tx = tx;
+    assert.equal(cancelled, true);
+    await imports.scan();
+    const recovered = await imports.status(job.requestId);
+    assert.equal(recovered?.status, 'cancelled');
+    assert.deepEqual(recovered.items.map(item => item.status), ['cancelled', 'cancelled']);
+    assert.equal(count, 2);
+    assert.equal(reader.prepare('SELECT count(*) FROM sessions WHERE hidden_at IS NULL').pluck().get(), 0);
   } else if (!retire) {
     gates.forEach(gate => gate.resolve());
     await finished.promise;
@@ -294,7 +327,7 @@ for (const mode of ['retire', 'complete', 'resume']) test('two real import worke
   gates[1].resolve();
   await done;
   assert.deepEqual(closedAfter, [2]);
-  assert.equal(reader.prepare('SELECT count(*) FROM sessions').pluck().get(), retire ? 0 : 2);
+  assert.equal(reader.prepare('SELECT count(*) FROM sessions').pluck().get(), retire || mode === 'cancel-before-abort' ? 0 : 2);
   assert.ok(job.requestId);
 });
 

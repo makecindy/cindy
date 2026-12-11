@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import fs from 'node:fs';
@@ -43,6 +44,7 @@ interface Job {
   dbEpoch: number | null;
   ownerId: string | undefined;
   receiptDir: string;
+  persistCancellation(): boolean;
   request: ReturnType<typeof captureImportRequest>;
   runtime: Awaited<ReturnType<typeof importRuntime>>;
   pushStamp: ReturnType<typeof getActiveDataOwnerPushStamp>;
@@ -62,18 +64,20 @@ function receiptDir(): string {
 
 function newJob(view: ImportJobView, keys: string[], runtime: Job['runtime']): Job {
   const db = getCurrentDbClientSnapshot();
-  return {
+  const job: Job = {
     view, runtime, request: currentImportRequest() ?? captureImportRequest(),
     owner: activeOwnerScopeKey(),
     dbEpoch: db?.clientEpoch ?? null,
     ownerId: db?.userId,
     receiptDir: receiptDir(),
+    persistCancellation: AsyncLocalStorage.bind(() => persist(job, false, cancelledView(job.view))),
     pushStamp: getActiveDataOwnerPushStamp(),
     keys,
     controller: new AbortController(),
     lastEmit: 0,
     emitTimer: null,
   };
+  return job;
 }
 
 function ownerCurrent(job: Job): boolean {
@@ -89,15 +93,28 @@ function importAdmitted(job: Job): boolean {
   }
 }
 
-function persist(job: Job, required = false): void {
+function cancelledView(view: ImportJobView): ImportJobView {
+  return {
+    ...view,
+    status: 'cancelled',
+    finishedAt: view.finishedAt ?? Date.now(),
+    items: view.items.map(item => item.status === 'queued' || item.status === 'running'
+      ? { ...item, status: 'cancelled', step: null, sessionId: null, issue: null }
+      : item),
+  };
+}
+
+function persist(job: Job, required = false, view = job.controller.signal.aborted ? cancelledView(job.view) : job.view): boolean {
   try {
     job.request.preSend();
     const dir = importPath(job.receiptDir);
     fs.mkdirSync(dir, { recursive: true });
-    atomicWriteFileSync(importPath(path.join(job.receiptDir, `${job.view.requestId}.json`)), JSON.stringify({ keys: job.keys, view: job.view }));
+    atomicWriteFileSync(importPath(path.join(job.receiptDir, `${job.view.requestId}.json`)), JSON.stringify({ keys: job.keys, view }));
+    return true;
   } catch (err) {
     if (required && importExecution.getStore()) throw err;
     log.warn('session import receipt write failed', { error: err instanceof Error ? err.message : String(err) });
+    return false;
   }
 }
 
@@ -385,14 +402,14 @@ async function importOne(
   } catch (err) {
     const pause = (error: unknown) => {
       if (!(error instanceof ImportAdmissionError) && importAdmitted(job)) return;
-      Object.assign(item, { status: 'queued', step: null, sessionId: null, messagesWritten: 0 });
+      if (!signal.aborted) Object.assign(item, { status: 'queued', step: null, sessionId: null, messagesWritten: 0 });
       throw error instanceof ImportAdmissionError ? error : new ImportAdmissionError('Import admission changed', { cause: error });
     };
     pause(err);
     const message = err instanceof Error ? err.message : String(err);
-    const cancelled = signal.aborted;
-    log.warn('session import item failed', { key, cancelled, error: message });
+    log.warn('session import item failed', { key, cancelled: signal.aborted, error: message });
     await runImportTx({ action: 'abort', sessionId, requestId: job.view.requestId }).catch(pause);
+    const cancelled = signal.aborted;
     Object.assign(item, {
       status: cancelled ? 'cancelled' : 'failed',
       step: null,
@@ -436,15 +453,18 @@ async function runJob(job: Job): Promise<void> {
   });
   const settled = await Promise.allSettled(workers);
   const failed = settled.find(result => result.status === 'rejected');
+  if (job.controller.signal.aborted) Object.assign(job.view, cancelledView(job.view));
   if (!importAdmitted(job) || settled.some(result => result.status === 'rejected' && result.reason instanceof ImportAdmissionError)) {
     recoveredOwners.delete(JSON.stringify([job.owner, job.dbEpoch]));
     if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
     log.info('session import paused by admission change', { requestId: job.view.requestId });
     return;
   }
-  if (failed) throw failed.reason;
-  job.view.status = job.controller.signal.aborted ? 'cancelled' : 'done';
-  job.view.finishedAt = Date.now();
+  if (job.view.status !== 'cancelled') {
+    if (failed) throw failed.reason;
+    job.view.status = 'done';
+    job.view.finishedAt = Date.now();
+  }
   invalidateImportScan();
   persist(job);
   const visibleItems = job.view.items.filter(
@@ -531,6 +551,8 @@ function launchJob(job: Job) {
 export function cancelImport(requestId: string): boolean {
   const job = jobs.get(requestId);
   if (!job || !ownerCurrent(job) || job.view.status !== 'running') return false;
+  if (job.controller.signal.aborted) return true;
+  if (!job.persistCancellation()) return false;
   job.controller.abort();
   return true;
 }
