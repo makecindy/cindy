@@ -56,10 +56,6 @@ export function findMessageSearchHits<TMessage extends MessageSearchMessageLike>
   return hits;
 }
 
-/**
- * 在一段纯文本上做与 render-item 搜索一致的匹配(同样的归一化 + 预览窗口),命中返回 hit、否则 null。
- * 供 host 端的额外可搜索文本(如手机端子 agent 卡的 summary / 派活描述)复用,避免各自重写归一化 / 预览逻辑。
- */
 export function findTextSearchHit(
   params: { itemKey: string; sourceKey: string; label: string; text: string },
   query: string,
@@ -124,8 +120,6 @@ function searchItem<TMessage extends MessageSearchMessageLike>(
   }
   if (item.type === 'agent_task') {
     const update = item.update;
-    // 重连后(无 live update)卡片标题/详情来自工具输入、结果摘要来自 secondaryBody;一并纳入搜索,
-    // 与卡片可见内容对齐(否则用户看到的子任务标题 / prompt / 结果搜不到)。
     const content = item.toolCall?.source.content;
     const input = content && typeof content === 'object' && !Array.isArray(content)
       ? (content as Record<string, unknown>).input
@@ -157,9 +151,6 @@ function searchItem<TMessage extends MessageSearchMessageLike>(
       normalizedQuery,
     });
   }
-  // tool_media 是所属 tool_group 内媒体的**再呈现**(同一批 tool 消息引用),
-  // 其文本已随 tool_group → searchMessage 的 mediaText 纳入索引;这里再搜会产生
-  // 同内容双命中,直接跳过。
   if (item.type === 'tool_media') return null;
   for (const child of item.children) {
     const hit = searchItem(child, item.key, normalizedQuery);

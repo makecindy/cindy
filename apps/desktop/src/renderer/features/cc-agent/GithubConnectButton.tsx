@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { GithubSetupDialog } from './GithubSetupDialog';
 
-/** Local GitHub connection entry shared by feature pages. */
 export function GithubConnectButton({
   onConnected,
   visible = true,

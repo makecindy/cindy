@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "上下文窗口未验",
+    "nativePermissions": "本机应用 · 全权访问",
+    "clientPermissions": "本机应用 · 惟应用工具",
     "adjust": "调校",
     "chooseToAdjust": "择模型以调校",
     "useModel": "用此模型",
@@ -180,6 +183,8 @@
       "only": "今唯彼可用",
       "soonest": "诸源限额皆尽，彼最先复",
       "soonestUntil": "诸源限额皆尽，彼最先复（{{reset}}）",
+      "creditsFallback": "订阅之额皆尽，改以 credits 续之",
+      "creditsFallbackSource": "订阅之额皆尽，以 {{source}} 之 credits 续之",
       "cheapest": "标价最低",
       "cheapestFree": "订阅尚有限额，不另费钱",
       "drain": "续用之，待其限额尽",

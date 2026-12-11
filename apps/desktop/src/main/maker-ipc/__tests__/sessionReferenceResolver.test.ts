@@ -293,8 +293,6 @@ describe('sessionReferenceResolver', () => {
   });
 });
 
-// The resolver body the desktop and the Node Host share reads other devices only through the
-// remote ports its caller passes, not through the desktop's device-link.
 describe('sessionReferenceResolver core ports', () => {
   beforeEach(() => remoteInvoke.mockReset());
   it('reads another device through the given invoke, not the desktop\'s', async () => {

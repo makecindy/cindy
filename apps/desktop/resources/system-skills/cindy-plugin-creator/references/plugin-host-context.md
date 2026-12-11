@@ -1,12 +1,13 @@
 ## 4.1 宿主公开上下文(request,无需额外能力声明)
 
 电子脑需要按宿主构建身份或当前语言选择公开配置/界面文案时,走只读 request。公开字段为
-`region: 'cn' | 'global'`、兼容字段 `locale: 'zh-CN' | 'en' | 'ja' | 'ko'`，以及新版宿主的可选 `uiLocale`，
-不含登录态、路径、设备信息或凭证:
+`region: 'cn' | 'global'`、兼容字段 `locale: 'zh-CN' | 'en' | 'ja' | 'ko'`、新版宿主的可选 `uiLocale`，
+以及组织身份下的可选 `organization: { id }`，不含邮箱、姓名、组织名称、路径、设备信息或凭证:
 
 ```js
 const r = await cindy.request({ kind: 'app-context' });
 // → { ok:true, context:{ region:'global', locale:'en', uiLocale:'fr' } }
+// 组织身份下 → context 另带 organization:{ id:'<组织 ID>' }
 ```
 
 `settingsHtml` / panel 没有 preload 桥,读取同一份上下文走同源只读端点:
@@ -22,9 +23,33 @@ region 只适合选择**已在 manifest 声明过**的公开配置。例如 brok
 `clientId` 放进 `/oauth/<key>/connect` body;主机会做清单白名单复验。
 不要用 region 推断用户位置、语言或数据归属。
 
+### 当前组织标识（`organization.id`，未验证）
+
+用户以组织身份登录时，上下文带 `organization: { id }`：`id` 是 Cindy 组织的不透明标识，
+只有这一个字段，不含组织名称、slug、成员或邮箱。个人身份、未登录、本地模式、账号切换
+尚未落定时没有该字段；旧宿主也不返回它。插件一律按“字段可能不存在”处理：
+
+```js
+const r = await (await fetch('/app-context')).json();
+const organizationId = r.context.organization?.id ?? null;
+if (!organizationId) {
+  // 不展示组织相关入口，保留个人使用路径
+}
+```
+
+- **未验证**：该值与 `login-email` 同级，来自本机登录态，没有签名。只能用来**查找公开信息或
+  选择入口**（例如向自己的服务查询“这个组织是否提供了共享应用”）。服务端不得凭它授予权限、
+  返回组织私有数据或代替登录；真正的准入必须由后续的用户授权把关（例如第三方 OAuth 登录）。
+- 需要服务端可验签的组织成员身份时，使用组织范围插件的 `source: "oidc-token"`
+  （见 plugin-network.md），不要在公开插件里用本字段冒充。
+- 只发给 manifest `network.hosts` 已声明、且确实需要它的自有服务；不要写入日志、卡片或发给
+  无关的第三方。
+- 同一份插件安装始终属于同一个登录身份，切换身份后宿主会换成另一套插件数据，所以运行中
+  读到的组织不会变成别的组织；不需要监听变更，按需重新读取即可。
+
 `uiLocale ?? locale` 是插件语言的唯一事实来源。设置页、panel 和电子脑都只使用它；
 不要读取 `navigator.language`。宿主切换语言时，运行中的电子脑会收到
-`{ type:'host-context-changed', ok:true, context:{ region, locale, uiLocale } }`，可用
+`{ type:'host-context-changed', ok:true, context:{ region, locale, uiLocale } }`（组织身份下同样带 `organization`），可用
 `BroadcastChannel` 通知同插件的设置页/panel 重新读取 `/app-context` 并换文案。
 未运行的插件会在下次启动或页面重新装载时直接读到新语言。
 `uiLocale` 支持 `zh-CN / zh-TW / en / ja / ko / es / fr / de / pt-PT / pt-BR`。

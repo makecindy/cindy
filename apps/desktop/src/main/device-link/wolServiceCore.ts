@@ -1,12 +1,3 @@
-/**
- * LAN Proxy Wake-on-LAN (WOL) & opt-in Remote Power service core.
- *
- * Pure Node (no Electron imports) so Desktop and Node Host share the exact same
- * validation, subnet matching, UDP broadcast, rate-limiting, and security gates.
- *
- * Privacy invariant: raw MAC addresses and LAN IPs are NEVER written to logs or
- * returned to controllers in `probe` / `wake` / status snapshots.
- */
 import { execFile } from 'node:child_process';
 import dgram from 'node:dgram';
 import os from 'node:os';
@@ -72,15 +63,8 @@ export interface WolAccountDevice {
   deviceId: string;
   online: boolean;
   platform: string | null;
-  /** Peer Cindy version from a fresh directory row; a change re-probes a peer remembered as lacking the WOL channel. */
   appVersion?: string | null;
   remoteControlEnabled: boolean;
-  /**
-   * Authoritative signal that the peer is online and explicitly disabled remote control.
-   * Separated from UI-projected `remoteControlEnabled` (which may also be `false` when the
-   * local control path is transiently unreachable) so transient reachability blips never purge
-   * cached WOL profiles. When omitted, falls back to `online && !remoteControlEnabled`.
-   */
   remoteControlExplicitlyDisabled?: boolean;
   controlEnabled: boolean;
   isSelf: boolean;
@@ -88,23 +72,8 @@ export interface WolAccountDevice {
 
 export interface WolAccountDirectorySnapshot {
   devices: readonly WolAccountDevice[];
-  /**
-   * `true` only when the directory snapshot is a fresh, complete official account directory
-   * (`!partial && !stale && accountDirectory`). When `false`, absence from `devices` MUST NOT
-   * reject `wake` / `op: 'profile'` as permanently unregistered or forbidden (`[WOL_UNAVAILABLE]`).
-   */
   authoritative: boolean;
-  /**
-   * Source member directory scope that produced `devices` (e.g. `'official'` or `'relay:<hash>'`).
-   * Preserved even on `partial`, `stale`, or `encryptedOnly` snapshots so in-flight wakes bind to
-   * their source directory for pre-send cancellation.
-   */
   directoryScope?: string;
-  /**
-   * `true` only when this snapshot is fresh and complete enough (`!partial && !stale && !encryptedOnly`)
-   * to prune absent devices and tag synced profiles under `directoryScope`. Defaults to
-   * `Boolean(directoryScope)` when omitted.
-   */
   pruneAuthoritative?: boolean;
 }
 
@@ -139,7 +108,6 @@ export interface WolOfflineDeviceAvailability {
   deviceId: string;
   canWake: boolean;
   proxyDeviceIds: string[];
-  /** At least one online same-account desktop peer returned CHANNEL_NOT_ALLOWED. */
   proxyUpdateRequired: boolean;
 }
 
@@ -163,21 +131,9 @@ export interface WolServicePorts {
   getSelfDeviceId: () => string | null;
   listAccountDevices: () => Promise<WolAccountDevicesResult>;
   isRemotePowerControlEnabled: () => boolean;
-  /** Optional live check verifying remote control is still enabled and controller is not revoked. */
   isControllerAuthorized?: (controllerDeviceId: string) => boolean;
-  /**
-   * Independent proxy authorization bound to the authenticated controller device identity
-   * (e.g. account-scoped `wolTrustedProxyDeviceIdsByAccount` grant). Required before returning raw NIC/MAC profiles
-   * (`op: 'profile'`); defaults to fail-closed (`false`) so self-reported `platform` alone never grants access.
-   */
   isProfileProxyAuthorized?: (controllerDeviceId: string) => boolean;
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
-  /**
-   * The link currently carrying `deviceId` (see `readWolPeerLinkIdentity`), or null when unknown. A peer that rejected
-   * the WOL channel is skipped only while this identity is unchanged and for at most `WOL_PEER_VERDICT_TTL_MS`, so
-   * reconnects, re-login and link re-accepts in either direction re-probe it once without any reset callbacks. With
-   * null (e.g. a delegated daemon) the time limit and the directory version still bound the skip.
-   */
   readPeerLinkIdentity: (deviceId: string) => WolPeerLinkIdentity | null;
   readNetworkInterfaces?: () => Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>;
   sendUdpPacket?: (
@@ -187,11 +143,8 @@ export interface WolServicePorts {
     beforeSend?: () => void,
   ) => Promise<void>;
   executePowerAction?: (action: WolPowerAction) => Promise<void>;
-  /** Schedules a delayed power action and optionally returns a cancellation handle. */
   schedulePowerAction?: (fn: () => void, delayMs: number) => (() => void) | void;
-  /** Per-peer timeout for `op: 'probe'` calls inside `getControllerStatusSnapshot`. */
   probeTimeoutMs?: number;
-  /** Overall deadline across all probe batches inside `getControllerStatusSnapshot`. */
   snapshotTotalTimeoutMs?: number;
   now?: () => number;
   registryStore?: WolRegistryStore;
@@ -326,7 +279,6 @@ export function sendWolMagicPacketUdp(
       try {
         socket.close();
       } catch {
-        // ignore close failure
       }
       if (err) reject(err);
       else resolve();
@@ -334,8 +286,6 @@ export function sendWolMagicPacketUdp(
     socket.once('error', (err) => finish(err));
     socket.bind(0, () => {
       try {
-        // Final authorization, account-generation, and Host lifecycle re-check immediately
-        // before committing the packet to the bound UDP socket.
         beforeSend?.();
         socket.setBroadcast(true);
         const buf = Buffer.from(packet.buffer, packet.byteOffset, packet.byteLength);
@@ -461,10 +411,7 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   const peerSyncedAtByScope = new Map<string, number>();
-  // Peers that answered the WOL channel as unknown (older Cindy), bound to the link, app version and time seen then.
   const unsupportedPeers = new Map<string, WolPeerVerdict>();
-  // Requests whose rejection may still become a verdict; revoked when the peer is forgotten, leaves the directory or
-  // goes offline before the reply arrives, so a late rejection is not written back.
   const pendingVerdictRequests = new Map<string, Set<{ revoked: boolean }>>();
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
@@ -472,9 +419,6 @@ export function createWolService(ports: WolServicePorts) {
   let nextProfileSyncSeq = 0;
   const lastAcceptedProfileSeqByPeer = new Map<string, number>();
   const lastAcceptedRegistrationByPeer = new Map<string, { registrationId: string; scope?: string }>();
-  // Per-request unique entry objects / tokens prevent an exiting pre-switch request from clearing
-  // a new account's registration for the same deviceId, while separating invalidation scope from
-  // partial vs complete dedup/cooldown buckets.
   const activeSyncEntriesByPeer = new Map<string, Set<ActiveSyncEntry>>();
   const activeWakeTokensByTarget = new Map<string, Set<symbol>>();
   let activeProfileRpcCount = 0;
@@ -494,7 +438,6 @@ export function createWolService(ports: WolServicePorts) {
     }
   }
 
-  /** True while `peerId` is remembered as lacking the WOL channel (checked at read time: link, version, age). */
   function isPeerWolUnsupported(peerId: string, appVersion?: string | null): boolean {
     const verdict = unsupportedPeers.get(peerId);
     if (!verdict) return false;
@@ -503,7 +446,6 @@ export function createWolService(ports: WolServicePorts) {
     return false;
   }
 
-  /** Forget the verdict for `peerId` and keep any rejection still in flight from becoming one. */
   function revokePeerVerdict(peerId: string): void {
     unsupportedPeers.delete(peerId);
     for (const request of pendingVerdictRequests.get(peerId) ?? []) request.revoked = true;
@@ -534,7 +476,6 @@ export function createWolService(ports: WolServicePorts) {
     requests.add(pending);
     try {
       const raw = await ports.invokePeerWol(peerId, request);
-      // Only an answer from the link still current speaks for the peer; a late one from an older link leaves the cache.
       if (isSameWolPeerLink(linkAtRequest, ports.readPeerLinkIdentity(peerId))) unsupportedPeers.delete(peerId);
       return raw;
     } catch (error) {
@@ -546,8 +487,6 @@ export function createWolService(ports: WolServicePorts) {
         && observeAccountScope() === accountScope
         && accountGeneration === capturedAccountGen
       ) {
-        // Remembered only when the link is the same before and after the request (else the reply may be the old link's).
-        // A reply whose link has since changed leaves the cache alone: a newer request may already hold the verdict.
         const verdict = createWolPeerVerdict(linkAtRequest, ports.readPeerLinkIdentity(peerId), appVersion, now());
         if (verdict) {
           unsupportedPeers.delete(peerId);
@@ -625,7 +564,6 @@ export function createWolService(ports: WolServicePorts) {
       try {
         entry.cancel();
       } catch {
-        // Ignore timer cancel errors.
       }
     }
   }
@@ -687,9 +625,6 @@ export function createWolService(ports: WolServicePorts) {
   ): void {
     for (const d of devices) {
       if (d.isSelf || d.deviceId === selfDeviceId || isMobilePlatform(d.platform)) continue;
-      // Only an authoritative, explicit online-disabled signal invalidates the cached profile
-      // and in-flight syncs/wakes. Offline peers and peers with transiently unreachable control
-      // paths retain their cached profile so normal Wake-on-LAN continues to work.
       if (isExplicitlyDisabledOnline(d, allowFallback)) {
         invalidateTargetProfile(accountScope, d.deviceId);
       }
@@ -704,9 +639,6 @@ export function createWolService(ports: WolServicePorts) {
     allowFallbackDisabled: boolean,
   ): void {
     const registeredIds = new Set(devices.map((d) => d.deviceId));
-    // Reconcile membership atomically: stamp `directoryScope` onto existing cached records for
-    // confirmed members (covering offline peers or peers whose 2nd RPC later times out, while
-    // preserving independent other-relay scopes) AND prune absent records owned by `directoryScope`.
     const pruned = registry.pruneUnregisteredDevices(accountScope, registeredIds, directoryScope, {
       tagRegisteredMembers: true,
     });
@@ -714,21 +646,13 @@ export function createWolService(ports: WolServicePorts) {
       lastAcceptedProfileSeqByPeer.delete(removedId);
       lastAcceptedRegistrationByPeer.delete(removedId);
     }
-    // A verdict needs no stored profile (a peer can reject its very first profile request): drop it whenever the
-    // directory no longer lists the peer online. Coming back online, possibly after an upgrade, asks again.
     const onlineIds = new Set(devices.filter((d) => d.online).map((d) => d.deviceId));
     for (const peerId of [...unsupportedPeers.keys(), ...pendingVerdictRequests.keys()]) {
       if (!onlineIds.has(peerId)) revokePeerVerdict(peerId);
     }
-    // Directory absence ONLY invalidates syncs, cooldowns, and wakes bound to THIS `directoryScope`.
-    // Global `deviceGeneration` is reserved for explicit cross-scope revocations (`forgetDevice`,
-    // online-disabled, `WOL_PROFILE_FORBIDDEN`) so removing a device from directory A never drops
-    // an in-flight profile sync or active wake belonging to directory B.
     const invalidatedInScope = new Set<string>(pruned.prunedScopeIds ?? pruned.removedIds);
     for (const [activePeerId, entries] of activeSyncEntriesByPeer.entries()) {
       if (registeredIds.has(activePeerId)) {
-        // Also propagate confirmed membership onto any in-flight same-source partial sync so a
-        // late-arriving profile reply still records `directoryScope` on disk.
         for (const entry of entries) {
           if (entry.invalidationScope === directoryScope) {
             entry.confirmedPersistScope = directoryScope;
@@ -868,8 +792,6 @@ export function createWolService(ports: WolServicePorts) {
           capturedWakeScopeGen !== null
           && getDeviceScopeGeneration(wakeDirectoryScope, normalizedTarget) !== capturedWakeScopeGen
         )
-        // Unknown-source snapshot (no `directoryScope`): any authoritative directory removal of
-        // this target while the wake is in flight invalidates sending before `socket.send`.
         : getAnyScopePruneGeneration(normalizedTarget) !== capturedAnyScopePruneGenBeforeRead;
       if (
         scopeInvalidated
@@ -889,9 +811,6 @@ export function createWolService(ports: WolServicePorts) {
     try {
       assertWakeContextAndAuth();
       const { devices, authoritative, directoryScope } = await readDirectorySnapshot();
-      // Re-verify account, controller auth, and explicit global revocation first, then handle
-      // snapshot absence BEFORE checking directory-scope generation (since Desktop `handleListDevices`
-      // notifies `onDevicesListed` synchronously before returning an empty directory).
       assertWakeContextAndAuth();
 
       const targetDevice = devices.find((d) => d.deviceId === normalizedTarget);
@@ -941,8 +860,6 @@ export function createWolService(ports: WolServicePorts) {
       if (!limit.allowed) {
         throw new Error(`[WOL_RATE_LIMITED] Wake rate limit exceeded; retry after ${Math.ceil(limit.retryAfterMs / 1000)}s`);
       }
-      // Synchronously reserve the rate-limit slot BEFORE awaiting UDP I/O so concurrent
-      // wake requests for the same target cannot bypass per-target cooldown or window caps.
       rateLimiter.recordWake(controllerDeviceId, normalizedTarget);
 
       let packetsSent = 0;
@@ -969,7 +886,6 @@ export function createWolService(ports: WolServicePorts) {
           if (abortedByGuard || isWakeAbortError(error)) {
             throw error;
           }
-          // Continue trying remaining matched interfaces if multiple NICs share the LAN.
         }
       }
 
@@ -1035,9 +951,6 @@ export function createWolService(ports: WolServicePorts) {
     assertRemoteControllerAuthorized(controllerDeviceId, context);
 
     if (request.op === 'profile') {
-      // Raw NIC / MAC profiles require an explicit, identity-bound proxy authorization
-      // (`isProfileProxyAuthorized(controllerDeviceId)`). Self-reported `platform` values
-      // alone are never trusted; unauthorized same-account peers only receive redacted `probe` summaries.
       if (
         !ports.isProfileProxyAuthorized
         || !ports.isProfileProxyAuthorized(controllerDeviceId)
@@ -1106,7 +1019,6 @@ export function createWolService(ports: WolServicePorts) {
       );
     }
 
-    // request.op === 'power'
     const { accountScope } = requireAccountContext();
     const capturedAccountGen = accountGeneration;
     if (ports.isRemotePowerControlEnabled() !== true) {
@@ -1187,9 +1099,6 @@ export function createWolService(ports: WolServicePorts) {
       });
     }
 
-    // Authoritative directory membership updates (pruning, online-disabled revocation, and
-    // invalidating queued/in-flight first-time syncs) ALWAYS read and apply independently of
-    // any hung/slow peer `op: 'profile'` syncs so fresh removals are never swallowed.
     let snapshot: WolAccountDirectorySnapshot;
     if (providedSnapshot) {
       snapshot = providedSnapshot;
@@ -1215,18 +1124,10 @@ export function createWolService(ports: WolServicePorts) {
     if (canPruneScope && effectiveScope) {
       applyScopedDirectoryMembership(accountScope, selfDeviceId, devices, effectiveScope, authoritative);
     } else {
-      // Transport-subset (`encryptedOnly`) / partial / stale snapshots cannot prove directory-wide
-      // absence, so never prune absent devices or invalidate unrelated in-flight syncs.
-      // Still apply explicit per-device online-disable signals (strictly marked
-      // `remoteControlExplicitlyDisabled: true`) on returned rows.
       applyPerDeviceDisabledState(accountScope, selfDeviceId, devices, false);
     }
     if (devices.length === 0) return;
 
-    // Bind in-flight invalidation to the device rows' known originating directory (`effectiveScope`)
-    // even when this snapshot is partial/non-pruning, while keeping dedup & cooldown buckets
-    // (`syncBucket`) separate between partial and complete directories so a partial sync never
-    // blocks a subsequent complete directory from stamping `directoryScopes` on confirmed members.
     const syncInvalidationScope = effectiveScope ?? '';
     const persistScope = canPruneScope ? effectiveScope : undefined;
     const syncBucket = persistScope ?? `partial:${syncInvalidationScope}`;
@@ -1246,10 +1147,6 @@ export function createWolService(ports: WolServicePorts) {
     });
     if (onlinePeers.length === 0) return;
 
-    // Capture each queued peer's global AND scope-specific generations at batch-selection time and
-    // register a unique per-request entry so a peer removed from `syncInvalidationScope` while
-    // waiting for a slot OR awaiting its first profile reply is skipped and never written back,
-    // while an exiting pre-account-switch sync can never clear a new account's registration.
     const versionScope = persistScope ?? (syncInvalidationScope || undefined);
     const batch = onlinePeers.map((peer) => {
       const syncEntry: ActiveSyncEntry = {
@@ -1268,9 +1165,6 @@ export function createWolService(ports: WolServicePorts) {
         capturedPeerGen: getDeviceGeneration(peer.deviceId),
         capturedScopeGen: getDeviceScopeGeneration(syncInvalidationScope, peer.deviceId),
         capturedAnyScopePruneGen: getAnyScopePruneGeneration(peer.deviceId),
-        // Cross-handle disk/cache snapshot at directory-selection time so a sibling handle pruning,
-        // deleting, or isolating this device's `versionScope` before our RPC reply arrives rejects
-        // stale write-back even on a clean disk read.
         capturedScopeVersion: registry.captureDeviceScopeVersion(accountScope, peer.deviceId, versionScope),
       };
     });
@@ -1301,8 +1195,6 @@ export function createWolService(ports: WolServicePorts) {
       )
     );
 
-    // Share a single service-wide MAX_CONCURRENT_PEER_OPS limit across overlapping sync batches
-    // so concurrent directory refreshes never exceed MAX_CONCURRENT_PEER_OPS in-flight profile RPCs.
     await Promise.all(
       batch.map(async ({
         peer,
@@ -1377,10 +1269,6 @@ export function createWolService(ports: WolServicePorts) {
                 }
               }
             } catch (error) {
-              // Explicit revocation / refusal from the target (e.g. "代发唤醒" revoked, controller
-              // revoked, or remote control disabled) MUST purge cached disk/memory profiles and bump
-              // device generation so stale in-flight syncs/wakes cannot proceed. Transient offline /
-              // timeout / network failures keep the cached profile so normal offline WOL still works.
               if (
                 isExplicitWolProfileRevocationError(error)
                 && !disposed
@@ -1440,7 +1328,6 @@ export function createWolService(ports: WolServicePorts) {
     const outdatedProxies: string[] = [];
     const remotePowerEnabledDeviceIds: string[] = [];
 
-    // 1. Check whether THIS computer itself can act as a same-LAN WOL proxy.
     const localInterfaces = getLocalInterfaces();
     const localWakeable = await computeLocalWakeableTargets(
       accountScope,
@@ -1454,10 +1341,6 @@ export function createWolService(ports: WolServicePorts) {
       proxyMap.set(item.deviceId, list);
     }
 
-    // 2. Probe online controllable same-account desktop peers under a single overall round
-    //    deadline so multi-batch slow/unresponsive peers never exceed caller timeouts or drop
-    //    local + already-completed proxy results. A peer that already rejected the WOL channel on
-    //    its current link stays outdated without another request.
     const markOutdated = (deviceId: string) => {
       if (!outdatedProxies.includes(deviceId)) outdatedProxies.push(deviceId);
     };
@@ -1722,12 +1605,6 @@ export function createWolService(ports: WolServicePorts) {
     directoryEpoch += 1;
   }
 
-  /**
-   * Handles an authenticated peer presence event (shared by Desktop & Node Host `onPresenceChanged`).
-   * Only an explicit online-disabled presence (`online === true && remoteControlEnabled === false`)
-   * invalidates the cached WOL profile and in-flight work; normal offline (`online === false`)
-   * preserves the cached profile so Wake-on-LAN remains available.
-   */
   function handlePeerPresenceChange(presence: {
     deviceId: string;
     online: boolean;
@@ -1736,7 +1613,6 @@ export function createWolService(ports: WolServicePorts) {
     if (disposed) return { invalidated: false };
     const id = presence.deviceId.trim();
     if (!id) return { invalidated: false };
-    // A peer going offline may come back upgraded: ask it again next time instead of trusting an older rejection.
     if (presence.online === false) revokePeerVerdict(id);
     if (presence.online === true && presence.remoteControlEnabled === false) {
       forgetDevice(id);

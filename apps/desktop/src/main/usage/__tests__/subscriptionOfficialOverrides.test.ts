@@ -27,8 +27,6 @@ it.each([
   vi.setSystemTime(new Date('2026-09-11T12:00:00Z'));
   const official = providerReferencePriceQuote(providerId, modelId, registry, { agent, officialOnly: true })!;
   expect(official).toBeDefined();
-  // The catalog quote is already merged against a supplier tariff. Only output
-  // was explicitly edited; the other supplier fields must not enter subscription value.
   const supplier = { ...official, inputPerMtok: 999, cacheReadPerMtok: 888, cacheCreatePerMtok: 777 };
   const target = { providerId, modelId, agent };
   const baseReference = { ...supplier, cacheReadPerMtok: 888, cacheCreatePerMtok: 777 };

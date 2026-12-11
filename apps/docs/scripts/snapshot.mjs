@@ -1,4 +1,3 @@
-// Materialize validated bilingual Markdown on a CI checkout. All executable files come from main.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -33,7 +32,6 @@ export function restoreSnapshot(entries, contentDir = CONTENT_DIR, { forbiddenSe
   const writes = new Map();
   for (const entry of entries) {
     const slug = entry.page.slug;
-    // An editorial change on main takes precedence over the older generated pair.
     if (entry.base !== baseline(contentDir, slug)) continue;
     if (active.has(slug) || !/^[a-f0-9]{40}$/.test(entry.revision)
       || !/^\d{4}-\d{2}-\d{2}$/.test(entry.verified)) throw Error('Invalid guide snapshot metadata');

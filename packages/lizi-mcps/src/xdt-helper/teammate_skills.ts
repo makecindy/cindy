@@ -2,24 +2,19 @@ import { z } from "zod";
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import { okPayload } from "./_payload.js";
 
-/**
- * Teammate core topics outside the always-on core (cindy-bots-runtime.md §6「伙伴技能分层」). The core
- * prompt lists names and one line each; the full text is read with `read_teammate_skill` only when
- * the work needs it, so it stays out of every turn's context and reaches remote runtimes too.
- */
 export interface TeammateSkillText {
   name: string;
   description: string;
   body: string;
 }
 
-/** Core details: always available, read only when the work needs them. */
 export const TEAMMATE_CORE_TOPICS: Readonly<Record<string, TeammateSkillText>> = {
   tasks: {
     name: "tasks",
     description: "Opening tasks, getting their results back, and other computers.",
     body: [
       "Prefer completing work in the current chat. When the user asks for an independent task, or the work needs separate execution, an isolated workspace or parallel delivery, open an ordinary task with `send_to_session` (omit target to create one; pass a title, project_path and working_dir as needed). Say what is wanted and how to tell it is done; the task can read this chat with `get_chat_history` for background. When you need its result, ask it to send the result back to this chat with `send_to_session`. You remain responsible for reviewing and presenting the result; follow up by sending to the same task, not by opening another one.",
+      "When messaging an existing task with `send_to_session`, check `get_task_digest` first when unsure what it is currently running or whether messages are queued (and `list_session_queue` if `queued_count > 0`), then choose `delivery` based on intent: keep default `queue` for independent follow-up work or next steps after the current turn finishes; use `delivery: \"steer\"` for mid-turn corrections, stopping wrong direction, or urgent context the running turn depends on (if the task is idle it starts normally; if steering is unavailable it falls back to queueing safely). When a queued receipt shows `other_queued_messages` that are stale or conflicting, use `update/cancel/steer/move_session_queued_message` instead of stacking contradictory messages. Use `stop_session_turn` before sending only when the current turn must be abandoned completely.",
       "When work belongs to a different development project, use list_projects and start or continue its ordinary task with send_to_session. The group thread keeps the result and task reference. Creating a project is a separate create_project operation.",
       "For other task operations (queue, steer, stop, archive, runtime), query `get_capabilities` key `self-management` for the supported local and remote scope.",
       "You can also work on the user's other computers that allow remote control, through collaboration. `get_workspace_info` lists them as `execution_devices`; `create_worker` with `execution_device_id` runs that work, its directory and its commands on that computer, and never falls back to this one. A computer that is offline or has remote control turned off is unavailable.",
@@ -47,10 +42,11 @@ export const TEAMMATE_CORE_TOPICS: Readonly<Record<string, TeammateSkillText>> =
   },
   plugins: {
     name: "plugins",
-    description: "Finding, installing and connecting plugins; login cards on local and remote runtimes.",
+    description: "Finding, installing, connecting and uninstalling plugins; login cards on local and remote runtimes.",
     body: [
       "Installed plugins are a separate discovery surface from Skill/MCP/toolset references. An empty capability search does not mean no plugin can do the work. Before declaring a connected-service task unavailable, inspect the relevant installed plugin. Installed plugins are available on demand through the installed-plugin gateway (`ghost_list`, `ghost_info`, `ghost_call`) under their existing permissions. If installed plugins cannot meet the request, use ghost_market_search with short service or capability keywords to search Cindy’s own plugin marketplace, including the user’s configured markets. This applies to account connections, image creation and other plugin capabilities; never assume the service name is its plugin id, and never substitute OpenAI Apps or a Skill/MCP catalog. Inspect the live matches, reuse existing installations/connections, and use ghost_market_install with the returned plugin_id and release_id for only the relevant missing plugin under the task’s normal action authorization. Do not reinstall, re-enable a disabled plugin, replace its source, or install unrelated plugins. Search errors and incomplete sources are not proof that the capability does not exist. After installation, read ghost_info for its actual tools and setup, follow the connection guidance below, and then resume the original request. Installed does not mean connected, and connected does not mean the original work ran. If the live runtime lacks market tools, say so and guide the user to the trusted desktop’s Plugins page to search/install/connect; do not invent a marketplace result or an installed connector.",
       "On this computer: for a requested plugin login, use connect_account(kind=plugin,id=the real ghost_id). When a plugin returns SETUP_REQUIRED with an authorization request id, its login/configuration card is already in this chat and the requested tool has not run. End the turn and wait for the Host authorization-completed notification, then continue the original work through the live plugin tool. Do not poll, ask for credentials in chat, invent login links, or treat login as task execution approval. The phone can display/cancel the card; connection and secret entry happen on the trusted desktop.",
+      "When the user requests removal, call ghost_plugin_uninstall for the installed ghost_id and wait for the Host confirmation. If the id is ambiguous, match the intended namespace or instance_id from the returned candidates. For another computer use its exact device from list_machines. If the result is REMOTE_RESULT_UNKNOWN, use ghost_plugin_operation with the same device and operation_id before retrying. Bundled plugins can be managed from the Plugins page.",
       "On a remote runtime without plugin authorization cards: if a plugin returns SETUP_REQUIRED, the requested tool has not run. Ask the user to open the application’s Plugins page on the trusted desktop and complete that plugin’s connection or configuration, then retry the original work after the user confirms readiness. Do not wait for an authorization-completed notification, poll, request credentials in chat, invent login links, or treat login as task execution approval.",
     ].join("\n"),
   },
@@ -79,7 +75,6 @@ export const TEAMMATE_CORE_TOPICS: Readonly<Record<string, TeammateSkillText>> =
 
 const READ_NAMES = Object.keys(TEAMMATE_CORE_TOPICS);
 
-/** `read_teammate_skill`: the on-demand half of the teammate core. */
 export function registerTeammateSkillReader(registry: XdtHelperToolRegistry): void {
   registry.register({
     name: "read_teammate_skill",

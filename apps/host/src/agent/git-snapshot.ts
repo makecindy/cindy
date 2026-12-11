@@ -5,14 +5,13 @@ import {
   type GitSnapshotCoordinatorHostDeps,
 } from '../../../desktop/src/main/maker-host/gitSnapshotHostCore.js';
 
-/**
- * The desktop Git snapshot coordinator (gitSnapshotHostCore.ts) for Host tasks:
- * same savepoint refs (refs/cindy/savepoints/<task id>), attempt journal,
- * deterministic after-edit labels, and settings.
- */
-export function createHostGitSnapshot(maker: Pick<Maker, 'getSessionMeta'>, deps: GitSnapshotCoordinatorHostDeps = {}) {
+export function createHostGitSnapshot(
+  maker: Pick<Maker, 'getSessionMeta'> & Partial<Pick<Maker, 'getSession'>>,
+  deps: GitSnapshotCoordinatorHostDeps = {},
+) {
   return createGitSnapshotCoordinator({
     getSessionMeta: id => maker.getSessionMeta(id),
+    ...(typeof maker.getSession === 'function' ? { getSession: id => maker.getSession!(id) } : {}),
   }, deps);
 }
 

@@ -8,7 +8,6 @@ const COMMIT = /^[0-9a-f]{40}$/i;
 const IDENTITY_FORMAT = '%an%x00%ae%x00%at%x00%s';
 const checksFailed = () => Object.assign(new Error('checksFailed'), { code: 'checksFailed' });
 
-/** A truncated history must not silently omit a change from the preservation check. */
 async function listedCommits(git: ContentGit, cwd: string, args: string[]): Promise<string[]> {
   const lines = (await git(['log', ...args], cwd)).split(/\r?\n/).filter(Boolean);
   const count = Number(
@@ -20,7 +19,6 @@ async function listedCommits(git: ContentGit, cwd: string, args: string[]): Prom
   return lines;
 }
 
-/** Reapplying the original three-tree change must leave the checked tree unchanged. */
 async function alreadyCarried(
   git: ContentGit,
   cwd: string,
@@ -39,9 +37,6 @@ async function alreadyCarried(
   } catch (error) {
     if ((error as { exitCode?: number }).exitCode === 1) return false;
   }
-  // Older Git has no merge-tree --merge-base. read-tree compares the original
-  // blobs and modes at their actual paths, without fuzzy patch placement. It
-  // cannot prove every text merge; an ambiguous result goes to user review.
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-carried-'));
   try {
     const index = path.join(temporary, 'index');
@@ -55,12 +50,6 @@ async function alreadyCarried(
   }
 }
 
-/**
- * Changes missing from the adopted result. Identity only locates a possible
- * rewrite: its original, position-aware tree change must be present there too.
- * Neither patch-id (which drops hunk positions) nor words surviving somewhere in
- * a file prove that an edit kept its target or its execution conditions.
- */
 export async function uncarriedChanges(
   git: ContentGit,
   cwd: string,
@@ -109,9 +98,6 @@ export async function uncarriedChanges(
       if (voucher.used || voucher.key !== key) continue;
       const tree = (await git(['rev-parse', `${voucher.commit}^{tree}`], cwd)).trim();
       if (!(await alreadyCarried(git, cwd, `${commit}^`, commit, voucher.commit, tree))) continue;
-      // A later personal change may intentionally supersede an earlier one. Its
-      // corresponding replay commit can prove that the earlier edit was applied,
-      // but one commit must never vouch for two same-identity changes.
       voucher.used = true;
       vouched = true;
       break;

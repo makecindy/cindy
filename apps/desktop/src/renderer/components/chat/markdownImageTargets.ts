@@ -10,8 +10,6 @@ import {
 import { isManagedMarkdownVideoUrl } from './markdownMedia';
 import { RAW_IMAGE_TARGET_PROP } from './remarkPreserveRawLocalDestinations';
 
-// Built on first use: MarkdownRenderer imports this module too (gallery
-// occurrences), so its plugin list may not be initialised at module load.
 let parser: ReturnType<typeof createParser> | undefined;
 function createParser() {
   return unified().use(remarkParse).use(REMARK_PLUGINS_PRIVILEGED);
@@ -19,16 +17,9 @@ function createParser() {
 function parseRendered(markdown: string, preserveLineCount = false): Root {
   const markdownImageParser = (parser ??= createParser());
   const normalized = normalizeMarkdownRendererContent(markdown, preserveLineCount);
-  // Pass the source as the file, as react-markdown does: source-span plugins read it.
   return markdownImageParser.runSync(markdownImageParser.parse(normalized), normalized) as Root;
 }
 
-/**
- * Per-session cache for image targets extracted from completed assistant
- * messages. The content is checked as well as the client id because a live
- * message is updated in place while it streams; stale targets must never
- * leak into the next turn.
- */
 export interface MarkdownImageTargetCacheEntry {
   content: string;
   targets: string[];
@@ -36,7 +27,6 @@ export interface MarkdownImageTargetCacheEntry {
 
 export type MarkdownImageTargetCache = Map<string, MarkdownImageTargetCacheEntry>;
 
-/** 与 MarkdownRenderer 同源解析，只返回实际会进入 img renderer 的图片地址。 */
 export function extractRenderedMarkdownImageTargets(markdown: string, insideCarousel = false): string[] {
   if (!markdown.includes('![') && !/<img/i.test(markdown)) return [];
 
@@ -60,20 +50,14 @@ export function extractRenderedMarkdownImageTargets(markdown: string, insideCaro
       return;
     }
     const image = node as Image;
-    // Markdown image syntax can carry generated videos. Those targets are
-    // rendered by ChatVideoView and must not be counted as images for inline
-    // image fallback / delivery decisions.
     addUrl(image.url);
   });
   return urls;
 }
 
 export interface MarkdownGalleryImage {
-  /** Destination the img renderer receives under RAW_IMAGE_TARGET_PROP. */
   target: string;
-  /** Source offset of the image in the rendered (normalised) text, when known. */
   offset: number | undefined;
-  /** Carousel slide section suffix when extracted from a ````carousel fence. */
   sectionSuffix?: string;
 }
 
@@ -82,10 +66,6 @@ export interface ExtractMarkdownGalleryOptions {
   insideCarousel?: boolean;
 }
 
-/**
- * Every image the renderer shows, in document order and with repeats (reference
- * images resolve through their definition). Videos are excluded.
- */
 export function extractMarkdownGalleryImages(
   markdown: string,
   options: ExtractMarkdownGalleryOptions = {},
@@ -131,12 +111,6 @@ export interface MarkdownGalleryOccurrenceRef {
   occurrence: number;
 }
 
-/**
- * Assign per-section occurrence indices matching `MarkdownRenderer`'s
- * `gallerySection` (including carousel slide suffixes). Shared by chat
- * `replyGalleryImages` and `TextLightbox` document galleries so repeated
- * images across carousel slides or after carousels match the clicked slide.
- */
 export function assignMarkdownGalleryOccurrences(
   entries: readonly MarkdownGalleryImage[],
   baseSection: string,
@@ -151,10 +125,6 @@ export function assignMarkdownGalleryOccurrences(
   });
 }
 
-/**
- * Which repeat of `target` in `markdown` the rendered image at `offset` is (0 for
- * the first). Undefined when the image cannot be located.
- */
 export function markdownImageOccurrence(
   markdown: string,
   target: string,
@@ -170,13 +140,6 @@ export function markdownImageOccurrence(
 
 const EMPTY_IMAGE_TARGETS: readonly string[] = Object.freeze([]);
 
-/**
- * Read or populate the completed-message cache used by MessageStream.
- * Plain prose without image syntax short-circuits without entering the Map;
- * entries for image-bearing messages stay cached while loaded in the window
- * (avoiding sequential-scan LRU thrashing when >256 image replies are loaded)
- * and are pruned by MessageStream as messages leave the render window.
- */
 export function extractCachedRenderedMarkdownImageTargets(
   markdown: string,
   cache: MarkdownImageTargetCache,

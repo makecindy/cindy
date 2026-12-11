@@ -6,7 +6,8 @@ import {
   installedGhostStoragePart,
   resolvePluginInstanceQuery,
 } from '../../../../shared/pluginIdentity';
-import { uniquePluginInstallCandidate } from '../../../../shared/pluginMarket';
+import { uniquePluginInstallCandidate, type PluginMarketInstallEntry } from '../../../../shared/pluginMarket';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
@@ -18,27 +19,20 @@ import {
   marketReviewTargetsInstalledGhost,
 } from './pluginMarketPresentation';
 
-/** The plugin a prompt asks for. */
 export interface PluginInPlaceTarget {
   ghostId: string;
-  /** Required source; null is the root source. Omitted: any single source. */
+  installSource?: PluginMarketInstallEntry;
   namespace?: string | null;
-  /** Market listing the prompt already knows about. */
   marketPluginId?: string;
-  /** Also bring an installed copy to its newer market release. */
   update?: boolean;
-  /** This action needs a task page that can show another computer's devices. */
   requireRemoteTaskView?: boolean;
-  /** Also turn the plugin back on in this project when it was turned off here. */
   workingDir?: string | null;
 }
 
 export type PluginInPlaceResult =
   | { status: 'ready'; ghost: InstalledGhost; changed: 'installed' | 'enabled' | 'updated' | null }
   | { status: 'cancelled' }
-  /** Not something to settle here (several sources, recovery, setup): the plugin's own page. */
   | { status: 'page'; route: string }
-  /** No single trusted source exists. */
   | { status: 'unavailable' }
   | { status: 'failed'; messageKey: string };
 
@@ -47,7 +41,6 @@ const installedRoute = (ghost: InstalledGhost) =>
 const marketRoute = (pluginId: string) => `/plugins?market=${encodeURIComponent(pluginId)}`;
 
 function failure(error: unknown, market: boolean): PluginInPlaceResult {
-  // Cancelling the install confirmation is the user's answer, not a failure.
   if (extractIpcError(error)?.code === 'MUTATION_CANCELLED') return { status: 'cancelled' };
   return {
     status: 'failed',
@@ -71,18 +64,11 @@ function readInstalled(target: PluginInPlaceTarget) {
   );
 }
 
-/**
- * Make a plugin usable where the user asked for it, with the plugins page's own
- * checks: the market release and manifest the user is shown are the ones Main
- * installs, Main asks for permission in this window, a source is never switched,
- * and with several candidate sources nothing is chosen for the user.
- */
 export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Promise<PluginInPlaceResult> {
   const resolved = readInstalled(target);
   if (resolved.status === 'ambiguous') return { status: 'page', route: '/plugins' };
   if (resolved.status === 'unique') {
     let ghost = resolved.ghost;
-    // Recovering an unverified install has its own explanation on the plugin page.
     if (ghost.approval.state !== 'approved' || ghost.retirement) return { status: 'page', route: installedRoute(ghost) };
     let changed: 'enabled' | 'updated' | null = null;
     if (target.update && !(target.requireRemoteTaskView && ghost.manifest.taskView?.remote === true)) {
@@ -99,18 +85,11 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
           return target.requireRemoteTaskView
             ? { status: 'unavailable' }
             : { status: 'page', route: installedRoute(ghost) };
-        // A release is a remedy only if this exact source actually supplies the
-        // required page. Version equality or a newer release alone proves nothing.
         if (target.requireRemoteTaskView && (
           !marketItemMatchesInstalledGhost(detail, ghost) ||
           detail.manifest.taskView?.remote !== true
         )) return { status: 'unavailable' };
-        ghost = (await window.electronAPI.pluginMarket.install(detail.pluginId, {
-          expectedReleaseId: detail.releaseId,
-          expectedManifest: detail.manifest,
-          expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval),
-          allowSourceReplacement: false,
-        })).ghost;
+        ghost = (await installReviewedMarketRelease(detail, target.installSource, ghostInstallApprovalToken(ghost.approval))).ghost;
         changed = 'updated';
       } catch (error) {
         return failure(error, true);
@@ -147,7 +126,7 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
     if (detail.ghostId !== candidate.ghostId || detail.namespace !== candidate.namespace ||
         (target.requireRemoteTaskView && detail.manifest.taskView?.remote !== true)) return { status: 'unavailable' };
     if (detail.installState !== 'not-installed') return { status: 'page', route: marketRoute(detail.pluginId) };
-    const { ghost } = await installReviewedMarketRelease(detail);
+    const { ghost } = await installReviewedMarketRelease(detail, target.installSource);
     await turnOnInProject(ghost, target.workingDir);
     return { status: 'ready', ghost, changed: 'installed' };
   } catch (error) {
@@ -157,11 +136,6 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
 
 const inFlight = new Set<string>();
 
-/**
- * The shared way a prompt offers a plugin: one click makes it usable here, with
- * the usual confirmation from Main; only what cannot be settled here opens the
- * plugin's page. `onReady` continues what the user was doing.
- */
 export function usePluginInPlace() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -179,14 +153,8 @@ export function usePluginInPlace() {
       target: PluginInPlaceTarget,
       options: {
         onReady?: (ghost: InstalledGhost) => void | Promise<void>;
-        /** Replaces opening the plugin page, e.g. to keep a "come back here" request. */
         onPage?: (route: string) => void;
-        /** Explain a missing compatible release in the context of this action. */
         unavailableMessageKey?: string;
-        /**
-         * Whether what the user asked from is still on screen. When not, the result is
-         * still reported, but nothing continues or navigates for it.
-         */
         isCurrent?: () => boolean;
       } = {},
     ): Promise<PluginInPlaceResult | null> => {
@@ -194,6 +162,7 @@ export function usePluginInPlace() {
       if (inFlight.has(key)) return null;
       inFlight.add(key);
       setBusy(key);
+      const owner = getDataOwnerGeneration();
       try {
         const result = await makePluginUsableInPlace(target);
         if (!mounted.current) return result;
@@ -210,9 +179,17 @@ export function usePluginInPlace() {
             if (current) await options.onReady?.(result.ghost);
             break;
           case 'page':
-            if (!current) break;
+            if (!current || !isDataOwnerGenerationCurrent(owner)) break;
             if (options.onPage) options.onPage(result.route);
-            else navigate(result.route);
+            else {
+              const pluginId = new URLSearchParams(result.route.split('?')[1]).get('market');
+              if (target.installSource && (pluginId || result.route === '/plugins')) {
+                navigate(result.route, {
+                  state: { pluginInstallEntry: { pluginId, ghostId: target.ghostId, namespace: target.namespace, source: target.installSource,
+                    dataOwnerId: owner.dataOwnerId, dataOwnerGeneration: owner.generation } },
+                });
+              } else navigate(result.route);
+            }
             break;
           case 'unavailable':
             toast.info(t(options.unavailableMessageKey ?? 'newChat.pluginSuggestions.unavailable'));

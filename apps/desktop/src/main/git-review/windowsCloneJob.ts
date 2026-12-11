@@ -3,8 +3,6 @@ import { WINDOWS_PROCESS_JOB_SOURCE } from '@cindy/maker-core/windows-process-jo
 
 const encodedCommand = (source: string) => Buffer.from(source, 'utf16le').toString('base64');
 
-// Windows PowerShell 5 does not preserve empty or quoted native arguments.
-// Give ProcessStartInfo a CRT-quoted command line and bypass the shell.
 function quoteArgument(arg: string): string {
   const quoted = arg.replace(/\\+|"/g, (part: string, offset: number) => {
     if (part === '"') return '\\"';
@@ -14,7 +12,6 @@ function quoteArgument(arg: string): string {
   return `"${quoted}"`;
 }
 
-// The gate cannot launch Git until the supervisor attaches the original Process handle.
 const startGit = encodedCommand(`
 $ErrorActionPreference = 'Stop'
 if ([Console]::ReadLine() -ne 'start') { exit 1 }
@@ -29,7 +26,6 @@ $git.WaitForExit()
 exit $git.ExitCode
 `);
 
-// Reserved protocol statuses. A clean Git exit is mapped to either success or failure.
 export const WINDOWS_CLONE_CANCELLED = 220;
 const superviseClone = encodedCommand(`
 $ErrorActionPreference = 'Stop'
@@ -47,7 +43,6 @@ ${WINDOWS_PROCESS_JOB_SOURCE}
   $info.RedirectStandardInput = $true
   $info.RedirectStandardOutput = $true
   $child = [Diagnostics.Process]::Start($info)
-  # Reserve the supervisor stdout for the one-byte completion receipt.
   $drain = $child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
   [CindyWindowsProcessJob]::Attach($child.Handle)
   $released = $true
@@ -63,7 +58,6 @@ ${WINDOWS_PROCESS_JOB_SOURCE}
   elseif ($child.ExitCode -ne 0) { $status = 1 }
 } catch {
   if ($released) { exit 1 }
-  # The gate never received permission to launch Git.
   $status = 1
 } finally {
   if ($null -ne $child) { $child.Dispose() }

@@ -69,8 +69,70 @@ export const REMOTE_SSH_IPC: readonly HostIpcEntry[] = [
     timeoutMs: 245_000, awaitsAcceptedWork: true },
   { channel: 'maker:remote-ssh:disconnect', contractVersion: 1, audience: ['local'], access: 'write',
     sender: 'trusted-app-renderer', params: [PARAM], result: RESULT },
-  // Connection admission, including hold, applies even to this read-only catalog.
+  { channel: 'maker:remote-ssh:install-agent', contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', params: [{ type: 'object', properties: {
+      ...PARAM.properties, agentKind: { type: 'string', enum: ['codex'] },
+    } }], result: { type: 'object', properties: {
+      ok: { type: 'boolean', literal: true },
+      result: { type: 'object', properties: {
+        agentKind: { type: 'string', enum: ['codex'] },
+        ready: { type: 'boolean', literal: true },
+        installed: { type: 'boolean', literal: true },
+        installedVersion: { type: 'string' },
+        nodeReady: { type: 'boolean', literal: false },
+        nodeVersion: { type: 'string', nullable: true },
+        installDir: { type: 'string', maxLength: 0 },
+        binaryPath: { type: 'string', nullable: true },
+        error: { type: 'string', nullable: true },
+      } },
+    } }, timeoutMs: 570_000, awaitsAcceptedWork: true },
   { channel: 'maker:remote-ssh:list-codex-models', contractVersion: 1, audience: ['local'], access: 'write',
     sender: 'trusted-app-renderer', params: [PARAM], result: { type: 'array', items: CODEX_PROVIDER },
     timeoutMs: 60_000 },
+  { channel: 'maker:remote-ssh:prepare-codex-daemon', contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', params: [PARAM],
+    result: { type: 'object', properties: { ready: { type: 'boolean', literal: true } } },
+    timeoutMs: 330_000, awaitsAcceptedWork: true },
+];
+
+export const SET_SSH_AUTO_CONNECT = 'maker:remote-ssh:set-auto-connect';
+export const UPDATE_SSH_PREFERENCES = 'maker:remote-ssh:update-preferences';
+
+const AUTO_CONNECT: HostIpcSchema = { type: 'boolean' };
+const SAVED_PREFERENCES: HostIpcSchema = {
+  type: 'object', properties: {
+    displayName: { type: 'string', optional: true },
+    autoConnect: AUTO_CONNECT,
+    agentProxy: { type: 'oneOf', optional: true, variants: [
+      { type: 'object', properties: {
+        enabled: { type: 'boolean' }, mode: { type: 'string', enum: ['env'] },
+        proxyUrl: { type: 'string' },
+      } },
+      { type: 'object', properties: {
+        enabled: { type: 'boolean' }, mode: { type: 'string', enum: ['tunnel'] },
+        localHost: { type: 'string' }, localPort: { type: 'number', integer: true },
+        remotePort: { type: 'number', integer: true },
+      } },
+    ] },
+  },
+};
+
+export const CLOSED_REMOTE_SSH_PREFERENCES_IPC: readonly HostIpcEntry[] = [
+  { channel: SET_SSH_AUTO_CONNECT, contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', awaitsAcceptedWork: true,
+    params: [{ type: 'object', properties: { ...PARAM.properties, autoConnect: AUTO_CONNECT } }],
+    result: { type: 'object', properties: { ok: { type: 'boolean', literal: true }, autoConnect: AUTO_CONNECT } } },
+  { channel: UPDATE_SSH_PREFERENCES, contractVersion: 1, audience: ['local'], access: 'write',
+    sender: 'trusted-app-renderer', awaitsAcceptedWork: true,
+    params: [{ type: 'object', properties: { ...PARAM.properties,
+      displayName: { type: 'string', optional: true },
+      agentProxy: { type: 'object', optional: true, nullable: true, properties: {
+        enabled: { type: 'boolean' }, mode: { type: 'string', enum: ['tunnel', 'env'], optional: true },
+        localHost: { type: 'string', optional: true },
+        localPort: { type: 'number', integer: true, optional: true },
+        remotePort: { type: 'number', integer: true, optional: true },
+        proxyUrl: { type: 'string', optional: true },
+      } },
+    } }],
+    result: SAVED_PREFERENCES },
 ];

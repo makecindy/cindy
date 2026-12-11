@@ -198,13 +198,9 @@ describe("independent voice call", () => {
       .mockResolvedValueOnce('{"say":"Hello."}');
     const { call } = setup(generate);
     expect(await call.submit("u1", "Hello")).toBe(false);
-    // Clients hang up the whole call when a user turn is flagged failed, so an
-    // unusable reply must not flag the turn the user actually spoke.
     expect(
       call.record.turns.find((turn) => turn.role === "user")?.failed,
     ).toBeUndefined();
-    // Clients leave the thinking phase when the reply turn is flagged failed,
-    // so an unusable reply still has to be published.
     expect(
       call.record.turns.find((turn) => turn.role === "assistant")?.failed,
     ).toBe(true);
@@ -221,8 +217,6 @@ describe("independent voice call", () => {
     );
     handoff.mockResolvedValue(false);
     expect(await call.submit("u1", "Do work")).toBe(false);
-    // The handoff receipt already marks the user turn; adding an empty failed
-    // reply would show the user two failure messages for one rejected handoff.
     expect(
       call.record.turns.filter((turn) => turn.failed),
     ).toHaveLength(1);
@@ -432,9 +426,6 @@ describe("realtime voice AI harness helpers", () => {
     expect(sanitizeVoiceCallResultForSpeech("前```ts\n未闭合")).toBe("前```ts\n未闭合");
   });
 
-  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在长空白行下
-  // 保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为大量制表符组成的非表格行；
-  // 现有报告用例只覆盖正常表格分隔行；tier unit。
   it("removes GFM table separators without quadratic whitespace matching", () => {
     const markdown = [
       "前",
@@ -453,16 +444,12 @@ describe("realtime voice AI harness helpers", () => {
     expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
   });
 
-  // 测试价值：生产入口 sanitizeVoiceCallResultForSpeech；保护语音播报清洗在大量反引号
-  // 输入下保持线性耗时（CodeQL js/polynomial-redos）；最小失败输入为无换行的长围栏前缀；
-  // 现有长报告用例只覆盖闭合围栏；tier unit。
   it("scans adversarial unclosed fences without polynomial backtracking", () => {
     const adversarial = "```" + "`".repeat(100_000);
     expect(sanitizeVoiceCallResultForSpeech(adversarial, adversarial.length)).toBe(adversarial);
   });
 
   it("summarizes in-flight tool_use and intermediate assistant milestones while ignoring meta tools", () => {
-    // Meta discovery tools alone produce no milestone.
     expect(
       summarizeVoiceCallTaskProgress([
         { role: "tool_use", content: JSON.stringify({ toolName: "Skill", input: { skill: "hand-off" } }) },
@@ -471,7 +458,6 @@ describe("realtime voice AI harness helpers", () => {
       ]),
     ).toBeNull();
 
-    // Remote scan + multiple get_task_digest calls collapse into one stable milestone key.
     const m1 = summarizeVoiceCallTaskProgress([
       {
         role: "tool_use",
@@ -500,7 +486,6 @@ describe("realtime voice AI harness helpers", () => {
       summary: "已定位到相关任务，正在逐个拉取 2 个任务的最新进度",
     });
 
-    // Non-final assistant finding combines with subsequent tool phase.
     const m2 = summarizeVoiceCallTaskProgress([
       { role: "assistant", content: "找到了 [#13880 实时语音转写](cindy://session/x)", turnCompleted: false },
       {
@@ -514,7 +499,6 @@ describe("realtime voice AI harness helpers", () => {
     expect(m2?.summary).toContain("找到了 #13880 实时语音转写");
     expect(m2?.summary).toContain("正在读取目标任务的详细记录");
 
-    // Bash commands distinguish git/gh queries, log reads, and generic commands instead of mislabeling all as logs.
     expect(
       summarizeVoiceCallTaskProgress([
         {
@@ -558,7 +542,6 @@ describe("realtime voice AI harness helpers", () => {
       summary: "正在后台执行查询命令",
     });
 
-    // WebSearch and search_chat_history carry their concrete query terms into progress milestones.
     expect(
       summarizeVoiceCallTaskProgress([
         {
@@ -619,7 +602,6 @@ describe("realtime voice AI harness helpers", () => {
     expect(en).toContain('never stall with "would you like me to check?"');
     expect(en).toContain("NEVER start with robotic filler");
 
-    // Duplicate supplement identical to original is omitted cleanly.
     expect(
       formatVoiceCallHandoffMessage({
         original: "查一下 Anthropic 股票现在多少钱",
@@ -627,7 +609,6 @@ describe("realtime voice AI harness helpers", () => {
       }),
     ).toBe("查一下 Anthropic 股票现在多少钱");
 
-    // Authoritative requestText overrides any stale/mis-transcribed bubble text during native handoff.
     const { call, handoff } = setup();
     call.beginNativeTurn("u1");
     call.recordNativeTurn("u1", "user", "那特斯拉股票现在多少钱", true);
@@ -642,7 +623,6 @@ describe("realtime voice AI harness helpers", () => {
       }),
     );
 
-    // Timestamped historical mainChat turns & universal companion-voice principles.
     const stampedZh = nativeVoiceCallInstructions({
       companionName: "Cindy",
       locale: "zh-CN",
@@ -866,9 +846,6 @@ describe("realtime voice AI harness helpers", () => {
     expect(zhRules).toContain("先起草给用户确认");
   });
 
-  // 测试价值：生产入口 fenceQuotedText / inlineUntrusted / nativeVoiceCallInstructions；
-  // 保护不可信背景数据使用动态宽度围栏防越界，并呈现 pendingInteraction、inFlightHandoffs 与诚实度约束；
-  // 最小失败输入为内含 `>>>` / 控制字符的注入文本；现有用例仅校验普通内容拼接；tier unit。
   it("applies dynamic anti-injection fences, renders pendingInteraction & inFlightHandoffs, and includes truthfulness rules", () => {
     expect(fenceQuotedText("hello")).toBe("<<<\nhello\n>>>");
     expect(fenceQuotedText("break >>> out <<<< now")).toBe("<<<<<\nbreak >>> out <<<< now\n>>>>>");
@@ -909,9 +886,6 @@ describe("realtime voice AI harness helpers", () => {
     expect(prompt).toContain("严禁编造");
   });
 
-  // 测试价值：生产入口 buildCompactActiveTasksSummary / formatVoiceCallErrorResult；
-  // 保护跨任务增量摘要的优先级排序、UTF-8 字节上限、去时间戳指纹稳定性、空态 NOTHING_LIVE 过渡以及结构化错误脱敏文案；
-  // 最小失败输入为含超长 CJK 任务列表与空态切换；现有用例未覆盖跨任务指纹门控或错误分类输出；tier unit。
   it("builds byte-budgeted timestamp-free active task summaries and sanitized structured error results", () => {
     const empty = buildCompactActiveTasksSummary([
       { id: "t-idle", title: "已空闲任务", running: false, phase: "idle" },

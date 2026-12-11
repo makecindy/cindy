@@ -1,19 +1,10 @@
-/**
- * A task can move to another computer and continue there. Messages sent to its old id follow it;
- * the tool result tells the calling Agent where the task is now, so it sends there next time.
- */
-
-/** The target task had moved to another computer; the message went (or was meant to go) here. */
 export interface TaskMovedReceipt {
-  /** Where the task continues: deviceId::sessionId, or a bare id when that is this computer. */
   targetSessionId: string;
   deviceName?: string;
 }
 
-/** Whether the message reached the task where it continues now. */
 export type MovedDelivery = "delivered" | "not-delivered" | "unknown";
 
-/** A failed send's code says whether the message may still have arrived. */
 export function failedDelivery(errorCode: string): MovedDelivery {
   return errorCode === "DELIVERY_UNKNOWN" ? "unknown" : "not-delivered";
 }
@@ -27,7 +18,6 @@ function movedNote(moved: TaskMovedReceipt, delivery: MovedDelivery): string {
     : `原任务已移到${where}继续，新地址是 ${moved.targetSessionId}，这条消息没有送达。`;
 }
 
-/** Fields added to a tool result when the target had moved. */
 export function movedFields(
   moved: TaskMovedReceipt | undefined,
   delivery: MovedDelivery,

@@ -1,11 +1,3 @@
-/**
- * Target side of new-computer setup: compares another computer's snapshot with this
- * computer and decides, per item, whether it will be copied, is already the same, keeps
- * this computer's own value, or cannot be copied (docs/product-rules/new-device-setup-migration.md).
- *
- * Pure: every local fact is passed in, so the same rules are unit-tested without Electron.
- * Nothing here installs or writes anything.
- */
 import {
   isLoopbackProviderUrl,
 } from '@cindy/model-providers';
@@ -37,7 +29,6 @@ import type {
 } from '../../shared/setupMigration.js';
 import { SETUP_MIGRATION_SECRETS_KEY, isPortableRendererPrefKey } from '../../shared/setupMigration.js';
 
-/** Built-in tools whose switch only works after local OS permissions; handled by the checklist. */
 export const SETUP_LOCAL_PERMISSION_TOOL_IDS: ReadonlySet<string> = new Set(['computer', 'android']);
 
 export interface TargetGhostFact {
@@ -48,12 +39,10 @@ export interface TargetGhostFact {
   builtin: boolean;
 }
 
-/** What this computer's marketplace offers for one source plugin, read before planning. */
 export interface TargetCatalogFact {
   pluginId: string;
   releaseId: string;
   version: string;
-  /** Permissions this computer would confirm; null when they cannot be computed yet. */
   consent: GhostInstallConsentFacts | null;
 }
 
@@ -61,7 +50,6 @@ export interface TargetSettingsFact {
   id: string;
   platforms?: readonly string[];
   samePlatformOnly?: boolean;
-  /** Values the user already changed on this computer. */
   customized: Record<string, unknown>;
 }
 
@@ -72,25 +60,17 @@ export interface SetupPlanInputs {
   source: { deviceId: string; name: string };
   snapshot: SetupSnapshot;
   ghosts: TargetGhostFact[];
-  /** Keyed by the source plugin's market id. Missing = not offered here. */
   catalog: ReadonlyMap<string, TargetCatalogFact>;
-  /** Custom markets already added on this computer, by market name. */
   marketNames: ReadonlySet<string>;
-  /** Global skills already installed here, by name, with their on/off state. */
   localSkills: ReadonlyMap<string, { enabled: boolean }>;
   settings: TargetSettingsFact[];
   mcpIds: ReadonlySet<string>;
   providerIds: ReadonlySet<string>;
-  /** Effective built-in tool switches here, and whether the user set them. */
   builtinTools: ReadonlyMap<string, { enabled: boolean; userSet: boolean }>;
   access: { remoteControlEnabled: boolean; keepAwake: boolean };
-  /** Built-in keys already saved here; those are never replaced. */
   builtinKeys: ReadonlySet<string>;
-  /** Plugin keys (`plugin:<ns>:<ghostId>`) whose declared user keys are already saved here. */
   pluginSecretsComplete?: ReadonlySet<string>;
-  /** SSH aliases this computer already has (Cindy's file and the user's own config). */
   sshHostIds: ReadonlySet<string>;
-  /** Built-in OAuth/subscription provider ids already connected on this computer. */
   connectedBuiltinOAuthIds?: ReadonlySet<string>;
 }
 
@@ -105,7 +85,6 @@ function findTargetGhost(
   const sameId = ghosts.filter((ghost) => ghost.ghostId === plugin.ghostId);
   return (
     sameId.find((ghost) => ghost.namespace !== undefined && (ghost.namespace ?? null) === plugin.namespace) ??
-    // A legacy pending install has no confirmed namespace yet; one same-id install is the same plugin.
     (sameId.length === 1 && sameId[0].namespace === undefined ? sameId[0] : undefined)
   );
 }
@@ -135,7 +114,6 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
       consent: null,
     };
     if (local) {
-      // Already here: only an on/off difference is worth copying.
       plugins.push({ ...base, state: local.enabled === plugin.enabled ? 'present' : 'ready' });
       continue;
     }
@@ -153,7 +131,6 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
         continue;
       }
       const catalog = plugin.pluginId ? input.catalog.get(plugin.pluginId) : undefined;
-      // A market added during apply is read then; its permissions are confirmed one by one.
       plugins.push({ ...base, state: 'ready', consent: catalog?.consent ?? null });
       continue;
     }
@@ -177,7 +154,6 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
       enabledOnSource: skill.enabled,
     };
     const local = input.localSkills.get(skill.name);
-    // Already here: only an on/off difference is worth copying, as for plugins.
     if (local) return { ...base, state: local.enabled === skill.enabled ? ('present' as const) : ('ready' as const) };
     if (skill.origin !== 'installed' && skill.origin !== 'published') {
       if (skillsTransferable) {
@@ -310,7 +286,6 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
   }
   for (const id of snapshot.hints.builtinKeys) {
     if (id === 'xai') {
-      // Legacy peers reported xAI (SuperGrok OAuth) inside builtinKeys; route to sign-in instead of API key.
       if (!connectedBuiltinOAuth.has('xai')) {
         addChecklist({ id: 'provider-sign-in:xai', kind: 'provider-sign-in', label: 'xAI', ref: 'xai' });
       }
@@ -334,7 +309,6 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
         state: input.sshHostIds.has(host.id) ? ('present' as const) : ('ready' as const),
       }))
     : [];
-  // Older computers only report how many servers they have.
   if (!transferable && snapshot.hints.sshHostCount > 0) {
     addChecklist({ id: 'ssh', kind: 'ssh', label: String(snapshot.hints.sshHostCount) });
   }
@@ -358,11 +332,6 @@ export function buildSetupPlan(input: SetupPlanInputs): SetupMigrationPlan {
   };
 }
 
-/**
- * Keys the other computer may copy: API-key connections and MCP with credentials that will be
- * created here, built-in keys this computer lacks, and plugins that had keys set up there. OAuth
- * sign-ins are never listed; they stay on the checklist.
- */
 function secretsItem(
   input: SetupPlanInputs,
   items: {
@@ -393,10 +362,6 @@ function secretsItem(
   return refs.length > 0 ? { key: SETUP_MIGRATION_SECRETS_KEY, state: 'ready', items: refs } : null;
 }
 
-/**
- * Values to copy are the other computer's changes that this computer has not changed itself.
- * Values the user already changed here are kept, even when they differ.
- */
 export function splitSettingsValues(
   source: Record<string, unknown>,
   targetCustomized: Record<string, unknown>,

@@ -1,19 +1,3 @@
-/**
- * broadcastTargets.test.ts
- * ---------------------------------------------------------------------------
- * Regression (P0-4.1): `broadcastToAllWindows` must only push high-frequency
- * `maker:*` events to app-content chat/sidebar windows, skipping hidden ghost
- * sandboxes, overlays, login popups, destroyed windows, and the prewarmed
- * hidden resource-usage window.
- *
- * Production entry: `selectMakerBroadcastTargets` / `shouldReceiveMakerBroadcast`.
- * Coverage gap: existing maker-ipc tests injected stubbed `broadcastToAllWindows`
- * callbacks and never exercised window target filtering.
- * Minimal input: list containing main, secondary, detached RSB, ghost sandbox,
- * voice overlay, prewarmed resource-usage, and destroyed BrowserWindow stubs.
- * Tier: unit.
- */
-
 import { describe, expect, it } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -76,13 +60,6 @@ describe('selectMakerBroadcastTargets', () => {
     expect(shouldReceiveMakerBroadcast(disposedWcWin)).toBe(false);
   });
 
-  // 测试价值:
-  // - 生产入口与可观察结果: selectMakerBroadcastTargets / shouldReceiveMakerBroadcast；验证未指派的隐藏预热副窗
-  //   被排除在高频 maker:* 广播之外，指派摘除预热标记后恢复接收广播。
-  // - Bug／规则依据: docs/dev-rules/electron-security-and-process-boundaries.md §3.1（隐藏预热窗口不接收高频流式广播）。
-  // - 现有覆盖缺口: 原用例仅覆盖 resource-usage 窗口，未覆盖预热 spare 副窗的状态切换。
-  // - 最小失败输入: 标记为 app-content 且 markPrewarmedSecondaryWindow 的存活窗口。
-  // - tier: unit。
   it('skips prewarmed spare secondary windows until they are assigned', () => {
     const spareWin = fakeWindow(9199);
     markAppContentWindow(spareWin);

@@ -13,9 +13,6 @@ import {
   resolveRootPackageScript,
 } from "../dev-terminal.mjs";
 
-// Unit: dev:terminal CLI parses optional --title (including after pnpm's leading `--`),
-// normalizes script-level `--`, and rejects unknown or blank flags.
-// Minimal input: argv vectors. Tier: unit.
 test("parseDevTerminalCliArgs parses title, script name, and forwarded arguments", () => {
   assert.deepEqual(
     parseDevTerminalCliArgs(["dev:host"]),
@@ -39,9 +36,6 @@ test("parseDevTerminalCliArgs parses title, script name, and forwarded arguments
   assert.throws(() => parseDevTerminalCliArgs(["--bogus", "dev:host"]), /Unknown dev:terminal option/);
 });
 
-// Unit: resolveRootPackageScript enforces an allowlist of declared root package.json scripts and
-// blocks recursive dev:terminal invocation.
-// Minimal input: temp package.json with scripts map. Tier: unit.
 test("resolveRootPackageScript allows declared scripts and rejects unknown or recursive targets", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-terminal-pkg-"));
   try {
@@ -64,10 +58,6 @@ test("resolveRootPackageScript allows declared scripts and rejects unknown or re
   }
 });
 
-// Unit: buildDarwinDetachedPnpmCommand guards against recursive detach, strips stale bridge proxies,
-// avoids synthetic `--` under pnpm v11, quotes POSIX paths/args safely on every host OS, forwards
-// explicit desktop/mobile dev env overrides, and pauses on non-zero failure exit codes.
-// Minimal input: POSIX root dir with space + forwarded args + env. Tier: unit.
 test("buildDarwinDetachedPnpmCommand builds safe guarded shell command for Ghostty tabs", () => {
   const command = buildDarwinDetachedPnpmCommand({
     rootDir: "/tmp/cindy worktree",
@@ -107,11 +97,6 @@ test("detached dev:host keeps explicit profile selectors and clears stale ones",
   assert.doesNotMatch(other, /CINDY_HOST_(DATA_DIR|REGION)/);
 });
 
-// Unit: maybeDetachDevCommandInDarwinTerminal detaches opt-in manual dev commands into Ghostty once,
-// keeps headless callers (such as mobile:sim:up) inline when only ambient CINDY_DEV_TERMINAL_DETACH=1
-// is set, strips --detach-terminal (and orphaned leading `--`), respects CINDY_DEV_TERMINAL_SPAWNED=1,
-// and stays inline on non-macOS platforms.
-// Minimal input: temp repo + injected launcher spy. Tier: unit.
 test("maybeDetachDevCommandInDarwinTerminal detaches once on macOS and protects headless callers", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-terminal-detach-"));
   try {
@@ -132,7 +117,6 @@ test("maybeDetachDevCommandInDarwinTerminal detaches once on macOS and protects 
       { detachTerminal: true, passthrough: [] },
     );
 
-    // Default (no flag, no env) stays inline.
     const inline = maybeDetachDevCommandInDarwinTerminal({
       scriptName: "dev:host",
       label: "host",
@@ -148,8 +132,6 @@ test("maybeDetachDevCommandInDarwinTerminal detaches once on macOS and protects 
     });
     assert.deepEqual(inline, { detached: false, passthrough: ["--region=cn"] });
 
-    // Regression: headless callers (e.g. mobile:sim:up spawning sim-start.mjs) must stay inline
-    // even when ~/.zshrc exports CINDY_DEV_TERMINAL_DETACH=1.
     const headless = maybeDetachDevCommandInDarwinTerminal({
       scriptName: "dev:host",
       label: "host",
@@ -165,7 +147,6 @@ test("maybeDetachDevCommandInDarwinTerminal detaches once on macOS and protects 
     });
     assert.deepEqual(headless, { detached: false, passthrough: ["--region=cn"] });
 
-    // Inside a spawned Ghostty tab, CINDY_DEV_TERMINAL_DETACH=1 must not recurse.
     const spawned = maybeDetachDevCommandInDarwinTerminal({
       scriptName: "dev:host",
       label: "host",
@@ -181,7 +162,6 @@ test("maybeDetachDevCommandInDarwinTerminal detaches once on macOS and protects 
     });
     assert.deepEqual(spawned, { detached: false, passthrough: ["--region=cn"] });
 
-    // Ambient CINDY_DEV_TERMINAL_DETACH=1 in an interactive human shell detaches once.
     const envLaunches = [];
     const envDetached = maybeDetachDevCommandInDarwinTerminal({
       scriptName: "dev:host",
@@ -201,7 +181,6 @@ test("maybeDetachDevCommandInDarwinTerminal detaches once on macOS and protects 
     assert.equal(envDetached.detached, true);
     assert.equal(envLaunches.length, 1);
 
-    // Explicit --detach-terminal launches even from a non-TTY caller, with flag stripped.
     const launches = [];
     const detached = maybeDetachDevCommandInDarwinTerminal({
       scriptName: "dev:host",
@@ -228,7 +207,6 @@ test("maybeDetachDevCommandInDarwinTerminal detaches once on macOS and protects 
     assert.ok(!launches[0].command.includes("--detach-terminal"));
     assert.ok(launches[0].command.includes("'--region=cn'"));
 
-    // Non-macOS with explicit --detach-terminal warns and stays inline.
     const warnings = [];
     const linux = maybeDetachDevCommandInDarwinTerminal({
       scriptName: "dev:host",

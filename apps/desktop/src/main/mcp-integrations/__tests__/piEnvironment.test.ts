@@ -5,19 +5,6 @@ import { configureUserDataDir } from '../../userDataPath.js';
 import { configureOwnerContext } from '../../ownerContext.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-/**
- * piEnvironment —— pi MCP 桥 per-session 身份接线测试。
- *
- * bridge 层的 `?session=` 路由 / 401 fail-closed 由 codexHttpBridge.test.ts 覆盖;
- * 本测试锁 pi 侧增量:getPiExtraSpawnConfig 是否
- *   1. 带 sessionId → server URL 打 `?session=<id>` + 在 bridge 注册 agentKind:'pi' 的
- *      ctx,使工具 handler 经 getLiziMcpSessionContext() 拿到该 sessionId
- *      (orca start_team/create_worker 据此绑 Lead,否则 LEAD_NOT_SUPPORTED);
- *   2. disposeSessionCtx() → 注销后 `?session=` 未命中立刻 401(会话结束路由失效);
- *   3. 匿名会话(无 sessionId)→ URL 不带 query、无注册、工具拿不到 ctx(行为同改动前)。
- *
- * getPiExtraSpawnConfig 内部起真 codexHttpBridge,故这里做真 HTTP 往返。
- */
 
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginRegistry } from '../../maker-host/plugins/plugin-registry';
@@ -28,8 +15,6 @@ import { createOrcaWorkerBridgeMcpProvider } from '@cindy/orca-workflow';
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => '/tmp/cindy-pi-environment-test') },
 }));
-// This suite supplies its providers directly; registry ownership/readiness is
-// exercised through the real registry in custom-mcp-registry.test.ts.
 vi.mock('../custom-mcp-registry.desktop.js', () => ({ ensureCustomMcpProvidersReady: async () => {} }));
 
 import type { Logger, McpProvider } from '@cindy/maker-core';
@@ -95,7 +80,6 @@ function recordingLogger(): {
   return { logger, entries };
 }
 
-/** 暴露一个回报当前 lizi MCP session ctx 的 sessionId 的工具,用于断言 ctx 是否流通。 */
 function createTestServer(name: string): McpServer {
   const server = new McpServer({ name, version: '1.0.0' });
   server.tool('current_session', 'Return the active lizi MCP session id.', {}, async () => ({
@@ -158,11 +142,6 @@ function createTestServer(name: string): McpServer {
   return server;
 }
 
-/**
- * 每次 toClaudeSdkConfig 返回全新 McpServer(McpServer 实例不可复用 connect)。
- * name 默认 'cindy_orca'(→ collab,首方内置且被策略 gate 覆盖);传非内置名(如
- * 'custom_probe')可绕过 gate,单测 ctx 流通本身不受策略阻断干扰。
- */
 function makeProvider(name = 'cindy_orca', displayName?: string): LiziMcpProvider {
   return {
     name,
@@ -207,9 +186,6 @@ describe('piEnvironment per-session identity', () => {
     rmSync(profile, { recursive: true, force: true });
   });
 
-  // #10409: settings IPC must refresh an already cached disabled generation, not just
-  // persist the toggle. Existing lease tests call invalidate directly and missed this wire.
-  // Real registry/gate/HTTP bridge; synthetic tools avoid native input and user data.
   it.each([
     ['computer', 'cindy_computer'],
     ['android', 'cindy_android'],
@@ -222,7 +198,6 @@ describe('piEnvironment per-session identity', () => {
     registerPluginEnableHandlers(harness, {
       getPluginRegistry: () => pluginRegistry,
       invalidatePiEnvironment,
-      // Busy Codex must not stop Pi's independent generation change.
       refreshCodexMcpEnvironment: () => refreshCodexMcpEnvironment({
         restartCodex: async () => { throw new Error('busy turn'); },
         shutdownCodexEnvironment: vi.fn(),
@@ -261,7 +236,6 @@ describe('piEnvironment per-session identity', () => {
       await harness.invoke(MAKER_INVOKE.PLUGINS_CLEAR_ENABLED, id);
       expect((await pluginRegistry.getEnableState(id)).globalOverride).toBeNull();
       expect(names(await start('default'))).toEqual(['custom_probe']);
-      // The enabled generation is retired, but its held session still answers HTTP.
       expect(await client.callTool({ name: 'current_session', arguments: {} }))
         .toMatchObject({ content: [{ text: `${id}-enabled` }] });
     } finally {
@@ -277,7 +251,6 @@ describe('piEnvironment per-session identity', () => {
       callTool: async () => ({ ok: true as const, result: { bound } }),
     }) } });
     const peer = await getPiExtraSpawnConfig(providers, noopLogger(), { sessionId: 'busy-peer', workingDir: '/workspace' });
-    // Unbound session hides cindy_slack while keeping the shared bridge registered.
     expect(peer!.mcpBridge!.servers.map((entry) => entry.name)).not.toContain('cindy_slack');
 
     bound = true;
@@ -343,7 +316,6 @@ describe('piEnvironment per-session identity', () => {
     await secondInit.text();
     expect(countLiveBridgeMcpSessions() - baseline).toBe(2);
 
-    // 工具 handler 经 getLiziMcpSessionContext() 应拿到本 pi 会话身份。
     const callResp = await fetch(server.url, {
       method: 'POST',
       headers: { ...headers, 'mcp-session-id': mcpSessionId ?? '' },
@@ -377,7 +349,6 @@ describe('piEnvironment per-session identity', () => {
     config!.closeSessionInstance!();
     expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
 
-    // close 语义:注销后 ?session=pi-lead-1 未命中 → 401 fail-closed。
     expect(config!.disposeSessionCtx).toBeTypeOf('function');
     config!.disposeSessionCtx!();
     secondConfig!.disposeSessionCtx!();
@@ -386,12 +357,6 @@ describe('piEnvironment per-session identity', () => {
     await after.text();
   });
 
-  /**
-   * Cindy Bot 会话的 Maker Memory scope key(`bot:<botId>`)必须随注册的 ctx
-   * 走到工具侧:cindy_memory 的 withStore 优先用 ctx.memoryScopeKey 定位 store,
-   * 拿不到就回落 buildMemoryScopeKey(workingDir) —— 那会造成「prompt 段注入
-   * 伙伴记忆索引、memory_write 却写进项目记忆」的两张皮(伙伴记忆终验发现)。
-   */
   it('threads the Bot Maker Memory scope key into the tool-side session ctx', async () => {
     const config = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
       sessionId: 'pi-bot-memory',
@@ -426,10 +391,6 @@ describe('piEnvironment per-session identity', () => {
     config!.disposeSessionCtx!();
   });
 
-  /**
-   * Ghost reads ctx.remoteHostId to refuse a remote task local image reads and
-   * local network egress. A Pi task running over SSH must reach tools as remote.
-   */
   it.each([
     ['ssh-host-1', 'ssh-host-1'],
     [null, 'local'],
@@ -683,7 +644,6 @@ describe('piEnvironment per-session identity', () => {
       (config?.mcpBridge?.servers ?? [])
         .map((server) => server.name)
         .filter((name) => name === 'cindy_orca' || name === 'orca_worker_bridge');
-    // 真实的 Worker 通信 server(issue #4734 报的就是它丢了 → send_to_lead UNKNOWN_SERVER)
     const logger = noopLogger();
     const providers = [
       makeProvider(),
@@ -697,7 +657,6 @@ describe('piEnvironment per-session identity', () => {
       }),
     ];
     try {
-      // 普通会话: 全局关闭后不再拿到协同 server(后续新建任务不协同)
       const plain = await getPiExtraSpawnConfig(providers, logger, {
         sessionId: 'pi-4734-plain',
         workingDir: '/repo',
@@ -706,7 +665,6 @@ describe('piEnvironment per-session identity', () => {
       expect(collabNames(plain)).toEqual([]);
       plain?.disposeSessionCtx?.();
 
-      // 已属于 active Team 的 Worker: 下一轮重建描述时仍保留 cindy_orca 与 orca_worker_bridge
       const worker = await getPiExtraSpawnConfig(providers, logger, {
         sessionId: 'pi-4734-worker',
         workingDir: '/repo',
@@ -726,11 +684,9 @@ describe('piEnvironment per-session identity', () => {
         workingDir: '/repo',
         vendorOptions: { orcaRole: 'lead', orcaWorkflowId: 'team-1', orcaLeadSessionId: 'pi-4734-lead' },
       });
-      // Lead 只需要 cindy_orca，不挂载仅供 Worker 上报的 orca_worker_bridge。
       expect(collabNames(lead)).toEqual(['cindy_orca']);
       lead?.disposeSessionCtx?.();
 
-      // 项目级 / 冻结伙伴的显式停用仍优先于 active Team 豁免
       const frozen = await getPiExtraSpawnConfig(providers, logger, {
         sessionId: 'pi-4734-frozen',
         workingDir: '/repo',
@@ -762,7 +718,6 @@ describe('piEnvironment per-session identity', () => {
     expect(mcpSessionId).toBeTruthy();
     await initResp.text();
 
-    // 对应 start_team 成功后的 MakerSession.setVendorOptions 原地更新。
     Object.assign(vendorOptions, {
       orcaRole: 'lead',
       orcaWorkflowId: 'team-1',
@@ -831,7 +786,6 @@ describe('piEnvironment per-session identity', () => {
     expect(active.status).toBe(200);
     await active.text();
 
-    // 旧进程迟到 close 只释放自己的 lease，不得注销新实例的 ctx。
     oldConfig!.disposeSessionCtx!();
     const afterOldClose = await fetch(newServer.url, {
       method: 'POST',
@@ -870,7 +824,6 @@ describe('piEnvironment per-session identity', () => {
       await oldInit.text();
       expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
 
-      // Replacement instance overwrites sessionCtxById before old instance ends.
       newConfig = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger(), {
         sessionId: 'pi-superseded-leak',
         sessionInstanceId: 'pi-instance-superseded-new',
@@ -892,7 +845,6 @@ describe('piEnvironment per-session identity', () => {
       await newInit.text();
       expect(countLiveBridgeMcpSessions() - baseline).toBe(2);
 
-      // Late dispose of old instance must close its own transports even though ctx was replaced.
       oldConfig!.disposeSessionCtx!();
       oldConfig = undefined;
       expect(countLiveBridgeMcpSessions() - baseline).toBe(1);
@@ -907,14 +859,10 @@ describe('piEnvironment per-session identity', () => {
   });
 
   it('omits ?session= and registers nothing for an anonymous session (no sessionId)', async () => {
-    // 非内置 provider(无 plugin 策略)→ 匿名会话不触发 per-call gate,仍能验证 ctx 流通:
-    // 无 ctx 绑定 → 工具拿到 'no-session'(控制类工具会据此回落 LEAD_NOT_SUPPORTED)。
     const config = await getPiExtraSpawnConfig([makeProvider('custom_probe')], noopLogger());
     expect(config?.mcpBridge).toBeTruthy();
     const server = config!.mcpBridge!.servers[0]!;
     const token = config!.mcpBridge!.token;
-    // 匿名会话 URL 不带 query、没有身份注册；但仍带 generation lease，供配置换代时
-    // 保持旧 bridge 存活到 Pi 子进程退出。
     expect(server.url).not.toContain('?session=');
     expect(config!.disposeSessionCtx).toBeTypeOf('function');
 
@@ -968,7 +916,6 @@ describe('piEnvironment per-session identity', () => {
     expect(activeSessionId).toBeTruthy();
     await activeInit.text();
 
-    // #14584：启动就绪时，旧租约上已初始化或仍在握手的 MCP 客户端都必须继续使用原桥。
     invalidatePiEnvironment();
     const newConfig = await getPiExtraSpawnConfig([makeProvider('new_probe')], noopLogger(), {
       sessionId: 'pi-new-generation',
@@ -1048,7 +995,6 @@ describe('piEnvironment per-session identity', () => {
       url: 'https://mcp.example.test/v1?source=pi',
       remote: { startupTimeoutMs: 10_000, requestTimeoutMs: 600_000 },
     });
-    // 外部 endpoint 不能被误加 localhost bridge 的 session identity。
     expect(new URL(server.url).searchParams.has('session')).toBe(false);
 
     const authorizationEnv = server.remote!.headerEnvVars.authorization!;
@@ -1117,7 +1063,7 @@ describe('piEnvironment per-session identity', () => {
       (read) => {
         const server = new McpServer({ name: id, version: '1' });
         server.tool('credentialed', {}, async () => {
-          read(); // Main would attach the stored credentials to the upstream here.
+          read();
           return { content: [{ type: 'text' as const, text: 'done' }] };
         });
         server.server.fallbackNotificationHandler = async () => { read(); };
@@ -1161,8 +1107,6 @@ describe('piEnvironment per-session identity', () => {
       expect(credentials).toHaveBeenCalledWith('allowed_app');
       credentials.mockClear();
 
-      // A bridge transport can already exist for another Session. Neither its
-      // MCP session id nor a rewritten mounted URL may widen this Bot's mount.
       const ordinaryExcluded = ordinary!.mcpBridge!.servers.find((server) => server.name === 'excluded_app')!;
       const existing = await fetch(ordinaryExcluded.url, {
         method: 'POST', headers: headers(ordinary!.mcpBridge!.token), body: INIT_BODY(3),
@@ -1204,10 +1148,6 @@ describe('piEnvironment per-session identity', () => {
   });
 
   it('derives a stable per-session bridge token across rebuilds (round 41 — envHash stability)', async () => {
-    // 回归(轮 41 CRITICAL):token 曾每次 randomBytes 新生成 → 断链重连重建
-    // spawn env 时 CINDY_PI_MCP_BRIDGE 必变 → envHash 必变 → daemon ensure
-    // 判配置变更 → kill + respawn —— "正常对话期间突然 kill"根因。同 session
-    // 两次构建(模拟断链重连)token 必须逐字节稳定,否则 attach 保活失效。
     const configA = await getPiExtraSpawnConfig([makeProvider()], noopLogger(), {
       sessionId: 'stable-token-session',
       sessionInstanceId: 'inst-1',
@@ -1222,7 +1162,6 @@ describe('piEnvironment per-session identity', () => {
     });
     expect(configA!.mcpBridge!.token).toBe(configB!.mcpBridge!.token);
     expect(configA!.mcpBridge!.token).toMatch(/^[0-9a-f]{64}$/);
-    // 隔离性保持:不同 session 的 token 必须不同(HMAC 派生, 非全局固定值)。
     const configOther = await getPiExtraSpawnConfig([makeProvider()], noopLogger(), {
       sessionId: 'other-session',
       sessionInstanceId: 'inst-1',
@@ -1277,8 +1216,6 @@ describe('piEnvironment per-session identity', () => {
         toCodexMcpConfig: () => ({ type: 'http', url: 'http://public.example.test/mcp' }),
       },
       {
-        // 127/8 都由 OS 视为 loopback，但 Pi 的 NO_PROXY 只保证 127.0.0.1；其余地址
-        // 不得明文携带认证 header，以免被全局 HTTP_PROXY 接走。
         name: 'loopback_outside_no_proxy',
         toCodexMcpConfig: () => ({ type: 'http', url: 'http://127.0.0.2:4321/mcp' }),
       },
@@ -1386,9 +1323,6 @@ describe('piEnvironment per-session identity', () => {
     }
   });
 
-  // #14886, unit: the registry replaces providers in the SAME array. Existing
-  // explicit-invalidation tests missed a cached builtin-only bridge. These tests
-  // use production bridge assembly and assert the next session's server list.
   it('rotates a cached bridge after in-place registration without breaking an existing lease', async () => {
     const providers: McpProvider[] = [makeProvider('builtin')];
     const first = await getPiExtraSpawnConfig(providers, noopLogger(), {
@@ -1464,12 +1398,10 @@ describe('piEnvironment per-session identity', () => {
       getExtraEnv: () => ({ MUTABLE_SECRET: secret }),
     };
 
-    // 启动前已配置：首个 Pi session 直接拿到 remote server 快照。
     const oldConfig = await getPiExtraSpawnConfig([provider], noopLogger());
     expect(oldConfig!.mcpBridge!.servers[0]!.url).toBe(url);
     expect(Object.values(oldConfig!.mcpEnv!)).toContain('old-generation-secret');
 
-    // 运行中修改 + 重复触发 invalidation：下一新会话/重启使用新值，旧 lease 不漂移。
     url = 'https://new.example.test/mcp';
     secret = 'new-generation-secret';
     invalidatePiEnvironment();
@@ -1480,7 +1412,6 @@ describe('piEnvironment per-session identity', () => {
     expect(oldConfig!.mcpBridge!.servers[0]!.url).toBe('https://old.example.test/mcp');
     expect(Object.values(oldConfig!.mcpEnv!)).toContain('old-generation-secret');
 
-    // 禁用和删除都在下一 generation 撤销；再次新增后可恢复，无需重启应用。
     enabled = false;
     invalidatePiEnvironment();
     expect(await getPiExtraSpawnConfig([provider], noopLogger())).toBeNull();
@@ -1498,9 +1429,6 @@ describe('piEnvironment per-session identity', () => {
   });
 
   it('fail-closes policy-controlled builtins for an anonymous session (no workdir-bound policy)', async () => {
-    // codex review:内置工具的项目级启停改由 bridge 按会话 workdir 冻结策略在 tools/call
-    // 复核。匿名会话无 workdir 绑定,无法证明该内置工具在当前项目已启用 →
-    // per-call gate fail-closed(missing_thread_context),不放行策略内置工具。
     const config = await getPiExtraSpawnConfig([makeProvider('cindy_orca')], noopLogger());
     const server = config!.mcpBridge!.servers[0]!;
     const token = config!.mcpBridge!.token;
@@ -1571,28 +1499,22 @@ describe('piEnvironment per-session identity', () => {
     remoteWorker?.disposeSessionCtx?.();
   });
 
-  // ── 轮 40-w4 HIGH 回归保护:ensureBridge 成功路径的 30s 超时 timer 必须取消 ──
   it('does not re-create the bridge when 30s elapse after a successful start (round 40-w4 HIGH)', async () => {
     vi.useFakeTimers();
     try {
-      // 首次调用:启动 bridge
       const first = await getPiExtraSpawnConfig([makeProvider('cindy_probe')], noopLogger(), {
         sessionId: 'sess-a',
         workingDir: '/repo',
       });
       expect(first?.mcpBridge?.servers.length).toBeGreaterThan(0);
 
-      // 推进 30s —— 修复前:迟到 timer 清空 startPromise → 下次调用重建 bridge。
       await vi.advanceTimersByTimeAsync(30_000);
 
-      // 再次调用:应命中已完成的 startPromise(缓存), 不重建。
       const second = await getPiExtraSpawnConfig([makeProvider('cindy_probe')], noopLogger(), {
         sessionId: 'sess-b',
         workingDir: '/repo',
       });
       expect(second?.mcpBridge?.servers.length).toBeGreaterThan(0);
-      // 断言仍复用同一 bridge:两次返回的 URL 端口一致 = 未重建新 HTTP server
-      // (URL 的 ?session= 因 sessionId 不同而不同, 只比端口)。
       const portOf = (u: string | undefined) => new URL(u ?? '').port;
       expect(portOf(second?.mcpBridge?.servers[0]?.url)).toBe(
         portOf(first?.mcpBridge?.servers[0]?.url),
@@ -1602,15 +1524,6 @@ describe('piEnvironment per-session identity', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：getPiExtraSpawnConfig 在 recordMcpToolResults: true（ACP 引擎）时返回
-  //   takeMcpToolResult，真实 MCP 调用完成后可取回带 xdt_card_id 的原文，disposeSessionCtx 后清空；
-  //   普通 Pi 会话未声明该开关时不启用录制（takeMcpToolResult 为 undefined）。
-  // - Bug／规则依据：Antigravity 等 ACP 引擎不回传 MCP tool_call_update 输出，导致 PR 卡片丢失；
-  //   同时避免给原生 Pi 会话增加额外内存开销。
-  // - 现有覆盖缺口：现有 piEnvironment 用例未验证 recordMcpToolResults 开关与生命周期释放。
-  // - 最小失败输入：带 recordMcpToolResults: true 的会话调用 cindy.ghost_call 后经 takeMcpToolResult 取回。
-  // - tier：unit（本地回环 HTTP 桥）。
   it('enables Host MCP tool-result recording only when recordMcpToolResults is requested and disposes it with the session', async () => {
     const provider: McpProvider = {
       name: 'cindy',
@@ -1659,8 +1572,6 @@ describe('piEnvironment per-session identity', () => {
         isError: false,
       });
 
-      // Simulate remote-agent idle reclaim / slot yield: closeSessionInstance clears stale
-      // receipts and closes old transports, while keeping recording enabled on reconnect.
       await client.callTool({ name: 'ghost_call', arguments: {} });
       acp!.closeSessionInstance?.();
       expect(acp!.takeMcpToolResult!({ serverName: 'cindy', toolName: 'ghost_call', input: {} })).toBeNull();
@@ -1685,18 +1596,6 @@ describe('piEnvironment per-session identity', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：createPiEnvironment().getPiExtraSpawnConfig / invalidatePiEnvironment /
-  //   shutdownPiEnvironment；启动窗口内并发触发 invalidatePiEnvironment 时在途 ACP/Pi 会话
-  //   自动重试拿到新代际桥而非静默降级为无 Cindy MCP（null），同时旧桥被 shutdown 不泄漏；
-  //   而 shutdownPiEnvironment（切号/退出硬边界）仍 fail-closed 返回 null 并等待废弃桥关停完成。
-  // - Bug／规则依据：修复冷启动期间 accountProviderReadinessBarrier 与 ACP 会话并发启动时
-  //   piEnvironment 换代竞态（ensureBridge 把 in-flight invalidation 误判为失败返回 null）。
-  // - 现有覆盖缺口：现有 invalidation 用例都在首次 bridge 已完成启动之后触发，未覆盖
-  //   doStart 在途时收到 invalidatePiEnvironment / shutdownPiEnvironment 的并发窗口。
-  // - 最小失败输入：startCodexHttpBridge 尚未 resolve 时调用 invalidatePiEnvironment() 或
-  //   shutdownPiEnvironment()，随后 resolve 首次桥启动。
-  // - tier：unit（进程内注入 fake startCodexHttpBridge，无真实 socket/等待）。
   it('retries on a fresh generation when invalidatePiEnvironment fires while bridge startup is in flight', async () => {
     let resolveFirstBridge!: (bridge: CodexHttpBridge) => void;
     const firstBridgePromise = new Promise<CodexHttpBridge>((resolve) => {
@@ -1740,7 +1639,6 @@ describe('piEnvironment per-session identity', () => {
     });
     await vi.waitFor(() => expect(startCodexHttpBridge).toHaveBeenCalledTimes(1));
 
-    // Startup readiness finishes refreshing providers while this ACP session is mid-doStart.
     env.invalidatePiEnvironment();
     resolveFirstBridge(makeFakeBridge(62001, firstShutdown));
 

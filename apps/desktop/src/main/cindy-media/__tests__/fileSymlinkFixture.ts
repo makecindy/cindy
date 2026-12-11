@@ -3,12 +3,6 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { expect, vi } from 'vitest';
 
-/**
- * Prefer a real file symlink. Unprivileged Windows cannot create one, so keep a
- * real external-file alias (hard link) and simulate only its lstat type bits.
- * Reads/writes and inode replacement remain real; no production operation is
- * mocked to reject. Directory attacks use real junctions instead of this helper.
- */
 export function fileSymlinkFixture(target: string, linkPath: string) {
   let native = true;
   try {
@@ -24,8 +18,6 @@ export function fileSymlinkFixture(target: string, linkPath: string) {
   const originalLstat = fsp.lstat.bind(fsp);
   const spy = native ? undefined : vi.spyOn(fsp, 'lstat').mockImplementation(async (candidate, opts) => {
     const stat = await originalLstat(candidate, opts);
-    // Stop reporting a link if the code replaced the fixture. Otherwise a
-    // constant mocked stat could hide the very unsafe mutation we are testing.
     if (path.resolve(String(candidate)) === path.resolve(linkPath)) {
       const exact = typeof stat.ino === 'bigint' ? stat : await originalLstat(candidate, { bigint: true });
       if (exact.dev === identity.dev && exact.ino === identity.ino) {

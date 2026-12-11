@@ -14,7 +14,6 @@ fs.mkdirSync(outNativeDir, { recursive: true });
 const cargoEnv = {
   ...process.env,
   PATH: `${path.join(os.homedir(), '.cargo', 'bin')}${path.delimiter}${process.env.PATH || ''}`,
-  // Avoid MSVC link.exe LNK1000 / linker-plugin-lto crashes under thin LTO on Windows x64.
   ...(process.platform === 'win32' ? { CARGO_PROFILE_RELEASE_LTO: 'false' } : {}),
 };
 

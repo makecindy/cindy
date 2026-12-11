@@ -13,6 +13,6 @@ export class LearnController extends LearnControllerCore {
       tryAcquire: name => tryAcquireSkillInstallLock(name, 'learn-apply'),
       getOwner: name => getSkillInstallLockOwner(name),
       acquireShared: name => acquireSharedSkillMutationLease([name]),
-    });
+    }, null);
   }
 }

@@ -15,13 +15,6 @@ import {
 } from '@/components/new-chat/GhostCommandDecoration';
 import type { GhostCommandSource } from '../../shared/ghostComposer';
 
-/**
- * 同名插件胶囊的来源标签在真实 DOM 里只出现一次:指令词含 CJK 标点时,
- * CjkPunctDecoration 会把同一颗胶囊切成多段,每段都带 data-ghost-cmd-origin,
- * 标签必须只由最后一段的 ::after 渲染(jsdom 不算伪元素,按 globals.css 的
- * 选择器在 DOM 上复核)。
- */
-
 const globalsSource = readFileSync(resolve(__dirname, '..', 'styles', 'globals.css'), 'utf8');
 let editor: Editor | null = null;
 
@@ -48,7 +41,6 @@ describe('ghost command source label in the rendered pill', () => {
     const segments = Array.from(
       editor.view.dom.querySelectorAll<HTMLElement>('.ghost-cmd-pill[data-ghost-cmd-origin]'),
     );
-    // The fixture really splits: otherwise this test would pass without exercising the rule.
     expect(segments.length).toBeGreaterThan(1);
     expect(segments.every((el) => el.dataset.ghostCmdOrigin === '团队共享')).toBe(true);
 

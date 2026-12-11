@@ -13,7 +13,6 @@ export const FILE_PEER_LOCAL = {
 export type FilePeerCommand =
   | { action: 'offer'; connection: string; servers: DesktopIceServer[]; streaming?: boolean }
   | { action: 'stats'; connection: string }
-  /** `body`: base64 block sent as the RPC binary body (peer advertised streamAttachments). */
   | { action: 'invoke'; connection: string; payload: string; timeoutMs?: number; body?: string }
   | { action: 'accept'; connection: string; servers: DesktopIceServer[]; sdp: string }
   | { action: 'answer'; connection: string; sdp: string }

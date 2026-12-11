@@ -9,9 +9,6 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-// Mirrors `UsageWidgetStore` / `MobileUsageWidgetSnapshot` in the app (TypeScript) and the iOS
-// widget model. The app writes the store into the app's files directory; the providers read it.
-
 private val antigravitySourceId = Regex(
   "(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$",
   RegexOption.IGNORE_CASE,
@@ -45,15 +42,12 @@ class WidgetSource(json: JSONObject) {
   val label: String? = json.nullableString("label")
   val level: String = json.optString("level", "normal")
   val fill: Double = json.optDouble("fill", 0.0)
-  /** Optional cycle remaining height 0...1 shown behind `fill` when 5h throttles below cycle. */
   val cycleFill: Double? = if (json.has("cycleFill") && !json.isNull("cycleFill")) json.optDouble("cycleFill").takeIf { it.isFinite() } else null
   val reserve: Boolean = json.optBoolean("reserve", false)
   val emphasized: Boolean = json.optBoolean("emphasized", false)
   val whenText: String = json.optString("when")
   val resetsAtMs: Double? = if (json.has("resetsAtMs") && !json.isNull("resetsAtMs")) json.getDouble("resetsAtMs") else null
-  /** Last reading of a computer that is offline now; drawn faded, `when` says its age. */
   val stale: Boolean = json.optBoolean("stale", false)
-  /** Will reset with quota unused at the current pace; the reset time colors as it nears. */
   val unusedAtReset: Boolean = json.optBoolean("unusedAtReset", false)
   val detail: WidgetDetail? = json.optJSONObject("detail")?.let(::WidgetDetail)
 }
@@ -84,9 +78,7 @@ class WidgetDay(json: JSONObject) {
   val money: List<Double> = json.optJSONArray("money").doubles()
   val paid: Double = json.optDouble("paid", 0.0)
   val tokens: List<Double> = json.optJSONArray("tokens").doubles()
-  /** Value per `WidgetUsage.models` entry, then everything else. */
   val models: List<Double>? = json.optJSONArray("models")?.doubles()
-  /** Tokens per `WidgetUsage.models` entry, then everything else. */
   val modelTokens: List<Double>? = json.optJSONArray("modelTokens")?.doubles()
   val acpEstimate = (json.opt("acpEstimate") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
   val hasMissingEstimate = json.opt("acpMissingPrice") as? Boolean
@@ -104,7 +96,6 @@ class WidgetUsage(json: JSONObject) {
   val scope: String = json.optString("scope", "all")
   val days: List<String> = json.optJSONArray("days").strings()
   val daily: List<WidgetDay> = json.optJSONArray("daily").objects().map(::WidgetDay)
-  /** Busiest models of the window, in color order; absent from older computers. */
   val models: List<WidgetModel>? = json.optJSONArray("models")?.objects()?.map(::WidgetModel)
 }
 
@@ -122,11 +113,6 @@ class WidgetSnapshot(private val json: JSONObject, sources: List<WidgetSource>? 
   fun withSources(sources: List<WidgetSource>) = WidgetSnapshot(json, sources)
 }
 
-/**
- * A chosen account as a widget stores it: the source id, logo and name in one string, the same
- * format as `AccountKey` in the iOS widget. Each computer names its own connections, so the same
- * subscription can have another id there; the logo and name find it.
- */
 class AccountKey(val id: String, val logo: String?, val name: String) {
   constructor(source: WidgetSource) : this(source.id, source.logo, source.name)
 
@@ -140,7 +126,6 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       return AccountKey(parts[0], parts.getOrNull(1)?.ifEmpty { null }, if (parts.size > 2) parts.drop(2).joinToString(SEPARATOR) else "")
     }
 
-    /** The sources the keys name, in key order and each once. */
     fun matching(keys: List<String>, sources: List<WidgetSource>): List<WidgetSource> {
       val found = mutableListOf<WidgetSource>()
       for (key in keys.map(::decode)) {
@@ -159,11 +144,6 @@ sealed class WidgetState {
 
   val snapshotOrNull: WidgetSnapshot? get() = (this as? Snapshot)?.snapshot
 
-  /**
-   * The quota widget's arrangement, like the Mac menu bar's settings: pinned accounts first in
-   * their order, hidden ones left out, the rest (accounts added later included) after them in the
-   * computer's order. Null when it changes nothing; hiding every account shows them all.
-   */
   fun arranged(pinned: List<String>, hidden: List<String>): Pair<WidgetState, Int>? {
     if (this !is Snapshot) return null
     val sources = snapshot.sources
@@ -193,7 +173,6 @@ sealed class WidgetState {
   }
 }
 
-/** `UsageWidgetStore` in the app: every computer's latest state and the automatic choice. */
 class WidgetStore(json: JSONObject) {
   class Computer(val id: String, val name: String)
 
@@ -210,7 +189,6 @@ class WidgetStore(json: JSONObject) {
     private const val PINS_KEY = "usageWidgetPins"
     private const val PIN_MAX_AGE_MS = 2L * 24 * 3600 * 1000
 
-    /** Not backed up: quota readings belong to the computers, not to a restored phone. */
     fun file(context: Context): File = File(context.noBackupFilesDir, FILE)
 
     fun load(context: Context): WidgetStore? = try {
@@ -220,7 +198,6 @@ class WidgetStore(json: JSONObject) {
       null
     }
 
-    /** The state of the computer a widget is set to; `auto` follows the app's choice. */
     fun loadState(context: Context, computer: String?): WidgetState {
       val store = load(context) ?: return WidgetState.Empty
       val id = if (computer == null || computer == AUTO) store.autoDeviceId else computer
@@ -235,11 +212,6 @@ class WidgetStore(json: JSONObject) {
       prefs(context).edit().putString("computer.$appWidgetId", computer).apply()
     }
 
-    /**
-     * Signing out or switching account: every widget goes back to "automatic" with no placed or hidden
-     * accounts, and the recorded computers go. Those values name the previous account's computers and
-     * accounts, which the next account must neither see nor stay bound to.
-     */
     fun clearAccountPreferences(context: Context) {
       val prefs = prefs(context)
       val editor = prefs.edit().remove(PINS_KEY)
@@ -253,10 +225,8 @@ class WidgetStore(json: JSONObject) {
       prefs(context).edit().remove("computer.$appWidgetId").remove("pinned.$appWidgetId").remove("hidden.$appWidgetId").apply()
     }
 
-    /** Accounts the quota widget places first ([AccountKey] strings, in order). */
     fun pinnedOf(context: Context, appWidgetId: Int): List<String> = keys(context, "pinned.$appWidgetId")
 
-    /** Accounts the quota widget leaves out ([AccountKey] strings). */
     fun hiddenOf(context: Context, appWidgetId: Int): List<String> = keys(context, "hidden.$appWidgetId")
 
     fun setAccounts(context: Context, appWidgetId: Int, pinned: List<String>, hidden: List<String>) {
@@ -272,7 +242,6 @@ class WidgetStore(json: JSONObject) {
       emptyList()
     }
 
-    /** Tells the app this computer has a widget, so it asks it on each refresh. */
     fun recordPin(context: Context, deviceId: String) {
       val now = System.currentTimeMillis()
       val pins = pinMap(context).filterValues { now - it < PIN_MAX_AGE_MS }.toMutableMap()
@@ -296,7 +265,6 @@ class WidgetStore(json: JSONObject) {
   }
 }
 
-/** A string field that may be missing, an explicit JSON null (`optString` would turn that into "null") or empty. */
 private fun JSONObject.nullableString(name: String): String? =
   if (!has(name) || isNull(name)) null else optString(name).ifEmpty { null }
 
@@ -304,7 +272,6 @@ private fun JSONArray?.objects(): List<JSONObject> = this?.let { array -> (0 unt
 private fun JSONArray?.doubles(): List<Double> = this?.let { array -> (0 until array.length()).map { array.optDouble(it, 0.0) } } ?: emptyList()
 private fun JSONArray?.strings(): List<String> = this?.let { array -> (0 until array.length()).map { array.optString(it) } } ?: emptyList()
 
-/** Sentences the computer does not send: empty states and the widget gallery. */
 object WidgetText {
   private var table: Map<String, Map<String, String>>? = null
 
@@ -339,10 +306,6 @@ object WidgetText {
   }
 }
 
-/**
- * Formatting shared by both widgets. Templates come from the computer's menu bar strings; the few
- * widget-only sentences live in [WidgetText]. `nowMs` is the draw time, so countdowns stay right.
- */
 class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowMs: Long) {
   val locale: Locale = snapshot?.locale?.let(Locale::forLanguageTag) ?: Locale.getDefault()
 
@@ -382,7 +345,6 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
     }
   }
 
-  /** "5天9时" from the reset time, so the countdown stays right between refreshes. */
   fun whenText(source: WidgetSource, coarse: Boolean = false): String {
     val resetsAtMs = source.resetsAtMs ?: return source.whenText
     val ms = resetsAtMs - nowMs
@@ -398,11 +360,6 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
     }
   }
 
-  /**
-   * Whether the reset time is marked (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only
-   * for quota that will still be left at the reset, with a day or less to go ("warn", "error" from
-   * six hours). Both draw as the one "use freely" teal (`WidgetPalette.resetTint`).
-   */
   fun resetLevel(source: WidgetSource): String {
     val resetsAtMs = source.resetsAtMs
     if (!source.unusedAtReset || resetsAtMs == null) return "normal"
@@ -415,7 +372,6 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
     }
   }
 
-  /** Age of the quota readings; null when fresh enough not to mention. */
   fun staleLabel(minimumHours: Double): String? {
     val updated = snapshot?.updatedAtMs ?: snapshot?.generatedAtMs ?: return null
     val seconds = maxOf(0.0, (nowMs - updated) / 1000)

@@ -2,7 +2,7 @@ import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import type { AgentIslandSessionActivity, AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import { completedReplySummary } from './state.js';
 
-function safeSessionActionSummary(snapshot: AgentIslandSessionSnapshot): string {
+export function safeSessionActionSummary(snapshot: AgentIslandSessionSnapshot): string {
   if (snapshot.phase === 'needs-interaction') {
     if (snapshot.interactionKind === 'permission') return '等待权限确认';
     if (snapshot.interactionKind === 'ask_user_question') return '等待用户回答';
@@ -25,6 +25,7 @@ export function toSessionActivity(s: AgentIslandSessionSnapshot): AgentIslandSes
     ...(s.completionToken ? { completionToken: s.completionToken } : {}),
     ...(s.completionNotification ? { completionNotification: s.completionNotification } : {}),
     ...(s.turnInboxPolicy ? { turnInboxPolicy: s.turnInboxPolicy } : {}),
+    ...(s.errorOccurredAt !== undefined ? { errorOccurredAtMs: s.errorOccurredAt } : {}),
     ...projectSessionActivity({
       sessionId: s.sessionId,
       recordStatus: 'active',
@@ -39,7 +40,6 @@ export function toSessionActivity(s: AgentIslandSessionSnapshot): AgentIslandSes
     }),
     phase: s.phase,
     interactionKind: s.interactionKind,
-    // 完成后这份摘要只给其它设备的完成卡片用(本机岛面直接读展示快照)。
     compactDetail: s.phase === 'completed' ? completedReplySummary(s) : s.compactDetail,
     summaryFormat: 'plain-text',
     workingPhase: s.workingPhase,

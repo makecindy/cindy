@@ -9,7 +9,6 @@ import type { MakeToolId } from '../../shared/cindyMakeDoctor.js';
 const PROBE_TIMEOUT_MS = 4_000;
 const MAX_OUTPUT_BYTES = 16_384;
 
-/** No shell text from the composer, no profile scripts, no process-wide environment changes. */
 export function runDoctorProbe(
   file: string,
   args: readonly string[],
@@ -37,8 +36,6 @@ export function runDoctorProbe(
     };
     const stop = (status: 'timeout' | 'failed') => {
       if (settled) return;
-      // pnpm.cmd has a Node child. Kill the probe tree so cancellation/timeout
-      // cannot leave that child running after the card reaches its terminal state.
       if (process.platform === 'win32' && child?.pid) {
         const killer = spawn(
           path.join(environment.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'),
@@ -62,8 +59,6 @@ export function runDoctorProbe(
     };
     const abort = () => stop('failed');
     try {
-      // .cmd/.bat cannot be spawned directly. The resolved path is quoted; reject cmd
-      // metacharacters rather than attempting general-purpose shell escaping.
       const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file);
       if (batch && (/["%\r\n!^&|<>]/.test(file) || args.some((arg) => !/^[\w.-]+$/.test(arg)))) {
         finish('failed');
@@ -98,8 +93,6 @@ export function runDoctorProbe(
         chunks.push(chunk);
       };
       child.stdout?.on('data', collect);
-      // Some Python launchers print their version on stderr. Never expose raw output
-      // in a report: doctor.ts extracts only a validated version/path.
       child.stderr?.on('data', collect);
       child.once('error', () => finish('failed'));
       child.once('close', (code) => finish(code === 0 ? 'ok' : 'failed'));
@@ -148,7 +141,6 @@ export function doctorSearchDirectories(
     );
   }
   if (environment.PNPM_HOME) paths.push(environment.PNPM_HOME);
-  // Do not resolve an executable in the task directory or via a relative PATH entry.
   const isAbsolute = platform === 'win32' ? path.win32.isAbsolute : path.posix.isAbsolute;
   return [
     ...new Set(
@@ -159,7 +151,6 @@ export function doctorSearchDirectories(
 
 export type MakeToolPaths = Partial<Record<MakeToolId, string>>;
 
-/** Only the returned child-process environment changes; never the user's global PATH. */
 export function makeToolProcessEnvironment(
   tools: MakeToolPaths,
   base: NodeJS.ProcessEnv = process.env,
@@ -185,7 +176,6 @@ export function makeToolProcessEnvironment(
       ...doctorSearchDirectories(environment, platform, home),
     ]),
   ];
-  // Use the same PATH for resolution and child dependencies (e.g. pnpm's Node).
   for (const key of Object.keys(environment)) {
     if (
       key !== 'pnpm_config_manage_package_manager_versions' &&
@@ -217,7 +207,6 @@ export function createMakeDoctorEnvironment(
     for (const directory of directories) {
       for (const extension of extensions) {
         const file = path.join(directory, `${command}${extension}`);
-        // Python's Windows Store alias can launch an installer even with --version.
         if (/[/\\]Microsoft[/\\]WindowsApps[/\\]python/i.test(file)) continue;
         try {
           if (
@@ -226,7 +215,6 @@ export function createMakeDoctorEnvironment(
           )
             return file;
         } catch {
-          /* Try the next installed location. */
         }
       }
     }
@@ -246,8 +234,6 @@ export function createMakeDoctorEnvironment(
             ? command
             : undefined;
     const override = tool ? tools[tool] : undefined;
-    // Portable probes use managed copies in test mode. Unix system Git stays
-    // real; Windows native prerequisite simulation is handled in native().
     if (options.ignoreSystemTools && tool && !override && (tool !== 'git' || platform === 'win32'))
       return { status: 'missing', stdout: '' };
     const file = override ?? (await resolve(command));
@@ -262,7 +248,6 @@ export function createMakeDoctorEnvironment(
       file &&
       /^\/usr\/bin\/(git|make|python3|clang\+\+|g\+\+)$/.test(file)
     ) {
-      // Apple's developer-tool stubs can open an installer, including on --version.
       const selected = await runDoctorProbe(
         '/usr/bin/xcode-select',
         ['-p'],
@@ -278,11 +263,6 @@ export function createMakeDoctorEnvironment(
   };
   const native = async (signal: AbortSignal): Promise<DoctorProbeResult> => {
     if (platform === 'win32') {
-      // The development-only managed-tool test must also exercise the native
-      // prerequisite guidance. We cannot provision MSVC/Windows SDK safely from
-      // Cindy, so simulate the missing state instead of treating the host VS
-      // installation as a pass. This flag is only reachable from the guarded
-      // developer command path.
       if (options.ignoreSystemTools) return { status: 'missing', stdout: '' };
       const programFiles = process.env['ProgramFiles(x86)'] ?? process.env.ProgramFiles;
       if (!programFiles) return { status: 'missing', stdout: '' };
@@ -355,7 +335,6 @@ export function createMakeDoctorEnvironment(
       };
     }
     if (platform === 'darwin') {
-      // xcode-select -p avoids invoking Apple's compiler stub before CLT exists.
       const selected = await probe('/usr/bin/xcode-select', ['-p'], signal);
       if (selected.status !== 'ok') return selected;
       const compiler = await probe('/usr/bin/xcrun', ['--find', 'clang++'], signal);

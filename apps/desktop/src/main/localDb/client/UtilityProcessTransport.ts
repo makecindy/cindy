@@ -8,7 +8,6 @@ import type {
 export class UtilityProcessTransport implements DbTransport {
   constructor(opts: { userId?: string } = {}) {
     void opts;
-    // Escape hatch placeholder. MR1 verifies interface parity only.
   }
 
   send<R = unknown>(op: string, args?: unknown, transferList?: unknown[]): Promise<R> {

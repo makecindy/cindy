@@ -1,13 +1,3 @@
-/**
- * IPC channel usage counts, used to rank what the window still needs from
- * cindy-host before it can run as a client every day.
- *
- * Client mode always counts invokes that find no handler and logs each channel
- * once. A source run with `CINDY_IPC_USAGE_FILE` also counts handled invokes
- * and events (see `tapIpcChannelUsage`), so a UI fixture run can be ranked
- * against `scripts/host-channel-coverage.mjs`. No Electron imports.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -23,14 +13,12 @@ export interface IpcChannelUsageEntry {
 }
 
 export interface IpcChannelUsageReport {
-  /** v2 keys channels by `${kind}:${channel}` to keep invoke/event distinct. */
   version: 2;
   source: string;
   mode: 'client' | 'embedded';
   startedAt: string;
   updatedAt: string;
   channels: Record<string, IpcChannelUsageEntry>;
-  /** Channels with a main-process handler when the report was written. */
   registered?: IpcRegisteredChannels;
 }
 
@@ -42,23 +30,19 @@ export interface IpcRegisteredChannels {
 export interface IpcChannelUsage {
   record(channel: string, kind: IpcUsageKind, outcome: IpcUsageOutcome): void;
   report(): IpcChannelUsageReport;
-  /** Channels without a handler, most called first. */
   topUnserved(limit: number): Array<[string, IpcChannelUsageEntry]>;
   flush(): void;
 }
 
 export interface IpcChannelUsageOptions {
   readonly mode: 'client' | 'embedded';
-  /** JSON report path; written shortly after each change and on flush. */
   readonly file?: string;
   readonly log?: (line: string) => void;
   readonly now?: () => Date;
   readonly flushDelayMs?: number;
-  /** Snapshot of registered handlers to include in the report (see `registeredIpcChannels`). */
   readonly registered?: () => IpcRegisteredChannels;
 }
 
-/** Invoke handlers and event listeners currently registered on an Electron-shaped ipcMain. */
 export function registeredIpcChannels(ipcMain: unknown): IpcRegisteredChannels {
   const target = ipcMain as TappableIpcMain & { eventNames?: () => Array<string | symbol> };
   const invoke = target._invokeHandlers instanceof Map ? [...target._invokeHandlers.keys()] : [];
@@ -142,11 +126,6 @@ interface TappableIpcMain {
   listenerCount?: (name: string | symbol) => number;
 }
 
-/**
- * Electron's `handle()` asks `_invokeHandlers.has()` before it registers, the
- * same lookup an invoke makes. Wrap the registration entry points so a lookup
- * made while registering is never mistaken for a renderer call.
- */
 export function guardIpcRegistration(ipcMain: unknown): () => boolean {
   const target = ipcMain as TappableIpcMain & { __ipcRegistrationGuard?: () => boolean };
   if (target.__ipcRegistrationGuard) return target.__ipcRegistrationGuard;
@@ -171,10 +150,6 @@ export function guardIpcRegistration(ipcMain: unknown): () => boolean {
   return registering;
 }
 
-/**
- * Count every renderer invoke and event (source runs only). Lookups keep their
- * results; this only observes them.
- */
 export function tapIpcChannelUsage(ipcMain: unknown, usage: IpcChannelUsage): void {
   const target = ipcMain as TappableIpcMain;
   const registering = guardIpcRegistration(ipcMain);

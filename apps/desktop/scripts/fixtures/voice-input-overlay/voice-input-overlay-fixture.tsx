@@ -2,12 +2,9 @@ import { mountPage, subscription } from '../../ui-page/harness';
 import { getDefaultVoiceInputSettings } from '../../../src/shared/voiceInputData';
 import { VoiceInputOverlay } from '../../../src/renderer/voice-input/VoiceInputOverlay';
 
-// Only the microphone and host service are synthetic. The overlay owns the
-// real submit/cancel/paste waiters, event scope and rendering under test.
 void mountPage({
   host: (ctx) => {
     let run = 0;
-    // The browser fixture can run outside a secure context.
     if (!globalThis.crypto.randomUUID) {
       let recording = 0;
       globalThis.crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++recording).padStart(12, '0')}`;
@@ -44,7 +41,6 @@ void mountPage({
           return { ok: true };
         },
         cancel: async () => {
-          // A late completion is intentionally delivered after the user acts.
           emit({ type: 'refined', text: 'Unwanted late replacement', segment: {} });
           emit({ type: 'state', state: 'done', outcome: 'cancelled' });
           return { ok: true };

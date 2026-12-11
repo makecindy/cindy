@@ -1,7 +1,3 @@
-/**
- * Auto-cleanup policy and its Desktop store boundary. The Host shares the cleanup read helpers
- * without loading electron-store or exposing the Desktop's policy.
- */
 import {
   DEFAULT_WORKTREE_AUTO_CLEANUP_POLICY,
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
@@ -10,7 +6,6 @@ import {
   type WorktreeAutoCleanupPolicyPatch,
 } from '../../shared/worktreeWorkspaceClutter';
 
-/** The only store shape the policy needs; electron-store satisfies it in the Desktop. */
 export interface WorktreeAutoCleanupPolicyStore {
   get(key: 'overrides', defaultValue: WorktreeAutoCleanupPolicyPatch): WorktreeAutoCleanupPolicyPatch;
   set(key: 'overrides', value: WorktreeAutoCleanupPolicyPatch): void;
@@ -18,7 +13,6 @@ export interface WorktreeAutoCleanupPolicyStore {
 
 let policyStore: WorktreeAutoCleanupPolicyStore | null = null;
 
-/** Bound by the Desktop launcher, which owns policy reads and writes. */
 export function configureWorktreeAutoCleanupPolicyStore(next: WorktreeAutoCleanupPolicyStore | null): void {
   policyStore = next;
 }
@@ -32,8 +26,8 @@ function isValidIdleDays(value: unknown): value is WorktreeAutoCleanupDays {
   return typeof value === 'number' && (WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS as readonly number[]).includes(value);
 }
 
-export function getWorktreeAutoCleanupPolicy(): WorktreeAutoCleanupPolicy {
-  const raw = getPolicyStore().get('overrides', {});
+export function getWorktreeAutoCleanupPolicy(store = getPolicyStore()): WorktreeAutoCleanupPolicy {
+  const raw = store.get('overrides', {});
   const overrides = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as WorktreeAutoCleanupPolicyPatch : {};
   const enabled = typeof overrides.enabled === 'boolean'
     ? overrides.enabled
@@ -53,8 +47,9 @@ export function getWorktreeAutoCleanupPolicy(): WorktreeAutoCleanupPolicy {
 
 export function setWorktreeAutoCleanupPolicy(
   patch: WorktreeAutoCleanupPolicyPatch,
+  store = getPolicyStore(),
 ): WorktreeAutoCleanupPolicy {
-  const currentRaw = getPolicyStore().get('overrides', {});
+  const currentRaw = store.get('overrides', {});
   const next: WorktreeAutoCleanupPolicyPatch = {
     ...(currentRaw && typeof currentRaw === 'object' && !Array.isArray(currentRaw) ? currentRaw : {}),
   };
@@ -63,6 +58,6 @@ export function setWorktreeAutoCleanupPolicy(
   if (typeof patch.deleteMergedBranches === 'boolean') {
     next.deleteMergedBranches = patch.deleteMergedBranches;
   }
-  getPolicyStore().set('overrides', next);
-  return getWorktreeAutoCleanupPolicy();
+  store.set('overrides', next);
+  return getWorktreeAutoCleanupPolicy(store);
 }

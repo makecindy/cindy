@@ -1,13 +1,8 @@
-/**
- * The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md
- * 第 9 节). Docked above the composer and shown only to them: the rest of the group sees no notice,
- * running state or timeline entry for it. Continue binds the computer, which releases every held
- * request; cancel ends them. Both use the group's ordinary management call.
- */
 import { useEffect, useRef, useState } from 'react';
 import { EyeOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Select } from '@/components/ui/select';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
@@ -66,7 +61,6 @@ export function BotGroupAssistantDeviceCard({ group }: { group: Group }) {
           <EyeOff size={12} aria-hidden />{t(key('onlyYou'))}
         </span>
       </div>
-      {/* Two sentences, two lines: languages join sentences differently (no space in Chinese or Japanese). */}
       <p className="mt-1 break-words text-13 leading-[1.54] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{request}</p>
       {chosen ? <p className="break-words text-13 leading-[1.54] text-[var(--text-secondary)]">{t(key('remember'))}</p> : null}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
@@ -74,7 +68,6 @@ export function BotGroupAssistantDeviceCard({ group }: { group: Group }) {
           className="mr-auto w-[220px] max-w-full" truncateOptions disabled={!!pending}
           triggerAdornment={triggerAdornmentFor(chosen)}
           options={selectOptions} onValueChange={setDeviceId} /> : null}
-        {/* The two answers wrap together, never one per line. */}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           <Button type="button" variant="secondary" size="sm" disabled={!!pending} loading={pending === 'cancel'}
             onClick={() => void run('cancel', waits.map(wait => ({ type: 'cancelAssistantDeviceWait', executionId: wait.executionId })))}>
@@ -86,7 +79,7 @@ export function BotGroupAssistantDeviceCard({ group }: { group: Group }) {
           </Button> : null}
         </div>
       </div>
-      {error ? <p role="alert" className="mt-2 text-12 leading-[1.667] text-[var(--error-fg)]">{error}</p> : null}
+      {error ? <ErrorNotice role="alert" className="mt-2" message={error} /> : null}
     </section>
   );
 }

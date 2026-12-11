@@ -1,9 +1,9 @@
+import { GROUP_MESSAGE_GUIDE } from './group-message-guidance.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { RuntimeCapabilityReader } from './get_capabilities.js';
 
-/** Metadata only. Execution stays with each registered domain handler. */
 interface Control {
   key: string; domain: string; title: string; summary: string; aliases: string[];
   server?: string; tools?: string[]; section?: string; notes?: string;
@@ -33,8 +33,19 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
+    '给另一个任务插话', '给已有任务插话', '向任务插话', '给任务插嘴',
     '任务发消息', '会话发消息', '跨任务发送', '跨会话发送',
     '给伙伴发消息', 'send to session', 'message another task', 'send a message to another task', 'send a message to another session',
+    'steer another task', 'steer a task',
+  ],
+  'native.list_tasks': [
+    '我有哪些待处理问题', '待处理任务', '待处理列表', '看下待处理', '看下收件箱', '收件箱里有什么', '有哪些未读任务',
+    '哪些任务卡住了', '哪些任务出错了', '正在跑哪些任务', '伙伴有哪些待处理',
+    'task inbox', 'pending tasks', 'needs attention', 'unread tasks', 'list tasks',
+  ],
+  'native.list_dispatched_tasks': [
+    '派出的任务', '派出去的任务', '我派出的任务', '派出任务一览', '新建的任务怎么样了', '派出去的任务怎么样了',
+    'dispatched tasks', 'tasks I created', 'delegated tasks status',
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
@@ -55,7 +66,7 @@ export const CONTROL_CATALOG: readonly Control[] = [
   setting('models.subagents', 'models', '子代理模型', '子代理模型与 Codex 智能调配。', 'subagent-models', ['subagent', '子代理', '智能调配']),
   setting('models.auxiliary', 'models', '辅助模型', '辅助模型优先与备用。', 'auxiliary-models', ['auxiliary', '辅助模型']),
   helper('models.configuration', 'models', '模型与供应商配置', '本机 API 连接、媒体能力声明与调用 Guide、安全密钥输入、型号发现；型号参数、供应商启停及 Claude/Codex 多订阅账号。', ['list_model_providers', 'get_model_configuration', 'set_model_configuration', 'configure_model_provider', 'configure_model_connection', 'manage_media_guide'], ['model', 'provider', '模型', '供应商', '媒体', '图片', '视频', 'guide', '上下文', '压缩', '价格', '订阅', '账号', 'Claude', 'Codex', '负载均衡']),
-  helper('models.custom-routes', 'models', '智能模型与智能供应商', '查看、新建、修改、删除本机的智能路由（智能模型的名称、用途说明、选法、推理强度、来源、出错自动换来源与例外；智能供应商的选法、自动换来源、成员与隐藏）。改的是全局路由定义，影响所有使用它的任务与默认设置。', ['manage_custom_routes'], ['智能模型', '智能供应商', 'smart model', 'smart provider', '自定义路由', '智能路由', '模型组', '路由备注', '用途说明', '新建路由', '删除路由', '路由来源', '合并供应商', '自动换来源', 'custom route', 'model group', 'route note', 'smart route'], '把当前任务、Worker、新任务默认模型或伙伴模型切到某条智能模型或智能供应商时，请先查 list_available_models 或 get_app_default_model，再调用 set_session_runtime / create_worker / set_worker_runtime / set_app_default_model / update_teammate_profile；只让某个任务退出智能路由用 set_session_runtime 的 model_group=null。'),
+  helper('models.custom-routes', 'models', '智能模型与智能供应商', '查看、新建、修改、删除本机的智能路由（智能模型的名称、用途说明、选法、推理强度、来源、出错自动换来源与例外；智能供应商的名称、选法、自动换来源、成员与隐藏）。改的是全局路由定义，影响所有使用它的任务与默认设置。', ['manage_custom_routes'], ['智能模型', '智能供应商', 'smart model', 'smart provider', '自定义路由', '智能路由', '模型组', '路由备注', '用途说明', '新建路由', '删除路由', '路由来源', '合并供应商', '自动换来源', 'custom route', 'model group', 'route note', 'smart route'], '把当前任务、Worker、新任务默认模型或伙伴模型切到某条智能模型或智能供应商时，请先查 list_available_models 或 get_app_default_model，再调用 set_session_runtime / create_worker / set_worker_runtime / set_app_default_model / update_teammate_profile；只让某个任务退出智能路由用 set_session_runtime 的 model_group=null。'),
   helper('models.provider-settings', 'models', '供应组与供应商开关', '查看和修改供应组（账号池）的选法、自动换台、Fast、成员加入/移出/暂停/并发上限/权重/顺序，以及供应商级「允许使用 Fast」与分享成员可见额度/用量；与设置页同规则，是供应商所在电脑的全局设置。读后提交，被改过时不写入；默认本机，可指定同账号已授权电脑。', ['configure_provider_group', 'configure_provider_policy'], ['供应组', '账号池', '供应商组', '允许使用 Fast', 'Fast', '分享可见', '暂停成员', '并发上限', '权重', 'provider group', 'account pool', 'allowFast']),
   setting('models.codex-compaction', 'models', 'Codex 服务器压缩', 'Codex 是否使用服务器端上下文压缩（全局）。按型号的自动压缩阈值见 models.configuration。', 'codex-compaction', ['codex 压缩', '服务器压缩', 'server compaction', '上下文压缩']),
   setting('models.teammate-default', 'models', '伙伴默认模型', '没有单独设置模型的伙伴使用的默认模型（全局）；单个伙伴见 teammates.profile。', 'teammate-default-model', ['伙伴默认模型', '伙伴的模型', 'buddy default model', 'teammate default model']),
@@ -67,9 +78,10 @@ export const CONTROL_CATALOG: readonly Control[] = [
   { key: 'automations.schedule', domain: 'automations', title: '自动化设置与运行', summary: '时间、时区、模型、脚本、位置、暂停与恢复。', aliases: ['automation', 'schedule', 'cron', '自动化', '定时', '时间'], server: 'cindy_scheduler', tools: ['schedule_list', 'schedule_get', 'schedule_update', 'schedule_create', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_list_models'], notes: 'intervalMs 非空时优先于 cronExpr；改时间需同时核对时区和 nextFireAt。保存不会立即运行；run_now 是独立动作。' },
   helper('projects.management', 'projects', '项目管理', '查询、创建、修改和删除项目；可跨电脑按名称自动分配目录、从 GitHub/GitLab 链接克隆，设置名称、图标、项目目录和消息免打扰（跨电脑要求目标支持），并查询自动图标与来源。', ['list_projects', 'create_project', 'rename_project', 'get_project_icon', 'get_project_info', 'update_project_info', 'remove_project'], ['project', '项目', '工作目录']),
   helper('tasks.shared-progress', 'groups-and-sharing', '查看共享任务进度', '使用已加入的共享任务链接，读取同事任务的最新运行状态和对话记录。', ['get_shared_task_progress'], ['共享任务', '同事共享', '复制任务链接', '分析任务', '监控进度', '跟进进度', 'shared task', 'monitor progress']),
-  helper('tasks.history', 'tasks', '历史对话与任务记录检索', '按关键词、话题、时间或伙伴查找和读取 Cindy 历史对话、老会话与聊天记录（附任务链接 sessionUrl）；支持本机与同账号跨电脑，并可查离线伙伴云端私聊。', ['search_chat_history', 'list_sessions', 'get_chat_history'], ['老对话', '历史对话', '历史会话', '历史记录', '历史消息', '聊天记录', '对话记录', '历史任务', '以前聊过', '之前聊过', '查对话', '找对话', '搜对话', '查历史', '搜历史', '历史', 'chat history', 'old conversation', 'past conversation', 'session history', 'search history'], '查普通任务、老对话或伙伴私聊记录默认优先用此项；单任务最新回复与待答问题摘要见 native.get_task_digest；仅当用户明确指多人群聊时才用 groups.messages。'),
+  helper('tasks.inbox', 'tasks', '任务收件箱与实时待处理视图', '按收件箱视图（待处理 inbox、需关注 needs_attention、进行中 working、稍后处理 snoozed、全部 all）查询任务实时状态与汇总计数，可按伙伴 teammate_id 筛选并跨电脑查询（device="all"）；配套支持在桌面窗口打开任务与收件箱「完成」。', ['list_tasks', 'complete_sessions', 'open_session'], ['待处理', '收件箱', '待办', '未读', '需关注', '进行中', '任务列表', '卡住', '报错', '打开任务', '切换任务', '完成任务', '标记完成', 'inbox', 'pending', 'unread', 'needs attention', 'working', 'open task', 'open session', 'complete task'], '用户问「我有哪些待处理问题 / 收件箱有什么 / 哪些任务在等我」时优先调 list_tasks(view="inbox") 或 list_tasks(view="needs_attention")；按伙伴查看传 teammate_id。open_session 仅在具备桌面窗口的宿主可用。'),
+  helper('tasks.history', 'tasks', '历史对话与任务记录检索', '按关键词、话题、时间或伙伴查找和读取 Cindy 历史对话、老会话与聊天记录（附任务链接 sessionUrl）；支持本机与同账号跨电脑，并可查离线伙伴云端私聊。', ['search_chat_history', 'list_sessions', 'get_chat_history'], ['老对话', '历史对话', '历史会话', '历史记录', '历史消息', '聊天记录', '对话记录', '历史任务', '以前聊过', '之前聊过', '查对话', '找对话', '搜对话', '查历史', '搜历史', '历史', 'chat history', 'old conversation', 'past conversation', 'session history', 'search history'], '查普通任务、老对话或伙伴私聊记录默认优先用此项；查当前收件箱待处理/实时状态优先用 tasks.inbox（list_tasks）；单任务最新回复与待答问题摘要见 native.get_task_digest；仅当用户明确指多人群聊时才用 groups.messages。'),
   helper('tasks.runtime', 'tasks', '任务运行设置', '当前/指定任务（含同账号另一台电脑与协同 Worker）的 Harness、模型、智能路由与退出、权限、上下文窗口档位、运行状态及暂停、恢复、重试、压缩。', ['get_session_runtime', 'set_session_runtime', 'get_session_context_window', 'set_session_context_window', 'get_current_session_id', 'control_session'], ['task', 'session', '任务', '上下文窗口', '调整窗口', '窗口', '1M', '退出智能路由', '自动换来源', 'context window', '权限', 'harness', '暂停', '恢复', '重试', '压缩', 'pause', 'resume', 'retry', 'compact']),
-  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务；均可逆、不删数据。默认本机，也可操作同账号另一台电脑上的任务。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
+  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务。默认本机，也可操作同账号另一台电脑上的任务。收件箱「完成」与桌面主窗口打开任务见 tasks.inbox。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_tasks / list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
   helper('tasks.turn-notification', 'tasks', '当前轮次静默与恢复提醒', '把当前任务正在执行的这一轮设为静默（跳过完成通知、未读绿点、列表顶置与收件箱待处理），或在静默轮次内主动恢复提醒；失败或需要用户交互时自动提醒。', ['silence_current_turn', 'notify_current_turn'], ['静默', '免打扰', '不通知', '恢复提醒', '通知', '当前轮', 'silence', 'silent', 'notify', 'mute', 'quiet', 'turn']),
   helper('tasks.lifecycle', 'tasks', '删除、分叉与回退', '删除明确任务，从指定消息分叉或恢复检查点，沿用宿主历史与运行清理。', ['delete_session', 'fork_session', 'rewind_session'], ['删除任务', '分叉', '回退', '检查点', 'delete task', 'fork', 'rewind'], '删除与回退风险固定为逐次确认；跨电脑使用 deviceId::sessionId，结果不明时先查询，不能自动重发。'),
   { key: 'devices.ssh', domain: 'devices', title: 'SSH 连接与设备名字', summary: 'SSH 主机的查询、创建、改名、修改和移除。', aliases: ['ssh', '主机', '设备名字', '设备名', '改名'], server: 'cindy_ssh', tools: ['ssh_list_hosts', 'ssh_add_host', 'ssh_update_host', 'ssh_remove_host', 'ssh_reload_config'], notes: '显示名与连接 alias 区分；改名不修改远端机器 hostname。' },
@@ -77,10 +89,9 @@ export const CONTROL_CATALOG: readonly Control[] = [
   helper('tools.mcp', 'tools-and-extensions', '连接 MCP', '使用宿主的 MCP 配置表单。', ['request_mcp_setup'], ['mcp', '外部工具']),
   helper('tools.skills', 'tools-and-extensions', 'Skill 管理', '按当前宿主提供的 Skill 能力发现。', ['search_skills', 'start_skill_learning', 'publish_skill'], ['skill', '技能']),
   helper('runtimes.pi', 'runtimes-and-storage', 'Pi 托管运行环境', '读取版本、检查和安装托管 Pi；复用现有内核管理器。', ['get_pi_runtime', 'update_pi_runtime'], ['pi', '升级 pi', '更新 pi', '运行环境'], '更新不是改 JSON；正在运行的进程与后续任务使用版本分别报告。'),
-  helper('groups.messages', 'groups-and-sharing', '群聊消息与话题', '仅用于已加入的多人群聊（以当前登录人类用户身份）：查群、搜群消息、读上下文与群话题、发言/引用回复及点表情。', ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction'], ['群消息', '群聊', '查群', '搜群', '群历史', '群聊记录', '回复群', '引用回复', '群话题', '生成话题', '回复话题', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search'], '仅当用户明确提到群聊/群消息或当前就在群内对话时使用；查个人历史任务、老对话或伙伴私聊请用 history 类（tasks.history）。'),
+  helper('groups.messages', 'groups-and-sharing', '群聊消息与话题', GROUP_MESSAGE_GUIDE, ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction'], ['以伙伴身份发群消息', 'as_teammate', '群消息', '群聊', '查群', '搜群', '群历史', '群聊记录', '回复群', '引用回复', '群话题', '生成话题', '回复话题', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search'], '仅当用户明确提到群聊/群消息或当前就在群内对话时使用；查个人历史任务、老对话或伙伴私聊记录请用 history 类（tasks.history）。'),
   helper('application.update', 'application', 'Cindy 应用更新', '更新 Cindy 用 install_app_update，由宿主确认后通过内置更新器安装；check_app_update 仅检查版本。', ['check_app_update', 'install_app_update'], ['cindy 更新', 'cindy 升级', '更新 cindy', '升级 cindy', 'update cindy', 'upgrade cindy', 'app update'], '没有可安装更新或不支持安装时说明返回原因，不自行下载替换当前宿主。工具不可用时，在运行 Cindy 的电脑上使用设置中的“检查更新”。'),
   helper('host.diagnostics', 'application', '宿主运行态与主日志诊断', '只读查看本机或同账号在线电脑的插件运行态（含启用/批准、引擎进程数、harnessSpawnBlocked 启动闸与活跃主日志路径）及脱敏后的主日志尾部（仅 main-*.log，不含会话原文与凭证）。', ['get_plugin_runtime_status', 'read_host_logs'], ['diagnostics', 'logs', 'host logs', 'main log', 'plugin status', '日志', '主日志', '插件状态', '运行态', '排障', '诊断', '卡死']),
-  // Explicit gaps remain discoverable. Metadata must never imply a working mutation.
   ...[
     ['application.window', 'application', '窗口行为与开机启动', '唤醒、菜单栏、关闭窗口和激活点击', '窗口 开机 菜单栏 wake startup'],
     ['appearance.assets', 'appearance', '自定义壁纸导入', '自定义壁纸媒体的导入管理；主题包见 appearance.themes', '自定义壁纸 壁纸图片 custom wallpaper'],
@@ -98,16 +109,12 @@ export const CONTROL_CATALOG: readonly Control[] = [
 const EXACT_KEY_SCORE = 1_000_000;
 const EXACT_TOOL_SCORE = 900_000;
 const PHRASE_SCORE = 1_000;
-/** Rows scoring below this share of the best row are dropped from a query's results. */
 const WEAK_MATCH_RATIO = 0.2;
 const NAME_WEIGHT = 3;
-/** A Han query word found inside a longer name (“归档” in “自动归档”): that name is about something narrower. */
 const PARTIAL_NAME_WEIGHT = 2;
 const SUMMARY_WEIGHT = 1;
 const HAN = /[\u3400-\u4dbf\u4e00-\u9fff]/u;
-/** Latin words and Han runs; `_`, `.`, `-`, spaces and punctuation all separate. */
 const wordsOf = (text: string): string[] => text.toLowerCase().match(/[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff]+/gu) ?? [];
-/** `sessions` / `session`, `archived` / `archive`: one form for both sides of a comparison. */
 const stem = (word: string): string => {
   if (HAN.test(word)) return word;
   let out = word;
@@ -118,18 +125,6 @@ const stem = (word: string): string => {
   return out;
 };
 
-/**
- * Relevance of each item to a free-text query, by words rather than by the whole string.
- *
- * 2026-11-28: “archive session task” and “归档任务 archive session” both returned only
- * tasks.runtime, so an agent told the user Cindy had no archive tool. The whole query was
- * compared as one string: `archive_sessions` neither contains it nor is contained by it, and
- * the common words “task” / “session” / “任务” outscored everything else.
- *
- * Latin words compare by stem. A Han run has no spaces, so it is read as the catalog words it
- * contains (“归档任务” = “归档” + “任务”) plus itself. Each query word counts by how few items
- * carry it, so a word every task tool shares cannot outrank the one word that names the action.
- */
 function rankByQuery(items: readonly Control[], term: string): Map<Control, number> {
   const indexed = items.map(item => {
     const names = wordsOf([item.key, item.title, ...item.aliases, ...(item.tools ?? [])].join(' '));
@@ -187,7 +182,6 @@ const payload = (raw: unknown): Record<string, unknown> | undefined => {
 };
 const error = (errorCode: string, message: string) => ({ ok: false, errorCode, message });
 
-/** No nested business calls: discovery reads schema, never invokes a mutating handler. */
 export function createControlReader(deps: Deps) {
   function localTool(name: string, detail: boolean, allowed: ReadonlySet<string>): ToolInfo | undefined {
     const tool = deps.registry.get(name);
@@ -219,8 +213,6 @@ export function createControlReader(deps: Deps) {
     if (query.key && query.toolQuery) return error('INVALID_ARGS', 'key 与 toolQuery 不能同时使用。');
     if (query.operation && !query.key) return error('INVALID_ARGS', 'operation 需要明确的 key。');
     if (query.category && !domains.some(([id]) => id === query.category)) return error('UNKNOWN_DOMAIN', '请查询 control 目录取得领域 ID。');
-    // New registered helper operations stay searchable without adding another
-    // prompt paragraph or waiting for a hand-written product topic.
     const represented = new Set(CONTROL_CATALOG.filter(item => item.server === 'cindy_helper').flatMap(item => item.tools ?? []));
     const nativeDomains: Record<string, string> = { settings: 'application', bots: 'teammates', control: 'tasks', history: 'tasks', handoff: 'tasks', skills: 'tools-and-extensions', app_update: 'application' };
     const allowed = await deps.allowedNames();
@@ -236,7 +228,6 @@ export function createControlReader(deps: Deps) {
       if (query.operation && !control.tools?.includes(query.operation)) return error('UNKNOWN_OPERATION', '请先读取该能力列出的操作。');
       if (control.delegate) return { ok: true, control: { key: control.key, title: control.title, kind: 'delegate', summary: control.summary, availability: 'delegated', next: control.delegate } };
       const scoped = query.operation ? { ...control, tools: [query.operation] } : control;
-      // Full schemas are fetched only for an explicit operation; overview stays compact.
       const found = await toolsFor(scoped, !!query.operation, allowed);
       const operations = found.tools.map(tool => ({ name: tool.name, description: query.operation ? tool.description : tool.description.slice(0, 180),
         call: { server: control.server, tool: 'call_tool', args: { name: tool.name, ...(control.section ? { args: { section: control.section } } : {}) } },
@@ -263,14 +254,11 @@ export function createControlReader(deps: Deps) {
     const score = (item: Control) => {
       if (!term) return 1;
       if (item.key === term) return EXACT_KEY_SCORE;
-      // Agents often search with the exact tool name a prompt gave them.
       if (item.tools?.includes(term)) return EXACT_TOOL_SCORE;
-      // Match the whole action after trimming only polite prefixes and end punctuation.
       const matchesPhrase = nativeSearchPhrases[item.key]?.includes(actionPhrase);
       return (matchesPhrase ? PHRASE_SCORE : 0) + (relevance?.get(item) ?? 0);
     };
     const scored = scoped.map(item => ({ item, score: score(item) })).filter(row => row.score > 0);
-    // A long tail that only shares a common word (“任务”, “session”) is not an answer to the query.
     const floor = term ? Math.max(...scored.map(row => row.score), 0) * WEAK_MATCH_RATIO : 0;
     const matching = scored.filter(row => row.score >= floor)
       .sort((a, b) => b.score - a.score || a.item.key.localeCompare(b.item.key)).map(row => row.item);

@@ -10,12 +10,8 @@ function previewTools(tools: unknown): unknown {
   return tools.map(previewTool);
 }
 
-/** Match the selected Responses endpoint, including user-configured connections.
- * Search output items in input history have a separate wire type. */
 export function normalizeAgnesResponsesSearch(body: Record<string, unknown>, upstreamBase: string): Record<string, unknown> {
   if (!/^https:\/\/apihub\.agnes-ai\.com\/v1\/*$/.test(upstreamBase)) return body;
-  // Keep the existing gateway negotiation for restricted searches. A preview
-  // declaration alone does not establish support for cache or domain limits.
   if (body.tool_choice !== 'none' && Array.isArray(body.tools) && body.tools.some(tool =>
     isPlainObject(tool) && tool.type === 'web_search' && (tool.external_web_access === false || tool.filters != null))) return body;
   const tools = previewTools(body.tools);

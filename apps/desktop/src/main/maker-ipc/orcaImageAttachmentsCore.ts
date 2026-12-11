@@ -1,17 +1,5 @@
-/**
- * orcaImageAttachments.ts — Orca 派发工具(images 参数)的图片地址解析。
- *
- * Lead 模型手里的图片来源有两类:
- *   1. 会话里用户贴的图 — 上下文里是受管地址(cindy-media://blobs/ 或
- *      xdt-image://,由 cindy-host-image-references 注入),经既有
- *      resolveGhostAttachmentUrl 归一化为本地文件;
- *   2. Lead 自己生成/落盘的文件 — 任意本机绝对路径。
- * 两者都收敛到「可读的图片文件」;非图片(视频/音频 blob)一律拒绝。
- */
-
 import path from 'node:path';
 
-/** 任意绝对路径回落的图片扩展名白名单(受管地址分支由 blobStore/缓存校验)。 */
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -20,7 +8,6 @@ const MIME_BY_EXT: Record<string, string> = {
   '.webp': 'image/webp',
 };
 
-/** Resolve the image reference or absolute path. The caller checks that it is readable. */
 export function resolveOrcaImageAttachment(
   input: string,
   resolveGhostAttachmentUrl: (input: string) => { absPath: string; mimeType: string },

@@ -28,7 +28,6 @@ function defaultSubscriptionFamily(providerId: string | null): NativeSubscriptio
     .find(([, id]) => id === providerId)?.[0] as NativeSubscriptionAuth | undefined) ?? null;
 }
 
-/** Structured reset → the actual account's dated windows → trustworthy error text. */
 export async function resolveSessionUsageReset(
   route: SessionUsageRoute,
   signals: InterruptedTurnErrorSignals,
@@ -39,8 +38,6 @@ export async function resolveSessionUsageReset(
   let { providerId } = route;
   let family: NativeSubscriptionAuth | null;
   if (route.agentDeviceId && !route.remoteHostId) {
-    // Explicit built-in IDs retain their offline error hints. Other identities,
-    // especially null defaults, belong to the target catalog, never this computer.
     family = defaultSubscriptionFamily(providerId);
     if (!family) {
       try {
@@ -49,8 +46,6 @@ export async function resolveSessionUsageReset(
         providerId ??= route.modelId
           ? effectiveSourceIdForModel(views, null, route.modelId, route.agentKind) : null;
         const provider = views.find(view => view.id === providerId);
-        // Native family also appears on API-key routes; only subscription auth
-        // may turn a rate-limit hint into an automatic continuation.
         const subscription = provider?.auth.method === 'oauth'
           && (!provider.access || provider.access.kind === 'subscription');
         family = subscription

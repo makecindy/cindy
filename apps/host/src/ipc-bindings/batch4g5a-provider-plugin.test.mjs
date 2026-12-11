@@ -1,19 +1,3 @@
-/*
- * 测试价值
- * - 生产入口：Desktop proxy → 真实 HTTP → Host 通用 route → 生产绑定
- *   （agent-resource-settings / subscription-pool / plugin-author）。
- * - 依据／缺口：4G-5a 首次把这三族注册到本地通用路由。既有 route 测试只验证表结构，
- *   没有覆盖 hold 下零写、读中切号、插件作者服务端错误映射、保守的订阅池调度回答。
- * - 最小失败输入：hold 期间 SET/update-plugin、上游 403/404、读中换 owner、
- *   非法 provider、空搜索词、上游 500。
- * - 首轮复审补充（review-r1）：取完 token 后的同一栈里进入 hold／hold 往返／切号，
- *   四条作者写操作必须零上游请求；读详情时进入 hold，随后的 PATCH 不得发出；
- *   hold 中读到截断的设置文件必须原样保留；两条 void 写操作成功时不记 result_mismatch；
- *   参数错误不回显调用方给的字段名；生产 Host logger 的真实输出里没有 token 和身份。
- *   server API 用生产的 createHostServerApi（经 hostOutbound 实际发包），logger 每个
- *   进程只接受首次初始化，所以日志目录在模块级建一次，按偏移读取本测试写入的部分。
- * - tier：进程内联调；隔离 HOME 与临时 profile，两个 loopback HTTP listener，无 Electron。
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -34,9 +18,8 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { createHostServerApi } from '../server-api.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
-import { agentResourceSettingsIpcBindings } from './agent-resource-settings.ts';
-import { subscriptionPoolQuotaIpcBindings } from './subscription-pool-quota.ts';
-import { pluginAuthorIpcBindings } from './plugin-author.ts';
+import { HOST_FAMILY_ASSEMBLY, assembleHostFamilies } from '../assembly/manifest.ts';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 const INSTANCE = 'batch4g5a-fixture';
 const TOKEN = 'batch4g5a-loopback-token';
@@ -64,7 +47,6 @@ async function listen(t, server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-// The process logger takes its first initialization only; every test writes here.
 const LOG_DIR = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-4g5a-logs-')));
 initLogger({ logDir: LOG_DIR, level: 'debug', isPackaged: true, version: 'batch4g5a-fixture' });
 after(() => fs.rmSync(LOG_DIR, { recursive: true, force: true }));
@@ -110,7 +92,6 @@ async function fixture(t, { upstream: handleUpstream, tokenHook, readUsage = asy
   });
   const upstreamUrl = await listen(t, upstream);
 
-  // Production Host server API: owner checks, Host outbound transport and logger.
   const serverApi = createHostServerApi({
     token: () => { tokenHook?.(); return TOKEN; },
     locale: () => 'en',
@@ -128,25 +109,23 @@ async function fixture(t, { upstream: handleUpstream, tokenHook, readUsage = asy
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === ingress.dataOwnerId && now.ownerGeneration === ingress.ownerGeneration;
   };
-  const deps = {
-    agentResourceSettings: { isOwnerCurrent, isOwnerBoundaryPending: () => boundaryPending },
-    subscriptionPoolQuota: { readUsage, isOwnerCurrent, isOwnerBoundaryPending: () => boundaryPending },
+  const families = assembleHostFamilies(HOST_FAMILY_ASSEMBLY, testAssemblyContext({
+    ownerIngress: { isOwnerCurrent, isOwnerBoundaryPending: () => boundaryPending },
+    subscriptionPoolQuota: { readUsage },
     pluginAuthor: {
       fetch: serverApi,
       pluginBaseUrl: () => upstreamUrl,
       authBaseUrl: () => upstreamUrl,
       clientVersion: () => '9.9.9',
       ownerKey: () => ownerKeyValue,
-      isOwnerCurrent,
-      isOwnerBoundaryPending: () => boundaryPending,
     },
     assertWritable,
     profileHoldGeneration: () => holdGeneration,
-  };
+  }));
   const bindings = {
-    ...agentResourceSettingsIpcBindings(deps),
-    ...subscriptionPoolQuotaIpcBindings(deps),
-    ...pluginAuthorIpcBindings(deps),
+    ...families['maker-agent-resource-settings'],
+    ...families['maker-subscription-pool'],
+    ...families['plugin-author'],
   };
   const events = [];
   const route = createHostIpcRoute({
@@ -183,7 +162,6 @@ async function fixture(t, { upstream: handleUpstream, tokenHook, readUsage = asy
 
   return {
     profile, setOwner, upstreamCalls, events, replies, bindings,
-    // Same generation rule as the input queue: each new hold starts a generation.
     hold: value => { if (value && !held) holdGeneration += 1; held = value; },
     boundary: value => { boundaryPending = value; },
     setOwnerKey: value => { ownerKeyValue = value; },
@@ -415,7 +393,6 @@ test('agent resource settings get keeps an unreadable file byte for byte, during
   await assert.rejects(h.invoke('maker:agent-resource-settings:get'), { code: 'PRECONDITION_FAILED' });
   assert.equal(fs.readFileSync(file, 'utf8'), truncated, 'a read never repairs the file');
 
-  // Only an admitted write replaces it.
   const repaired = await h.invoke('maker:agent-resource-settings:set', [{ key: 'processPriority', value: 'low' }]);
   assert.equal(repaired.processPriority, 'low');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { processPriority: 'low' });
@@ -440,8 +417,6 @@ for (const [channel, args, body] of AUTHOR_WRITES) {
     test(`plugin-author:${channel} is not sent when ${boundary} lands between the token read and the dispatch`, { timeout: 10000 }, async t => {
       let armed = false;
       const h = await fixture(t, {
-        // Same stack as the token read: the boundary lands while the transport
-        // still resolves its route, after every earlier check has passed.
         tokenHook: () => {
           if (!armed) return;
           armed = false;

@@ -162,7 +162,6 @@ it('resumes when shown while an unacknowledged pause was still in flight', async
   const h = await setup();
   h.receive({ type: 'streaming' });
   h.controller.setHidden(true);
-  // Hold the pause in flight, then show before it settles.
   const original = (h.controller as any).request;
   (h.controller as any).request = (value: any) =>
     value.op === 'viewerHidden' && value.hidden

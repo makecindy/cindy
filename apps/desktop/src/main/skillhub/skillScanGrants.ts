@@ -14,15 +14,10 @@ export interface SkillScanGrantInput {
   approvedPluginSnapshots?: ReadonlyArray<ApprovedPluginSkillSnapshot & { items: ReadonlyArray<{ dir: string }> }>;
 }
 
-/** Private Main/worker snapshot; never sent to Renderer. Operations revalidate it. */
 export interface SkillScanGrants {
   error?: string;
   entries: Array<{ root: string; projectRootKey?: string; builtIn?: boolean; pluginSnapshot?: ApprovedPluginSkillSnapshot }>;
   records: Array<{ skill: Skill; physicalIdentity: string; target: LocalSkillTarget | null; pluginSnapshot?: ApprovedPluginSkillSnapshot }>;
-  /**
-   * Single-file command/agent edits. These have no Skill record, so the file's own identity
-   * (from this exact scan) is the grant; a committed save renews it for the next save.
-   */
   files: Array<{ source: string; physicalIdentity: string | null; projectRootKey?: string }>;
 }
 
@@ -97,11 +92,6 @@ export function prepareSkillScanGrants(
       }
       continue;
     }
-    // A built-in discovered through ~/.agents/skills still resolves to the
-    // app-owned physical root. Keep Main's built-in attestation instead of
-    // downgrading it to an ordinary discovery grant, otherwise the later
-    // read handlers re-apply the lexical user-skill whitelist and reject the
-    // exact path that the scan returned.
     if (skill.builtIn === true) {
       const root = configuredBuiltInRoot(skill.absolutePath);
       const entryKey = root ? `${root}\0built-in` : null;
@@ -111,8 +101,6 @@ export function prepareSkillScanGrants(
       }
       continue;
     }
-    // discoveredPath preserves an allowed lexical alias when absolutePath was
-    // canonicalized through a parent-directory symlink.
     for (const candidate of [skill.discoveredPath, skill.absolutePath]) {
       const root = resolveGrant(candidate);
       if (root) {
@@ -141,17 +129,12 @@ export function prepareSkillScanGrants(
   const aliasesByIdentity = new Map<string, Set<string>>();
   for (const record of records) {
     const aliases = aliasesByIdentity.get(record.physicalIdentity) ?? new Set<string>();
-    // Pending entries were discovered for this Skill but were temporarily unreadable. Keep them
-    // in the cleanup snapshot so uninstall retries them instead of succeeding while the link stays
-    // behind; destructive callers verify the link again before removing it.
     for (const alias of [...(record.target?.aliases ?? []), ...(record.target?.pendingAliases ?? [])]) {
       aliases.add(alias);
     }
     aliasesByIdentity.set(record.physicalIdentity, aliases);
   }
   for (const record of records) {
-    // Removing the physical entity must clean every scanned scope's links.
-    // Removing an external import keeps its scope-local operation/aliases.
     if (record.target && !record.target.linkOnly) {
       record.target.aliases = [...aliasesByIdentity.get(record.physicalIdentity)!];
     }
@@ -174,7 +157,7 @@ export function prepareSkillScanGrants(
     try {
       files.push({ source: root, physicalIdentity: physicalIdentity(root),
         ...(skillProjectRootKey ? { projectRootKey: skillProjectRootKey } : {}) });
-    } catch { /* A file whose identity cannot be read stays uneditable until the next scan. */ }
+    } catch { }
   }
   return { entries, records, files };
 }
@@ -207,7 +190,6 @@ export async function validateRequestedProjects(
     const owned = key && aliases.get(key);
     const ownedKey = projectRootKey(owned);
     if (!owned || !ownedKey || !allowedKeys.has(ownedKey)) {
-      // A rejected root must never reach discovery, but cannot suppress other sources.
       const rejectedPath = typeof project.projectRoot === 'string' ? project.projectRoot : '';
       sources.push({ kind: 'skill', scope: 'project', projectRoot: rejectedPath, path: rejectedPath,
         status: { state: 'error', message: 'projectRoot is not owned by an active local project session' } });

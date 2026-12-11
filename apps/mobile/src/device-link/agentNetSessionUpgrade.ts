@@ -1,26 +1,3 @@
-/**
- * Hysteresis-gated seamless upgrade controller for Mobile same-account peers
- * that fell back to Legacy Device Link V1 (or pre-session frames) under weak
- * networks and later establish a live Agent-Net Session v2.
- *
- * When a peer already holds an open or recovering Device Link control link,
- * `outboundOnSession` intentionally stays false until the old stream drains and
- * a fresh `openLink` hands off cleanly via `routeSessionPeers`. Without this
- * controller, a phone that opened a peer while Agent-Net was still connecting
- * on a slow/lossy link stays pinned to Legacy V1 indefinitely.
- *
- * Anti-flap & weak-network protections:
- * - Waits for the Agent-Net session to remain continuously live for a stability
- *   window before attempting handoff (10s -> 30s -> 60s -> 120s).
- * - Only runs in the foreground, only for eligible same-account peers that
- *   already have an old Device Link open/recovering, and only once the old
- *   Device Link send queue and pending requests are completely drained.
- * - If an upgraded session drops rapidly (< 30s), widens the stability ladder;
- *   resets once a session stays live for >= 60s or on an explicit route change.
- * - Failed handoff attempts back off progressively (15s -> 30s -> 60s -> 120s)
- *   so weak links never suffer reconnect storms.
- */
-
 export const MOBILE_SESSION_UPGRADE_STABILITY_LADDER_MS = [10_000, 30_000, 60_000, 120_000] as const;
 export const MOBILE_SESSION_UPGRADE_FLAP_THRESHOLD_MS = 30_000;
 export const MOBILE_SESSION_UPGRADE_FLAP_RESET_MS = 60_000;
@@ -29,21 +6,13 @@ export const MOBILE_SESSION_UPGRADE_FAILURE_LADDER_MS = [15_000, 30_000, 60_000,
 const MAX_TRACKED_PEERS = 256;
 
 export interface MobileAgentNetSessionUpgradeDeps {
-  /** App is active in foreground and not tearing down for background release. */
   isForeground(): boolean;
-  /** Same-account peer is currently eligible for upgrade (Agent-Net active, not revoked/unresponsive/disabled/closed). */
   isEligiblePeer(peer: string): boolean;
-  /** Outbound control link already lives on Agent-Net Session v2. */
   isOnSession(peer: string): boolean;
-  /** Authenticated Agent-Net session handle is currently live for this peer. */
   isSessionAvailable(peer: string): boolean;
-  /** Old Device Link currently holds a ready or recovering outbound control link for this peer. */
   hasOldDeviceLink(peer: string): boolean;
-  /** Old Device Link has zero queued reliable frames and zero in-flight requests for this peer. */
   isOldDeviceLinkDrained(peer: string): boolean;
-  /** Per-peer explicit user-close epoch fence. */
   getCloseEpoch(peer: string): number;
-  /** Performs an atomic refresh openLink that hands off via routeSessionPeers when drained. */
   upgradeLink(peer: string): Promise<void>;
   now?: () => number;
   log?: { debug(message: string): void; info(message: string): void };

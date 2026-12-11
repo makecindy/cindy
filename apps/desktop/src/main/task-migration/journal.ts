@@ -18,36 +18,22 @@ export interface IncomingMigration {
   stage: 'receiving' | 'active' | 'cancelled';
   receiveFailed?: true;
   commitPending?: boolean;
-  /** The process that set `commitPending`; the marker can be cleared once it is gone. */
   commitWriter?: { pid: number; nonce: string };
   workingDir: string;
   workers?: Array<{ sessionId: string; sourceSessionId: string; workingDir: string; sourceWorkingDir?: string }>;
-  /** Retained failed attempts; never delete or overwrite files a user may have opened. */
   retainedWorkingDirs?: string[];
-  /** The copy created a new project folder, registered as a recent project once imported. */
   newProject?: true;
-  /** The task moved here (not a copy): how it continues once imported. */
   move?: IncomingMove;
 }
 export interface IncomingMove {
   autoContinue: boolean;
   sourceDeviceName?: string;
-  /** Where the task worked on the source computer, for the continuation prompt. */
   sourceWorkingDir?: string;
-  /** The task's model was unavailable here, so it continues on another one. */
   model?: { from: string; to: string };
-  /** The arrival divider is written. */
   divided?: true;
-  /** The first turn here was accepted. */
   continued?: true;
-  /**
-   * Only the project's Git changes came along (gitMove.ts): the branch the task is on here and,
-   * when its name differs from the remote branch the source tracked, where to push.
-   */
   changesOnly?: { branch: string | null; push?: { remote: string; branch: string } };
-  /** Automations and goals that came along, to set up here on arrival. */
   bindings?: TaskMoveBindingsBundle;
-  /** What arrival set up here (source ids), reported back to the source. */
   restored?: RestoredBindings;
 }
 export type MigrationRecord = (MigrationHandoff & { kind: 'outgoing' }) | IncomingMigration;
@@ -116,7 +102,6 @@ export function migrationScope() {
       assertCurrent();
       const target = file(record.sessionId, record.kind === 'incoming');
       atomicWriteFileSync(target, JSON.stringify(record));
-      // A remote activation must never outrun the persisted source fence.
       const sync = (name: string, flags = 'r') => {
         const fd = fs.openSync(name, flags);
         try {
@@ -125,7 +110,6 @@ export function migrationScope() {
           fs.closeSync(fd);
         }
       };
-      // Windows FlushFileBuffers requires a writable handle; r+ preserves contents.
       sync(target, 'r+');
       if (process.platform !== 'win32') {
         sync(path.dirname(target));

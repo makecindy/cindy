@@ -2,12 +2,10 @@
   --plugin-icon-surface: color-mix(in srgb, var(--surface-elevated) 78%, transparent);
 }
 
-/* GitHub's package icon is a monochrome mark; invert only the mark in dark themes. */
 .dark .plugin-icon--github {
   filter: invert(1);
 }
 
-/* Keep disclosure content mounted so collapse can ease out instead of jumping. */
 .plugin-installed-overflow {
   display: grid;
   grid-template-rows: 0fr;
@@ -59,7 +57,6 @@
   margin-left: 0;
 }
 
-/* Catalog chrome responds to the actual main pane, including when the sidebar stays open. */
 .plugin-management-layout-root {
   container: plugin-management / inline-size;
 }
@@ -132,7 +129,6 @@
   }
 
   .plugin-detail-frame .plugin-detail-actions {
-    /* Keep a readable title even when update/result actions wrap on the right. */
     max-width: calc(100cqi - 64px - 160px - 2.5rem);
     justify-content: flex-end;
   }
@@ -297,6 +293,10 @@
   }
 }
 
+html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .plugin-wallpaper-note {
+  color: var(--text-primary-emphasis);
+}
+
 .plugin-catalog-frame {
   padding-block-start: var(--space-1_5);
 }
@@ -315,7 +315,7 @@
 }
 
 .plugin-catalog-heading {
-  --wallpaper-glass-fill: var(--surface);
+  container: plugin-catalog-heading / scroll-state;
   position: sticky;
   top: 0;
   z-index: var(--z-raised);
@@ -324,6 +324,12 @@
   gap: var(--space-3);
   min-block-size: var(--space-11);
   background-color: var(--surface);
+}
+
+@container plugin-catalog-heading not scroll-state(stuck: top) {
+  html:is([data-wallpaper-motion='dynamic'], [data-wallpaper-blur='true'], [data-desktop-background='true']) .plugin-catalog-heading > .plugin-wallpaper-scroll-mask {
+    visibility: hidden;
+  }
 }
 
 .plugin-catalog-heading::after {
@@ -394,12 +400,6 @@
   }
 }
 
-/*
- * Flat source filter: text choices only, no track, plate or underline. Narrow widths wrap
- * instead of hiding choices in a scroller, which also keeps the focus ring unclipped.
- * Each choice pads its hit area and focus ring by --space-1_5; the track's negative margin
- * keeps the text on the content edge, and the gaps are the visible spacing minus that padding.
- */
 .plugin-catalog-source-tabs.cindy-segmented {
   flex-wrap: wrap;
   min-inline-size: 0;
@@ -416,7 +416,6 @@
   gap: var(--space-1);
 }
 
-/* Beside the sort menu, the wider gap keeps the two groups apart. */
 .plugin-catalog-filters > .plugin-catalog-source-tabs {
   margin-inline-end: var(--space-1_5);
 }
@@ -471,7 +470,6 @@
   max-inline-size: 100%;
 }
 
-/* Keep the leading slot stable when search replaces the tab labels. */
 .plugin-catalog-heading-navigation > [aria-hidden='true'] {
   visibility: hidden;
 }
@@ -600,7 +598,6 @@
 .plugin-installed-row-description { grid-area: description; align-self: start; }
 .plugin-installed-row-actions { grid-area: actions; align-self: center; }
 
-/* The action band can shorten the description without changing the identity line. */
 .plugin-installed-row[data-fixed-actions='true'] {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   grid-template-areas: 'icon identity identity identity' 'icon description hover fixed';

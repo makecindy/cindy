@@ -3,7 +3,6 @@ import path from 'node:path';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
 vi.mock('electron', () => ({ app: { getPath: () => path.resolve('snapshot-profile') } }));
 import { configureUserDataDir } from '../userDataPath';
-// The snapshot host reads the injected profile root (main/userDataPath.ts), as Desktop startup sets it.
 configureUserDataDir(path.resolve('snapshot-profile'));
 
 import { createGitSnapshotCoordinator as createHost, type GitSnapshotCoordinatorHostDeps } from '../maker-host/git-snapshot-host';
@@ -130,7 +129,6 @@ describe('createGitSnapshotCoordinator', () => {
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
 
-    // turn-start 基线 + after-edit 各一次。
     expect(createShadowSavepoint).toHaveBeenCalledTimes(2);
     const [repoRoot, input] = createShadowSavepoint.mock.calls[1] as [
       string,
@@ -258,7 +256,6 @@ describe('createGitSnapshotCoordinator', () => {
           input: CreateShadowSavepointInput,
         ): Promise<ShadowSavepointResult> => {
           if (typeof input.label === 'function') {
-            // Queue a follow-up repo write while onTurnEnd holds the write lock.
             nextWrite = enqueueGitRepoWrite(repo, async () => {
               nextWriteRan = true;
             });
@@ -340,5 +337,62 @@ describe('createGitSnapshotCoordinator', () => {
 
     expect(maker.getSessionMeta).not.toHaveBeenCalled();
     expect(createShadowSavepoint).not.toHaveBeenCalled();
+  });
+
+  it('uses caller-provided anchor without querying getLatestUserMessage', async () => {
+    const maker = makeMaker();
+    const getLatestUserMessage = vi.fn().mockResolvedValue({ clientId: 'from-db' });
+    const createShadowSavepoint = vi.fn().mockResolvedValue({
+      commit: 'hash123',
+      tree: 'tree123',
+      includedFiles: [],
+      skippedFiles: [],
+      skippedFingerprints: [],
+    });
+    const coordinator = createGitSnapshotCoordinator(maker, {
+      readAutoSnapshotEnabled: () => true,
+      detectRepoRoot: vi.fn().mockResolvedValue('/workspace/project'),
+      getLatestUserMessage,
+      createShadowSavepoint,
+      logger,
+    });
+
+    await coordinator.onTurnStart('s1', undefined, { anchor: 'from-caller' });
+    expect(getLatestUserMessage).not.toHaveBeenCalled();
+    expect(journal.record).toHaveBeenCalledWith('s1', 'from-caller', expect.any(Function));
+    const [, input] = createShadowSavepoint.mock.calls[0] as [string, CreateShadowSavepointInput];
+    expect(input.meta).toMatchObject({ kind: 'turn-start', anchor: 'from-caller', attemptId: 'attempt-1' });
+  });
+
+  it('skips durable intent and DB lookup for live remote or Cindy Make sessions', async () => {
+    const getLatestUserMessage = vi.fn().mockResolvedValue({ clientId: 'from-db' });
+    const remoteMaker = {
+      ...makeMaker(),
+      getSession: vi.fn(() => ({ workDir: '/remote/repo', remoteHostId: 'host-1' })),
+    };
+    const remoteCoordinator = createGitSnapshotCoordinator(remoteMaker, {
+      readAutoSnapshotEnabled: () => true,
+      getLatestUserMessage,
+      logger,
+    });
+    await remoteCoordinator.onTurnStart('remote-1');
+    expect(getLatestUserMessage).not.toHaveBeenCalled();
+    expect(journal.record).not.toHaveBeenCalled();
+
+    const makeSessionMaker = {
+      ...makeMaker(),
+      getSession: vi.fn(() => ({
+        workDir: path.resolve('snapshot-profile/cindy-make/source'),
+        remoteHostId: null,
+      })),
+    };
+    const makeCoordinator = createGitSnapshotCoordinator(makeSessionMaker, {
+      readAutoSnapshotEnabled: () => true,
+      getLatestUserMessage,
+      logger,
+    });
+    await makeCoordinator.onTurnStart('make-1');
+    expect(getLatestUserMessage).not.toHaveBeenCalled();
+    expect(journal.record).not.toHaveBeenCalled();
   });
 });

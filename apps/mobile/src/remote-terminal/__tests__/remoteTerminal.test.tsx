@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：覆盖 Mobile 远程终端的 ANSI 缓冲区/截断/Ctrl 键编码、错误分类器（旧端
- *   CHANNEL_NOT_ALLOWED 降级提示升级、开关关闭提示、撤权与断网），以及 `RemoteTerminalScreen` 的真实
- *   交互链路（输出渲染、快捷键条 Ctrl+C/Tab/Esc/方向键/黏滞 Ctrl/粘贴/清屏、退出重启、卸载关闭）。
- * - Bug／规则依据：docs/dev-rules/protocol-compatibility/device-link-remote-terminal.md 与
- *   docs/dev-rules/mobile-development.md（零新增原生依赖）。
- * - 现有覆盖缺口：新增手机端远程终端页面与缓冲区，无既有回归测试。
- * - 最小失败输入：旧宿主返回 CHANNEL_NOT_ALLOWED 未提示升级、快捷键未发送对应控制序列、缓冲溢出未截断。
- * - tier：unit（jsdom + 内存 mock，无原生模块或网络）。
- */
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -294,7 +283,6 @@ describe('AnsiTerminalBuffer & mobile key helpers', () => {
   it('parses ANSI SGR tones, split escapes, carriage returns, clear screen, and bounds scrollback', () => {
     const buf = new AnsiTerminalBuffer({ maxLines: 20, maxChars: 4096 });
     buf.append('\x1b[32mOK\x1b[0m\r\nprogress 10%\rprogress 100%\r\n');
-    // Split CSI across chunk boundary
     buf.append('\x1b[3');
     buf.append('1mERR\x1b[0m');
     const snap = buf.snapshot();
@@ -302,14 +290,12 @@ describe('AnsiTerminalBuffer & mobile key helpers', () => {
     expect(snap.lines[1]?.spans.map((s) => s.text).join('')).toBe('progress 100%');
     expect(snap.lines[2]?.spans).toMatchObject([{ text: 'ERR', tone: 'red' }]);
 
-    // Bounded ring drops older lines
     for (let i = 0; i < 40; i += 1) buf.append(`\nline-${i}`);
     const bounded = buf.snapshot();
     expect(bounded.lines.length).toBeLessThanOrEqual(20);
     expect(bounded.truncated).toBe(true);
     expect(bounded.droppedLines).toBeGreaterThan(0);
 
-    // CSI 2J clears buffer
     buf.append('\x1b[2Jfresh');
     expect(buf.plainText()).toBe('fresh');
   });
@@ -324,7 +310,6 @@ describe('AnsiTerminalBuffer & mobile key helpers', () => {
     expect(buf.plainText().length).toBeLessThanOrEqual(4096);
     expect(buf.plainText()).toContain('39xxxx');
 
-    // Huge CSI C cursor jump must not allocate unbounded spaces
     const padBuf = new AnsiTerminalBuffer({ maxLines: 20, maxChars: 4096 });
     padBuf.append('a\x1b[999999Cb');
     expect(padBuf.plainText().length).toBeLessThanOrEqual(4096);
@@ -447,7 +432,6 @@ describe('RemoteTerminalScreen', () => {
     });
     await act(async () => {});
 
-    // Push live terminal output
     await act(async () => {
       for (const listener of mocks.eventListeners) {
         listener('pc-1', {
@@ -459,7 +443,6 @@ describe('RemoteTerminalScreen', () => {
     });
     expect(container.textContent).toContain('dev@mac %');
 
-    // Trigger Ctrl+C, Tab, Esc, Up arrow, Paste, Clear
     const click = async (testId: string) => {
       const el = container.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
       expect(el).not.toBeNull();
@@ -488,7 +471,6 @@ describe('RemoteTerminalScreen', () => {
       TERMINAL_SHORTCUT_SEQUENCES.clear,
     ]);
 
-    // Exit event shows restart banner, clicking Restart sends restart op
     await act(async () => {
       for (const listener of mocks.eventListeners) {
         listener('pc-1', {
@@ -506,7 +488,6 @@ describe('RemoteTerminalScreen', () => {
       ),
     ).toBe(true);
 
-    // Unmount sends close
     await act(async () => {
       root.unmount();
     });
@@ -614,7 +595,6 @@ describe('RemoteTerminalScreen', () => {
             resolvePage1 = resolve;
           });
         }
-        // Serve 6 total pages (>4) so we prove pagination does not stop at 4 rounds.
         return {
           version: 1,
           sessionId: 'term_replay_1',
@@ -636,7 +616,6 @@ describe('RemoteTerminalScreen', () => {
     });
     await act(async () => {});
 
-    // Live push seq=7 arrives BEFORE page 1 of replay resolves.
     await act(async () => {
       for (const listener of mocks.eventListeners) {
         listener('pc-1', {
@@ -647,7 +626,6 @@ describe('RemoteTerminalScreen', () => {
       }
     });
 
-    // Now resolve page 1 and let pages 2..6 drain + live push apply in order.
     await act(async () => {
       resolvePage1({
         version: 1,
@@ -686,7 +664,6 @@ describe('RemoteTerminalScreen', () => {
     });
     await act(async () => {});
 
-    // Unmount BEFORE open resolves.
     await act(async () => {
       root.unmount();
     });
@@ -763,7 +740,6 @@ describe('RemoteTerminalScreen', () => {
     });
     await act(async () => {});
 
-    // Coalesced push carries seq 1 ("A") + seq 2 ("B"); seq 1 was already replayed so output must be "AB", not "AAB".
     await act(async () => {
       for (const listener of mocks.eventListeners) {
         listener('pc-1', {
@@ -829,14 +805,12 @@ describe('RemoteTerminalScreen', () => {
       });
       await act(async () => {});
 
-      // Advance one heartbeat interval: ping succeeds with status='exited' -> restores exited banner & Restart button.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       await act(async () => {});
       expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).not.toBeNull();
 
-      // Click Restart -> moves to generation 'gen-2' (running).
       const restartBtn = container.querySelector('[data-testid="remoteTerminal.restart"]') as HTMLButtonElement;
       await act(async () => {
         restartBtn.click();
@@ -844,12 +818,9 @@ describe('RemoteTerminalScreen', () => {
       await act(async () => {});
       expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).toBeNull();
 
-      // Trigger a second ping on gen-2, then simulate an exit + another restart to gen-3, or simply verify
-      // delayed stale ping resolution after sessionId/generation changes does NOT flip the new running session back to exited.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
-      // Push exit + restart to bump generation before the in-flight ping resolves.
       await act(async () => {
         for (const listener of mocks.eventListeners) {
           listener('pc-1', {
@@ -881,7 +852,6 @@ describe('RemoteTerminalScreen', () => {
       await act(async () => {});
       expect(container.querySelector('[data-testid="remoteTerminal.exitedBanner"]')).toBeNull();
 
-      // Stale gen-2 ping finally resolves as exited -> MUST be ignored for gen-3.
       await act(async () => {
         resolveFirstPing({ ok: true, status: 'exited', exit: { code: 1, signal: null } });
       });
@@ -1015,7 +985,6 @@ describe('RemoteTerminalScreen', () => {
       });
       await act(async () => {});
 
-      // Live push seq 1 arrives normally, then seq 4 arrives (gap 2..3 dropped during brief relay blip).
       await act(async () => {
         for (const listener of mocks.eventListeners) {
           listener('pc-1', {
@@ -1033,7 +1002,6 @@ describe('RemoteTerminalScreen', () => {
       await act(async () => {});
       expect(container.textContent).toContain('[1][2][3][4]');
 
-      // Subsequent silent drop (seq 5 never pushed): ping returns cursor=5 -> triggers read catch-up for [5].
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
@@ -1071,7 +1039,6 @@ describe('RemoteTerminalScreen', () => {
         }
         if (req.op === 'read') {
           readAttempts += 1;
-          // 1) First-frame loss recovery at cursor 0 -> returns seq 1.
           if (req.cursor === 0) {
             return {
               version: 1,
@@ -1086,7 +1053,6 @@ describe('RemoteTerminalScreen', () => {
               exit: null,
             };
           }
-          // 2) Gap after seq 2: first read fails transiently, heartbeat retry succeeds with seq 3.
           if (req.cursor === 2) {
             if (readAttempts === 2) {
               throw new Error('transient relay timeout');
@@ -1104,7 +1070,6 @@ describe('RemoteTerminalScreen', () => {
               exit: null,
             };
           }
-          // 3) Pre-exit final frame (seq 5) lost before exit push: first read fails, heartbeat retry catches up and delivers exit.
           if (req.cursor === 4) {
             if (readAttempts === 4) {
               throw new Error('transient exit tail timeout');
@@ -1136,7 +1101,6 @@ describe('RemoteTerminalScreen', () => {
       });
       await act(async () => {});
 
-      // Case 1: Frame #1 lost while contiguousSeq === 0; frame #2 arrives first.
       await act(async () => {
         for (const listener of mocks.eventListeners) {
           listener('pc-1', {
@@ -1149,8 +1113,6 @@ describe('RemoteTerminalScreen', () => {
       await act(async () => {});
       expect(container.textContent).toContain('[FIRST][TWO]');
 
-      // Case 2: Frame #3 lost, frame #4 arrives; initial read(cursor=2) fails transiently.
-      // Buffered [FOUR] must NOT be applied ahead of the gap so cursor stays at 2.
       await act(async () => {
         for (const listener of mocks.eventListeners) {
           listener('pc-1', {
@@ -1163,15 +1125,12 @@ describe('RemoteTerminalScreen', () => {
       await act(async () => {});
       expect(container.textContent).not.toContain('[FOUR]');
 
-      // Next heartbeat retries read(cursor=2) -> recovers [THREE] and drains buffered [FOUR].
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
       await act(async () => {});
       expect(container.textContent).toContain('[FIRST][TWO][THREE][FOUR]');
 
-      // Case 3: Final frame #5 lost before exit push (cursor=5); initial tail read(cursor=4) fails transiently.
-      // Screen must stay in running phase (no restart button yet) until heartbeat catches up seq 5!
       exitPhase = true;
       await act(async () => {
         for (const listener of mocks.eventListeners) {
@@ -1186,7 +1145,6 @@ describe('RemoteTerminalScreen', () => {
       expect(container.textContent).not.toContain('[FINAL]');
       expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).toBeNull();
 
-      // Next heartbeat retries read(cursor=4) -> renders [FINAL] and only now transitions to exited.
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
@@ -1234,12 +1192,10 @@ describe('RemoteTerminalScreen', () => {
           if (req.op === 'read') {
             readCalls += 1;
             if (readCalls === 1) {
-              // Older in-flight read that will resolve with cursor=1, hasMore=false, exit=null AFTER ping already reported exited.
               return new Promise((resolve) => {
                 resolveOlderRead = resolve;
               });
             }
-            // Follow-up post-exit tail read from cursor=1 returns the final output [TAIL] at seq 2.
             return {
               version: 1,
               sessionId: sid,
@@ -1267,15 +1223,12 @@ describe('RemoteTerminalScreen', () => {
         await act(async () => {});
         expect(readCalls).toBe(1);
 
-        // Heartbeat arrives WHILE older read(cursor=0) is still in flight and reports status='exited'.
         await act(async () => {
           await vi.advanceTimersByTimeAsync(15_000);
         });
         await act(async () => {});
         expect(container.querySelector('[data-testid="remoteTerminal.restart"]')).toBeNull();
 
-        // Older read resolves with cursor=1, hasMore=false, exit=null:
-        // must NOT finalize exited yet; must automatically issue follow-up read(cursor=1) for [TAIL]!
         await act(async () => {
           resolveOlderRead({
             version: 1,
@@ -1341,12 +1294,10 @@ describe('RemoteTerminalScreen', () => {
     });
     await act(async () => {});
 
-    // Primary send button is 40x40 visible with hitSlop=4 (48x48pt >= 44x44pt).
     const sendBtn = container.querySelector('[data-testid="remoteTerminal.send"]') as HTMLButtonElement | null;
     expect(sendBtn).not.toBeNull();
     expect(sendBtn?.getAttribute('data-hitslop')).toBe('4');
 
-    // Trigger write failure -> enters error state while sessionIdRef still points to term_keep_cwd.
     await act(async () => {
       sendBtn!.click();
     });
@@ -1354,7 +1305,6 @@ describe('RemoteTerminalScreen', () => {
     const retryBtn = container.querySelector('[data-testid="remoteTerminal.retry"]') as HTMLButtonElement | null;
     expect(retryBtn).not.toBeNull();
 
-    // Retrying from error state reattaches existing sessionId AND keeps initialCwd for fallback recreation.
     await act(async () => {
       retryBtn!.click();
     });
@@ -1371,15 +1321,12 @@ describe('RemoteTerminalScreen', () => {
     eraseBuf.append('abc\x1b[2KZ');
     expect(eraseBuf.plainText()).toBe('   Z');
 
-    // 16-col narrow PTY: `$ echo hello world` wraps across 2 display rows;
-    // Bash moves up via CSI A to row 0 col 2 and redraws after inserting `X`.
     const wrapBuf = new AnsiTerminalBuffer({ cols: 16 });
     wrapBuf.append('$ echo hello world');
     expect(wrapBuf.plainText()).toBe('$ echo hello wor\nld');
     wrapBuf.append('\x1b[A\x1b[3G\x1b[0JXecho hello world');
     expect(wrapBuf.plainText()).toBe('$ Xecho hello wo\nrld');
 
-    // Narrowing viewport from 40 -> 20 reflows soft-wrapped rows & cursor so `\r\x1b[KX` only erases row 1.
     const reflowBuf = new AnsiTerminalBuffer({ cols: 40 });
     reflowBuf.append(`${'A'.repeat(20)}${'B'.repeat(10)}`);
     reflowBuf.setCols(20);
@@ -1387,72 +1334,39 @@ describe('RemoteTerminalScreen', () => {
     expect(reflowBuf.plainText()).toBe(`${'A'.repeat(20)}\nX`);
   });
 
-  /** 测试价值
-   * - 生产入口与可观察结果：`AnsiTerminalBuffer` 处理 Bash/readline 行编辑的 `CSI @` (ICH)、`CSI P` (DCH)
-   *   与 `CSI X` (ECH)，包括 80 列普通命令在行首/行中插入删除、宽 CJK 2 列单元格边界及行右边界裁剪，
-   *   保证手机终端显示文字与真实 shell 执行的命令一致。
-   * - Bug 依据：PR #15381 评审（#6185829917 / #discussion_r4797315543）。
-   * - 现有覆盖缺口：此前 `handleCsi` 未实现 `@`/`P`/`X`，插入被覆盖、删除完全无效。
-   * - 最小失败输入：80 列输出 `echo ABCDEFGHIJKLMNOPQRSTUVWXYZ` 后 `\r\x1b[1@X` 与 `\r\x1b[1P`。
-   * - tier：unit，真实 `AnsiTerminalBuffer`。
-   */
   it('handles CSI @ (ICH), CSI P (DCH), and CSI X (ECH) by display cells for shell line editing and CJK glyphs', () => {
-    // 1) Exact Bash 80-col readline sequence: Ctrl+A -> insert 'X' -> delete 'X' -> insert inside args
     const bashBuf = new AnsiTerminalBuffer({ cols: 80 });
     bashBuf.append('echo ABCDEFGHIJKLMNOPQRSTUVWXYZ');
-    // Ctrl+A moves to col 0; typing 'X' emits CSI 1@ + 'X'
     bashBuf.append('\r\x1b[1@X');
     expect(bashBuf.plainText()).toBe('Xecho ABCDEFGHIJKLMNOPQRSTUVWXYZ');
-    // Deleting the leading 'X' emits CSI 1P
     bashBuf.append('\r\x1b[1P');
     expect(bashBuf.plainText()).toBe('echo ABCDEFGHIJKLMNOPQRSTUVWXYZ');
-    // Move right to 'A' (col 5), delete 3 chars ('ABC'), insert 2 chars ('hi')
     bashBuf.append('\x1b[6G\x1b[3P\x1b[2@hi');
     expect(bashBuf.plainText()).toBe('echo hiDEFGHIJKLMNOPQRSTUVWXYZ');
-    // CSI 2X erases 'DE' to spaces in place without shifting 'FG...'
     bashBuf.append('\x1b[2X');
     expect(bashBuf.plainText()).toBe('echo hi  FGHIJKLMNOPQRSTUVWXYZ');
 
-    // 2) Wide CJK 2-column cell integrity on ICH and DCH
     const cjkBuf = new AnsiTerminalBuffer({ cols: 10 });
     cjkBuf.append('中文AB');
-    // Move to col 2 ('文'), insert 1 col + 'X' -> '中X文AB'
     cjkBuf.append('\x1b[3G\x1b[1@X');
     expect(cjkBuf.plainText()).toBe('中X文AB');
-    // Move to col 0 ('中'), delete 2 display cols -> 'X文AB'
     cjkBuf.append('\x1b[1G\x1b[2P');
     expect(cjkBuf.plainText()).toBe('X文AB');
-    // Splitting a wide cell ('文' occupies cols 1..2) with CSI 1P at col 1 clears orphan continuation cleanly
     cjkBuf.append('\x1b[2G\x1b[1P');
     expect(cjkBuf.plainText()).toBe('X AB');
 
-    // 3) ICH clamps overflow past cols right margin without leaving dangling wide continuation
     const marginBuf = new AnsiTerminalBuffer({ cols: 6 });
     marginBuf.append('AB中文');
     marginBuf.append('\r\x1b[1@Z');
-    // Shifted right by 1: Z A B 中(cols 3..4) and '文' starts at col 5 -> col 6 overflows, so col 5 clears to ' '
     expect(marginBuf.plainText()).toBe('ZAB中 ');
 
-    // 4) Soft-wrap -> DCH -> resize reflow preserves vacated trailing blank cell like xterm
     const wrappedDchBuf = new AnsiTerminalBuffer({ cols: 8 });
     wrappedDchBuf.append('ABCDEFGHijk\r\n>');
-    // Move to row 0 col 0, delete 1 char ('A'), move back to row 2 col 1, then widen to 16 cols
     wrappedDchBuf.append('\x1b[2A\r\x1b[1P\x1b[2B\x1b[2G');
     wrappedDchBuf.setCols(16);
     expect(wrappedDchBuf.plainText()).toBe('BCDEFGH ijk\n>');
   });
 
-  /** 测试价值
-   * - 生产入口与可观察结果：`RemoteTerminalScreen` 不再基于时间窗猜 `onKeyPress`/`onChangeText` 配对：
-   *   1) 仅删除本地草稿或 IME 组字时，无论 Android（`onChangeText('')` 后延迟 >80ms 才到达 `onKeyPress('Backspace')`）
-   *      还是 iOS（`onKeyPress('Backspace')` 后延迟 >50ms 才到达 `onChangeText('')`），均绝不向 PTY 泄漏 DEL；
-   *   2) 按 Tab 补全或 ↑ 调出历史清空草稿后，通过快捷键条显式 `⌫`（DEL）键可连续可靠发送 `\x7f`；
-   *   3) 状态栏 `statusLabel` 使用短状态元数据排版（`caption` 12/18 regular `textTertiary`）。
-   * - Bug 依据：PR #15381 评审（#6186247735 第 1 项 / #discussion_r4797315550 / #discussion_r4797315535）。
-   * - 现有覆盖缺口：此前用 50/80ms 时间窗推断回调配对，在 81ms Android 延迟或 51ms iOS 延迟下会误删或吞键。
-   * - 最小失败输入：延迟 100ms 触发本地草稿删除回调配对并断言零 DEL 泄漏，随后连按两次显式 `remoteTerminal.key.backspace` 断言发送两次 `\x7f`。
-   * - tier：unit，真实 `RemoteTerminalScreen` 组件交互。
-   */
   it('never leaks DEL on delayed local draft/IME backspace callbacks, sends consecutive DEL via explicit backspace shortcut key, and renders statusLabel with caption metadata typography', async () => {
     vi.useFakeTimers();
     try {
@@ -1490,7 +1404,6 @@ describe('RemoteTerminalScreen', () => {
       });
       await act(async () => {});
 
-      // Verify statusLabel typography matches Mobile design guide §3 short status metadata (caption 12/18 regular textTertiary).
       const { lightColors, typeScale, lineHeight, fontWeight } = await import('@/theme/tokens');
       const statusEl = Array.from(container.querySelectorAll('span')).find((el) =>
         el.textContent?.includes('remoteTerminal.statusRunningWithShell'),
@@ -1515,8 +1428,6 @@ describe('RemoteTerminalScreen', () => {
         input.dispatchEvent(new Event('input', { bubbles: true }));
       };
 
-      // 1) Android delayed-callback regression: deleting local draft 'a' fires onChangeText('') first,
-      //    and onKeyPress('Backspace') arrives 100ms (>80ms) later -> ZERO DEL leaked to PTY!
       await act(async () => {
         setInputValue('a');
       });
@@ -1529,8 +1440,6 @@ describe('RemoteTerminalScreen', () => {
       });
       expect(writes).toEqual([]);
 
-      // 2) iOS delayed-callback regression: deleting local draft/IME '中' fires onKeyPress('Backspace') first,
-      //    onChangeText('') arrives 100ms (>50ms) later -> ZERO DEL leaked; tapping explicit DEL twice within 40ms sends both!
       await act(async () => {
         setInputValue('中');
       });
@@ -1543,8 +1452,6 @@ describe('RemoteTerminalScreen', () => {
       });
       expect(writes).toEqual([]);
 
-      // 2B) Non-empty local draft ('draft-only') AND masked secret draft ('s3cr3t'):
-      //     explicit DEL shortcut key is disabled and sends ZERO bytes to host, leaving draft untouched!
       const secretBtn = container.querySelector('[data-testid="remoteTerminal.key.secret"]') as HTMLButtonElement;
       await act(async () => {
         setInputValue('draft-only');
@@ -1568,14 +1475,12 @@ describe('RemoteTerminalScreen', () => {
       expect(writes).toEqual([]);
       expect(input.value).toBe('s3cr3t');
 
-      // Clear local draft & exit secret mode before testing Tab/Up empty-draft DEL path
       await act(async () => {
         setInputValue('');
         secretBtn.click();
       });
       expect(bsBtn.disabled).toBe(false);
 
-      // 3) Tab completion + Up history clear draft; explicit DEL shortcut key sends consecutive DEL reliably (even 20ms apart).
       await act(async () => {
         setInputValue('git st');
       });

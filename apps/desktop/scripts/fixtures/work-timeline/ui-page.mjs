@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-/** Running work-group preview: three rows, the slow-call pin and the beam on the current step. */
 export default {
   name: 'work-timeline', entry: './work-timeline-fixture.tsx', viewport: { width: 640, height: 300 },
   real: 'WorkGroupBlock, AgentActionRow, ToolActivityRow, ThinkingText, the shared live-preview projection, globals.css, theme and i18n',
@@ -11,8 +10,6 @@ export default {
     'parallel-slow': { about: 'The slow test run keeps the first row while later reads settle', data: { kind: 'parallel-slow' } },
     'accent-theme': { about: 'A colored theme emphasis tints the beam', data: { kind: 'parallel-slow', accent: '#4078F2' } },
   },
-  // Checks render with reduced motion (the static, brighter current step). The beam is then
-  // captured with motion allowed and every animation paused at fixed times, so frames are stable.
   async check(page, ui) {
     const steps = page.locator('.work-step');
     const current = steps.locator('.work-step-sheen');

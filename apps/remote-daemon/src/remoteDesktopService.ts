@@ -24,7 +24,6 @@ import {
   type NativeVideoSource,
 } from './media/nativeMediaClient.js';
 
-/** Default macOS ScreenCaptureKit settle delay after OS unlock (aligned with PR #15027). */
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 
@@ -40,7 +39,6 @@ function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string)
 
 export interface ResolveVideoSourceContext {
   cursorOverlay?: boolean;
-  /** Non-zero immediately after an OS auto-unlock so SCStream lets WindowServer settle. */
   postUnlockDelayMs?: number;
 }
 
@@ -65,11 +63,6 @@ export interface PlatformDesktopAdapter {
     settings?: RemoteDesktopVideoSettings,
     context?: ResolveVideoSourceContext,
   ): Promise<NativeVideoSource>;
-  /**
-   * Optional producer started when `resolveVideoSource` returns `{ kind: 'external' }`
-   * (e.g., Linux `cindy-linux-desktop-capture` / `cindy-linux-gnome-capture` pumping frames
-   * into `cindy-remote-media`'s OpenH264 WebRTC pipeline).
-   */
   startVideoPump?(
     lease: RemoteDesktopLease,
     sink: ExternalVideoSink,
@@ -108,18 +101,6 @@ function isCredentialRequest(value: unknown): value is { op: 'credential'; versi
   );
 }
 
-/**
- * Pure Node + Native Rust Remote Desktop service for the independent daemon.
- * Reuses Cindy's exact Electron-free `RemoteDesktopController` state machine
- * (lease ownership, 12s heartbeat expiry, takeover, resume, idle protection,
- * signalingContinuity media heartbeats, and `authenticationSession` auto-unlock
- * gate) and backs video/DataChannel with `cindy-remote-media`.
- *
- * Tick lifecycle (aligned with PR #15021):
- * - Runs ZERO background 1s timers while idle (0 active sessions and no away cover).
- * - Automatically arms the 1s `controller.tick()` interval when a session starts
- *   and clears it the moment the session ends.
- */
 export class RemoteDesktopService {
   readonly controller: RemoteDesktopController;
   readonly media: NativeMediaClient;
@@ -150,7 +131,6 @@ export class RemoteDesktopService {
             try {
               this.controller.input(lease, sequence, events);
             } catch {
-              // Controller handles lease/view-only rejection cleanly.
             }
           },
           onViewHeartbeat: (lease) => {
@@ -321,10 +301,6 @@ export class RemoteDesktopService {
     });
   }
 
-  /**
-   * Enable lifecycle tick management. Does NOT arm a 1s interval until an active
-   * session or away privacy cover actually exists (zero idle wakeups).
-   */
   start(): void {
     this.started = true;
     this.syncTickTimer();

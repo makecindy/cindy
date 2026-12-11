@@ -177,7 +177,6 @@ it.each(['openai-responses', 'anthropic-messages', 'openai-completions'] as cons
   };
   const provider = buildByokProvider({ provider: { id: 'byok-a', name: 'Enterprise',
     connectionRevision: 1, models: [model] }, credential });
-  // LiteLLM serves Messages and Responses for every backend; only Cindy's local conversion stays off by default.
   expect(Object.fromEntries(model.agents.map(agent => [agent, provider.models[agent]?.[0]?.defaultEnabled])))
     .toEqual({ 'claude-code': true, codex: true, pi: true });
   expect(byokNativeConfigs([provider])[0]?.runtimes.pi?.models[0]).toMatchObject({
@@ -212,9 +211,6 @@ it.each(['byok-a/chat', 'gpt-6-sol'])('preserves an explicit per-engine null def
   expect(provider.models.pi?.[0]).toMatchObject({ efforts: ['low', 'high'], defaultEffort: null });
 });
 
-// Regression: BYOK selection/settings displayed undiscounted reference prices.
-// Existing provider tests cover capability projection only. Public directory -> provider/quote
-// -> shared picker/settings presentation must retain original, effective and discount. Tier: unit.
 it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in picker/settings details', (costDiscount) => {
   const directory = { id: 'byok-a', name: 'Enterprise', connectionRevision: 1,
     models: [{ ...chatModel, costDiscount, inputCostPerToken: 0.000002, outputCostPerToken: 0.000006,
@@ -248,14 +244,6 @@ it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in pi
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：buildByokProvider 把 v3 upstreamAccess 落到每个对话模型上；经
-//   buildRegistry 后，路由裁决 checkModelRoute 拒绝该模型(原因是「需上游申请」而非付费)，
-//   新路由准入与兜底选模型(新任务默认、IM / 自动化降级)跳过它，改选可用的模型。
-// - 规则依据：docs/dev-rules/protocol-compatibility/model-access-byok-upstream-access.md。
-// - 现有覆盖缺口：锁定此前只来自 Cindy AI 的 v5 requires_payment，组织供应商没有锁定来源。
-// - 最小失败输入：一个带 upstreamAccess 的供应商 + 一个可用供应商，均只提供 Pi 模型。
-// - tier：unit（纯投影与裁决，进程内）。
 it('keeps a supplier that needs an upstream application visible but locked out of routing and defaults', () => {
   const upstreamAccess = { state: 'requires_application' as const, reason: 'not_listed' as const,
     applyUrl: 'https://apply.example.test/22' };

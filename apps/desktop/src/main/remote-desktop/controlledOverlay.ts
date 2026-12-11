@@ -19,45 +19,33 @@ const log = createLogger('remote-desktop:overlay');
 const HEIGHT = 36;
 const INITIAL_WIDTH = 220;
 const TOP_MARGIN = 12;
-// Renderer crashes / load failures tolerated per lease before giving up.
 const MAX_FAILURES = 3;
-// Never loaded: the page has no script, so its only way to talk to Main is
-// its Disconnect link, which will-navigate cancels and recognizes by this prefix.
 const DISCONNECT_URL = 'https://cindy-overlay.invalid/disconnect?peer=';
-// Constant code only: every label is rendered into the page markup itself.
 const MEASURE_SCRIPT = "Math.ceil(document.querySelector('main').getBoundingClientRect().width)";
-// After the viewer's pointer rests this long, the shared cursor is handed back to local clicks.
 const VIEWER_POINTER_REST_MS = 1000;
 const CONFIRM_WIDTH = 400;
 const CONFIRM_MEASURE_SCRIPT =
   "Math.ceil(document.querySelector('main').getBoundingClientRect().height)";
-// Every choice, including checkbox toggles, is authorized by Main via will-navigate.
 const CHOICE_URL = {
   disconnect: 'https://cindy-overlay.invalid/choose/disconnect',
   cancel: 'https://cindy-overlay.invalid/choose/cancel',
   toggleRevoke: 'https://cindy-overlay.invalid/choose/toggle-revoke',
 } as const;
-// Prevent the native checkbox from keeping a racing injected click. Only Main may
-// set checked after authorizing the toggle. CSP permits this fixed script alone;
-// no labels, device names, or other runtime data are interpolated into it.
 const CONFIRM_SCRIPT = `document.querySelector('input[name="revoke"]').addEventListener('click', (event) => {
   event.preventDefault();
   location.href = '${CHOICE_URL.toggleRevoke}';
 });`;
 const CONFIRM_SCRIPT_HASH = createHash('sha256').update(CONFIRM_SCRIPT).digest('base64');
-/** Ending only this session, or also blocking the device until restored in Settings. */
 type DisconnectChoice = 'disconnect' | 'revoke';
 
 export interface ControlledOverlayTarget {
   displayId: string;
   controlling: boolean;
-  /** Device id of the viewer holding the lease. */
   peer: string;
   name?: string;
   noticeOnly?: boolean;
 }
 
-/** Isolated data page: mirrors surface / border / text / chip-neutral / Thinking Orange tokens (DESIGN.md §2, §10). */
 function overlayHtml(text: string, label: string, dark: boolean, peer: string): string {
   return `<!doctype html><html${dark ? ' class="dark"' : ''}><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -76,10 +64,6 @@ a:hover{opacity:.8}
 </style></head><body><main><i></i><span>${escapeHtml(text)}</span>${label ? `<a href="${escapeHtml(DISCONNECT_URL + encodeURIComponent(peer))}" draggable="false">${escapeHtml(label)}</a>` : ''}</main></body></html>`;
 }
 
-/** Isolated disconnect confirmation: mirrors the shared ConfirmDialog's standard presentation
- * (DESIGN.md §4 Dialog & Modal, §2 ConfirmDialog Danger) — an unticked revoke checkbox,
- * Cancel first, Disconnect as the inverse neutral primary that turns danger while revoke
- * is ticked. Pointer-only: the window never takes keyboard focus (see askDisconnect). */
 function confirmHtml(
   copy: {
     title: string;
@@ -117,7 +101,6 @@ form:has(input:checked) .primary{background:#ef4444;color:#ffffff}
 <nav><a class="cancel" href="${CHOICE_URL.cancel}" draggable="false">${escapeHtml(copy.cancel)}</a><button class="primary" type="submit">${escapeHtml(copy.disconnect)}</button></nav></form></main><script>${CONFIRM_SCRIPT}</script></body></html>`;
 }
 
-/** The device named on the page whose Disconnect link was clicked. */
 function linkedPeer(url: string): string | null {
   if (!url.startsWith(DISCONNECT_URL)) return null;
   try {
@@ -127,7 +110,6 @@ function linkedPeer(url: string): string | null {
   }
 }
 
-/** Cindy's selected Light / Dark mode, not just the OS appearance. */
 function overlayIsDark(): boolean {
   const theme = readWindowThemeSnapshot();
   return resolveAppThemeIsDark(nativeTheme.shouldUseDarkColors, theme.mode, theme.resolvedIsDark);
@@ -139,25 +121,11 @@ function clamp(bounds: Rectangle, area: Rectangle): Rectangle {
   return { ...bounds, x: Math.round(x), y: Math.round(y) };
 }
 
-/** Local-only reminder that this desktop is shared: above every app, draggable,
- * and excluded from what the viewer receives. Frameless and never focused, it
- * has no close affordance; the lease alone decides its lifetime.
- *
- * Every label change loads a fresh static page whose Disconnect link carries the
- * device it names, so a click always acts on exactly the device on screen. It
- * asks first, with an unticked checkbox to also revoke the device's access.
- * Both are local-only: the viewer cannot see them, its pointer passes through
- * them to what it does see beneath, a click arriving while that pointer is over
- * them is ignored, and the confirmation never takes keyboard focus, so the viewer
- * can neither open nor answer it.
- * (`closable: false` is avoided: on macOS it cancels window-list closes.)
- */
 export class ControlledOverlay {
   private window: BrowserWindow | null = null;
   private target: ControlledOverlayTarget | null = null;
   private shown = false;
   private failures = 0;
-  /** Page currently loaded, and the one being loaded (superseded loads are ignored). */
   private loadedKey = '';
   private loadingKey = '';
   private loadSeq = 0;
@@ -165,22 +133,15 @@ export class ControlledOverlay {
   private generation = 0;
   private partitionConfigured = false;
   private confirmWindow: BrowserWindow | null = null;
-  /** Capture-filter ids of the shown overlay and confirmation (macOS filters them explicitly). */
   private overlayId: number | null = null;
   private confirmId: number | null = null;
-  /** Whether the local-only windows currently let clicks through, and when they take them back. */
   private passThrough = false;
   private restTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Viewer pointer batches currently being injected, and those of them over a local-only window. */
   private injecting = 0;
   private injectingOver = 0;
-  /** Geometry became visible/changed while a batch was already in flight. */
   private geometryChangedDuringInjection = false;
-  /** When the viewer's pointer was last over a local-only window (start or end of its batch). */
   private viewerOverAt = 0;
-  /** Bumped when the overlay stops, so a late completion cannot affect the next lease. */
   private injectEpoch = 0;
-  /** Last dragged origin, kept for this app run only. */
   private position: { x: number; y: number } | null = null;
 
   constructor(
@@ -189,15 +150,12 @@ export class ControlledOverlay {
     private readonly disconnect: (peer: string) => void,
   ) {}
 
-  /** Shown on screen. */
   get visible(): boolean {
     return this.shown && this.window !== null && !this.window.isDestroyed();
   }
 
-  /** Idempotent; `null` removes the overlay. */
   update(target: ControlledOverlayTarget | null): void {
     if (!target) {
-      // A new lease gets a fresh recreation budget.
       this.failures = 0;
       this.stop();
       return;
@@ -212,20 +170,12 @@ export class ControlledOverlay {
       if (this.failures < MAX_FAILURES) void this.create(this.generation + 1);
       return;
     }
-    // Until it is shown, create() renders the latest target itself.
     if (this.shown) {
       const generation = this.generation;
       void this.render(window, generation).catch((error) => this.fail(window, generation, error));
     }
   }
 
-  /** The viewer's pointer positions of one batch, in global DIP, reported as that
-   * batch starts being injected (every earlier batch has finished). If any is over the
-   * overlay or its confirmation, clicks pass through both for the whole batch; local
-   * clicks (on the same system cursor) get them back once a batch stays clear of
-   * them, or once the pointer has rested there for a while. The returned callback
-   * marks the batch finished: the rest countdown only starts then, so a slow batch
-   * never gets its later events through to the hidden windows. */
   viewerPointer(points: { x: number; y: number }[]): () => void {
     const windows = this.localOnlyWindows();
     if (!this.target || this.target.noticeOnly) return () => {};
@@ -260,7 +210,6 @@ export class ControlledOverlay {
     };
   }
 
-  /** What the viewer must never reach: the shown overlay and the shown confirmation. */
   private localOnlyWindows(): BrowserWindow[] {
     const confirmation = this.confirmWindow;
     return [
@@ -269,11 +218,6 @@ export class ControlledOverlay {
     ].filter((window): window is BrowserWindow => window !== null && !window.isDestroyed());
   }
 
-  /** Whether a click on a local-only window may be the viewer's own: its pointer is over
-   * one of them in a batch being injected, or was within the rest delay. Pass-through
-   * keeps those clicks away, but the window server can still deliver a click injected
-   * right as it turns on, and a later batch clear of the windows turns it off before the
-   * click's navigation reaches Main. Such a click is dropped; the local user clicks again. */
   private viewerMayHaveClicked(): boolean {
     if (
       this.injectingOver === 0 &&
@@ -285,8 +229,6 @@ export class ControlledOverlay {
     return true;
   }
 
-  /** A newly visible/repositioned surface was not part of the batch's original hit
-   * test. Conservatively protect it until that batch finishes plus the rest delay. */
   private protectChangedWindow(window: BrowserWindow): void {
     if (this.injecting > 0) {
       this.geometryChangedDuringInjection = true;
@@ -317,7 +259,6 @@ export class ControlledOverlay {
     this.geometryChangedDuringInjection = false;
     this.viewerOverAt = 0;
     this.injectEpoch++;
-    // An unanswered confirmation never outlives its lease: closing it cancels.
     const confirmation = this.confirmWindow;
     if (confirmation && !confirmation.isDestroyed()) confirmation.destroy();
     const window = this.window;
@@ -332,7 +273,6 @@ export class ControlledOverlay {
     this.publishExcluded();
   }
 
-  /** The only failure path: counts against the lease that owns this window. */
   private fail(window: BrowserWindow, generation: number, error: unknown): void {
     if (generation !== this.generation || this.window !== window) return;
     log.warn('overlay unavailable', error);
@@ -347,7 +287,6 @@ export class ControlledOverlay {
     );
   }
 
-  /** Keeps the overlay on the shared display: the capture filter needs it there. */
   private layout(window: BrowserWindow, width = window.getBounds().width): void {
     const display = this.display();
     const current = window.getBounds();
@@ -380,8 +319,6 @@ export class ControlledOverlay {
     }
   }
 
-  /** Loads the page for the current target. Throws on real failure; a load
-   * superseded by a newer target or lease returns quietly. */
   private async render(window: BrowserWindow, generation: number): Promise<void> {
     const target = this.target;
     if (!target || generation !== this.generation || this.window !== window) return;
@@ -410,7 +347,6 @@ export class ControlledOverlay {
       if (!current()) return;
       width = await window.webContents.executeJavaScript(MEASURE_SCRIPT);
     } catch (error) {
-      // A newer page aborts this load or its measurement; that is not a failure.
       if (!current()) return;
       throw error;
     }
@@ -431,7 +367,6 @@ export class ControlledOverlay {
     try {
       const choice = await this.askDisconnect();
       if (!choice) return;
-      // Either way this session ends now; revoking also blocks the device.
       this.disconnect(peer);
       if (choice === 'revoke') await this.revoke(peer);
     } catch (error) {
@@ -439,15 +374,6 @@ export class ControlledOverlay {
     }
   }
 
-  /** Cindy's own confirmation instead of `dialog.showMessageBox`: without a visible
-   * parent, macOS runs that alert app-modally, so Main stops serving the lease
-   * (heartbeats, injected input) the viewer needs to answer it, and the lease
-   * expires. A one-off, top-level, transparent float like the overlay itself,
-   * so it is not one of the reusable auxiliary windows (electron-security §3.1).
-   * Local-only like the overlay: filtered from capture, passed through by the
-   * viewer's pointer, and never focusable, so injected keys cannot answer it
-   * either; the local user answers by pointer (no Esc).
-   * Resolves `null` for Cancel, closing, lease end and any failure. */
   private askDisconnect(): Promise<DisconnectChoice | null> {
     return new Promise((resolve) => {
       let window: BrowserWindow;
@@ -479,7 +405,6 @@ export class ControlledOverlay {
       }
       this.confirmWindow = window;
       let settled = false;
-      // Main owns the choice; the form query/DOM checked state is never trusted.
       let revokeSelected = false;
       const finish = (choice: DisconnectChoice | null) => {
         if (settled) return;
@@ -530,7 +455,6 @@ export class ControlledOverlay {
           visibleOnFullScreen: true,
           skipTransformProcessType: true,
         });
-        // Above the overlay, which sits at the same level.
         window.setAlwaysOnTop(true, 'screen-saver', 1);
         await window.loadURL(
           `data:text/html;charset=utf-8,${encodeURIComponent(confirmHtml(copy, overlayIsDark()))}`,
@@ -555,7 +479,6 @@ export class ControlledOverlay {
         );
         const id = Number(window.getMediaSourceId().split(':')[1]);
         if (!Number.isSafeInteger(id) || id <= 0) throw new Error('disconnect choice unavailable');
-        // Install the capture filter before the first visible frame.
         this.confirmId = id;
         this.publishExcluded();
         this.protectChangedWindow(window);
@@ -567,7 +490,6 @@ export class ControlledOverlay {
     });
   }
 
-  /** Isolated partition: no remote resources or privileges; confirmation has one hash-pinned script. */
   private overlaySession(): Electron.Session {
     const partition = session.fromPartition('cindy-desktop-overlay', { cache: false });
     if (!this.partitionConfigured) {
@@ -591,8 +513,6 @@ export class ControlledOverlay {
         width: INITIAL_WIDTH,
         height: HEIGHT,
         show: false,
-        // A non-activating panel joins full-screen Spaces without converting
-        // the whole app into a UI element (no Dock flicker per session).
         ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
         frame: false,
         transparent: true,
@@ -658,12 +578,10 @@ export class ControlledOverlay {
       });
       window.setAlwaysOnTop(true, 'screen-saver');
       await this.render(window, generation);
-      // Pick up a target that changed while the first page loaded.
       await this.render(window, generation);
       if (generation !== this.generation || window.isDestroyed() || !this.loadedKey) return;
       const id = Number(window.getMediaSourceId().split(':')[1]);
       if (!Number.isSafeInteger(id) || id <= 0) throw new Error('overlay window id unavailable');
-      // Install the capture filter before the first visible frame.
       this.overlayId = id;
       this.publishExcluded();
       this.protectChangedWindow(window);

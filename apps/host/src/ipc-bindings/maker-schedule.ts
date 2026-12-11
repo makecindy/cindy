@@ -1,37 +1,22 @@
-/**
- * Host IPC bindings for the maker-schedule registry family: the scheduler core
- * the Automations page drives in client mode.
- *
- * Every handler runs the shared desktop operation map built by
- * createScheduleOperations on the Host scheduler (see agent/scheduler.ts
- * localOperations). This file adds only the local-client admission the generic
- * route cannot express:
- *
- * - the ingress owner stamp must still be the active owner before and after the
- *   call, and the account must not be mid-switch;
- * - write channels pass assertWritable (profileHold => typed error, no write);
- * - a request whose client disconnected returns ABORTED instead of data.
- *
- * The remote device-link path keeps its own stricter wrapper (same-account
- * controller, no shared task, refuseWhileHeld) and its public-source rule; this
- * binding is never reachable from it.
- */
-
+import type { ScheduleTemplate, TemplateParameter } from '@cindy/maker-scheduler';
+import {
+  resolveScriptCapabilityStatusesFromGhostStates, type GhostStateSnapshot,
+} from '../../../desktop/src/main/scheduler-host/script-capability-status.js';
 import { rewrapSchedulerError } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { MAKER_SCHEDULE_PATCH_CLEAR_KEYS, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { HostReplyScopeClaim } from '../assembly/context.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { runWithScheduleSignal } from '../agent/scheduler-call-context.js';
-import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields } from './index.js';
+import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 
 export interface MakerScheduleDeps {
   assertWritable(): void;
   isOwnerCurrent(ingress: HostIpcOwnerStamp): boolean;
   isOwnerBoundaryPending(): boolean;
-  /**
-   * Host scheduler operations for this access, or null while the scheduler is not
-   * composed yet. Writes get the map that re-checks profileHold before touching SQLite.
-   */
+  getScheduleGhosts?(): { ownerId: string; readScheduleGhosts(): readonly GhostStateSnapshot[] | null } | null;
   getScheduleOperations(access: 'read' | 'write'): Record<string, (...args: unknown[]) => unknown> | null;
 }
 
@@ -105,9 +90,35 @@ const RUN_NOW_FIELDS = { runId: 'required', deferred: 'optional', silenced: 'opt
 const GROUP_SCHEDULE_FIELDS = { ...SCHEDULE_FIELDS, groupDelivery: 'optional' } as const;
 const GROUP_RUN_FIELDS = { ...RUN_FIELDS, groupNeedsConfirmation: 'optional' } as const;
 
+const TEMPLATE_FIELDS = {
+  id: 'required', name: 'required', description: 'required', category: 'required', source: 'required',
+  icon: 'optional', prompt: 'optional', cronExpr: 'optional', timezone: 'optional', recurring: 'optional',
+  agentKind: 'optional', model: 'optional', providerId: 'optional', effort: 'optional', fastMode: 'optional',
+  useWorktree: 'optional', persistentSession: 'optional', silentWhenIdle: 'optional', notify: 'optional',
+  parameters: 'optional', capabilities: 'optional', createdAt: 'optional', updatedAt: 'optional',
+} as const satisfies ResultFields<ScheduleTemplate>;
+
+const TEMPLATE_PARAMETER_FIELDS = {
+  key: 'required', label: 'required', type: 'required', required: 'required',
+  default: 'optional', options: 'optional', placeholder: 'optional',
+} as const satisfies ResultFields<TemplateParameter>;
+
+export const MAKER_SCHEDULE_READ_REPLY_SCOPE = {
+  family: 'maker-schedule',
+  replyChannels: [
+    'maker:schedule:feishu-delivery',
+    'maker:schedule:list-cost-summaries',
+    'maker:schedule:list-templates',
+    'maker:schedule:script-capability-status',
+  ],
+  replyScope: (_ctx, channel) => channel === 'maker:schedule:feishu-delivery'
+    ? captureReplyIdentity(getCurrentDbClientSnapshot) : captureReplyIdentity(),
+} satisfies HostReplyScopeClaim;
+
 export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:create': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:create:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
+  'maker:schedule:feishu-delivery': { result: { state: 'required' } },
   'maker:schedule:get': { result: SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:get:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
   'maker:schedule:get-runtime-state': {
@@ -125,6 +136,15 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
   },
   'maker:schedule:list': { 'result[]': SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
   'maker:schedule:list:v2': { 'result[]': GROUP_SCHEDULE_FIELDS, 'result[].notify': NOTIFY_FIELDS },
+  'maker:schedule:list-templates': {
+    'result[]': TEMPLATE_FIELDS,
+    'result[].notify': NOTIFY_FIELDS,
+    'result[].parameters[]': TEMPLATE_PARAMETER_FIELDS,
+  },
+  'maker:schedule:script-capability-status': {
+    result: { statuses: 'required' },
+    'result.statuses[]': { capability: 'required', state: 'required', ghostName: 'optional' },
+  },
   'maker:schedule:list-runs': { 'result[]': RUN_FIELDS },
   'maker:schedule:list-runs:v2': { 'result[]': GROUP_RUN_FIELDS },
   'maker:schedule:list-sidebar-index-runs': {
@@ -139,23 +159,13 @@ export const MAKER_SCHEDULE_RESULT_FIELDS = {
   'maker:schedule:update:v2': { result: GROUP_SCHEDULE_FIELDS, 'result.notify': NOTIFY_FIELDS },
 } as const satisfies HostIpcResultFields;
 
-/** Owner/boundary checks shared by every channel; the route already pinned the ingress stamp. */
 function assertLocalAdmission(deps: MakerScheduleDeps, ctx: HostIpcHandlerContext, access: 'read' | 'write'): void {
   if (deps.isOwnerBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'The Host account is changing');
   if (!deps.isOwnerCurrent(ctx.owner)) throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
   if (access === 'write') deps.assertWritable();
-  // A disconnected client sees ABORTED (the route maps an aborted request to 499).
   if (ctx.signal.aborted) throw new Error('Request aborted');
 }
 
-/**
- * The desktop proxy writes an own undefined on an opted-in patch field as null so
- * JSON keeps the key. Restore those keys to own undefined before the shared
- * operation, exactly as the desktop in-process IPC call receives them: a value
- * that never changed must compare equal to the stored one, or an unrelated edit
- * would look like a model-route change. prTrigger is not opted in, so an explicit
- * null there still means "disabled" and survives untouched.
- */
 function restorePatchClears(channel: string, args: readonly unknown[]): readonly unknown[] {
   if (channel !== 'maker:schedule:update') return args;
   const patch = args[1];
@@ -171,13 +181,11 @@ function restorePatchClears(channel: string, args: readonly unknown[]): readonly
   return next;
 }
 
-/** Stable, typed failures for account switches and a not-ready scheduler. */
 function rethrowScheduleFailure(error: unknown): never {
   if (isIpcError(error)) throw error;
   const message = error instanceof Error ? error.message : String(error);
   if (message === OWNER_CHANGED) throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
   if (message === NOT_READY) throwIpcError('PRECONDITION_FAILED', message);
-  // Plain abort marker: the route maps it to ABORTED (499), not INTERNAL.
   if (message === 'Request aborted') throw new Error(message);
   rewrapSchedulerError(error);
 }
@@ -214,15 +222,13 @@ function bindChannel(deps: MakerScheduleDeps, channel: string, access: 'read' | 
     if (typeof handler !== 'function') throwIpcError('PRECONDITION_FAILED', NOT_READY);
     let result: unknown;
     try {
-      // The readiness wait reads this store to stop when the caller disconnects.
-      const callArgs = restorePatchClears(operation, args);
+      const callArgs = operation === 'maker:schedule:feishu-delivery'
+        ? [args[0], ctx.registerReplyCheck] : restorePatchClears(operation, args);
       result = await runWithScheduleSignal(ctx.signal, () => Reflect.apply(handler, undefined, callArgs));
     } catch (error) {
       rethrowScheduleFailure(error);
     }
     if (ctx.signal.aborted) throw new Error('Request aborted');
-    // Both reads and writes: a call that straddled a switch must not return the
-    // previous account's data to the window that now shows the next account.
     if (deps.isOwnerBoundaryPending() || !deps.isOwnerCurrent(ctx.owner)) {
       throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
     }
@@ -235,6 +241,7 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:create:v2', 'write'],
   ['maker:schedule:delete', 'write'],
   ['maker:schedule:delete-run', 'write'],
+  ['maker:schedule:feishu-delivery', 'read'],
   ['maker:schedule:get', 'read'],
   ['maker:schedule:get:v2', 'read'],
   ['maker:schedule:get-inflight-count', 'read'],
@@ -243,6 +250,7 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
   ['maker:schedule:group-delivery', 'write'],
   ['maker:schedule:group-delivery-targets', 'read'],
   ['maker:schedule:list', 'read'],
+  ['maker:schedule:list-templates', 'read'],
   ['maker:schedule:list:v2', 'read'],
   ['maker:schedule:list-runs', 'read'],
   ['maker:schedule:list-runs:v2', 'read'],
@@ -260,5 +268,27 @@ const CHANNELS: readonly (readonly [string, 'read' | 'write'])[] = [
 export function makerScheduleIpcBindings(deps: MakerScheduleDeps): Record<string, HostIpcBinding> {
   const bindings: Record<string, HostIpcBinding> = {};
   for (const [channel, access] of CHANNELS) bindings[channel] = bindChannel(deps, channel, access);
+  bindings['maker:schedule:list-cost-summaries'] = (_args, ctx) => {
+    assertLocalAdmission(deps, ctx, 'read');
+    return [];
+  };
+  bindings['maker:schedule:script-capability-status'] = (_args, ctx) => {
+    assertLocalAdmission(deps, ctx, 'read');
+    const runtime = deps.getScheduleGhosts?.() ?? null;
+    if (runtime && runtime.ownerId !== ctx.owner.dataOwnerId) {
+      throwIpcError('PRECONDITION_FAILED', 'The Host account changed');
+    }
+    ctx.registerReplyCheck?.(() => (deps.getScheduleGhosts?.() ?? null) === runtime);
+    const readStatuses = () => {
+      const ghosts = runtime?.readScheduleGhosts();
+      return ghosts ? resolveScriptCapabilityStatusesFromGhostStates(ghosts) : [];
+    };
+    if (!ctx.checkBeforeReply) return { statuses: readStatuses() };
+    const result: { statuses: ReturnType<typeof readStatuses> } = { statuses: [] };
+    ctx.checkBeforeReply(async () => () => {
+      result.statuses = readStatuses();
+    });
+    return result;
+  };
   return bindings;
 }

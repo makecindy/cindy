@@ -1,7 +1,3 @@
-/**
- * draftModelMemory 单测:AsyncStorage 往返、sanitize 脏数据、per-(device, agent, provider, model)
- * 隔离、同值短路、hydrate 幂等。node env,AsyncStorage 用 mock(对齐 newSessionPreferenceStore 先例)。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { __testing as authOwnerTesting, getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -20,7 +16,6 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
-// useSyncExternalStore 仅 hook 导出用到;单测只走非 hook API,mock 掉 react 以保持 node 纯净。
 vi.mock('react', () => ({ useSyncExternalStore: vi.fn() }));
 
 async function load() {
@@ -50,9 +45,8 @@ describe('draftModelMemory', () => {
     mem.setFast('codex', 'openai', 'gpt-5.5', true);
     expect(mem.getEffort('codex', 'openai', 'gpt-5.5')).toBe('xhigh');
     expect(mem.getFast('codex', 'openai', 'gpt-5.5')).toBe(true);
-    await flush(); // 等 fire-and-forget setItem 落盘
+    await flush();
 
-    // 模拟冷启动:重置内存态,仅剩 AsyncStorage → hydrate 后恢复。
     mod.__resetForTest();
     const cold = mod.draftModelMemoryFor('devA');
     expect(cold.getEffort('codex', 'openai', 'gpt-5.5')).toBeUndefined();
@@ -67,10 +61,10 @@ describe('draftModelMemory', () => {
     const a = mod.draftModelMemoryFor('devA');
     const b = mod.draftModelMemoryFor('devB');
     a.setEffort('codex', 'xd', 'gpt-5.5', 'high');
-    expect(b.getEffort('codex', 'xd', 'gpt-5.5')).toBeUndefined(); // 跨设备
-    expect(a.getEffort('claude-code', 'xd', 'gpt-5.5')).toBeUndefined(); // 跨 agent(xd 同服两 agent)
-    expect(a.getEffort('codex', 'openai', 'gpt-5.5')).toBeUndefined(); // 跨来源
-    expect(a.getEffort('codex', 'xd', 'gpt-5.4')).toBeUndefined(); // 跨模型
+    expect(b.getEffort('codex', 'xd', 'gpt-5.5')).toBeUndefined();
+    expect(a.getEffort('claude-code', 'xd', 'gpt-5.5')).toBeUndefined();
+    expect(a.getEffort('codex', 'openai', 'gpt-5.5')).toBeUndefined();
+    expect(a.getEffort('codex', 'xd', 'gpt-5.4')).toBeUndefined();
   });
 
   it('同值写入短路(不触发落盘)', async () => {
@@ -203,19 +197,16 @@ describe('draftModelMemory', () => {
     expect(mem.getEffort('codex', 'openai', 'gpt-a')).toBe('high');
     expect(mem.getEffort('codex', 'openai', 'gpt-b')).toBe('low');
 
-    // 第一次删 gpt-a 时落盘失败（磁盘仍保留旧快照）
     vi.mocked(AsyncStorage.setItem).mockRejectedValueOnce(new Error('disk full'));
     mem.clearEffort?.('codex', 'openai', 'gpt-a');
     await mod.__flushForTest();
     expect(mem.getEffort('codex', 'openai', 'gpt-a')).toBeUndefined();
 
-    // 随后再删 gpt-b（落盘恢复成功）：绝不能重读旧盘把 gpt-a 复活
     mem.clearEffort?.('codex', 'openai', 'gpt-b');
     await mod.__flushForTest();
     expect(mem.getEffort('codex', 'openai', 'gpt-a')).toBeUndefined();
     expect(mem.getEffort('codex', 'openai', 'gpt-b')).toBeUndefined();
 
-    // 模拟冷启动重水合：磁盘上两者都已删除
     mod.__resetForTest();
     await mod.hydrateDraftModelMemory();
     expect(mod.draftModelMemoryFor('devA').getEffort('codex', 'openai', 'gpt-a')).toBeUndefined();

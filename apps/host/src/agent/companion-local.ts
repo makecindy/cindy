@@ -1,6 +1,5 @@
-/** Node ports for the same profile, workspace and canonical-task writers Desktop uses. */
 import { eq } from 'drizzle-orm';
-import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { readBotMemoryOwner } from '../../../desktop/src/main/maker-ipc/botMemoryOwnerCore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
@@ -16,8 +15,7 @@ import { listProjectAliases, upsertProjectAlias } from '../../../desktop/src/mai
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import type { BotDirectoryOwner } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
 import { emitProjectCatalogChanged } from '../../../desktop/src/main/projectCatalogEvents.js';
-import { botProfileDir, ensureBotWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
-import { readTeammateProjectMode } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { ensureBotWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { ensureBotCanonicalSessionCore } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionEnsureCore.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { coordinateBotModelSelection } from '../../../desktop/src/main/maker-ipc/botModelSelectionCoordinator.js';
@@ -36,6 +34,7 @@ import { publishCompanionActorProfile, readCompanionActorProfile } from '../../.
 import type { CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import { createHostCompanionRemoval } from './companion-removal.js';
 import type { CompanionApi } from '../../../desktop/src/main/companion-cloud/types.js';
+import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 
 type InputOptions = { clientId: string; text: string; files?: Array<{ name: string; mimeType: string; path?: string; url?: string }> };
 
@@ -76,6 +75,7 @@ interface HostCompanionLocalPorts {
     stopTurn(sessionId: string): Promise<void>;
     listDevices: CompanionCloudHostPorts['listDevices'];
     receiveVersion: NonNullable<CompanionCloudHostPorts['receiveCompanionVersion']>;
+    homeLink?: CompanionCloudHostPorts['homeLink'];
     uploadAvatar(image: { buffer: Buffer; mimeType: string }, assertCurrent: () => void): Promise<string>;
   };
   rebuildContext: CompanionCloudHostPorts['rebuildContext'];
@@ -103,12 +103,19 @@ export type HostCompanionProfilePorts = Pick<HostCompanionLocalPorts,
   'profileDir' | 'readEffectiveBotModelChain' | 'validateTaskModel' | 'closeSession' | 'onChanged' | 'onProjectAliasesChanged' | 'log'
 >;
 
-export function createHostCompanionProfileWriter(ports: HostCompanionProfilePorts & {
+export function createHostCompanionProfileWriter<T = undefined>(ports: HostCompanionProfilePorts & {
   captureOwner(): BotDirectoryOwner;
+  readProfile?(client: DbClient, botId: string): Promise<T>;
+  queueBotInvitation?(botId: string): void;
+  assertCommittedInvitationWritable?: () => void;
+  readBotInvitationLocale?(raw: unknown): SupportedLocale;
 }) {
-  return createBotProfileWriter({
+  return createBotProfileWriter<T | undefined>({
     captureOwner: ports.captureOwner, legacyUserDataDir: () => ports.profileDir,
-    readProfile: async () => undefined,
+    readProfile: ports.readProfile ?? (async () => undefined),
+    queueBotInvitation: ports.queueBotInvitation,
+    assertCommittedInvitationWritable: ports.assertCommittedInvitationWritable,
+    readBotInvitationLocale: ports.readBotInvitationLocale,
     decodeBotAvatarImage, storeTeammateAvatarImage: storeAvatar,
     defaultNewBotCapabilities: async () => ({ projectMode: true }),
     validateTaskModel: ports.validateTaskModel,
@@ -135,11 +142,10 @@ export function createHostCompanionProfileWriter(ports: HostCompanionProfilePort
     withPermissionChange: (id, sessionId, commit) => withBotPermissionChangeForBot(id, () =>
       sessionId ? withSessionPermissionChange(sessionId, commit) : commit()),
     async onPermissionChanged(_id, canonical, assertCurrent) {
-      // A parked runtime must not keep the old permission, including on its first resumed input.
       assertCurrent();
       if (canonical) await ports.closeSession(canonical.sessionId);
     },
-    requestRuntimeRefresh: () => {}, // Data restoration rebuilds the canonical task before it is admitted.
+    requestRuntimeRefresh: () => {},
     onChanged: ports.onChanged,
     warn: ports.log.warn,
   });
@@ -186,14 +192,8 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
   const memory = createBotMemoryService({
     async readBot(botId) {
       const owner = captureOwner();
-      const [row] = await owner.client.drizzle.select({ status: botProfiles.status, canonicalSessionId: botProfiles.canonicalSessionId })
-        .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-      owner.assertCurrent();
-      if (!row || row.status === 'deleting') return null;
-      const scopeKey = await readTeammateProjectMode(botId)
-        ? await resolveMemoryScopeKey(await ensureBotWorkspaceDir(owner.userDataDir, botId)) : undefined;
-      owner.assertCurrent();
-      return { canonicalSessionId: row.canonicalSessionId, assertCurrent: owner.assertCurrent, scopeKey };
+      return readBotMemoryOwner(botId, owner.client, owner.assertCurrent,
+        () => ensureBotWorkspaceDir(owner.userDataDir, botId));
     },
     async getStore(scopeKey) {
       const manager = ports.memory();
@@ -221,6 +221,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
   }
 
   const host = createCompanionCloudHostCore({
+    repairStateOnRead: false,
     createProfile: writer.createBotProfile,
     updateProfile: writer.updateBotProfile,
     restoreAvatar: restoreCloudAvatar,
@@ -247,7 +248,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     commitImages: (sessionId, urls, fence) => hostChatAttachments.commitChatImageUrls({ sessionId, urls,
       assertStillValid: async () => { fence.assertCurrent(); } }),
     insertHistory: ports.insertHistory,
-    flushAssistantSamplingMetadata: async () => true, // Node writes visible messages with the queue's normal durability.
+    flushAssistantSamplingMetadata: async () => true,
     getAssistantSamplingRuntimeId: () => null,
     onProfileChanged: ports.onChanged,
     onLocalChange: ports.localChanges,
@@ -261,6 +262,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     stopTurn: ports.coordination?.stopTurn,
     listDevices: ports.coordination?.listDevices ?? (async () => []),
     receiveCompanionVersion: ports.coordination?.receiveVersion,
+    homeLink: ports.coordination?.homeLink,
     selfDeviceId: ports.selfDeviceId,
     log: ports.log,
   });

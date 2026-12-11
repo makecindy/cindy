@@ -10,12 +10,6 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import java.util.UUID
 
-/**
- * Native `ACTION_CREATE_SHORTCUT` picker allowing users to place a customized 1×1 Cindy
- * shortcut onto their Home Screen / Dock or bind it inside Android automation and side-key
- * tools (Samsung Modes & Routines, Pixel Quick Tap, OnePlus/Xiaomi/Nothing side keys,
- * Tasker, MacroDroid, Button Mapper).
- */
 class ShortcutConfigureActivity : Activity() {
   private val night: Boolean
     get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES

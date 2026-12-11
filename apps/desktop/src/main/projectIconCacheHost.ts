@@ -1,4 +1,3 @@
-/** Production wiring of the local persistent project icon cache on Desktop Main. */
 import { promises as fsp } from 'node:fs';
 
 import {

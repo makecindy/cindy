@@ -45,8 +45,6 @@ export async function getSessionFsSnapshot(id: string): Promise<SessionFsSnapsho
       .limit(1);
     if (!row) return null;
 
-    // Auxiliary lookups fail open so a transient query error or minimal test schema
-    // never breaks the primary session FS snapshot.
     let hasTags: boolean | undefined;
     try {
       const [tagRow] = await db

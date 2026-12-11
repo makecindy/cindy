@@ -1,10 +1,3 @@
-/*
- * Production path: Desktop IPC proxy → localhost HTTP → media bindings → owner
- * SQLite and Host blob store. Exercises the coverage gap for held-profile reads,
- * unreadable ancestry, and account/DB changes while a filesystem read is pending.
- * Minimal fixture: one ledger record, a disk-only blob, and a linked bucket.
- * Tier: integration with an isolated profile, no Electron or real user data.
- */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -348,7 +341,7 @@ test('a checkpointed ledger for an explicit owner with a lease-shaped name leave
   const f = await fixture(t);
   const owner = await resolveHostStartupOwner({
     explicitOwner: 'host-runtime-inactive-fixture.lock', userDataDir: f.profile,
-  } as Parameters<typeof resolveHostStartupOwner>[0]); // The explicit branch never uses the discovery ports.
+  } as Parameters<typeof resolveHostStartupOwner>[0]);
   assert.equal(owner.mode, 'explicit');
   const peer = f.openLedger(owner.ownerId!);
   peer.db.prepare("INSERT INTO media_blobs VALUES (?, '.png', 'image/png', 4, 0, 1, 1)").run(diskOnlyHash);

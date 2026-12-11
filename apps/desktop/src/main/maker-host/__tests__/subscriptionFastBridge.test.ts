@@ -1,11 +1,3 @@
-/**
- * Production entry: Claude routing -> real Responses handler -> captured fetch.
- * Regression: disabling Fast while bridge authentication awaits must affect this
- * still-unsent request. Earlier exit tests did not enter the async bridge.
- * Unit tier: synthetic auth, in-memory response, no sockets or user credentials.
- * Load the real speed clamp directly; unrelated Agent bootstraps in the core
- * barrel are outside this routing/handler regression. Review finding R1.
- */
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 

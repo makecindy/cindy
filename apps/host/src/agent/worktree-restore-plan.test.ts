@@ -1,8 +1,3 @@
-/*
- * Test value: the Host must load the shared planner in Node without the desktop archive
- * and runtime guards. A static edge to any forbidden module is the smallest regression.
- * Exercise actual Node resolution in a child process. Tier: headless module integration.
- */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import test from 'node:test';

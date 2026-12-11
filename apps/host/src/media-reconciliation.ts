@@ -6,6 +6,7 @@ import { mediaRefs } from '../../desktop/src/main/localDb/schema.js';
 import type { LedgerDb } from '../../desktop/src/main/cindy-media/ledger.js';
 import { reconcileBlobs, summarizeReconciliation } from '../../desktop/src/main/cindy-media/storageReadCore.js';
 import { hostBlobStore } from './media-store.js';
+import { getHostProtectedDraftMediaUrlsSync } from './agent/composer-drafts.js';
 import { ownerDatabasePath } from './profile-path.mjs';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from './runtime-lock.js';
 
@@ -46,9 +47,6 @@ function hasWalHeader(file: string, expected: fs.BigIntStats): boolean {
 }
 
 function readInactiveReferences(file: string, candidates: readonly string[], seen: Set<string>): void {
-  // A normal read-only connection can write WAL/SHM even if preflight saw none.
-  // SQLite's immutable mode also ignores WAL frames. Only use it when all
-  // sidecars are absent, and discard the result if the database changes.
   const uri = pathToFileURL(file);
   uri.searchParams.set('immutable', '1');
   const source = new DatabaseSync(uri, { readOnly: true });
@@ -70,7 +68,6 @@ function readInactiveReferences(file: string, candidates: readonly string[], see
   } finally { source.close(); }
 }
 
-/** Query other ledgers only to rule out orphan candidates. Never return their rows. */
 function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb, candidates: Set<string>): Set<string> | null {
   try {
     const currentPath = ownerDatabasePath(profileDir, ownerId);
@@ -102,7 +99,6 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
       revisions.set(file + '-shm', revision(shm));
       revisions.set(file + '-journal', revision(journal));
       if (leaseShaped) continue;
-      // A rollback-mode writer can spill uncommitted pages without a sidecar.
       if (!hasWalHeader(file, main)) return null;
       readInactiveReferences(file, candidateHashes, seen);
     }
@@ -113,7 +109,6 @@ function knownMediaReferences(profileDir: string, ownerId: string, db: LedgerDb,
     }
     return seen;
   } catch {
-    // Missing schemas, inaccessible databases and unsupported layouts give no orphan evidence.
     return null;
   }
 }
@@ -123,6 +118,12 @@ export async function reconcileHostMedia(profileDir: string, ownerId: string, db
   const hashOf = (file: { absPath: string }) => path.basename(file.absPath).slice(0, 64);
   const candidates = new Set(report.orphanFiles.map(hashOf));
   const referenced = candidates.size ? knownMediaReferences(profileDir, ownerId, db, candidates) : new Set<string>();
+  if (referenced) {
+    for (const url of getHostProtectedDraftMediaUrlsSync()) {
+      const parsed = hostBlobStore.parseBlobUrl(url);
+      if (parsed?.hash) referenced.add(parsed.hash);
+    }
+  }
   const orphanFiles = referenced
     ? report.orphanFiles.filter(file => !file.hardlinked && !referenced.has(hashOf(file)))
     : [];
@@ -130,7 +131,6 @@ export async function reconcileHostMedia(profileDir: string, ownerId: string, db
   const summary = summarizeReconciliation({ ...report, orphanFiles });
   const missingSamples = report.missingFiles.flatMap(({ hash, ext }) => {
     try {
-      // The blob store accepts only a content hash and a known media extension.
       if (typeof hash !== 'string' || !/^\.[a-z0-9]+$/.test(ext)) return [];
       hostBlobStore.resolveHashRef(hash, ext);
       return [hash + ext];

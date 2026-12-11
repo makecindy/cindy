@@ -1,17 +1,3 @@
-/**
- * apps/desktop/src/main/maker-ipc/binary-version.ts
- *
- * maker:agent:binary-version IPC handler —— spawn 当前应用使用的 agent 二进制 `--version`,
- * 把首行输出回给 renderer 的 About 面板。
- *
- * 设计:
- *   - Claude/Codex 在 prepare 成功后优先读 getReadyBinaryPath(),必要时可读受管缓存；
- *     Pi 是可选资产，只允许使用本次 prepare 成功的路径，失败时不能复用旧缓存。
- *   - Claude/Codex 按 binaryPath 缓存结果；Pi 现读，以反映受管／原生更新。
- *   - 5s 超时, 失败时返回 { error }。
- *   - checkLatest 时再比较当前通道 manifest；普通调用不等网络。
- */
-
 import { registerPiKernelIpc } from './pi-kernel.js';
 import { ipcMain } from 'electron';
 
@@ -39,9 +25,6 @@ interface AgentBinaryVersionOptions {
 
 const versionCache = new Map<string, string>();
 
-// About renders one request per managed agent. Share only the in-flight manifest
-// lookup so opening the page does not issue identical requests, while a later
-// About visit (or a channel switch) always gets a fresh online comparison.
 let latestManifestPromise: Promise<Manifest | null> | null = null;
 
 function getLatestManifest(): Promise<Manifest | null> {
@@ -76,13 +59,10 @@ async function probeLocalVersion(
   options?: { bypassCache?: boolean },
 ): Promise<Omit<AgentBinaryVersionResult, 'latestVersion' | 'updateAvailable' | 'latestCheckFailed'>> {
   const binaryPath = resolveBinaryPath(agentKind);
-  // 执行前复核路径确为受管二进制(CodeQL js/command-line-injection 防御纵深)
   if (!binaryPath || !isVettedAgentBinaryPath(agentKind, binaryPath)) {
     return { kind: agentKind, binaryPath: null, version: null, error: 'binary_not_ready' };
   }
 
-  // Pi is always live. checkLatest also skips the process cache so an in-place
-  // self-update is compared against the manifest instead of a stale --version.
   const cached = agentKind === 'pi' || options?.bypassCache ? undefined : versionCache.get(binaryPath);
   if (cached) {
     return { kind: agentKind, binaryPath, version: cached };
@@ -118,17 +98,12 @@ export function registerMakerBinaryVersionIpc(): void {
   ipcMain.handle(
     MAKER_INVOKE.AGENT_BINARY_VERSION,
     async (event, agentKind: unknown, rawOptions: unknown): Promise<AgentBinaryVersionResult> => {
-      // Auxiliary preload windows must not spawn managed binaries or hit the
-      // update CDN. Device-link reuses this handler with a synthetic event after
-      // its own allowlist, so that path keeps the remote version read.
       if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
       if (!isAgentBinaryKind(agentKind)) {
         throwIpcError('INVALID_PARAMS', 'agentKind required (claude-code | codex | pi)');
       }
       const { checkLatest } = parseOptions(rawOptions);
 
-      // The plain call never waits on the network, so About shows the local
-      // version immediately even offline; the online comparison is a second call.
       if (!checkLatest) {
         return {
           ...(await probeLocalVersion(agentKind)),
@@ -137,7 +112,6 @@ export function registerMakerBinaryVersionIpc(): void {
           latestCheckFailed: false,
         };
       }
-      // Start before probing so concurrent About rows join one in-flight lookup.
       const onlineManifest = getLatestManifest();
       const local = await probeLocalVersion(agentKind, { bypassCache: true });
       const manifest = await onlineManifest;

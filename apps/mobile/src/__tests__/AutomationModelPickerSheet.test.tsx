@@ -118,14 +118,12 @@ describe('AutomationModelPickerSheet', () => {
     expect(h.picker.unified.fallbackOption?.title).toBe('models.unified.followDefault');
     expect(h.picker.unified.fallbackOption?.selected).toBe(false);
 
-    // Selecting fallbackOption resets model, providerId, and modelGroup back to default.
     await h.picker.unified.fallbackOption.onSelect();
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ model: '', providerId: '', effort: '', fastMode: false, modelGroup: null }),
       { modelName: null, routeName: null },
     );
 
-    // Selecting a concrete model populates draft fields and clears modelGroup.
     await h.picker.unified.onSelect({
       agent: 'codex',
       providerId: 'openai',
@@ -138,7 +136,6 @@ describe('AutomationModelPickerSheet', () => {
       { modelName: 'GPT-5.5', routeName: null },
     );
 
-    // Selecting a custom smart route resolves it via resolveHostModelGroup and saves modelGroup.
     h.resolveHostModelGroup.mockResolvedValue({
       outcome: 'routed',
       groupName: 'Daily Mix',
@@ -174,7 +171,6 @@ describe('AutomationModelPickerSheet', () => {
       onClose: vi.fn(),
     })));
 
-    // Following bound task clears stale ACP agentKind and emits '' so edit clears remote device id.
     await h.picker.unified.fallbackOption.onSelect();
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -187,7 +183,6 @@ describe('AutomationModelPickerSheet', () => {
       { modelName: null, routeName: null },
     );
 
-    // Picking a local built-in model for a bound session keeps modelAgentKind and clears remote device id with ''.
     await h.picker.unified.onSelect({
       agent: 'codex',
       providerId: 'openai',

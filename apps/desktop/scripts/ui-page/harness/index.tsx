@@ -1,6 +1,3 @@
-// Browser side of `pnpm ui:check`. A page fixture calls `mountPage()` once; the harness
-// applies the product's own appearance bootstrap (main-entry.tsx), mounts the product
-// providers and reports readiness. It never imports auth, stores, agent runtimes or IPC.
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import '../../../src/renderer/styles/cjk-webfont.css';
@@ -32,18 +29,14 @@ const runtime = (window as unknown as { __uiPage: UiPageRuntime }).__uiPage;
 export const ctx: UiPageContext = runtime.ctx;
 
 export interface PageDefinition {
-  /** Host APIs for this scenario. Missing paths resolve to undefined and are reported. */
   host?: Record<string, unknown> | ((ctx: UiPageContext) => Record<string, unknown>);
-  /** Extra JSON-safe cases for ad-hoc entries (`--entry`); registered pages declare cases in ui-page.mjs. */
   cases?: string[];
-  /** Initial MemoryRouter entries; omit for components that do not use routing. */
   route?: string;
   render: (ctx: UiPageContext) => ReactNode;
 }
 
 const requestedKeys = new Set<string>();
 
-/** Report keys that only resolve through the fallback language for the active locale. */
 function trackMissingTranslations(): void {
   const translator = (i18n as unknown as { translator?: { translate: Function } }).translator;
   if (!translator) return;
@@ -69,7 +62,6 @@ function trackMissingTranslations(): void {
 
 export async function mountPage(definition: PageDefinition): Promise<void> {
   if (definition.cases?.length && !definition.cases.includes(ctx.case)) {
-    // Ad-hoc entries: the runner's `default` case means the first declared case.
     if (ctx.case !== 'default')
       throw new Error(`Unknown case "${ctx.case}"; declared: ${definition.cases.join(', ')}`);
     ctx.case = definition.cases[0];
@@ -77,13 +69,11 @@ export async function mountPage(definition: PageDefinition): Promise<void> {
   runtime.cases = definition.cases;
   if (definition.host)
     registerHost(typeof definition.host === 'function' ? definition.host(ctx) : definition.host);
-  // Same order as main-entry.tsx: theme and fonts before the first React render.
   themeService.applyTheme(getInitialThemeVariant().theme);
   applyFontSettings(getInitialFontSettings());
   await i18n.changeLanguage(ctx.locale);
   trackMissingTranslations();
   runtime.t = (key, options) => i18n.t(key, options) as string;
-  // Lets the audit tell a rendered translation key from ordinary dotted text.
   runtime.isTranslationKey = (text) => requestedKeys.has(text) || i18n.exists(text);
   const content = definition.render(ctx);
   createRoot(document.getElementById('root')!).render(
@@ -93,7 +83,6 @@ export async function mountPage(definition: PageDefinition): Promise<void> {
           <ConfirmDialogProvider>
             <Tooltip.Provider>
               {definition.route ? (
-                // Data router like the app: components such as SidebarTopNav read useNavigation().
                 <RouterProvider
                   router={createMemoryRouter([{ path: '*', element: content }], {
                     initialEntries: [definition.route],
@@ -115,19 +104,12 @@ export async function mountPage(definition: PageDefinition): Promise<void> {
 }
 
 interface AppFrameProps {
-  /** Sidebar content; omit to render the collapsed-sidebar layout. */
   sidebar?: ReactNode;
   sidebarWidth?: number;
-  /** Render the product ContentHeader shell (feature header content is injected by the page). */
   header?: boolean;
   children?: ReactNode;
 }
 
-/**
- * Window layout mirror. Classes are copied from MainLayout (root row and chat main) and
- * Sidebar (expanded aside); 260px is useSidebarResize's default width. Only the page
- * subject inside is under test — keep these in sync when those files change.
- */
 export function AppFrame({ sidebar, sidebarWidth = 260, header = true, children }: AppFrameProps) {
   return (
     <FeatureSidebarSlotProvider isCollapsed={!sidebar}>

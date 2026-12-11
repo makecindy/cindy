@@ -19,7 +19,6 @@ import {
 
 const ID = /^[a-zA-Z0-9-]{1,128}$/;
 const HASH = /^[a-f0-9]{40,64}$/i;
-/** Pending source recovery is retained until both Git and history agree again. */
 export interface MakeBuildRollbackEntry {
   runId: string;
   receipt: MakeFeatureReceipt;
@@ -36,7 +35,6 @@ export function validFeatureReceipt(value: MakeFeatureReceipt): boolean {
     )
   );
 }
-/** A path captured for one owner. Synchronous read/modify/write prevents lost local updates. */
 export class CindyMakeHistoryStore {
   constructor(readonly directory: string) {}
   private file(runId: string): string {
@@ -147,7 +145,6 @@ export class CindyMakeHistoryStore {
       : undefined;
     const diagnostic =
       value.status === 'failed' ? parseCindyMakeBuildDiagnostic(value.diagnostic) : undefined;
-    // The renderer needs status and version identity, never arbitrary fields read from disk.
     return {
       status: value.status,
       ...(typeof value.mergeSessionId === 'string' && ID.test(value.mergeSessionId)

@@ -1,12 +1,3 @@
-/**
- * Owner-scoped sidecar store for remote companion Worker identities on the Lead computer.
- *
- * Remote companions live in the execution computer's `bot_profiles` table, so the Lead's
- * local `bot_session_links` (which has a FK to local `bot_profiles`) cannot reference them.
- * Keeping the display snapshot (`id`, `name`, `avatar`, `avatarColor`, `deviceId`) in an
- * owner-scoped JSON file preserves full remote companion identity across restarts with zero
- * SQLite schema migrations.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { OrcaRemoteWorkerCompanionSummary } from '@cindy/device-link';
@@ -74,7 +65,6 @@ function loadScopeMap(): Map<string, StoredRemoteWorkerCompanion> {
         }
       }
     } catch {
-      // Missing or corrupt sidecar degrades cleanly to empty cache.
     }
   }
   cacheByScope.set(key, map);
@@ -93,7 +83,6 @@ function flushScopeMap(map: Map<string, StoredRemoteWorkerCompanion>): void {
     fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
     fs.renameSync(tmpPath, filePath);
   } catch {
-    // Non-fatal: in-memory map still holds the current session's projection.
   }
 }
 

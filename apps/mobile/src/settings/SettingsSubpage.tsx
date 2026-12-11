@@ -1,3 +1,4 @@
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
 import { useRouter } from 'expo-router';
 import { createContext, useContext, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
@@ -6,31 +7,19 @@ import { Text } from '@/components/AppText';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { SettingsCardFill } from '@/session/SettingsGroupRows';
-import { SessionHeaderNativeBlur } from '@/session/SessionHeaderNativeControls';
-import { useOptionalHeaderHeight } from '@/session/useOptionalHeaderHeight';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, navigationChrome, spacing, typeScale } from '@/theme/tokens';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
+import { isWallpaperActive, useAppWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { useTranslation } from 'react-i18next';
 
-/** Settings cards stop growing here, so wide windows keep a readable line length. */
 export const SETTINGS_CONTENT_MAX_WIDTH = 720;
 
-/**
- * True inside the detail column of the wide-window settings split. A page there
- * shares the settings screen's wallpaper and navigation; it draws only its own
- * title row and content.
- */
 const SettingsPaneContext = createContext(false);
 export const SettingsPaneProvider = SettingsPaneContext.Provider;
 
-/**
- * Title row for one column of the settings split, the in-page counterpart of a
- * navigation bar: an optional back button, a centered title and an optional action.
- */
 export function SettingsPaneHeader({
   backTestID,
   onBack,
@@ -46,8 +35,9 @@ export function SettingsPaneHeader({
 }) {
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
+  const navigationSurface = useWallpaperReadingSurface(useAppWallpaper());
   return (
-    <View style={styles.paneHeader}>
+    <View style={[styles.paneHeader, navigationSurface]}>
       <View style={styles.paneHeaderSide}>
         {onBack ? <NativeChromeBackButton label={t('shared.back')} onPress={onBack} testID={backTestID ?? 'settings.pane.back'} /> : null}
       </View>
@@ -57,12 +47,6 @@ export function SettingsPaneHeader({
   );
 }
 
-/**
- * Shared frame for second-level settings pages: the same wallpaper, header, card
- * fill and spacing as the settings home, so moving a group here changes nothing
- * but where it lives. `overlays` render outside the scroll view (picker sheets).
- * In the wide-window split the same page renders as the detail column instead.
- */
 export function SettingsSubpage({
   children,
   headerRight,
@@ -75,7 +59,6 @@ export function SettingsSubpage({
   headerRight?: ReactNode;
   keyboardShouldPersistTaps?: 'always' | 'handled' | 'never';
   overlays?: ReactNode;
-  /** Prefix for `.screen`, `.backButton`, `.title` and `.scroll`. */
   testID: string;
   title: string;
 }) {
@@ -117,12 +100,14 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
   const router = useRouter();
   const styles = useThemedStyles(makeStyles);
   const { colors, mode } = useTheme();
-  const { selected: wallpaper } = useAppWallpaper();
-  const headerHeight = useOptionalHeaderHeight();
+  const appWallpaper = useAppWallpaper();
+  const { selected: wallpaper, appearance } = appWallpaper;
+  const wallpaperVisible = isWallpaperActive(wallpaper, appearance);
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.safeArea} testID={`${testID}.screen`}>
       <WallpaperBackdrop scope="app" />
       <SimpleStackHeader
+        wallpaper={appWallpaper}
         scrollEdge
         backTestID={`${testID}.backButton`}
         onBack={() => goBackGuarded(router)}
@@ -130,10 +115,9 @@ function SettingsSubpageScreen({ children, headerRight, overlays, testID, title 
         title={title}
         titleTestID={`${testID}.title`}
       />
-      <SettingsCardFill.Provider value={wallpaper === 'none' ? undefined : wallpaperRaisedFill(colors.surfaceElevated, mode)}>
+      <SettingsCardFill.Provider value={wallpaperVisible ? wallpaperRaisedFill(colors.surfaceElevated, mode, appearance) : undefined}>
         {children}
       </SettingsCardFill.Provider>
-      {wallpaper !== 'none' && headerHeight > 0 && <SessionHeaderNativeBlur height={headerHeight} />}
       {overlays}
     </SafeAreaView>
   );

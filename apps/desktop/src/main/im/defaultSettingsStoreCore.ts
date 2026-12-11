@@ -1,12 +1,5 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-/**
- * IM 默认设置的 main 端持久化源。
- *
- * 每个渠道独立保存新会话路由。文件只保存用户 override；系统默认值来自
- * shared/imDefaultSettings。旧版单槽配置会在首次写入新版结构时按渠道复制一次，
- * 既保留用户原选择，又让之后的渠道修改互不影响。
- */
 
 import path from 'node:path';
 
@@ -77,7 +70,6 @@ function inspectNormalizeDocument(raw: Record<string, unknown>): ImDefaultSettin
   return normalizeDocument(raw);
 }
 
-/** Bypass settingsFilePath: claiming the legacy path is a mutation, not inspection. */
 export function inspectImDefaultSettings(ownerRoot: string, userDataPath: string) {
   const result = inspectSettingsJson(path.join(ownerRoot, 'im-default-settings.json'), inspectNormalizeDocument);
   if (result.status === 'ready' && result.missing && path.resolve(ownerRoot) !== path.resolve(userDataPath)) {
@@ -121,8 +113,6 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
     permissionMode: isImDefaultPermissionMode(r.permissionMode)
       ? r.permissionMode
       : IM_DEFAULT_SETTINGS.permissionMode,
-    // 旧键 `groupCtrPermissionMode` 只在「群 /ctr」时期存在过, 读侧回落一次 ——
-    // 已经存过该键的用户升级后必须保持原选择, 不能静默回默认(存量兼容)。
     groupPermissionMode: readGroupPermissionMode(r),
     ...(modelGroup ? { modelGroup } : {}),
     agents: {
@@ -134,8 +124,6 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
         'codex',
         rawAgentOrLegacy(rawAgents, 'codex', agentKind, legacySettings),
       ),
-      // 键序必须与 IM_DEFAULT_SETTINGS.agents 一致:legacy 检测(信号 4)靠
-      // JSON.stringify 与系统默认整体比对,键序漂移会让检测失灵。
       pi: normalizeAgentSettings(
         'pi',
         rawAgentOrLegacy(rawAgents, 'pi', agentKind, legacySettings),
@@ -145,13 +133,6 @@ function normalizeSettings(raw: unknown): ImDefaultSettings {
   };
 }
 
-/**
- * 群聊新建会话权限档的读取:新键优先, 回落旧键 `groupCtrPermissionMode`。
- *
- * 该设置最初叫「群聊 /ctr 新建任务权限档」, 作用域扩到「群里新建的所有会话」后
- * 键名改成 `groupPermissionMode`。写侧只写新键, 但已经存了旧键的配置文件必须继续
- * 生效 —— 用户升级后什么都不做, 原来选的档位照旧。
- */
 function readGroupPermissionMode(r: Record<string, unknown>): ImDefaultPermissionMode {
   if (isImDefaultPermissionMode(r.groupPermissionMode)) return r.groupPermissionMode;
   if (isImDefaultPermissionMode(r.groupCtrPermissionMode)) return r.groupCtrPermissionMode;
@@ -163,33 +144,14 @@ function normalizeChannelSettings(raw: unknown): ImDefaultSettings {
 }
 
 function usesLegacyRootSettings(record: Record<string, unknown>): boolean {
-  // Native v2/v3 channel-only writes omitted the empty global override while
-  // retaining its compatibility mirrors. Those mirrors are not v1 overrides.
   if ((record.schemaVersion === 2 || record.schemaVersion === 3) && isRecord(record.channels)
     && !('providerId' in record || 'model' in record || 'effort' in record)
     && record.global === undefined && record.agentKind === IM_DEFAULT_SETTINGS.agentKind
     && JSON.stringify(record.agents) === JSON.stringify(IM_DEFAULT_SETTINGS.agents)) return false;
-  // Detect legacy v1 overrides even after createOverrideSettingsFile merges
-  // them with v2 defaults (which injects schemaVersion/global/channels).
-  //
-  // Signals that root-level fields came from a v1 persisted file:
-  //   1. providerId/model/effort at root — v2 never writes these at root.
-  //   2. Root agentKind disagrees with global.agentKind — in v2 backward-compat
-  //      the root mirror always matches global; a v1 override diverges.
-  //   3. Root agentKind/agents present without any global — pure v1 input.
-  //   4. Root agents present without root agentKind, and global.agents equals
-  //      system defaults — a v1 agents-only override (user changed model/provider
-  //      without switching agent) merged over v2 defaults. In a real v2 file the
-  //      global.agents would reflect the user's customization, not defaults.
   const hasLegacyScalarOverrides =
     'providerId' in record || 'model' in record || 'effort' in record;
   const globalRecord = isRecord(record.global) ? record.global : null;
   const normalizedGlobal = globalRecord ? normalizeSettings(globalRecord) : null;
-  // In v2, the root agentKind mirror always equals normalizedGlobal.agentKind.
-  // A divergence means a v1 override's agentKind sits at root while global
-  // retains the defaults value. Normalize global before comparing so a partial
-  // v2 global (with agents but no agentKind) falls back to the default agentKind
-  // and doesn't spuriously diverge.
   const rootAgentKindDiverges =
     'agentKind' in record && normalizedGlobal !== null &&
     record.agentKind !== normalizedGlobal.agentKind;
@@ -209,9 +171,6 @@ function normalizeDocument(raw: unknown): ImDefaultSettingsDocument {
 
   const hasLegacyRootSettings = usesLegacyRootSettings(record);
 
-  // Before schema v2 there was one flat route shared by every IM channel.
-  // A legacy file is unambiguous user customization, so seed every channel
-  // from it once. The next write serializes a v2 document and ends inheritance.
   if (hasLegacyRootSettings) {
     const legacy = normalizeSettings(record);
     return {
@@ -347,11 +306,6 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     return readImDefaultSettingsState(channel);
   }
 
-  /**
-   * 跨进程锁内重读最新文档再合并这次 patch: 回填等待期间外部(桌面)写入的其他渠道
-   * 设置不会被本次请求带来的旧 document.channels 整份覆盖。Host 的写通道用它;
-   * assertWritable 同时作为锁前与每轮重试前的准入检查。
-   */
   async function writeImDefaultSettingsPatchAtomic(
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
@@ -369,7 +323,6 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     return readImDefaultSettingsState(channel);
   }
 
-  /** 跨进程锁内把某个渠道(或全局)恢复成系统默认, 保留其他渠道的并发写入。 */
   async function resetImDefaultSettingsAtomic(
     channel?: ImDefaultSettingsChannel,
     options?: { assertWritable?: () => void },
@@ -384,11 +337,6 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     return readImDefaultSettingsState(channel);
   }
 
-  /**
-   * 保存前的变更预览: 从磁盘重读到同一份 current 后再算出 next, 前后指纹都取自这一份快照。
-   * 另一个实例刚改过磁盘时, 纯权限保存不会拿旧缓存算 before、拿新磁盘算 after, 从而误判
-   * 成路由变更并触发阻塞回填。
-   */
   function previewImDefaultSettingsChange(
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
@@ -397,7 +345,6 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     return { current, next: mergeSettingsPatch(current, patch) };
   }
 
-  /** reset 的同一份快照预览: current 与恢复默认后的 next 出自同一次读盘。 */
   function previewImDefaultSettingsReset(
     channel?: ImDefaultSettingsChannel,
   ): { current: ImDefaultSettings; next: ImDefaultSettings } {
@@ -407,10 +354,6 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string, pre
     };
   }
 
-  /**
-   * 合并后的设置预览(不写盘) —— 保存前比较路由指纹用: 只改权限档等不动路由默认的
-   * 保存, 不该被阻塞式回填(PR #5155 review P2)。
-   */
   function previewImDefaultSettingsPatch(
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
@@ -632,13 +575,8 @@ function documentOverrides(
 
   if (Object.keys(overrides).length === 0) return overrides;
 
-  // Write schemaVersion only when there are actual overrides, so that the
-  // "empty overrides → reset()" cleanup path in createOverrideSettingsFile works.
   overrides.schemaVersion = SETTINGS_SCHEMA_VERSION;
 
-  // Preserve flat legacy fields so that an older app version (pre-v2) reading
-  // this file still picks up the global route instead of falling back to
-  // system defaults.
   overrides.agentKind = next.global.agentKind;
   overrides.agents = next.global.agents;
 
@@ -708,7 +646,6 @@ function cloneSettings(settings: ImDefaultSettings): ImDefaultSettings {
   };
 }
 
-/** Closed Host adapter uses the same file/lock while preserving explicit default choices. */
 export function createHostImDefaultsStore(filePath: () => string) {
   return createOverrideSettingsFile<Record<string, unknown>>({
     filePath,

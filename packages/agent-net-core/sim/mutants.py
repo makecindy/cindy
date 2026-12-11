@@ -598,14 +598,12 @@ def run_mutant(name, relative, before, after, shared_target):
         shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("target", "vendor-test-only", "__pycache__"))
         path = copy / relative
         source = path.read_text(encoding="utf8")
-        # 一个变异可以同时改几处，例如收发两端一起改。
         for old, new in before if isinstance(before, list) else [(before, after)]:
             if source.count(old) != 1:
                 return "invalid", f"pattern matched {source.count(old)} times"
             source = source.replace(old, new)
         path.write_text(source, encoding="utf8")
         environment = dict(os.environ, CARGO_TARGET_DIR=shared_target, AGENT_NET_SEEDS="3000")
-        # 放进独立进程组：超时时要连 cargo 启动的测试程序一起杀掉，否则卡死的变异体会一直占 CPU。
         process = subprocess.Popen(
             ["cargo", "test", "--profile", "sim", "-p", "agent-net-sim", *test_targets(name)],
             cwd=copy, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -614,7 +612,6 @@ def run_mutant(name, relative, before, after, shared_target):
         try:
             output, _ = process.communicate(timeout=300)
         except subprocess.TimeoutExpired:
-            # Windows 没有进程组，用 taskkill 连子进程一起结束。
             if os.name == "nt":
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
             else:
@@ -633,7 +630,6 @@ def main():
     pattern = sys.argv[1] if len(sys.argv) > 1 else ""
     survivors = 0
     with tempfile.TemporaryDirectory() as shared_target:
-        # 全部跑完要两个多小时。`AGENT_NET_MUTANT_SHARD=0/4` 这样分片，几个进程一起跑。
         shard, shards = map(int, os.environ.get("AGENT_NET_MUTANT_SHARD", "0/1").split("/"))
         for index, (name, relative, before, *after) in enumerate(MUTANTS):
             after = after[0] if after else None

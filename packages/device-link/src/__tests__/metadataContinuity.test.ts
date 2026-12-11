@@ -1,6 +1,3 @@
-/** Unit: 30-minute metadata trust across transient directory outages, never authorization.
- * Gap: short promise caches discarded models on failure and could renew a forwarded snapshot.
- * Minimal input: one successful read followed by timeout/denial, with independent fake clocks. */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { MetadataContinuityReader, MetadataSnapshotExpiry } from '../metadataContinuity.js';
 
@@ -32,7 +29,7 @@ describe('bounded metadata continuity', () => {
     vi.setSystemTime(wall + 1001);
     expect(expiry.valid('M')).toBe(false);
     vi.setSystemTime(wall);
-    expect(expired).toHaveBeenCalledTimes(2); // Retires payload synchronously, before a clock correction.
+    expect(expired).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1000);
     expect(expired).toHaveBeenCalledTimes(2);
   });
@@ -88,10 +85,6 @@ describe('bounded metadata continuity', () => {
     await expect(f.reader.read(f.scope, 'catalog', async () => { throw 'offline'; })).rejects.toBe('offline');
   });
 
-  // Unit: the 256-entry storage bound must not fake a healthy live reply as expired.
-  // Gap: the capacity branch returned remainingMs:0 before applying the normal
-  // request-start/duration/remainingTrustMs budget. Minimal input: 256 all-flight
-  // entries, then one live stamped reply with a 1000ms forwarded remainder.
   it('uses the normal request-start budget for a live reply at the storage capacity bound', async () => {
     const f = fixture();
     const pending: Array<Promise<{ value: unknown; stale: boolean; remainingMs: number }>> = [];
@@ -129,8 +122,6 @@ describe('bounded metadata continuity', () => {
     expect((await f.reader.read(scope, 'directory', async () => ['unused'])).value).toEqual(['new']);
   });
 
-  // Gap: every consumer with its own TTL started another physical read of the same catalog.
-  // Minimal input: three reads inside the fresh window, one after it, one under a new scope key.
   it('answers repeated reads inside the fresh window from one physical read, then refreshes', async () => {
     const f = fixture(), scope = { ...f.scope, freshForMs: 15_000 };
     const request = vi.fn(async () => ({ models: ['a'] }));
@@ -141,11 +132,9 @@ describe('bounded metadata continuity', () => {
         remainingMs: 1_800_000 - 14_999 });
     }
     expect(request).toHaveBeenCalledTimes(1);
-    // A wall clock moved backwards does not extend the window: the monotonic age still counts.
     f.state.wall = 0; f.state.mono = 15_000;
     await f.reader.read(scope, 'catalog', request);
     expect(request).toHaveBeenCalledTimes(2);
-    // A source change (new scope key) never reuses the previous snapshot.
     await f.reader.read({ ...scope, key: 'owner-a/realm/permission-1/source-2' }, 'catalog', request);
     expect(request).toHaveBeenCalledTimes(3);
   });

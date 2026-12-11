@@ -4,8 +4,6 @@ import type { ManagementPrompt } from '../../shared/settingsManagement';
 import { listenForOauthCallback } from '../plugin-oauth/loopbackListener';
 import { CloudClientError } from './transport';
 
-/** Main-only adapter for the existing cloud management callback command.
- * The cloud CLI retains PKCE, token exchange and credential storage. */
 export function createCloudAuthorizationCallback(input: {
   prompt: ManagementPrompt;
   assertCurrent(): void;
@@ -95,7 +93,6 @@ export function createCloudAuthorizationCallback(input: {
       timer.unref();
     } catch {
       stop(false);
-      // No provider URL, callback code or underlying socket error crosses IPC.
       throw new CloudClientError('CLOUD_SETTINGS_NOT_READY');
     }
   })();

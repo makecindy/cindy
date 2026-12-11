@@ -1,7 +1,3 @@
-/**
- * xAI 周用量快照:磁盘 hydrate 不得在本进程 record 之前交给 Renderer。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

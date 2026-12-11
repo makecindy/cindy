@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiFetchRaw } from '../api/client';
-import { sharedTaskErrorKey } from '../device-link/sharedTaskCompatibility';
+import { sharedTaskErrorKey, sharedTaskErrorNeedsConnectionSettings } from '../device-link/sharedTaskCompatibility';
 
 describe('shared-task compatibility errors', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -59,5 +59,31 @@ describe('shared-task compatibility errors', () => {
     });
   it('does not match capability names inside unrelated error text', () => {
     expect(sharedTaskErrorKey(new Error('[INTERNAL] CHANNEL_NOT_ALLOWED'))).toBe('sharedTask.retry');
+  });
+
+  it.each([
+    ['DEVICE_OFFLINE', 'sharedTask.hostOffline', false],
+    ['REMOTE_DISABLED', 'sharedTask.hostRemoteDisabled', false],
+    ['AGENT_NET_SHARING_RETIRED', 'sharedTask.agentNetRequired', true],
+    ['AGENT_NET_SHARING_ROUTE_REQUIRED', 'sharedTask.legacyChannelBlocked', true],
+    ['AGENT_NET_ENCRYPTED_IDENTITY_REQUIRED', 'sharedTask.agentNetIdentityRequired', true],
+    ['AGENT_NET_IDENTITY_REFUSED', 'sharedTask.agentNetIdentityRequired', true],
+    ['AGENT_NET_SHARING_SERVICES_UNAVAILABLE', 'sharedTask.connectionFailed', false],
+  ])('maps transport channel error %s to %s', (code, key, needsSettings) => {
+    expect(sharedTaskErrorKey({ code })).toBe(key);
+    if (code.startsWith('AGENT_NET_')) {
+      expect(sharedTaskErrorKey(new Error(code))).toBe(key);
+    }
+    expect(sharedTaskErrorNeedsConnectionSettings(key)).toBe(needsSettings);
+  });
+
+  it.each([
+    [{ relayEnforcesAgentNet: true, onlyEncrypted: false }, 'sharedTask.relayBlocksLegacy'],
+    [{ relayEnforcesAgentNet: true, onlyEncrypted: true }, 'sharedTask.relayBlocksLegacy'],
+    [{ relayEnforcesAgentNet: false, onlyEncrypted: true }, 'sharedTask.onlyEncryptedBlocksLegacy'],
+    [{ relayEnforcesAgentNet: false, onlyEncrypted: false }, 'sharedTask.legacyChannelBlocked'],
+  ])('distinguishes AGENT_NET_SHARING_ROUTE_REQUIRED cause for policy %j', (policy, expectedKey) => {
+    expect(sharedTaskErrorKey(new Error('AGENT_NET_SHARING_ROUTE_REQUIRED'), 'operation', policy)).toBe(expectedKey);
+    expect(sharedTaskErrorNeedsConnectionSettings(expectedKey)).toBe(true);
   });
 });

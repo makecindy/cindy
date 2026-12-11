@@ -11,8 +11,6 @@ const draft = (): MailCardData => ({
   fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name })),
 });
 
-// Browser srcdoc equality determines navigation: persisted local edits and
-// merge baselines must not reload the visible footer while typing in a conflict.
 it('keeps the footer document stable across conflict edits but updates actual status/actions', () => {
   const mail = draft();
   const first = mailCardFooterHtml(renderMailCard(mail));

@@ -55,9 +55,10 @@ Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，
 
 页面也可成为 [插件任务的主页面](plugin-agent-tasks.md#4112a-新建插件页面任务)。
 
-原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
-仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
+原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一插件交互视图资源；缺省仍打开侧栏页签。
+仅适用于 `composer.header/composer.toolbar/session.header/statusbar/statusbar.trailing/workdir.menu/message.actions/turn.footer` 的页面按钮；
 正文位置与更多菜单保持各自承载方式。页面在弹层打开后才加载，关闭、入口离开视口或区域隐藏即释放。
+弹层也按[首屏超时与重试](plugin-interactive-pages.md#首屏超时与重试)实现，加载和重试留在弹层内，关闭时取消未完成的读取。
 弹层方式在安装/更新时随声明展示，不需要为入口单独授权。例：
 `{"id":"quick","title":"快捷面板","position":"composer.toolbar","view":"board","presentation":"popover"}`。
 
@@ -199,7 +200,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.header` | 任务输入框卡片正上方，与运行状态、耗时和 token 速率同排；按声明顺序从右往左排列，文字按钮按内容取有上限的紧凑宽度，一行放不下的入口收入「更多」横向浮动栏，长标题截断并保留完整提示；无可见贡献时不占空间 |
 | `composer.toolbar` | 输入框内底部工具栏 |
 | `session.header` | 任务标题栏 |
-| `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间 |
+| `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间，Popover 采用紧凑触发按钮 |
+| `statusbar.trailing` | 已有本机任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
 | `message.actions` | 消息操作栏 |
 | `message.menu` | 消息「更多」菜单内部 |
@@ -211,11 +213,13 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `settings.section` | Cindy 设置页中的插件配置页面 |
 | `composer.completion` | 输入 `/` 或 `@` 后的文本补全提供者 |
 | `composer.attachment` | 用户新添加附件的处理提供者 |
-| `sidebar.section` | 侧栏中的折叠 MCP App 分区 |
+| `sidebar.section` | 侧栏中的折叠插件交互视图分区 |
 | `window.titlebar` | 窗口标题区的原生图标按钮 |
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
+空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](plugin-host-ui-sdk.md#原生小控件按需更新)
+在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 
@@ -245,7 +249,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 系统窗口控件、菜单和快捷键保留原行为；没有任务时，引用任务 view 的按钮不可用。
 
 任务列表的每行内容、内置分组和任意布局面板不开放贡献位：前者处于长列表性能路径，后者由宿主布局树管理。
-插件可用全局 MCP App 和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
+插件可用全局插件交互视图和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
 
 `sidebar.section` 必须引用具名 view，默认收起；用户展开且侧栏可见时才加载页面，收起、隐藏或撤权后释放。
 分区按钮默认显示「标题 · 插件名」。在该入口声明 `"showPluginName": false` 可只显示标题；
@@ -323,126 +327,9 @@ Host 填入 `attachment:{name,size,mimeType}` 元数据；媒体复用原媒体�
 
 Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定位。Agent 使用原 app-settings 的
 `plugins.<物理实例>` section 进行 list/get/update/reset。同名 root/local/企业实例分开，不能用裸插件 id 合并。
-MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，Host 固定到该页面的实例。
+插件交互视图可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，Host 固定到该页面的实例。
 读取返回 `state:{value,defaults,customizedKeys}`；只保存用户覆盖，恢复默认删除已登记键。
 值仍为原插件 `/kv` 的同名键，不做第二份配置；未登记私有键不进入统一设置，也不会被恢复默认删除。
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
 
-## 插件界面扩展：SDK 与宿主能力
-
-页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
-
-- `source:{instanceId,viewId,sessionId}`：Host 绑定的来源，全局页面的 sessionId 为 null。
-- `input`：开页输入，不需要 context 权限。
-- `capabilities`：已安装版本声明且宿主支持的能力，用于探测支持情况。
-- `context`、`selection`：仅声明 context 的任务页面提供。正文页面可含 message/tool 投影；task 为开页时的标题、目录、模型快照。
-- `draft:{revision,selection}`：仅获准 draft 后提供；订阅只发版本与选区，不反复复制整份文档。
-  `selection` 为当前草稿选区的 `{from,to,text}`，无选区时为 null。
-
-草稿读取和修改均由原任务编辑器处理，独立窗口中的页面也订阅同一份草稿。
-完整任务副窗使用自身编辑器的草稿，分离侧栏和弹出页签使用主窗编辑器的草稿。
-读取或修改前先保存编辑器待处理的输入；旧 revision 的替换会被拒绝。
-只有打开的获准任务页面订阅草稿，页面关闭即释放，连续变更合并为最新快照。
-需要正文时调用 `cindy.ui.draft({mode:"read",revision?,offset?})`，返回 `{revision,chunk,nextOffset}`。
-`chunk` 是编辑器文档 JSON 的一段（最多 128000 个字符），不是普通草稿字符串；从 offset 0 开始，
-将返回的 nextOffset 和 revision 用于后续读取，直到 nextOffset 为 null，再拼接各 chunk 并 JSON.parse。
-完整文档不截断；读取期间版本变化会拒绝旧 revision，应重新从 0 读取。仅实际读取时序列化，关闭页面释放缓存。
-
-```js
-import { App } from '@modelcontextprotocol/ext-apps';
-const app = new App({ name: '工作台', version: '1.0.0' }, {}, { autoResize: true });
-app.onhostcontextchanged = () => render(app.getHostContext());
-app.onteardown = async () => ({});
-await app.connect();
-render(app.getHostContext());
-if (app.getHostContext()?.cindy?.capabilities?.includes('draft')) {
-  await app.callServerTool({ name: 'cindy.ui.draft', arguments: { mode: 'append', text: '追加内容' } });
-}
-```
-
-| 能力 | 具名页面可用的工具 |
-| --- | --- |
-| 视图声明 | `cindy.ui.open({viewId,input?})`，只打开同插件已安装版本声明的视图 |
-| `settings[]` 声明 | `cindy.ui.settings({operation:"get"|"update"|"reset",patch?})`，只操作当前实例登记字段 |
-| `context` | 向标准 host context 推送获准的任务/正文投影和任务区域选中文字 |
-| `draft` | `cindy.ui.draft({mode:"read",revision?,offset?})` 按需完整读取；`{mode:"append"|"replace"|"replace-selection",text,revision?}` 编辑，替换整份草稿或选区须带最新 revision，冲突拒绝，不发送消息 |
-| `appearance` | `cindy.ui.appearance({patch?,reset?,ifRevision?})`，沿原外观设置读写 |
-| `visibility` | `cindy.ui.visibility({visible?,regions?})`，读取或修改窗口及 workspace/sidebar/header/messages/composer/tools/windowControls 的显隐 |
-
-原工具卡片仍沿原 MCP Apps 契约。任务页面也可使用标准 `ui/message` 与 `ui/update-model-context`；
-全局页面不能自行选任务发送。任务清空/归档、批准或 owner 变化后旧操作失效。
-区域显隐是临时的窗口状态，停用、撤权或卸载后释放；权限提示保持可操作。
-
-### 外观资源与正文样式
-
-在 `mcpApps.host` 额外声明需要的字段和包内资源；安装/更新确认展示完整声明，接受该版本即授予这些能力，不另记资源批准：
-
-```json
-{
-  "capabilities": ["appearance"],
-  "appearance": {
-    "fields": ["uiFont", "bodyFont", "wallpaper", "theme", "reading", "contentStyle"],
-    "resources": [
-      { "id": "font", "kind": "font", "path": "assets/font.ttf" },
-      { "id": "wallpaper", "kind": "image", "path": "assets/wallpaper.png" }
-    ]
-  }
-}
-```
-
-`appearance` 控制外观字段；同时声明 `fields` 时仅开放列出的字段。
-资源引用支持 `asset:<id>`、本插件已获准 Library 文件 `library:<relative path>`，以及本插件拥有的 `cindy-media://blobs/...`；
-不接受任意磁盘路径或远程 URL。字体支持 TTF/OTF，字体与图片按格式和大小校验，视频壁纸可带静态 fallback。
-
-```js
-const reply = await app.callServerTool({ name: 'cindy.ui.appearance', arguments: {} });
-const before = JSON.parse(reply.content.find(block => block.type === 'text').text);
-await app.callServerTool({ name: 'cindy.ui.appearance', arguments: {
-  ifRevision: before.revision,
-  patch: {
-    bodyFont: { resource: 'asset:font', size: 17 },
-    wallpaper: { resource: 'asset:wallpaper', visibility: 0.3, blur: 2 },
-    reading: { bodyLineHeight: 1.8, codeLineHeight: 1.5, maxWidth: 800 },
-    contentStyle: { messageGap: 12, messagePadding: 8, messageRadius: 16 },
-    theme: { light: { userBubble: '#f0f0f0', userText: '#202020' }, dark: { userBubble: '#303030', userText: '#eeeeee' } }
-  }
-} });
-await app.callServerTool({ name: 'cindy.ui.appearance', arguments: { reset: ['bodyFont', 'wallpaper', 'reading', 'contentStyle', 'theme'] } });
-```
-
-读取返回原设置及 `{revision,values}`；写入另有 `application.status`：`applied` 为实际消费端确认，
-`saved` 为已保存但尚未确认显示，`failed` 为未成功应用。主题分深浅色，正文样式只作用于消息区域；不接受任意 CSS。
-沿原设置通知更新，不随消息重复读取；相同字体资源复用已加载字体。资源来源失效后沿原设置流程清理，避免遗留不可用字体或壁纸。
-
-### 原生小控件按需更新
-
-复杂页面内部状态使用标准 MCP Apps。更新原生按钮、选择框、状态文字时，在 `main.js` 使用：
-
-```js
-function publish() {
-  return cindy.ui?.updateContribution('progress', () => ({ title: '已就绪', disabled: false, visible: true }));
-}
-cindy.onHostMessage(message => {
-  if (message.type === 'ui-consumers') void publish();
-});
-await cindy.ping(); // 复用原握手恢复已存在的需求。
-await publish();
-```
-
-`hasConsumers(id,target?)` 只读本地缓存。`updateContribution(id,build,target?)` 在无人消费时不执行 build、不发通信；
-连续更新合并为最后一份完整小状态，返回 `{ok:true,observed:boolean}`。
-字段为 `title/value/disabled/visible/items`，`items` 仅用于显式声明的动态按钮集合。
-省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
-需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
-省略 target 则更新该入口的实际消费者。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
-消息和回合插槽随原消息区域进入、离开视口登记和释放状态需求，窗口隐藏时也释放；更多菜单中的入口仅在菜单打开时登记。
-每个窗口最多订阅 512 个不同的原生状态目标（插件、入口、任务、消息的组合），按已挂载且活跃入口的登记顺序截取。
-超出上限的入口仍按清单默认值显示、可以点击，但暂不接收实时状态；前面的入口离屏、隐藏或卸载释放需求后，后续入口自动补位。
-
-### 完整示例
-
-[host-ui 示例](examples/interactive-pages/host-ui/) 包含真实清单、后台和官方 SDK 页面，演示原生入口、折叠侧栏、附件交接与重命名、输入补全、统一设置、
-全局/任务视图、命令、草稿和宿主操作。使用示例时按 §2 填写 `minCindyVersion`，
-并让用户提供图标或明确同意生成图标，不能生成占位色块。
-用包含本章实现的宿主执行 `ghost_forge_pack`；安装另需用户指示。验收应覆盖安装/更新整版确认、无分项记录的已装插件能力可用、旧插件无感兼容、
-无候选历史消息不通信，以及关闭/撤权后停止投递。
+[SDK、外观资源与完整示例](plugin-host-ui-sdk.md)

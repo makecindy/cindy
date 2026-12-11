@@ -1,11 +1,3 @@
-/**
- * Local persistent disk cache for content-tagged remote composer plugin icons (`iconRef` -> `iconDataUrl`)
- * and per-device referenced icon sets (`deviceRefs`).
- *
- * Remote hosts already support `{ iconRefs: 1, knownIcons }` to omit ~1 MB of inline icons that
- * the controller already holds. Persisting those content-tagged icons in an account-scoped file
- * avoids re-transferring ~1 MB on every Desktop restart.
- */
 import { COMPOSER_ICON_REF_RE, MAX_COMPOSER_KNOWN_ICONS } from '../../shared/ghostComposer.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
@@ -128,7 +120,6 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
           .slice(0, MAX_COMPOSER_KNOWN_ICONS);
         if (heldRefs.length > 0) nextDeviceRefs[trimmed] = heldRefs;
         else delete nextDeviceRefs[trimmed];
-        // Drop icons no longer referenced by any device if needed only through LRU above.
         const deviceKeys = Object.keys(nextDeviceRefs);
         if (deviceKeys.length > REMOTE_PLUGIN_ICON_MAX_DEVICES) {
           for (const oldKey of deviceKeys.slice(0, deviceKeys.length - REMOTE_PLUGIN_ICON_MAX_DEVICES)) {
@@ -145,7 +136,6 @@ export function createRemotePluginIconCache(store: RemotePluginIconCacheStore, n
         if (!Object.hasOwn(current.deviceRefs, trimmed)) return current;
         const nextDeviceRefs = { ...current.deviceRefs };
         delete nextDeviceRefs[trimmed];
-        // Reclaim icons that are no longer referenced by any remaining device.
         const referenced = new Set<string>();
         for (const list of Object.values(nextDeviceRefs)) {
           for (const ref of list) referenced.add(ref);

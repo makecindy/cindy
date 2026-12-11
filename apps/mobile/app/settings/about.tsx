@@ -3,7 +3,12 @@ import { useUpdates } from 'expo-updates';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import {
+  officialCommunityGroupDeepLink,
+  officialCommunityGroupShareUrl,
+} from '@cindy/maker-shared/official-community-group';
 import { useAuth } from '@/auth/AuthContext';
+import { receiveChatInviteLink } from '@/chat/chatInviteIntent';
 import {
   clearAnalyticsEnabledOverride,
   getAnalyticsConsentState,
@@ -28,6 +33,7 @@ import {
   resolveMobileDownloadPageUrl,
   shouldShowIosBetaWebsiteHint,
 } from '@/settings/betaPreviewHint';
+import { AutoDiagnosticsGroup } from '@/settings/AutoDiagnosticsGroup';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import {
   ActionInfoRow,
@@ -51,19 +57,20 @@ import {
   reconcileTestFlightManualOutcome,
   type TestFlightCheckOutcome,
 } from '@/update/testFlightUpdate';
+import { useTestFlightUpdateState } from '@/update/testFlightUpdateStore';
+import { TestFlightUpdateBadge } from '@/update/TestFlightUpdateIndicators';
 import { hasPrivacyConsent } from '@/update/updateConsentGate';
 import { useBetaChannel } from '@/update/useBetaChannel';
 import { useBundleUpdatePrompt } from '@/update/useBundleUpdatePrompt';
-import { useTestFlightUpdatePrompt } from '@/update/useTestFlightUpdatePrompt';
+import {
+  promptTestFlightUpdate,
+  useTestFlightUpdatePrompt,
+} from '@/update/useTestFlightUpdatePrompt';
 import { useUpdateChannelGate } from '@/update/useUpdateChannelGate';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 
 type UpdatePhase = 'idle' | 'checking' | 'downloading' | 'uptodate' | 'error';
 
-/**
- * 关于 Cindy:版本与检查更新、法律信息、使用统计开关,以及「开发者」二级页入口。
- * 卡片里只放「名称 + 取值 / 开关 / 箭头」;成句说明与操作结果写在分组下方的 footer。
- */
 export default function AboutSettingsScreen() {
   const styles = useThemedStyles(makeStyles);
   const rowStyles = useSettingsRowStyles();
@@ -73,29 +80,19 @@ export default function AboutSettingsScreen() {
   const { effectiveLocale } = useLocale();
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase>('idle');
   const [updateOutcome, setUpdateOutcome] = useState<ManualUpdateCheckOutcome | null>(null);
-  // 使用统计(TapDB)开关。真相在 analyticsConsentStore,这里只是视图态。
   const [analyticsEnabled, setAnalyticsEnabledState] = useState(true);
   const [analyticsCustomized, setAnalyticsCustomized] = useState(false);
   const [analyticsBusy, setAnalyticsBusy] = useState(false);
-  // hydration 完成前开关必须禁用:此时显示的是 fail-closed 默认值,可能与盘上
-  // 相反;放行点击会让 toggleAnalytics 对着真值取反,做出与所见相反的动作。
   const [analyticsReady, setAnalyticsReady] = useState(false);
   const [analyticsMessage, setAnalyticsMessage] = useState<string | null>(null);
-  // beta 测试渠道(设备级)开关在二级页「开发者」;这里只读状态,显示版本旁的徽标。
   const { enabled: betaEnabled, ready: betaReady } = useBetaChannel();
   const showBetaBadge = betaReady && betaEnabled;
   const updateCheckInFlightRef = useRef(false);
 
-  // 整包版本必须读原生烧进的值(CFBundleShortVersionString / versionName):
-  // OTA 热更会把 manifest 里内嵌的 expoClient.version 覆盖给 Constants.expoConfig.version,
-  // 而热更不改原生包,若读 expoConfig 会在热更后回退成打热更时主仓 app.json 的旧值。
-  // APP_BINARY_VERSION 优先取原生层、热更后不漂移(与 mobileTapdb / env 上报同口径)。
   const appVersion = APP_BINARY_VERSION || '0.0.0';
   const updatesEnabled = Updates.isEnabled;
-  // 当前运行的 OTA bundle 信息:检查更新时判断应急启动;版本细节展示在二级页「开发者」。
   const { currentlyRunning } = useUpdates();
   const updateChannel = useUpdateChannelGate(IS_OTA_SELFHOST);
-  // 允许整包分发时统一入口先查整包;TestFlight 等禁用整包的环境直接进入 JS OTA。
   const { checkNow: checkBundleUpdate } = useBundleUpdatePrompt({
     auto: false,
     channel: updateChannel.channel,
@@ -104,6 +101,8 @@ export default function AboutSettingsScreen() {
     enabled: tfUpdateCheckEnabled,
     checkNow: checkTestFlightUpdate,
   } = useTestFlightUpdatePrompt({ auto: false });
+  const tfUpdateState = useTestFlightUpdateState();
+  const tfAvailableTarget = tfUpdateState.available;
   const playManagedUpdates = Platform.OS === 'android' && isGooglePlayInstallation();
   const bundleCheckEnabled = shouldCheckBundleUpdate({
     isSelfHosted: IS_OTA_SELFHOST,
@@ -113,7 +112,6 @@ export default function AboutSettingsScreen() {
   });
   const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;
   const manualUpdateCheckAvailable = updateCheckEnabled || tfUpdateCheckEnabled;
-  // 保存未翻译的结果，语言切换触发重渲染时用当前 t() 重新生成提示。
   const updateMessage = useMemo(
     () => updateOutcome && manualUpdateCheckMessage(updateOutcome, {
       isTestFlightBuild: IS_TESTFLIGHT_BUILD,
@@ -132,7 +130,6 @@ export default function AboutSettingsScreen() {
   }, []);
 
   const checkForUpdate = useCallback(async () => {
-    // 审核模式:入口按钮已隐藏,这里再挡一层(状态由代码保证,不依赖 UI 层记得隐藏)。
     if (REVIEW_MODE || !manualUpdateCheckAvailable || updateCheckInFlightRef.current) return;
     updateCheckInFlightRef.current = true;
     setUpdateOutcome(null);
@@ -155,8 +152,6 @@ export default function AboutSettingsScreen() {
       const manualOutcome = await runManualUpdateCheck({
         checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,
         otaEnabled: updatesEnabled,
-        // 自建线由事务协调器覆盖共享 UUID，因此不再借用 analytics consent；EAS /
-        // TestFlight 仍保留原同意闸门，TapDB 的 consent 状态也完全不在这里修改。
         ...(IS_OTA_SELFHOST
           ? {
               withOtaClient: (operation) => runSelfHostedOtaRequest(
@@ -182,7 +177,6 @@ export default function AboutSettingsScreen() {
       } else if (outcome.kind === 'reloading') {
         setUpdatePhase('downloading');
       } else if (outcome.kind === 'restart-required') {
-        // 更新已经拿到了,只是本进程重启不了 —— 不是失败态,提示文案负责说明要手动重开。
         setUpdatePhase('uptodate');
       } else if (outcome.kind === 'busy') {
         setUpdatePhase('idle');
@@ -204,7 +198,6 @@ export default function AboutSettingsScreen() {
     updatesEnabled,
   ]);
 
-  // 使用统计开关的当前值。store 是本机唯一真相,订阅它以免多个入口写入后本页陈旧。
   useEffect(() => {
     let cancelled = false;
     const sync = () => {
@@ -216,8 +209,6 @@ export default function AboutSettingsScreen() {
     void hydrateAnalyticsConsent()
       .then(sync)
       .catch(() => undefined)
-      // 读失败也放开:store 已 fail closed 到已 hydrate 的默认态,此后的交互
-      // 操作的是真值,不再有「对陈旧显示取反」的问题。
       .finally(() => {
         if (!cancelled) setAnalyticsReady(true);
       });
@@ -228,17 +219,6 @@ export default function AboutSettingsScreen() {
     };
   }, []);
 
-  /* ── 使用统计(TapDB)开关 ──
-     语义是 opt-out:用户在登录页同意《隐私政策》后默认开启,这里随时可关。
-     关闭后立即解绑账号标识、不再主动上报;原生 SDK 不支持反初始化,本次进程内
-     已初始化的实例要到下次冷启动才彻底不再初始化(见 analytics/mobileTapdb)。
-
-     关闭路径**先停上报再落盘**:写盘失败时本次运行已经不再上报(偏安全的一侧),
-     而开关值不变,如实反映「重启后仍是开启」。 */
-  /* 重新开启统计时必须**重新绑定当前账号**。关闭路径已经调过 clearNativeTapdbUser(),
-     而 AuthContext 里负责绑定的 effect 依赖 [initialized, user?.id] —— 拨开关不会
-     让这两个值变化,所以它不会再跑。不补这一下的话,账号维度的用量会一直空到下次
-     重启或下一次登录态变化。 */
   const resumeAnalyticsReporting = useCallback(async () => {
     const status = await initMobileTapdb();
     if (!status.ok) return;
@@ -250,24 +230,18 @@ export default function AboutSettingsScreen() {
     setAnalyticsBusy(true);
     setAnalyticsMessage(null);
     try {
-      // 必须先 hydrate 再取反:AsyncStorage 读慢时 getAnalyticsConsentState() 返回的
-      // 是 fail-closed 默认值,直接取反会算错方向,对着一个陈旧值执行 stop/start。
       await hydrateAnalyticsConsent();
       const next = !getAnalyticsConsentState().enabled;
       if (!next) await stopMobileTapdbReporting();
       await setAnalyticsEnabled(next);
       if (next) await resumeAnalyticsReporting();
     } catch {
-      // 只可能是本机存储异常(无服务端往返)。开关值由 store 回推,保持落盘前的
-      // 真值;这里显式告诉用户没存住,而不是让它看起来「点了没反应」。
       setAnalyticsMessage(t('settings.legal.analyticsSaveFailed'));
     } finally {
       setAnalyticsBusy(false);
     }
   }, [analyticsBusy, resumeAnalyticsReporting, t]);
 
-  /* 恢复默认:只删掉开关 override 让它重新跟随版本默认值,同意事实不动
-     (configuration-and-overrides §4)。仅在用户显式拨过开关时出现。 */
   const resetAnalytics = useCallback(async () => {
     if (analyticsBusy) return;
     setAnalyticsBusy(true);
@@ -289,8 +263,6 @@ export default function AboutSettingsScreen() {
       ? 'settings.version.testFlightCheckAction'
       : 'settings.version.checkAction',
   );
-  // 「版本」分组下方的说明:TestFlight / Google Play 由商店管理安装包;其余说明 App 内的更新方式。
-  // 检查不了时直接不显示「检查更新」行,原因就写在这里。OTA 版本号等技术细节在「开发者」里。
   const updateMethodHint = IS_TESTFLIGHT_BUILD
     ? t('settings.version.testFlightUpdateManaged')
     : playManagedUpdates
@@ -320,13 +292,19 @@ export default function AboutSettingsScreen() {
   const openIosBetaWebsite = useCallback(() => {
     void Linking.openURL(resolveMobileDownloadPageUrl()).catch(() => undefined);
   }, []);
+  const openOfficialGroup = useCallback(() => {
+    if (auth.isAuthenticated) {
+      receiveChatInviteLink(officialCommunityGroupDeepLink(AUTH_REGION));
+      return;
+    }
+    void Linking.openURL(officialCommunityGroupShareUrl(AUTH_REGION)).catch(() => undefined);
+  }, [auth.isAuthenticated]);
+
   const openDeveloperSettings = useCallback(() => {
     push('/settings/developer');
   }, [push]);
   return (
     <SettingsSubpage testID="settings.about" title={t('settings.aboutCindy.title')}>
-      {/* 版本:当前版本 + 统一检查入口(允许整包分发时先查整包,否则直接查热更);
-          更新方式与检查结果写在分组下方。检查不可用或审核模式时不显示检查行。 */}
       <SettingsGroup
         footer={updateMethodHint}
         footerAction={showIosBetaWebsiteHint ? {
@@ -352,13 +330,23 @@ export default function AboutSettingsScreen() {
             <Text style={rowStyles.rowValue} numberOfLines={1} testID="settings.appVersion">{appVersion}</Text>
           </View>
         </View>
-        {/* 二级版本号:自建线打包所配对的桌面产品线版本(0.0.x),不是在线电脑的实时版本;仅自建线且已注入时显示 */}
         {IS_OTA_SELFHOST && DESKTOP_PACKAGE_VERSION ? (
           <InfoRow
             key="desktop-version"
             label={t('settings.version.pairedDesktopLabel')}
             testID="settings.desktopVersion"
             value={DESKTOP_PACKAGE_VERSION}
+          />
+        ) : null}
+        {tfAvailableTarget ? (
+          <ActionInfoRow
+            accessibilityLabel={`${t('update.testFlight.drawerTitle')}, ${tfAvailableTarget.formalVersion ?? tfAvailableTarget.buildNumber}`}
+            key="testflight-update"
+            label={t('update.testFlight.drawerTitle')}
+            onPress={() => promptTestFlightUpdate(tfAvailableTarget)}
+            testID="settings.testFlightUpdateRow"
+            trailing={<TestFlightUpdateBadge />}
+            value={tfAvailableTarget.formalVersion ?? tfAvailableTarget.buildNumber}
           />
         ) : null}
         {showManualUpdateCheck ? (
@@ -390,9 +378,22 @@ export default function AboutSettingsScreen() {
         ) : null}
       </SettingsGroup>
 
-      {/* 法律信息:隐私政策/用户协议始终显示(链接区域分流走 legalLinks 单点);App 备案号仅国内版显示。
-          使用统计开关(合规要求关闭途径可被找到)单独成组,说明与保存失败紧接在开关下方的 footer;
-          「恢复默认」再单独成组,避免 footer 被夹在开关和它之间。 */}
+      {!REVIEW_MODE ? (
+        <SettingsGroup
+          footer={t('settings.community.officialGroupHint')}
+          testID="settings.communityGroup"
+          title={t('settings.community.sectionTitle')}
+        >
+          <ActionInfoRow
+            accessibilityLabel={t('settings.community.officialGroupLabel')}
+            key="official-group"
+            label={t('settings.community.officialGroupLabel')}
+            onPress={openOfficialGroup}
+            testID="settings.officialGroupRow"
+          />
+        </SettingsGroup>
+      ) : null}
+
       <SettingsGroup title={t('settings.legal.sectionTitle')}>
         <ActionInfoRow
           accessibilityLabel={t('settings.legal.openPrivacyPolicy')}
@@ -450,7 +451,8 @@ export default function AboutSettingsScreen() {
         </SettingsGroup>
       ) : null}
 
-      {/* 开发者:Debug 日志、Beta 渠道、标识与更新信息在二级页,按用途分组。 */}
+      <AutoDiagnosticsGroup />
+
       <SettingsGroup testID="settings.debugGroup">
         <ActionInfoRow
           accessibilityLabel={t('settings.developer.title')}
@@ -465,7 +467,6 @@ export default function AboutSettingsScreen() {
 }
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
-  // —— 版本 ——
   betaChannelBadge: {
     backgroundColor: colors.betaChannelBadgeBackground,
     borderRadius: radius.pill,

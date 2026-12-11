@@ -6,7 +6,15 @@ import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '@/lib/composerDraftStore';
+import {
+  clearComposerVoiceDictation,
+  getDraft,
+  hasComposerVoiceDictation,
+  markComposerVoiceDictation,
+  plainTextToTiptapDoc,
+  registerDraftFlush,
+  saveDraft,
+} from '@/lib/composerDraftStore';
 import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -33,9 +41,6 @@ vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {
   subscribe: () => () => {}, getSnapshot: () => appPermission.snapshot, respondToPermission: appPermission.respond,
 } }));
 
-// 生产入口：实际 PluginUiHost、草稿 store 和原输入调度器，仅替换窗口 IPC。
-// PR review：120ms 未落库的键入会被追加或旧 revision 覆盖；旧 Host 测试只覆盖 Main。
-// 最小输入：先保存旧文档，再排队用户键入，立即收到插件草稿请求。tier: unit。
 let receive: (input: unknown) => void;
 const invoke = vi.fn(async () => ({}));
 const stops: Array<() => void> = [];
@@ -61,8 +66,6 @@ function draftWithPendingTyping(sessionId: string) {
   return { revision, timers };
 }
 
-// Composer action lifetime, unit. The regular draft revision can still be valid
-// after closing a page. An already queued append or replace must leave it intact.
 it.each(['append', 'replace'] as const)('rejects a queued %s from an ended composer action', async mode => {
   const sessionId = 'ended-composer-action';
   const original = plainTextToTiptapDoc('Keep this draft');
@@ -78,8 +81,6 @@ it.each(['append', 'replace'] as const)('rejects a queued %s from an ended compo
   expect(getDraft(sessionId)?.text).toEqual(original);
 });
 
-// Unit: the shared draft API accepts the editor's own document format. Preserve
-// references, marks and attachments, reject invalid/stale documents, and isolate undo.
 it('writes structured drafts through the mounted editor without losing references or history', async () => {
   const sessionId = 'structured-draft';
   const bold = Mark.create({ name: 'bold', parseHTML: () => [{ tag: 'strong' }], renderHTML: () => ['strong', 0] });
@@ -137,8 +138,6 @@ it('writes structured drafts through the mounted editor without losing reference
   expect(editor.getJSON()).toEqual(original);
 });
 
-// Unit/performance contract: a large explicit document write is one editor
-// update and one undo operation, never one update per paragraph. No timing gate.
 it('saves a large structured document in one editor transaction', async () => {
   const sessionId = 'structured-large';
   const editor = new Editor({ extensions: [Document, Paragraph, Text, History], content: '<p>Initial</p>' });
@@ -163,8 +162,6 @@ it('saves a large structured document in one editor transaction', async () => {
     bytes: JSON.stringify(document).length, editorUpdates: 1, elapsedMs: Math.round(elapsedMs * 100) / 100 }));
 });
 
-// Unit: actual editor history and the renderer's tool receiver. In the old
-// transaction group a rewrite directly after typing also undid the typing.
 it('undoes an inline rewrite separately from immediate preceding typing and leaves the latest draft on a revision conflict', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(10_000);
   const sessionId = 'composer-undo';
@@ -214,10 +211,6 @@ it('undoes an inline rewrite separately from immediate preceding typing and leav
   expect(finished).toHaveBeenCalledExactlyOnceWith({ status: 'error', message: 'No change' });
 });
 
-// Unit: appending through the native entry preserves the original mention atom
-// and runs the editor's own history, instead of flattening its source to text.
-// Repeated append requests retain their literal meaning; deduplication belongs
-// to the plugin's operation rather than the shared draft API.
 it('appends a separate block after an existing mention and undoes the append', async () => {
   const sessionId = 'composer-append-mentions';
   const editor = new Editor({ extensions: [Document, Paragraph, Text, MentionChipNode, History], content: {
@@ -265,9 +258,6 @@ it('appends after synchronously flushing the pending editor save', async () => {
   expect(invoke).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'host-result', error: undefined }));
 });
 
-// PR #9496: append/replace bypassed the registered composer's send lock.
-// Real Host + store + Tiptap registration; existing selection tests only guarded
-// replace-selection. Minimal input: a locked editor and one draft write. Tier: unit.
 it.each(['append', 'replace'])('rejects %s while the actual composer is locked for sending', async mode => {
   const sessionId = `send-locked-${mode}`;
   const original = plainTextToTiptapDoc('Message chosen by the user');
@@ -275,6 +265,7 @@ it.each(['append', 'replace'])('rejects %s while the actual composer is locked f
   let locked = true;
   const release = registerPluginUiDraftEditor(sessionId, editor, () => locked);
   saveDraft(sessionId, { text: original, attachments: [] });
+  markComposerVoiceDictation(sessionId);
   stops.push(subscribePluginUiDraft(sessionId, () => {}));
   render(<PluginUiHost />);
   const write = () => receive({ requestId: 'send-locked', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
@@ -284,13 +275,15 @@ it.each(['append', 'replace'])('rejects %s while the actual composer is locked f
     expect(getDraft(sessionId)?.text).toEqual(original);
     expect(editor.getText()).toBe('Message chosen by the user');
     expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: 'MCP_APP_DRAFT_UNAVAILABLE' }));
+    expect(hasComposerVoiceDictation(sessionId)).toBe(true);
     locked = false;
     await act(async () => write());
     expect(getDraft(sessionId)?.text?.content).toEqual(mode === 'append'
       ? [...original.content!, ...plainTextToTiptapDoc('Plugin text').content!]
       : plainTextToTiptapDoc('Plugin text').content);
     expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: undefined }));
-  } finally { release(); editor.destroy(); }
+    expect(hasComposerVoiceDictation(sessionId)).toBe(mode === 'append');
+  } finally { clearComposerVoiceDictation(sessionId); release(); editor.destroy(); }
 });
 
 it('applies and restores layout visibility through the original window command owner', async () => {
@@ -316,8 +309,6 @@ it('keeps approval prompts inline when their preferred tool region is hidden', a
   } finally { await act(async () => setSlotElement(null)); slot.remove(); }
 });
 
-// PR #9496: workspace hiding retained generic prompts but hid the floating App
-// approval. The real prompt must remain visible and answer the original request. tier: unit.
 it('keeps floating MCP Apps approval visible when the workspace is hidden', async () => {
   const view = render(<><PluginUiHost /><div data-plugin-ui-element="workspace"><McpAppPermissionPrompt sessionId="approval-task" floating /></div></>);
   await act(async () => receive({ requestId: 'hide-workspace', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
@@ -328,8 +319,6 @@ it('keeps floating MCP Apps approval visible when the workspace is hidden', asyn
   expect(appPermission.respond).toHaveBeenCalledWith('approval-task', { behavior: 'allow' }, 'app-approval');
 });
 
-// 能力对齐：原版支持替换选区；完整草稿替换不能替代它。真实 Tiptap 编辑器验证文本边界，
-// 并验证无页面需求不监听选区、选区变化撤销旧 revision、关闭后释放。tier: unit。
 it('replaces only the current editor selection and observes selection changes only while a View consumes them', async () => {
   const sessionId = 'selection-task';
   const editor = new Editor({ element: document.createElement('div'), extensions: [Document, Paragraph, Text],
@@ -389,8 +378,6 @@ it('keeps the mounted editor registered across a same-owner projection refresh',
   } finally { release(); editor.destroy(); }
 });
 
-// Opus F1：140 万中文字符的粘贴草稿使上下文超过 4MB；旧覆盖只验证选区更新。
-// 真实草稿 store 与 Host，只替换 IPC，观察订阅载荷预算而不限制原文长度。tier: unit。
 it('keeps a large draft out of subscription notifications', async () => {
   const text = plainTextToTiptapDoc('中'.repeat(1_400_000));
   saveDraft('large-draft', { text, attachments: [] });
@@ -442,8 +429,6 @@ it('notifies draft revisions with one in-flight reply, keeps document reads curr
   expect(invoke).toHaveBeenCalledTimes(2);
 });
 
-// 本轮选区监听回归：原用例只测同步突发合并，未覆盖分散的光标/选区变化。
-// 真实编辑器和 Host 入口、20 万字符输入：空光标移动零 IPC，真实选区仅传小更新；tier: unit。
 it.each([1, 3])('avoids full draft transfers for caret and selection changes with %i visible Views', async consumers => {
   const sessionId = `selection-cost-${consumers}`;
   const text = plainTextToTiptapDoc('x'.repeat(200_000));

@@ -4,9 +4,6 @@ const { AndroidConfig, withStringsXml, withXcodeProject } = require("@expo/confi
 const { patchIncomingShareFormats } = require("./with-incoming-share-formats");
 const { patchShareFeedback } = require("./with-incoming-share-feedback");
 
-// expo-sharing 57 copies files to AppGroup/<basename>, overwriting same-name
-// files even within one share. Keep each input in its own directory, retaining
-// the basename for display. Do not modify the installed dependency/template.
 function patchShareExtension(source) {
   const replace = (from, to, count) => {
     if (source.split(from).length - 1 !== count) {
@@ -89,7 +86,6 @@ function withIncomingShareFiles(config) {
     return mod;
   });
   return withXcodeProject(config, (mod) => {
-    // Xcode mods run after expo-sharing's dangerous mod writes the fresh template.
     const file = path.join(
       mod.modRequest.platformProjectRoot,
       "expo-sharing-extension",
@@ -103,8 +99,6 @@ function withIncomingShareFiles(config) {
     const displayName = config.name || 'Cindy';
     info.CFBundleDisplayName = displayName;
     const attributes = info.NSExtension.NSExtensionAttributes;
-    // Match exportable representations, including mixed shares and custom data.
-    // No TRUEPREDICATE: unsupported provider-only objects do not advertise Cindy.
     attributes.NSExtensionActivationRule = 'SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.data" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.text" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.directory" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.property-list").@count == $item.attachments.@count).@count == extensionItems.@count';
     attributes.NSExtensionJavaScriptPreprocessingFile = 'incoming-share-webpage';
     fs.writeFileSync(infoPath, plist.build(info));
@@ -114,7 +108,6 @@ function withIncomingShareFiles(config) {
     const targets = project.pbxNativeTargetSection();
     const target = Object.keys(targets).find(key => !key.endsWith('_comment') && String(targets[key].name).replaceAll('"', '') === 'expo-sharing-extension');
     if (!target) throw new Error('expo-sharing extension target missing');
-    // Override expo-sharing's default INFOPLIST_KEY_CFBundleDisplayName = "expo-sharing-extension".
     const configLists = project.hash.project.objects.XCConfigurationList;
     const buildConfigs = project.hash.project.objects.XCBuildConfiguration;
     const configList = configLists?.[targets[target].buildConfigurationList];
@@ -126,8 +119,6 @@ function withIncomingShareFiles(config) {
     }
     const resourcePath = 'expo-sharing-extension/' + jsName;
     const added = project.addResourceFile(resourcePath, { target });
-    // Expo-created phases can lack the comments xcode's target lookup needs.
-    // Resolve by ISA instead, including an existing reference on repeated prebuilds.
     const references = project.pbxFileReferenceSection();
     const reference = added?.fileRef ?? Object.keys(references).find(key =>
       !key.endsWith('_comment') && String(references[key].path).replaceAll('"', '') === resourcePath);

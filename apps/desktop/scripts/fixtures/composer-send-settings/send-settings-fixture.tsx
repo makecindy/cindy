@@ -3,7 +3,6 @@ import { ComposerSendShortcutSection } from '../../../src/renderer/components/se
 
 mountPage({
   host: (ctx) => {
-    // Seed the local preferences exactly as the product stores them.
     if (ctx.data.followUp === 'steer') localStorage.setItem('chat.followUpBehavior', 'steer');
     else localStorage.removeItem('chat.followUpBehavior');
     if (ctx.data.sendKey === 'modifier-enter') localStorage.setItem('chat.sendShortcutPreference', 'modifier-enter');

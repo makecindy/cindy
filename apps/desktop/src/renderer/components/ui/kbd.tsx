@@ -1,11 +1,3 @@
-/**
- * Kbd (DESIGN.md §4 Badges): a keyboard shortcut keycap such as "Esc" or "Enter".
- *
- * The keycap frame is the registered 4px shape (§5 Keyboard keycap), never a pill. `default` sits
- * on ordinary surfaces; `onSolid` sits inside the filled "Allow" action of permission-style
- * confirmation cards and follows that button's theme slots (`--perm-allow-*`).
- */
-
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';

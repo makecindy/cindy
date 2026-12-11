@@ -1,10 +1,3 @@
-/**
- * useSessionQuotaInsights — 为任务底栏悬浮卡片（TodaySpendChip / PluginEngineUsageChip）
- * 统一计算智能路由归属、最近切换提示与跨供应商任务消耗拆分。
- *
- * 仅在悬浮卡片展开（enabled = true）时订阅消息流与计算统计，收起时零开销。
- */
-
 import React, { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -209,7 +202,6 @@ export function useSessionQuotaInsights(input: {
   };
 }
 
-/** 已有跨供应商摘要时，把完整按模型/渠道账单收纳在轻折叠行内，避免重复信息撑高悬浮卡。 */
 export function CollapsibleUsageCostDetails({
   rows,
 }: {

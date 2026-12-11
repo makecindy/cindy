@@ -329,7 +329,7 @@ describe('SkillPublishService', () => {
       method: 'POST',
       body: { slug: 'lark-task', version: '1.1.0' },
       baseUrl: expect.any(Function),
-      logLabel: '/api/skills-hub', // 不外泄 skill 身份进 serverApiClient 日志(2026-08-06 review)
+      logLabel: '/api/skills-hub',
     });
     const initCall = vi
       .mocked(serverApiFetch)
@@ -668,7 +668,6 @@ describe('SkillPublishService', () => {
     );
 
     expect(result.success).toBe(true);
-    // Snapshot and registry writes happen immediately on commit success (no deferred confirmation)
     expect(writeSnapshot).toHaveBeenCalledWith(skillPath, 'lark-task', authState.ownerId);
     expect(registryService.addInstall).toHaveBeenCalledWith(
       'lark-task',

@@ -1,20 +1,6 @@
-/**
- * shellResolver 单测 —— mock process.platform / env / fs.existsSync 覆盖：
- *   1. macOS：$SHELL 有效 / $SHELL 缺失走 /bin/zsh / 全部缺只剩 /bin/sh
- *   2. Linux：$SHELL = /bin/bash 命中
- *   3. Windows：pwsh > powershell > COMSPEC > cmd.exe 优先级
- *   4. resolveShellById：当前平台不可用回 null（卸了 pwsh、Windows 上选 zsh 等）
- *   5. resolveShellForCreate：pref 不可用回退 auto
- *   6. probeAvailableShells：进程级 memo 命中
- *   7. Git Bash：从 Program Files\Git\bin\bash.exe 探测
- *
- * 没有用真 fs / 真 PATH，全部依赖 vi.mock，避免开发机本地装了什么 shell 干扰结果。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
-// Mock fs 必须在 shellResolver 被加载之前；用 vi.hoisted 拿一个共享的 fixture handle。
 const fixture = vi.hoisted(() => ({
   existing: new Set<string>(),
   files: new Set<string>(),
@@ -39,7 +25,6 @@ vi.mock('node:fs', () => {
   };
 });
 
-// 导入必须在 vi.mock 之后。
 import {
   __resetShellProbeCacheForTesting,
   probeAvailableShells,
@@ -67,7 +52,6 @@ const ORIGINAL_ENV = { ...process.env };
 
 beforeEach(() => {
   __resetShellProbeCacheForTesting();
-  // 清干净，每个 case 自己组装需要的 env
   for (const k of Object.keys(process.env)) delete process.env[k];
 });
 
@@ -100,8 +84,8 @@ describe('resolveAutoDetectShell — macOS', () => {
   });
 
   it('$SHELL 指向不存在的二进制 → fallback 链', () => {
-    process.env.SHELL = '/opt/homebrew/bin/zsh'; // 用户改过但二进制被删了
-    setExistingFiles(['/bin/bash', '/bin/sh']); // 只剩 bash 和 sh
+    process.env.SHELL = '/opt/homebrew/bin/zsh';
+    setExistingFiles(['/bin/bash', '/bin/sh']);
     expect(resolveAutoDetectShell()).toMatchObject({ id: 'bash', command: '/bin/bash' });
   });
 
@@ -159,7 +143,7 @@ describe('resolveAutoDetectShell — Windows', () => {
     process.env.PATH = 'C:\\Windows';
     process.env.PATHEXT = '.EXE';
     process.env.COMSPEC = 'C:\\Windows\\System32\\cmd.exe';
-    setExistingFiles([]); // 啥都不在
+    setExistingFiles([]);
     expect(resolveAutoDetectShell()).toMatchObject({
       id: 'cmd',
       command: 'C:\\Windows\\System32\\cmd.exe',
@@ -173,9 +157,6 @@ describe('resolveAutoDetectShell — Windows', () => {
   });
 });
 
-// #9902: unit coverage through the settings probe and terminal creation entry points.
-// The old fs fixture only represented ordinary files. AppExecLink aliases can fail
-// exists/stat while lstat/readlink and the executable target remain accessible.
 describe('Windows Store PowerShell execution aliases', () => {
   const localAppData = path.win32.join('C:\\Users', 'test', 'AppData', 'Local');
   const windowsApps = path.win32.join(localAppData, 'Microsoft', 'WindowsApps');
@@ -195,7 +176,6 @@ describe('Windows Store PowerShell execution aliases', () => {
   });
 
   it.each([
-    // #14747 (unit): a readable alias target must suffice even when metadata differs.
     { directory: windowsApps, code: 'UNKNOWN', exists: false },
     { directory: windowsApps, code: 'EACCES', exists: false },
     {
@@ -371,8 +351,7 @@ describe('resolveShellForCreate', () => {
   it('pref 是具体 id 但当前机器没装 → 回退 auto-detect', () => {
     setPlatform('darwin');
     process.env.SHELL = '/bin/zsh';
-    setExistingFiles(['/bin/zsh']); // 没 fish
-    // 用户偏好 fish，但卸了 —— 不应该让终端开不起来
+    setExistingFiles(['/bin/zsh']);
     expect(resolveShellForCreate('fish')).toMatchObject({ id: 'zsh' });
   });
 
@@ -388,7 +367,7 @@ describe('probeAvailableShells', () => {
   it('macOS：列出装了的 shell + 标注 auto target', () => {
     setPlatform('darwin');
     process.env.SHELL = '/bin/zsh';
-    setExistingFiles(['/bin/zsh', '/bin/bash', '/bin/sh']); // 没 fish
+    setExistingFiles(['/bin/zsh', '/bin/bash', '/bin/sh']);
     const list = probeAvailableShells();
     expect(list.map((s) => s.id)).toEqual(['zsh', 'bash', 'sh']);
     expect(list.find((s) => s.id === 'zsh')?.isAutoDetectTarget).toBe(true);
@@ -400,9 +379,9 @@ describe('probeAvailableShells', () => {
     process.env.SHELL = '/bin/zsh';
     setExistingFiles(['/bin/zsh']);
     const first = probeAvailableShells();
-    setExistingFiles(['/bin/zsh', '/bin/bash']); // 模拟用户后装了 bash
+    setExistingFiles(['/bin/zsh', '/bin/bash']);
     const second = probeAvailableShells();
-    expect(second).toBe(first); // 同引用
+    expect(second).toBe(first);
   });
 
   it('__resetShellProbeCacheForTesting 后重新探测', () => {
@@ -423,9 +402,8 @@ describe('probeAvailableShells', () => {
     process.env.COMSPEC = 'C:\\Windows\\System32\\cmd.exe';
     process.env.ProgramFiles = 'C:\\Program Files';
     setExistingFiles([
-      'C:\\Windows\\System32\\powershell.exe', // 有
-      'C:\\Program Files\\Git\\bin\\bash.exe', // 有
-      // 没 pwsh，没 wsl
+      'C:\\Windows\\System32\\powershell.exe',
+      'C:\\Program Files\\Git\\bin\\bash.exe',
     ]);
     const list = probeAvailableShells();
     expect(list.map((s) => s.id).sort()).toEqual(['cmd', 'gitbash', 'powershell'].sort());

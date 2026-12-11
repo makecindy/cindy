@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// (Editor 构造需要 DOM。)
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
@@ -20,8 +19,6 @@ import { ComposerQuoteNode } from '@/components/new-chat/ComposerQuoteNode';
 import { MentionChipNode } from '@/components/new-chat/MentionChipNode';
 import { PastedTextChipNode } from '@/components/new-chat/PastedTextChipNode';
 
-// Editor 必须逐个 destroy:EditorView 的异步回调会在 jsdom 环境拆除后触发
-// `document is not defined` 未处理异常,vitest 全绿也会 exit 1(CI 实撞)。
 const editors: Editor[] = [];
 afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy();
@@ -77,14 +74,12 @@ describe('composerDocState', () => {
   });
 
   it('treats a chip-only doc as non-empty (review P2)', () => {
-    // atom chip 无文本投影,textContent 判空会把只含 chip 的草稿误当空,
-    // ↑ 历史回填 replaceWith 整段覆盖丢 payload。
     const pasted = makeEditor();
     pasted.commands.insertContent({
       type: 'pastedTextChip',
       attrs: { text: 'a\nb\nc', display: '粘贴的文本(3 行)' },
     });
-    expect(pasted.state.doc.textContent.trim()).toBe(''); // 前提:无文本投影
+    expect(pasted.state.doc.textContent.trim()).toBe('');
     expect(docContainsAtomChip(pasted.state.doc)).toBe(true);
     expect(composerDocIsEmpty(pasted.state.doc)).toBe(false);
 
@@ -120,12 +115,6 @@ describe('composerDocState', () => {
     expect(composerDocIsEmpty(quote.state.doc)).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：composerDocIsMultiline / isMultilineComposerText 决定智能发送模式下 Enter 是直接发送还是换行。
-  // - Bug／规则依据：单行文本和折叠粘贴 chip 应保持单行发送；多段落、硬换行、结构化列表及未闭合代码围栏起始行必须识别为多行。
-  // - 现有覆盖缺口：此前 composerDocState.test.ts 只覆盖判空与 chip/列表检测，未覆盖多行判定边界。
-  // - 最小失败输入：单行文本、多段落、hardBreak、bulletList、pastedTextChip、```ts 与 ```inline```。
-  // - tier：unit/jsdom。
   it('classifies single-line vs multiline and structured composer states', () => {
     const single = makeEditor();
     single.commands.insertContent('hello world');

@@ -1,11 +1,3 @@
-/**
- * 运行设备侧：承接另一台电脑上协同 Lead 派来的 Worker 任务。
- *
- * 只接受 device-link 同账号调用(来源电脑取 server 盖章的 src)。新建的是一条普通任务，
- * 带 sessions.orca_remote_lead 标记：侧栏照常显示并标注来源，不能再开启协同(见
- * register.ts assertLeadCollabProjectEnabled)、不能复制到其他电脑。派活、停止与回报复用
- * 现有会话通道，本模块不涉及。
- */
 import {
   ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL,
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -26,11 +18,15 @@ import {
   type OrcaRemoteWorkerModelsResult,
 } from '@cindy/device-link';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
+import { createLogger } from '../logger.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
+
+const log = createLogger('orca-remote-worker');
 
 export type RemoteCompanionWorkerSpecResult =
   | {
@@ -49,7 +45,6 @@ export type RemoteCompanionWorkerSpecResult =
     }
   | { ok: false; errorCode: string; message: string };
 
-/** 先以同一 INSERT 保存任务和来源，再启动 Agent；启动失败也保留可幂等核对的身份。 */
 export function createOrcaRemoteWorkerSessionOpener(deps: {
   openSession: typeof openSession;
   insertSession(row: OpenedSessionRow): Promise<void>;
@@ -122,7 +117,6 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     }
     if (group?.route) {
       const route = group.route;
-      // Admission sees only the concrete source. The prepared token carries the group into startup.
       const { modelGroup: _resolvedGroup, ...concrete } = request;
       request = {
         ...concrete,
@@ -139,11 +133,18 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     }
     if (request.agentDeviceId || request.agentKind === 'acp') {
       if (!deps.resolveAgentSelection) fail('UNSUPPORTED_CAPABILITY', 'remote Worker Agent selection is unavailable');
-      request = await deps.resolveAgentSelection(request);
+      try {
+        request = await deps.resolveAgentSelection(request);
+      } catch (error) {
+        const revoked = request.agentDeviceId && revokedWorkerModelAccess(error);
+        if (revoked) fail(revoked.errorCode, revoked.message);
+        throw error;
+      }
       assertOwner();
     }
     const { row } = await deps.openSession({
       id: request.sessionId,
+      ...(request.hidden === true ? { hiddenAt: Date.now() } : {}),
       assertCurrent: assertOwner,
       onPersistenceStarted: deps.onPersistenceStarted,
       deferGitInit: deps.deferGitInit,
@@ -182,7 +183,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         throw err;
       }
     });
-    deps.broadcastSessionCreated(row.id);
+    if (row.hiddenAt == null) deps.broadcastSessionCreated(row.id);
     if (companion && deps.notifyBotJoinedCollab) {
       void deps.notifyBotJoinedCollab({
         botId: companion.id,
@@ -202,7 +203,6 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
 export interface OrcaRemoteWorkerCaller {
   controllerDeviceId: string;
   controllerName?: string;
-  /** 共享任务访客不得使用；dispatch 已按清单拒绝，这里再兜一层。 */
   sharedTask?: unknown;
 }
 
@@ -228,10 +228,6 @@ export interface OrcaRemoteWorkerHostDeps {
   readSession(sessionId: string): Promise<OrcaRemoteWorkerExistingSession | null>;
   readExistingCompanion?(sessionId: string): Promise<OrcaRemoteWorkerCompanionSummary | null>;
   readModels?(request: OrcaRemoteWorkerModelsRequest): Promise<OrcaRemoteWorkerModelsResult>;
-  /**
-   * 任务与远端 Worker 标记一起落库，再启动 Agent(复用普通开任务与模型准入)并广播。
-   * 未给 workingDir 时由本机按自身设置分配任务目录。
-   */
   openSession(
     request: OrcaRemoteWorkerOpenRequest,
     lead: OrcaRemoteLead,
@@ -245,15 +241,13 @@ export interface OrcaRemoteWorkerHostDeps {
     providerId?: string | null;
     companion?: OrcaRemoteWorkerCompanionSummary;
   }>;
-  /** null = live local handle; undefined = consult the persisted execution route. */
   liveAgentDeviceId?(sessionId: string): string | null | undefined;
   localRuntimeInstanceId?(sessionId: string): string | null;
   previousProviderReceipt?(deviceId: string, sessionId: string): Promise<unknown>;
   providerArchive?(deviceId: string, sessionId: string, runId?: string): Promise<unknown>;
-  closeRuntime?(sessionId: string, providerRun?: string): Promise<void>;
+  closeRuntime?(sessionId: string, origin: 'orca-archive', providerRun?: string): Promise<void>;
   captureOwner?(): () => void;
   writeRemoteLead(sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }): Promise<void>;
-  /** 同一任务 id 的 open / release 串行。 */
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   onMutationStarted?(): void;
   now(): number;
@@ -261,6 +255,22 @@ export interface OrcaRemoteWorkerHostDeps {
 
 function fail(code: string, message: string): never {
   throw new Error(`[${code}] ${message}`);
+}
+
+function failProviderArchive(error: unknown, provider: string): never {
+  const code = /^\[(REMOTE_[A-Z_]+)\]/.exec(error instanceof Error ? error.message : '')?.[1];
+  switch (code) {
+    case undefined: throw error;
+    case 'REMOTE_AGENT_BUSY': fail('WORKER_STATE_CHANGED', `${provider}上的 Worker 仍在执行任务或正在启动，请稍后重试归档。`);
+    case 'REMOTE_AGENT_INVALID': case 'REMOTE_AGENT_PEER_TOO_OLD':
+      fail('UNSUPPORTED_CAPABILITY', `请更新${provider}上的 Cindy 后重试归档。`);
+    case 'REMOTE_AGENT_WORKER_UNCLOSED':
+      fail('UNSUPPORTED_CAPABILITY', `${provider}上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在${provider}上重启 Cindy 后重试归档。`);
+    case 'REMOTE_AGENT_OFFLINE': case 'REMOTE_AGENT_TIMEOUT': case 'REMOTE_AGENT_UNRESPONSIVE': case 'REMOTE_AGENT_LINK_BUSY':
+      fail('UNSUPPORTED_CAPABILITY', `暂时连不上${provider}，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。`);
+    default:
+      fail('UNSUPPORTED_CAPABILITY', `${provider}尚未确认此 Worker 已停止，Worker 已保留。若${provider}上的 Cindy 不是最新版本，请更新后重试归档。`);
+  }
 }
 
 function requireCaller(caller: OrcaRemoteWorkerCaller | null): OrcaRemoteWorkerCaller {
@@ -288,6 +298,7 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
       return {
         version: ORCA_REMOTE_WORKER_VERSION,
         workerBridge: true,
+        archiveReasons: true,
         ...(deps.readModels && deps.supportsAgentDevice !== false ? { agentDevice: true } : {}),
         ...(deps.supportsModelGroup ? { modelGroup: true } : {}),
         ...(deps.supportsPluginEngines ? { pluginEngines: true } : {}),
@@ -307,7 +318,6 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         assertOwner?.();
         if (existing) {
           const lead = existing.orcaRemoteLead;
-          // 幂等：同一来源电脑、同一 Lead 重复 open(例如超时后重试)只返回仍活跃的任务。
           if (
             lead &&
             lead.leadDeviceId === caller.controllerDeviceId &&
@@ -377,7 +387,7 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         }
         if (prepare && agentDevice) {
           if (!deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
-          const snapshot = await deps.providerArchive(agentDevice, sessionId);
+          const snapshot = await deps.providerArchive(agentDevice, sessionId).catch(error => failProviderArchive(error, '供应电脑'));
           assertOwner?.();
           if (!snapshot || typeof snapshot !== 'object' || !('sessionId' in snapshot) || snapshot.sessionId !== sessionId
             || !('runId' in snapshot)) fail('PRECONDITION_FAILED', 'Worker provider run unavailable');
@@ -388,7 +398,8 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         }
         for (const previous of lead.previousProviderDevices ?? []) {
           if (previous === agentDevice) continue;
-          const receipt = await deps.previousProviderReceipt?.(previous, sessionId);
+          const receipt = await deps.previousProviderReceipt?.(previous, sessionId)
+            .catch(error => failProviderArchive(error, '先前的供应电脑'));
           assertOwner?.();
           if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
             || !('runId' in receipt) || typeof receipt.runId !== 'string' || !receipt.runId
@@ -400,24 +411,26 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         if (agentDevice) {
           if (!target?.deviceId || !deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
           deps.onMutationStarted?.();
-          const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId);
+          const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId)
+            .catch(error => failProviderArchive(error, '供应电脑'));
           assertOwner?.();
           if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
             || !('runId' in receipt) || receipt.runId !== target.runId
             || !(('runtimeClosed' in receipt && receipt.runtimeClosed === true) || ('startupEnded' in receipt && receipt.startupEnded === true))) {
             fail('PRECONDITION_FAILED', 'Worker provider stop is unconfirmed');
           }
-          await deps.closeRuntime(sessionId, target.runId);
+          await deps.closeRuntime(sessionId, 'orca-archive', target.runId);
         } else {
           if (target && target.runId !== deps.localRuntimeInstanceId?.(sessionId)) {
             fail('WORKER_STATE_CHANGED', 'Worker runtime changed');
           }
           deps.onMutationStarted?.();
-          await deps.closeRuntime(sessionId);
+          await deps.closeRuntime(sessionId, 'orca-archive');
         }
         assertOwner?.();
         await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now(), runtimeClosed: true },
           session.rawRemoteLead === undefined ? undefined : { origin: session.rawRemoteLead, deviceId: session.agentDeviceId ?? null });
+        log.info('Worker archive receipt recorded', { sessionId, origin: 'orca-archive', runtimeClosed: true });
         return { runtimeClosed: true };
       });
     },
@@ -430,7 +443,6 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         assertOwner?.();
         const existing = await deps.readSession(sessionId);
         assertOwner?.();
-        // 任务已被本机用户删除：视为已结束，派活电脑不必再重试。
         if (!existing) return { released: true };
         const lead = existing.orcaRemoteLead;
         if (!lead || lead.leadDeviceId !== caller.controllerDeviceId) {

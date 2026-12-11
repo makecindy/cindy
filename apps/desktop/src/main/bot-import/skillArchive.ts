@@ -26,8 +26,6 @@ function codec(encoding: SkillEncoding) {
   };
 }
 
-/** Capture selected originals directly into the account vault. A stable resource
- * slot per item bounds orphan storage after a crash before checkpoint acceptance. */
 export async function captureSkillArchive(botId: string, item: ImportItem, io: SkillArchiveIo, secrets: Record<string, string>, assertOwner: () => void) {
   const matched = new Set<string>();
   const captured = new Map((item.files ?? []).map(file => [file.name, file]));
@@ -48,8 +46,6 @@ export async function captureSkillArchive(botId: string, item: ImportItem, io: S
     yield JSON.stringify({ end: true });
   }
   async function* inline(file: ImportFile): AsyncGenerator<string> {
-    // Legacy snapshots already own the original bytes. Feed them into the same
-    // bounded archive without re-reading a possibly edited source file.
     let encoding: SkillEncoding = 'utf8';
     if (file.bytes[0] === 0xff && file.bytes[1] === 0xfe) encoding = 'utf16le';
     else if (file.bytes[0] === 0xfe && file.bytes[1] === 0xff) encoding = 'utf16be';
@@ -89,8 +85,6 @@ function validateHeader(value: unknown): Header {
   return h;
 }
 
-/** Caller owns a private staging directory. Nothing becomes an active Skill
- * until the final authenticated archive record has been consumed. */
 export async function materializeSkillArchive(ref: ImportResourceRef, root: string, io: Pick<SkillArchiveIo, 'readResource'>,
   secrets: Record<string, string>, assertOwner: () => void, project = true, slug = '', onProjection?: (needsPrivate: boolean) => void): Promise<void> {
   let current: { header: Header; handle?: FileHandle; hash: ReturnType<typeof createHash>; size: number; text: ReturnType<typeof codec>; redact: ReturnType<typeof createStreamingEnvironmentRedactor> } | undefined;
@@ -141,22 +135,17 @@ export async function materializeSkillArchive(ref: ImportResourceRef, root: stri
   } finally { await current?.handle?.close().catch(() => {}); }
 }
 
-/** Dependencies remain in the archive, but must not crowd out Skill instructions. */
 export function isSkillContextFile(name: string): boolean {
   return /\.(md|py|js|mjs|cjs|sh|ts|json|ya?ml|toml)$/i.test(name)
     && !name.split('/').slice(0, -1).some(part => ['.venv', 'venv', 'node_modules'].includes(part));
 }
 
-/** Planning reads bounded, redacted excerpts, but exhausts the authenticated
- * stream before returning any text. It never materializes the resource tree. */
 export async function readSkillArchiveContext(ref: ImportResourceRef, io: Pick<SkillArchiveIo, 'readResource'>,
   secrets: Record<string, string>, assertOwner: () => void, label: string, budget: { remaining: number }) {
   const files: Array<{ name: string; source: string; complete: boolean }> = [];
   let current: { header: Header; text: ReturnType<typeof codec>; redact: ReturnType<typeof createStreamingEnvironmentRedactor>;
     entry?: typeof files[number]; remaining: number } | undefined;
   let complete = false;
-  // Reserve the entry point's existing per-file allowance regardless of archive
-  // order. This is part of the caller's budget, not additional retained memory.
   let manifestReserve = Math.min(budget.remaining, 32000 + redactEnvironmentValues(`${label}/SKILL.md`, secrets).length);
   const available = () => Math.max(0, budget.remaining - manifestReserve);
   const append = (text: string) => {
@@ -182,7 +171,6 @@ export async function readSkillArchiveContext(ref: ImportResourceRef, io: Pick<S
       if (current.entry && current.remaining > 0 && available() > 0) append(current.redact(current.text.decode(Buffer.from(record.data, 'base64'))));
       else if (current.entry) current.entry.complete = false;
     } else if (record.end === true && current) {
-      // Flush only a complete prefix; never expose a credential cut by a limit.
       if (current.entry?.complete) append(current.redact(current.text.end(), true));
       if (current.entry?.source) files.push(current.entry);
       current = undefined;

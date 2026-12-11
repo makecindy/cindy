@@ -1,4 +1,3 @@
-// Real WebRTC + production read policy/cooldown/upload helper. HTTP is an OSS test adapter.
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
@@ -91,7 +90,7 @@ try {
       await read(broken); await read(broken);
       assert(attempts === 1 && fallbacks === 3, 'cooldown must prevent reconnect attempts');
       assert(cd.remaining('device-b') === 0, 'cooldown leaked across devices');
-      clock = 30_001; // Advance the production cooldown clock, not the network clock.
+      clock = 30_001;
       const recovered = await connect({ slow: true });
       const complete = await read(recovered);
       assert(complete.ossKey === 'peer' && await hash(complete.data) === sha256, 'recovery integrity');
@@ -101,7 +100,6 @@ try {
       try { await read(recovered, abort.signal); } catch (e) { cancelled = /CANCELLED/.test(e.message); }
       assert(cancelled && fallbacks === 3, 'cancel triggered fallback');
 
-      // Actual reverse-direction attachment staging over reads-v1, using the shared uploader.
       let staged = new Uint8Array(size), offset = 0, finished = false;
       const receiver = createFilePeerRuntime({ read: async () => '', write: async () => {},
         invoke: async (_id, payload) => {
@@ -122,14 +120,12 @@ try {
       await sender.answer('up', await receiver.accept('down', [], await sender.offer('up', [], true)));
       const ref = await uploadPeerAttachment({ size, sha256, originalName: '测试.bin' },
         async (start, length) => {
-          // The upload helper asks for 1 MiB; the source bridge exposes 16 KiB blocks.
           let text = '';
           for (let pos = start; pos < Math.min(size, start + length); pos += 16384) text += atob(await source(pos));
           return btoa(text);
         }, async request => JSON.parse(await sender.invoke('up', JSON.stringify(request))), () => {});
       assert(finished && parsePeerAttachmentRef(ref)?.sha256 === sha256, 'attachment finished too soon');
       recovered.host.dispose();
-      // Closing this pair must not break a second, already connected pair.
       assert(await sender.invoke('up', JSON.stringify({ op: 'probe' })) === '{}', 'peer isolation');
       return { midTransferFallback: true, sha256Verified: true, cooldownAttempts: attempts,
         fallbackCount: fallbacks, recovery: true, slowSink: true, cancellation: true,

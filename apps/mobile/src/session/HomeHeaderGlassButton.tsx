@@ -1,6 +1,3 @@
-/**
- * 首页顶栏图标钮:iOS 26+ 走系统 Liquid Glass(UIGlassEffect),其它环境回退成无底图标热区。
- */
 import { GlassView } from "expo-glass-effect";
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";

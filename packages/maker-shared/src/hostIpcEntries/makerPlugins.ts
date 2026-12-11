@@ -1,15 +1,3 @@
-/**
- * Registry entries for built-in plugin policy & inline setup submission channels:
- * - `maker:plugin-setup:submit-inline`
- * - `maker:plugins:clear-enabled`
- * - `maker:plugins:clear-project-enabled`
- * - `maker:plugins:get-state`
- * - `maker:plugins:list`
- * - `maker:plugins:set-enabled`
- * - `maker:plugins:set-project-enabled`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const PROJECT_OVERRIDE: HostIpcSchema = {

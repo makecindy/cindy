@@ -116,8 +116,6 @@ describe('resolveVoiceInputStartGuards', () => {
   });
 });
 
-// The explicit microphone action used to request OS access for an absent or busy
-// device, and could overwrite a fresh system denial with a successful trial.
 describe('requestRendererMicrophonePermission', () => {
   it.each(['NotFoundError', 'NotReadableError', 'AbortError'])('reports %s without a second OS request', async name => {
     const apis = stubVoiceInputApis('darwin');

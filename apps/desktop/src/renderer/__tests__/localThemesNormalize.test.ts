@@ -34,7 +34,6 @@ describe('normalizeLocalThemeColors', () => {
   });
 
   it('按下沿底色到悬停的方向继续，接近黑色的悬停色不会被抬亮', () => {
-    // 真实导入路径：中性浅色主题省略按钮色时，accent-hover 落在低亮度分支以下。
     const imported = convertVsCodeTheme(
       JSON.stringify({ colors: { 'editor.background': '#ffffff', 'editor.foreground': '#262626' } }),
       'Neutral',
@@ -56,7 +55,6 @@ describe('normalizeLocalThemeColors', () => {
   });
 
   it('主题没写底色时按模式取默认值判断方向，未知模式不猜', () => {
-    // 浅色默认底色接近黑色，比 #555555 暗：悬停变亮，按下继续变亮。
     const sparse = normalizeLocalThemeColors({ 'accent-hover': '#555555' }, 'light');
     expect(sparse['button-cta-pressed']).toBe(filledButtonPressedFromHover('var(--button-cta-hover)', 'lighter'));
     expect(sparse['confirm-btn-primary-pressed']).toBe(
@@ -128,7 +126,6 @@ describe('normalizeLocalThemeColors', () => {
     expect(out['chat-input-placeholder']).toBeUndefined();
     expect(out['ask-input-placeholder']).toBeUndefined();
     expect(out['plan-action-fb-placeholder']).toBeUndefined();
-    // 非 placeholder token 不受影响
     expect(out['surface']).toBe('#111');
   });
 
@@ -149,7 +146,6 @@ describe('normalizeLocalThemeColors', () => {
     };
     const out = normalizeLocalThemeColors(input);
     expect(out).toBe(input);
-    // 已迁移主题的旧 per-surface key 不动(它显式存在即视为用户/快照有意保留)
     expect(out['settings-input-placeholder']).toBe('#999');
   });
 
@@ -171,7 +167,6 @@ describe('normalizeLocalThemeColors', () => {
         'surface-hover-soft': '#ffffff',
         'surface-on-card': '#ffffff',
         'text-secondary': '#f0f0f0',
-        // 迁移不能被已有兼容 token 的提前返回跳过。
         'text-placeholder': '#c4c4c4',
       },
     ],
@@ -247,7 +242,6 @@ describe('normalizeLocalThemeColors', () => {
   });
 
   describe('升级前导出的 login-* 默认值(历史快照迁移)', () => {
-    /** 某个模式下「旧版导出的快照」:前 N 个有历史值的登录 token 各取一个旧值。 */
     function legacySnapshot(type: 'light' | 'dark'): Record<string, string> {
       const entries = Object.entries(legacyTable.defaults)
         .map(([id, slots]) => [id, slots[type][0]] as const)
@@ -259,7 +253,7 @@ describe('normalizeLocalThemeColors', () => {
       const snapshot = legacySnapshot('light');
       expect(Object.keys(snapshot).length).toBeGreaterThan(LEGACY_SNAPSHOT_MIN_MATCHES);
       const out = normalizeLocalThemeColors(
-        { ...snapshot, surface: '#111111', 'login-control-bg': '#123456' }, // 后一项是用户自己改过的
+        { ...snapshot, surface: '#111111', 'login-control-bg': '#123456' },
         'light',
       );
       expect(out).toEqual({ surface: '#111111', 'login-control-bg': '#123456' });
@@ -301,7 +295,6 @@ describe('normalizeLocalThemeColors', () => {
     it('稀疏手写主题,或本版本新建的副本里零星几个有意设成历史值的 override,原样保留', () => {
       const sparse = { 'login-panel-bg': '#FBFBFB', 'login-secondary-text': '#6F6F6F' };
       expect(normalizeLocalThemeColors(sparse, 'light')).toBe(sparse);
-      // 新建副本:全部登录色是当前值(不在历史表里),用户只改了一个为历史值
       const freshCopy = {
         ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`login-current-${i}`, '#abcdef'])),
         'login-panel-bg': '#FBFBFB',

@@ -1,9 +1,3 @@
-// ensureBinary 兜底编排的集成测试：单文件分发回退 CDN，目录分发 fail closed。
-//
-// 关键技巧：用假 platformKey 'test-fallback-platform'。各 update.mjs 的 ensurePlatform 会先
-// `PLATFORMS.find(...)` 找不到而立即抛 "Unknown platform key"——**不打真实网络、不碰任何真实
-// 平台的二进制目录**，确定性地模拟"上游失败"，再观察 ensureBinary 的兜底分支。mock CDN 提供
-// 单文件分发的 manifest + .gz；Codex 完整包不得退化成单文件。node 内置 test runner，无 vitest 依赖。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -17,9 +11,10 @@ import { execFileSync } from 'node:child_process';
 import { ensureBinary } from '../ensure-agent-binaries.mjs';
 import { fetchReleaseAsset, installPinnedPlatform } from '../../tools/ripgrep/update.mjs';
 
-const PLATFORM = 'test-fallback-platform'; // 假平台：上游立即抛 unknown，不打网络、不碰真实二进制
+const PLATFORM = 'test-fallback-platform';
 const CLAUDE_PIN = JSON.parse(fs.readFileSync('tools/claude/latest.json', 'utf8')).version;
 const RIPGREP_PIN = JSON.parse(fs.readFileSync('tools/ripgrep/latest.json', 'utf8')).version;
+const PI_PIN = JSON.parse(fs.readFileSync('tools/pi/latest.json', 'utf8')).version;
 
 const BIN = Buffer.alloc(4096, 5);
 const GZ = zlib.gzipSync(BIN);
@@ -29,6 +24,7 @@ const dirsToClean = [
   path.join('apps', 'claude-code-bin', PLATFORM),
   path.join('apps', 'codex-package-bin', PLATFORM),
   path.join('apps', 'ripgrep-bin', PLATFORM),
+  path.join('apps', 'pi-bin', PLATFORM),
 ];
 
 let server;
@@ -41,10 +37,12 @@ before(async () => {
       res.end(JSON.stringify({
         claudeCode: { version: CLAUDE_PIN, file: 'x', sha256: sha(GZ), size: GZ.length, binarySha256: sha(BIN) },
         ripgrep: { version: RIPGREP_PIN, file: 'x', sha256: sha(GZ), size: GZ.length, binarySha256: sha(BIN) },
+        pi: { version: PI_PIN, file: `pi/${PI_PIN}/${PLATFORM}/pi.dist.tar.gz`, sha256: sha(GZ), size: GZ.length },
       }));
     } else if (
       u === `/claude-code/${CLAUDE_PIN}/${PLATFORM}/claude.gz` ||
-      u === `/ripgrep/${RIPGREP_PIN}/${PLATFORM}/rg.gz`
+      u === `/ripgrep/${RIPGREP_PIN}/${PLATFORM}/rg.gz` ||
+      u === `/pi/${PI_PIN}/${PLATFORM}/pi.dist.tar.gz`
     ) {
       res.end(GZ);
     } else {
@@ -61,7 +59,7 @@ after(async () => {
   if (savedCdnBase === undefined) delete process.env.XDT_CDN_BASE_URL;
   else process.env.XDT_CDN_BASE_URL = savedCdnBase;
   for (const d of dirsToClean) {
-    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch { }
   }
   await new Promise((r) => server.close(r));
 });
@@ -81,6 +79,15 @@ test('ensureBinary(codex): 完整目录包拒绝单二进制 CDN 回退', async 
   assert.equal(fs.existsSync(path.join('apps', 'codex-package-bin', PLATFORM)), false);
 });
 
+test('ensureBinary(pi): dev 启动开启目录包兜底后，上游失败会改走 CDN 目录包，失败不留残留', async () => {
+  await assert.rejects(
+    ensureBinary('pi', PLATFORM, { force: true, dirDistCdnFallback: true }),
+    /upstream: Unknown platform key for pi: test-fallback-platform.*CDN: +Unknown platform key for pi: test-fallback-platform/s,
+  );
+  const piBinRoot = path.join('apps', 'pi-bin');
+  assert.deepEqual(fs.readdirSync(piBinRoot).filter((name) => name.startsWith(PLATFORM)), []);
+});
+
 test('ensureBinary(ripgrep): 上游失败 → 回退 CDN，落地正确二进制 + .version==pin', async () => {
   const binPath = await ensureBinary('ripgrep', PLATFORM, { force: true });
   assert.ok(fs.readFileSync(binPath).equals(BIN), 'binary content == mock CDN binary');
@@ -88,7 +95,6 @@ test('ensureBinary(ripgrep): 上游失败 → 回退 CDN，落地正确二进制
   assert.equal(ver, RIPGREP_PIN);
 });
 
-// 发版 pinned:进包的 rg 必须来自按 pin 校验的归档，带正确 .version 的篡改缓存不能被放行。
 test('installPinnedPlatform(ripgrep): 用 pin 校验过的归档替换带正确 .version 的篡改缓存', async () => {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-pinned-test-'));
   try {
@@ -123,7 +129,6 @@ test('installPinnedPlatform(ripgrep): 用 pin 校验过的归档替换带正确 
   }
 });
 
-// Official release asset retries, without network access or real timers.
 for (const suffix of ['.tar.gz', '.tar.gz.sha256']) {
   test(`ripgrep retries transient asset failures for ${suffix}`, async () => {
     const url = `https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/test${suffix}`;

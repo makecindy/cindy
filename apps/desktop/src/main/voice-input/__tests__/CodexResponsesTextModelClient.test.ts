@@ -4,9 +4,6 @@ vi.mock('../../usage/auxiliaryUsage.js', () => ({
   createAuxiliaryUsageRecorder: () => Object.assign(accounting.record, { close: accounting.close }),
 }));
 
-// CodexResponsesTextModelClient uses undici.fetch + Agent for the shared
-// keepalive pool. Keep the real Undici exports and replace only fetch so the
-// tests stay hermetic without changing the transport module's shape.
 const undiciFetchMock = vi.fn();
 vi.mock('undici', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();

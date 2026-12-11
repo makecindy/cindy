@@ -1,21 +1,3 @@
-/**
- * remote-file-cache — 远程大文件(>2MiB inline 上限)的本地缓存与取回管线。
- *
- * 双 backend,上层(READ_FILE 大文件分级)无感:
- *  - ssh:daemon readFileChunk 分片循环(1MiB/片,base64 over stdio),bytes
- *    走 SSH 直连,不经任何服务器;
- *  - device:被控端 exportFile 上传 OSS → 本端 presign-get 流式直下(bytes
- *    不经 relay),下载完 best-effort 删中转对象。
- *
- * 缓存:userData/remote-file-cache/<sha256(identity) 前缀>-<basename>,identity =
- * transport+端点+workdir+relPath+size+mtimeMs——远端文件变了 identity 即变,
- * 天然失效;命中直接复用(2GB 不用重拉)。LRU 按字节上限逐出(atime 用
- * 文件 mtime 近似:命中时 touch)。
- *
- * 并发:同 identity 的取回去重(inflight map);进度回调节流到 ~10Hz 由
- * caller 侧完成(这里每片/每 chunk 都回调)。
- */
-
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -28,11 +10,8 @@ import { createLogger } from '../logger.js';
 const log = createLogger('file-browser/remote-cache');
 
 const CACHE_DIR_NAME = 'remote-file-cache';
-/** LRU 字节上限:4GB——够放两个 2GB 文件,超出按最旧访问逐出。 */
 const MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024;
 
-/** Version-validated transport copies share this store's disk budget and startup sweep.
- * Both identities are SHA-256 digests; no remote path becomes a local path. */
 function versionedCachePath(source: string, version: string): string {
   if (!/^[a-f0-9]{64}$/.test(source) || !/^[a-f0-9]{64}$/.test(version))
     throw new Error('INVALID_CACHE_IDENTITY');
@@ -59,8 +38,6 @@ export async function writeVersionedRemoteFile(
   const destination = versionedCachePath(source, version);
   assertCurrent();
   await fs.mkdir(cacheDir(), { recursive: true });
-  // Make room before allocating the new copy, rather than temporarily exceeding
-  // the existing disk quota and failing the write on a nearly full volume.
   await evictLru(undefined, MAX_CACHE_BYTES - size);
   assertCurrent();
   const temporary = path.join(cacheDir(), `${randomUUID()}.part`);
@@ -71,7 +48,6 @@ export async function writeVersionedRemoteFile(
     await fs.chmod(temporary, 0o600);
     assertCurrent();
     renameSync(temporary, destination);
-    // A changed source replaces its previous versions, regardless of their age.
     const names = await fs.readdir(cacheDir());
     for (const name of names) {
       if (name.startsWith(`peer-${source}-`) && name !== path.basename(destination))
@@ -84,10 +60,8 @@ export async function writeVersionedRemoteFile(
 }
 
 export interface RemoteFileIdentity {
-  /** Capture before any await so a switched account cannot share an in-flight read. */
   scope?: string;
   transport: 'ssh' | 'device' | 'device-ssh';
-  /** SSH hostId 或 device-link deviceId。 */
   endpointId: string;
   workdir: string;
   relPath: string;
@@ -115,7 +89,6 @@ export function deviceSshCachePathIdentity(
   };
 }
 
-/** 取回执行体:把远端文件完整写到 destPath(临时路径),完成返回。 */
 export type FetchExecutor = (
   destPath: string,
   onProgress: FetchProgressFn,
@@ -138,10 +111,6 @@ export function getChatAttachmentOwnerCacheRoot(ownerId: string): string {
   return chatAttachmentOwnerCacheDir(ownerId);
 }
 
-/**
- * Chat history persists staged attachment paths, so this root must not share the
- * bounded remote-file LRU whose entries are disposable fetch copies.
- */
 export function getChatAttachmentCacheRoot(): string {
   return chatAttachmentCacheRoot(app.getPath('userData'));
 }
@@ -151,13 +120,6 @@ function normalizePathForComparison(filePath: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-/**
- * Remove renderer-owned draft copies without crossing the current owner boundary.
- * Callers invoke this only for explicit draft-discard paths; successful sends use
- * the non-destructive composer reset instead. The optional guard is checked
- * immediately before unlink so an account switch that happens while filesystem
- * metadata is being read cancels the destructive step.
- */
 export async function cleanupOwnedUnpersistedStagedChatAttachments(params: {
   ownerId: string;
   filePaths: readonly string[];
@@ -192,11 +154,9 @@ export async function cleanupOwnedUnpersistedStagedChatAttachments(params: {
   );
 }
 
-/** 路径身份前缀(不含 size/mtime):断线兜底按它捞最近副本。 */
 function prefixHashFor(
   id: Pick<RemoteFileIdentity, 'transport' | 'endpointId' | 'workdir' | 'relPath' | 'scope'>,
 ): string {
-  // Deterministic cache identity only; scope is mode/owner ID/generation, never credentials.
   return createHash('sha256')
     .update(
       [id.scope ?? activeOwnerScopeKey(), id.transport, id.endpointId, id.workdir, id.relPath].join(
@@ -207,20 +167,11 @@ function prefixHashFor(
     .slice(0, 20);
 }
 
-/**
- * basename 消毒:远端 POSIX 文件名可合法包含 Windows 路径组件禁用字符
- * (`:` `?` `*` `<` `>` `"` `|` 及控制字符),直接拼进本地缓存路径会在
- * Windows 控制端创建 .part 文件时失败。唯一性由 hash 前缀保证,这段只是
- * 展示/扩展名用途,统一替换成 `_` 并去掉 Windows 禁止的结尾点/空格。
- */
 function sanitizeBaseName(name: string): string {
   // eslint-disable-next-line no-control-regex
   return name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
 }
 
-/** 截短到 maxBytes UTF-8 字节且**保留扩展名**:缓存副本的应用内预览(xdt-file:// 白名单、
- *  图片/视频分派)按缓存文件名的扩展名判定,截断丢了 .png/.mp4 会 415。
- *  超长"扩展名"(最后一个点离结尾很远)按无扩展名处理,不为它牺牲主干。 */
 function shortenKeepExt(name: string, maxBytes: number): string {
   if (Buffer.byteLength(name, 'utf8') <= maxBytes) return name;
   const truncate = (text: string, budget: number) => {
@@ -242,8 +193,6 @@ function shortenKeepExt(name: string, maxBytes: number): string {
 }
 
 function cachePathFor(id: RemoteFileIdentity): string {
-  // Keep the path prefix for offline lookup, but hash the exact version. The v2
-  // marker prevents rounded legacy versions from being mistaken for exact hits.
   const base = shortenKeepExt(sanitizeBaseName(path.basename(id.relPath)) || 'file', 80);
   const version = createHash('sha256')
     .update(JSON.stringify([id.size, id.mtimeMs]))
@@ -256,7 +205,6 @@ function assertCacheOwner(scope: string): void {
   if (scope !== activeOwnerScopeKey()) throw new Error('FILE_PEER_CANCELLED');
 }
 
-/** 断线兜底:按路径身份前缀找最近的已缓存副本(可能不是最新版本)。 */
 export async function findStaleCached(
   id: Pick<RemoteFileIdentity, 'transport' | 'endpointId' | 'workdir' | 'relPath'>,
 ): Promise<string | null> {
@@ -278,23 +226,16 @@ export async function findStaleCached(
       if (st.isFile() && (!best || st.mtimeMs > best.mtimeMs))
         best = { p: full, mtimeMs: st.mtimeMs };
     } catch {
-      // 竞态删除,忽略
     }
   }
   assertCacheOwner(scope);
   return best?.p ?? null;
 }
 
-/** READ_CACHED 的路径守卫:只允许读缓存目录内的文件(挡 renderer 传任意路径)。 */
 export function isInsideCacheDir(p: string): boolean {
   return path.resolve(p).startsWith(cacheDir() + path.sep);
 }
 
-/**
- * 小文件写穿:远程 inline 读成功后把内容写进磁盘缓存,让"断线看缓存"对
- * 大小文件语义一致(renderer 内存缓存不跨重启、容量仅 16MiB)。原子写
- * (.part → rename),失败静默——写穿是增益路径,不许影响主流程。
- */
 export async function putCachedContent(id: RemoteFileIdentity, content: string): Promise<void> {
   const scope = id.scope ?? activeOwnerScopeKey();
   const dest = cachePathFor({ ...id, scope });
@@ -303,9 +244,8 @@ export async function putCachedContent(id: RemoteFileIdentity, content: string):
     assertCacheOwner(scope);
     try {
       const st = await fs.stat(dest);
-      if (st.size > 0) return; // 已有同版本副本
+      if (st.size > 0) return;
     } catch {
-      // miss → 写入
     }
     assertCacheOwner(scope);
     await fs.mkdir(cacheDir(), { recursive: true });
@@ -329,10 +269,6 @@ type InflightRead = {
 };
 const inflight = new Map<string, InflightRead>();
 
-/**
- * 取回远程文件到本地缓存,返回缓存绝对路径。命中(size 一致)直接复用并
- * touch;未命中经 executor 写临时文件后原子 rename,再做 LRU 逐出。
- */
 export async function fetchRemoteFileToCache(
   id: RemoteFileIdentity,
   executor: FetchExecutor,
@@ -350,12 +286,9 @@ export async function fetchRemoteFileToCache(
     try {
       onProgress(...args);
     } catch {
-      // A closed UI consumer must not fail the shared transfer for other readers.
       log.debug('cache progress consumer unavailable');
     }
   };
-  // Only real fills enter inflight: a revalidation must never join a plain cache hit.
-  // Join an active fill synchronously so another consumer's cancellation cannot abort it.
   const pendingFill = inflight.get(dest);
   if (!options.revalidate && (!pendingFill || pendingFill.controller.signal.aborted)) {
     const st = await fs.stat(dest).catch(() => null);
@@ -409,7 +342,6 @@ export async function fetchRemoteFileToCache(
   const run = (async () => {
     assertActive();
     await fs.mkdir(cacheDir(), { recursive: true });
-    // An abandoned executor can still be unwinding when its replacement starts.
     const tmp = path.join(cacheDir(), `${randomUUID()}.part`);
     try {
       assertActive();
@@ -418,20 +350,14 @@ export async function fetchRemoteFileToCache(
       const got = await fs.stat(tmp);
       assertActive();
       if (got.size !== id.size) {
-        // 远端文件在取回途中变化(size 对不上)——废弃,让 caller 报错重试。
         throw new Error(`fetched size mismatch: got ${got.size}, expect ${id.size}`);
       }
-      // Only the same-directory metadata publication is synchronous: cancellation
-      // cannot interleave between the active check and rename and let an abandoned
-      // publisher overwrite a replacement. Download/write/stat remain asynchronous.
       assertActive();
       renameSync(tmp, dest);
     } finally {
       await fs.rm(tmp, { force: true }).catch(() => undefined);
     }
     assertCacheOwner(scope);
-    // Other versions may already be in use by another preview. Retain them until
-    // the existing capacity-based LRU needs space, regardless of completion order.
     void evictLru(dest).catch((err) => log.warn('cache cleanup failed', { error: String(err) }));
     return dest;
   })();
@@ -477,11 +403,6 @@ function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T>
   });
 }
 
-/**
- * Dangerous local chat attachments are copied here before entering renderer
- * state. The display name is retained separately, while the physical cache
- * filename always ends in `.bin` so a stale/open-by-path path cannot execute it.
- */
 export async function stageLocalFileToCache(params: {
   ownerId: string;
   suggestedName: string;
@@ -511,14 +432,6 @@ export async function stageLocalFileToCache(params: {
   }
 }
 
-/**
- * 按 mtime(≈最近使用)逐出,直到总字节 ≤ 上限。
- * @param protectPath 本轮刚取回落地的文件:即便超上限也不逐出(mtime 最新
- *   不保证排序安全,被逐出会让刚等完下载的 cached 预览 / 本地打开当场 404),
- *   但其体积**计入总量**——其余文件按 LRU 正常回收,缓存实际占用最多为
- *   MAX + 保护文件超出部分(SSH 通路对单文件大小无上限是产品要求),不会
- *   随多次取回持续漂移超容。
- */
 async function evictLru(protectPath?: string, limitBytes = MAX_CACHE_BYTES): Promise<void> {
   const dir = cacheDir();
   let names: string[];
@@ -536,11 +449,9 @@ async function evictLru(protectPath?: string, limitBytes = MAX_CACHE_BYTES): Pro
       const st = await fs.stat(full);
       if (!st.isFile()) continue;
       total += st.size;
-      // 保护文件计入 total,但不进删除候选。
       if (protectPath && full === protectPath) continue;
       files.push({ p: full, size: st.size, mtimeMs: st.mtimeMs });
     } catch {
-      // 竞态删除,忽略
     }
   }
   if (total <= limitBytes) return;
@@ -552,12 +463,10 @@ async function evictLru(protectPath?: string, limitBytes = MAX_CACHE_BYTES): Pro
       total -= f.size;
       log.info('cache evicted', { file: path.basename(f.p), size: f.size });
     } catch {
-      // 打开中被占用等,下轮再试
     }
   }
 }
 
-/** 启动清扫:补上"上次会话超容量但没再取回"的场景,顺带清残留 .part。 */
 export async function sweepCacheOnStartup(): Promise<void> {
   const names = await fs.readdir(cacheDir()).catch(() => [] as string[]);
   for (const n of names) {

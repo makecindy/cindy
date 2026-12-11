@@ -66,8 +66,6 @@ describe('resolveRemoteProjectMachineIdentity', () => {
     expect(resolveRemoteProjectMachineIdentity(remoteProject, [])?.displayLabel).toBe('gpu-box');
   });
 
-  // 2026-08-12 用户裁决:设备 ID 是机器指纹哈希,对用户没有可读意义,默认不显示;
-  // 同名设备使用简短序号区分。
   it('shows only the device-link friendly name when the name is unambiguous', () => {
     const identity = resolveRemoteProjectMachineIdentity(
       {
@@ -115,7 +113,6 @@ describe('resolveRemoteProjectMachineIdentity', () => {
       },
       [],
     );
-    // 无名称也不暴露机器指纹。
     expect(identity).toEqual({
       kind: 'device-link',
       label: 'another computer',

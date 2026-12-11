@@ -7,13 +7,11 @@ export async function createRemoteBuddy(deviceId: string, locale: string, input:
   avatarImageBase64: string;
   requestId: string;
 }, retryPending: boolean, beforeSubmit: () => void): Promise<string> {
-  // B issues a one-use action for this controller. Re-read it on each manual retry.
   await window.electronAPI.deviceLink.openLink(deviceId);
   const { resource, panels } = await readRemoteBotSettings(deviceId, 'create', locale);
   const editor = panels.find(panel => panel.id === 'create');
   const action = editor?.action;
   if (!action || action.disabled) throw new Error('Buddy creation unavailable');
-  // An existing intent can recover its committed profile even after B loses its model.
   if (!retryPending && editor?.creationModelAvailable === false)
     throw createIpcError('BOT_CREATION_MODEL_UNAVAILABLE', 'Model route unavailable');
   beforeSubmit();

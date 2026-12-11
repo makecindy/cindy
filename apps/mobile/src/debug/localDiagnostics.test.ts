@@ -57,8 +57,6 @@ beforeEach(() => {
   files.available.mockReset().mockResolvedValue(true);
 });
 describe("local journal persistence", () => {
-  // Unit: card-originated recording is bounded by the user's durable consent;
-  // existing settings tests do not cover a time-limited preference after restart.
   it("restores an unexpired card deadline and stops at the deadline", async () => {
     vi.useFakeTimers();
     const now = Date.now();
@@ -73,7 +71,6 @@ describe("local journal persistence", () => {
       expect(log.diagnosticsEnabled()).toBe(true);
       expect(log.diagnosticCardOpenedAt("card")).toBe(now - 1000);
       expect(log.diagnosticCardOpenedAt("other")).toBeUndefined();
-      // The card and settings screen subscribe to this state, not to the timer.
       const states: Array<{ enabled: boolean; openedAt: number | undefined }> = [];
       const unsubscribe = log.subscribeDiagnosticsRecording(() => states.push({
         enabled: log.diagnosticsEnabled(), openedAt: log.diagnosticCardOpenedAt("card"),
@@ -116,8 +113,6 @@ describe("local journal persistence", () => {
       expect(log.diagnosticsEnabled()).toBe(true);
     } finally { stop(); }
   });
-  // Unit: unchanged 2-second render snapshots dominated the field log. Keep
-  // heartbeat, changed counters and stall/lifecycle evidence through the sink.
   it('deduplicates render snapshots while retaining changes, periodic samples and stalls', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
     const log = await import('./localDiagnostics');
@@ -203,7 +198,6 @@ describe("local journal persistence", () => {
         files.append.mock.calls.map(([batch]) => batch).join(""),
       ).not.toContain("after opt-out");
       expect(await log.diagnosticSnapshot()).toEqual(before);
-      // Stall tick and JS loop-lag sampler.
       expect(vi.getTimerCount()).toBe(fails ? 2 : 0);
       stop();
     },
@@ -258,7 +252,6 @@ describe("local journal persistence", () => {
     await log.hydrateDiagnostics();
     expect(vi.getTimerCount()).toBe(0);
     await log.setDiagnosticsEnabled(true);
-    // Stall tick and JS loop-lag sampler.
     expect(vi.getTimerCount()).toBe(2);
     await vi.advanceTimersByTimeAsync(2000);
     expect(
@@ -269,6 +262,21 @@ describe("local journal persistence", () => {
     await log.setDiagnosticsEnabled(false);
     expect(vi.getTimerCount()).toBe(0);
     stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("pauses foreground-only loop sampling while the app is not active", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      expect(vi.getTimerCount()).toBe(2);
+      const change = lifecycle.listen.mock.calls[0][1];
+      change("background");
+      expect(vi.getTimerCount()).toBe(1);
+      change("active");
+      expect(vi.getTimerCount()).toBe(2);
+    } finally { stop(); }
     expect(vi.getTimerCount()).toBe(0);
   });
   it("persists detailed local errors but exposes only the whitelist to upload", async () => {
@@ -333,7 +341,6 @@ describe("local journal persistence", () => {
     await log.flushDiagnostics();
     expect(files.append).toHaveBeenCalledTimes(1);
     expect(storage.setItem).not.toHaveBeenCalled();
-    // Diagnostic events (device-link / lifecycle) still persist to AsyncStorage.
     mobileDebugLog("info", "lifecycle", "app active");
     await log.flushDiagnostics();
     expect(storage.setItem).toHaveBeenCalledTimes(1);

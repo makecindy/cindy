@@ -2,7 +2,6 @@ import type Database from 'better-sqlite3';
 import type { TaskTag, TaskTagResult } from '@cindy/maker-shared';
 import type { DbTxArgsByName } from '../../client/tx/types.js';
 
-/** Self-contained so the legacy inline worker can embed the same implementation. */
 export function runTaskTagsTransaction(db: Database.Database, raw: unknown): TaskTagResult {
   const fail = (code: string): never => {
     throw new Error(`[${code}] Task tag operation failed`);

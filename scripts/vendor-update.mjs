@@ -1,32 +1,4 @@
 #!/usr/bin/env node
-// Bring bundled agent runtimes to upstream latest, then prove them before keeping the pins.
-//
-//   node scripts/vendor-update.mjs [--kinds=claude,claude-sdk,codex,codex-cli,pi,ripgrep]
-//                                  [--min-age-hours=N] [--gate-only] [--versions-from=<build-info.json>]
-//
-// Versioned desktop packaging (apps/desktop/scripts/package-desktop.mjs) calls updateVendors()
-// so every release floats to the newest upstream components; this CLI runs the same path.
-//
-// For each kind this runs the existing updater (tools/<kind>/update.mjs). The updaters verify
-// every download against upstream checksums (Claude: official release manifest; Codex / Pi:
-// GitHub asset digests; ripgrep: official .sha256) and rewrite tools/<kind>/latest.json with
-// per-platform URLs and SHA-256 for all platforms. Then the gate runs on the real binaries:
-//   1. version probes                 each binary runs and reports the pinned version
-//   2. scripts/smoke-claude-sdk.mjs   real Agent SDK + Claude CLI against a loopback model
-//   3. maker-core integration tier    real Claude / Codex / Pi driven by Cindy's agents
-// If any step fails, every pin, package.json and lockfile edit is restored and the previous
-// binaries are re-ensured, so a broken upstream release never lands.
-//
-// --gate-only        run the gate on the current pins without bumping.
-// --versions-from    reuse the exact versions recorded in another build's build-info.json
-//                    (`vendors.components`), so every platform of one release ships the same set.
-// --pins-only        update pins (download + checksum verification only) without running anything
-//                    downloaded; for the credentialed PR job, after a credential-free job ran the gate.
-// --record=<file>    write the passing versions as {vendors:{components, rejected}} for --versions-from.
-// --min-age-hours    skip releases younger than N hours. Default 24, the same cooldown mise applies
-//                    by default (minimum_release_age = 24h); 0 takes the newest release at once.
-// --open-pr          after the gate passes, commit the new pins onto the chore/vendor-pins branch
-//                    and open or refresh its pull request (used by the daily CI job and releases).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -45,7 +17,6 @@ const SDK_MANIFESTS = ['packages/maker-core/package.json', 'packages/maker-cc-ma
 const PIN = {
   claude: 'tools/claude/latest.json',
   codex: 'tools/codex-package/latest.json',
-  // Standalone Codex CLI: packaged Linux builds download it from this pin (linux-runtime-fallback.ts).
   'codex-cli': 'tools/codex/latest.json',
   pi: 'tools/pi/latest.json',
   ripgrep: 'tools/ripgrep/latest.json',
@@ -76,7 +47,6 @@ const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8
 export const pinnedVersion = (kind) =>
   kind === 'claude-sdk' ? readJson(SDK_MANIFESTS[0]).dependencies[SDK] : readJson(PIN[kind]).version;
 
-// Freshly downloaded upstream code runs in the gate; keep credentials out of its environment.
 const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|ACCESS_KEY|PRIVATE_KEY/i;
 const untrustedEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !SECRET_ENV.test(k)));
 
@@ -99,15 +69,12 @@ async function getJson(url) {
 
 export const DEFAULT_MIN_AGE_HOURS = 24;
 export const PIN_BRANCH = 'chore/vendor-pins';
-// Cindy Headless example profiles record the runtime they were validated with, and
-// production-profile-parity.test.ts requires them to equal the pins (Codex follows tools/codex).
 const HEADLESS_PROFILES = 'apps/cindy-headless/profiles';
 const HEADLESS_BACKEND_PIN = { 'claude-code': 'claude', codex: 'codex-cli', pi: 'pi' };
 const headlessProfileFiles = () => fs.readdirSync(path.join(root, HEADLESS_PROFILES), { recursive: true })
   .filter((f) => f.endsWith('.json')).map((f) => path.posix.join(HEADLESS_PROFILES, f.split(path.sep).join('/'))).sort();
 const PIN_FILES = [...Object.values(PIN), ...SDK_MANIFESTS, 'pnpm-lock.yaml', ...headlessProfileFiles()];
 
-/** Point every Headless profile at the current pins and refreeze the production locks. */
 export function syncHeadlessProfiles() {
   let changed = false;
   for (const rel of headlessProfileFiles().filter((f) => !f.endsWith('profile.lock.json'))) {
@@ -128,9 +95,6 @@ const cmpSemver = (a, b) => {
   return 0;
 };
 
-// Cindy appends its continuation rules to Codex's native auto-review policy only for Codex
-// versions whose stock policy was captured and compared (maker-core-and-agent-behavior.md).
-// That version list is the source of truth; Codex floats only within it.
 const CODEX_REVIEW_POLICY = 'packages/maker-core/src/agents/codex/native-auto-review-policy.ts';
 export function codexVerifiedVersions() {
   const source = fs.readFileSync(path.join(root, CODEX_REVIEW_POLICY), 'utf8');
@@ -138,7 +102,6 @@ export function codexVerifiedVersions() {
   return list ? list.replaceAll('\\', '').split('|').filter(isRelease) : [];
 }
 
-/** Newest stable upstream release that has soaked for minAgeHours. */
 async function resolveLatest(kind, minAgeHours, log = defaultLog) {
   const oldEnough = (at) => !minAgeHours || Date.now() - Date.parse(at) >= minAgeHours * 3_600_000;
   const up = UPSTREAM[kind];
@@ -163,7 +126,6 @@ async function resolveLatest(kind, minAgeHours, log = defaultLog) {
   return pick;
 }
 
-/** The SDK ships in lockstep with the CLI: newest soaked SDK built for a CLI no newer than the pin. */
 async function resolveSdk(cliVersion, minAgeHours) {
   const doc = await getJson(`https://registry.npmjs.org/${SDK}`);
   const oldEnough = (at) => !minAgeHours || Date.now() - Date.parse(at) >= minAgeHours * 3_600_000;
@@ -172,7 +134,6 @@ async function resolveSdk(cliVersion, minAgeHours) {
     .map((m) => m.version).sort(cmpSemver).at(-1);
 }
 
-/** What a build shipped, for build-info.json: exact versions plus every platform's upstream URL and SHA-256. */
 export function vendorRecord() {
   const components = {};
   for (const kind of VENDOR_KINDS) {
@@ -183,11 +144,6 @@ export function vendorRecord() {
   return components;
 }
 
-/**
- * Platforms whose upstream URL, SHA-256 or size differ between a freshly written pin and the record of
- * what the gate tested. GitHub release assets can be replaced under the same tag, so re-resolving a
- * version after the gate is not enough: the pin must name the exact bytes the gate ran.
- */
 export function recordedAssetMismatches(pinned = {}, recorded) {
   if (!recorded) return ['record has no runtimeAssets'];
   const platforms = [...new Set([...Object.keys(pinned), ...Object.keys(recorded)])].sort();
@@ -195,7 +151,6 @@ export function recordedAssetMismatches(pinned = {}, recorded) {
     .some((key) => pinned[platform]?.[key] !== recorded[platform]?.[key]));
 }
 
-/** What a packaged platform takes from the pins: bundled (ripgrep, SDK) or fetched at runtime (CDN or Linux fallback). */
 const shippedKinds = (platform) => (platform.startsWith('linux-') ? ['claude', 'codex-cli', 'ripgrep'] : ['claude', 'codex', 'pi', 'ripgrep']);
 
 async function sha256OfUrl(url) {
@@ -207,12 +162,6 @@ async function sha256OfUrl(url) {
   return { sha256: hash.digest('hex'), size };
 }
 
-/**
- * Release builds on the signing machine: confirm every pinned asset the given platforms ship still
- * downloads with the pinned SHA-256 and size, and that the installed SDK is the pinned one. Hashes the
- * download stream in memory; nothing is written to disk or executed. The pins were gated before
- * they landed (vendor-update.yml runs the gate on every pin change).
- */
 export async function verifyPinnedVendors({ platforms, log = defaultLog }) {
   const sdk = JSON.parse(fs.readFileSync(path.join(root, 'node_modules', SDK, 'package.json'), 'utf8')).version;
   if (sdk !== pinnedVersion('claude-sdk')) throw new Error(`claude-sdk: node_modules has ${sdk}, pin is ${pinnedVersion('claude-sdk')}; run pnpm install`);
@@ -235,26 +184,18 @@ export async function verifyPinnedVendors({ platforms, log = defaultLog }) {
   return { verified: results.map(({ name, detail }) => ({ name, detail })), components: vendorRecord() };
 }
 
-/**
- * Bump to `target` ('latest' | 'pinned' | { [kind]: { version } }), then run the gate.
- * Throws after restoring the previous pins when an update or any gate step fails.
- */
 export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, minAgeHours = DEFAULT_MIN_AGE_HOURS, pinsOnly = false, log = defaultLog } = {}) {
   for (const k of kinds) if (!VENDOR_KINDS.includes(k)) throw new Error(`Unknown kind ${k} (known: ${VENDOR_KINDS.join(', ')})`);
-  // Versions read from another build's record become updater arguments and package.json text.
   if (typeof target === 'object') {
     for (const k of kinds) if (target[k] && !isRelease(String(target[k].version))) throw new Error(`${k}: invalid version ${target[k].version}`);
   }
   const snapshot = new Map(PIN_FILES.map((rel) => [rel, fs.readFileSync(path.join(root, rel), 'utf8')]));
-  // Pin files already edited before this run must never ride along in the automatic pin PR.
   const status = spawnSync('git', ['status', '--porcelain', '--', ...PIN_FILES], { cwd: root, encoding: 'utf8' });
   const dirtyBefore = status.status === 0 ? status.stdout.split('\n').filter(Boolean).map((l) => l.slice(3)) : PIN_FILES;
   const changes = [];
   const restore = () => {
     log('restoring previous pins');
     for (const [rel, text] of snapshot) fs.writeFileSync(path.join(root, rel), text);
-    // The credentialed PR job runs pins-only: it never installed dependencies or ran binaries, so
-    // putting the files back is the whole rollback, and it must not run install scripts.
     if (pinsOnly) return;
     const changed = changes.map((c) => c.kind);
     if (changed.includes('claude-sdk')) run('pnpm', ['install', '--frozen-lockfile'], { env: { XDT_SKIP_AGENT_BIN_INSTALL: '1' } });
@@ -266,31 +207,24 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
   try {
     return await bumpAndGate();
   } catch (error) {
-    // One rollback path for every failure: updater, upstream lookup (timeout, rate limit,
-    // bad JSON), missing binary or failed gate step. Nothing untested stays behind.
     restore();
     throw error;
   }
 
   async function bumpAndGate() {
-    // ── Bump ──
     const desired = async (kind) => {
       if (typeof target === 'object') return target[kind]?.version;
-      if (kind === 'codex-cli') return pinnedVersion('codex'); // keep the CLI on the package's version
+      if (kind === 'codex-cli') return pinnedVersion('codex');
       if (kind === 'claude-sdk') return resolveSdk(pinnedVersion('claude'), minAgeHours);
       return resolveLatest(kind, minAgeHours, log);
     };
     if (target !== 'pinned') {
-      // Order matters: codex-cli follows codex, the SDK follows the Claude CLI.
       for (const kind of ['claude', 'codex', 'codex-cli', 'pi', 'ripgrep', 'claude-sdk'].filter((k) => kinds.includes(k))) {
         const from = pinnedVersion(kind);
         const to = await desired(kind);
-        // No eligible release on the newest page (all prereleases, still soaking, or Codex past the
-        // verified list): the current pin is still tested by the gate, so keep it instead of blocking.
         if (!to && target === 'latest') { log(`${kind}: keeping ${from} (no eligible newer release)`); continue; }
         if (!to) fail(`${kind}: no upstream release found${minAgeHours ? ` older than ${minAgeHours}h` : ''}`);
         if (to === from) { log(`${kind}: ${from} is current`); continue; }
-        // Floating never moves backwards: the soak window can hide a release newer than the pin.
         if (target === 'latest' && cmpSemver(to, from) < 0) { log(`${kind}: keeping ${from} (newest soaked release is ${to})`); continue; }
         log(`${kind}: ${from} → ${to}`);
         changes.push({ kind, from, to });
@@ -306,10 +240,6 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
         }
       }
     }
-    // Replaying another run's record (the PR job, or --vendors <build-info.json>): the new pins must be
-    // the bytes that run tested, not whatever the same release tag serves now. npm versions are
-    // immutable, so the SDK is bound by its version and the lockfile integrity alone. Components whose
-    // version did not change are compared too: another checkout can pin different bytes for the same tag.
     if (typeof target === 'object') {
       for (const kind of kinds.filter((k) => k !== 'claude-sdk')) {
         const mismatched = recordedAssetMismatches(readJson(PIN[kind]).runtimeAssets, target[kind]?.runtimeAssets);
@@ -318,31 +248,24 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
     }
     if (changes.length && !syncHeadlessProfiles()) fail('could not refreeze the Cindy Headless profile locks');
     if (pinsOnly) return { changes, steps: [], dirtyBefore, components: vendorRecord(), rejected: [] };
-    // Pinned builds still gate the exact binaries; make sure they are present first.
     if (!run(process.execPath, ['scripts/ensure-agent-binaries.mjs', '--kinds=claude,codex,pi,ripgrep']).ok) fail('could not ensure pinned binaries');
     const codexCliMarker = path.join(path.dirname(BINARY['codex-cli']), '.version');
     const codexCliInstalled = fs.existsSync(BINARY['codex-cli']) && fs.existsSync(codexCliMarker)
       ? fs.readFileSync(codexCliMarker, 'utf8').trim() : null;
     if (codexCliInstalled !== pinnedVersion('codex-cli')) {
-      // Install the committed asset record; the updater CLI would rewrite the pin from live release metadata.
       const { ensurePlatform } = await import(pathToFileURL(path.join(root, UPDATER['codex-cli'])).href);
       await ensurePlatform({ version: pinnedVersion('codex-cli'), platformKey })
         .catch((error) => fail(`could not ensure the standalone Codex CLI: ${error.message}`));
     }
 
-    // ── Gate ──
-    // A bad release of one runtime must not hold back the others (Claude Code ships almost daily).
-    // When floating to latest and the failures point only at runtimes this run bumped, put those
-    // back on their previous pins and gate the rest again. Anything else rolls everything back.
     const rejected = [];
     let steps = await runGate();
     while (target === 'latest' && steps.some((st) => !st.ok)) {
       const failing = steps.filter((st) => !st.ok);
-      if (failing.some((st) => !st.kinds?.length)) break; // not attributable to a runtime
+      if (failing.some((st) => !st.kinds?.length)) break;
       const blamed = new Set(failing.flatMap((st) => st.kinds));
       for (const [a, b] of [['claude', 'claude-sdk'], ['codex', 'codex-cli']]) if (blamed.has(a) || blamed.has(b)) blamed.add(a).add(b);
       const drop = changes.filter((c) => blamed.has(c.kind));
-      // A failing step that involves no runtime bumped in this run points at the gate or the pins.
       if (failing.some((st) => !st.kinds.some((k) => drop.some((c) => c.kind === k)))) break;
       for (const c of drop) {
         rejected.push({ ...c, reason: failing.filter((st) => st.kinds.includes(c.kind)).map((st) => st.name).join('; ') || 'moves with its partner runtime' });
@@ -377,13 +300,9 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
       }
       step('Claude Agent SDK + CLI smoke (scripts/smoke-claude-sdk.mjs)', run(process.execPath, ['scripts/smoke-claude-sdk.mjs', '--cli', BINARY.claude], { untrusted: true }), ['claude', 'claude-sdk']);
 
-      // The repo's manual `integration` tier for @cindy/maker-core (test-workspaces.config.mjs):
-      // Cindy's own ClaudeCodeAgent / CodexAgent / PiAgent driving the real binaries over loopback
-      // model servers, with no account and no network model.
       const dirs = { claude: 'src/agents/claude-code/__tests__', codex: 'src/agents/codex', pi: 'src/agents/pi/__tests__' };
       const files = Object.values(dirs).flatMap((dir) => fs.readdirSync(path.join(root, 'packages/maker-core', dir))
         .filter((f) => f.endsWith('.integration.test.ts')).map((f) => `${dir}/${f}`));
-      // Codex's native reviewer must still carry the captured stock policy for the pinned version.
       files.push('src/agents/codex/native-auto-review-policy.test.ts', 'src/agents/codex/native-auto-review-policy.native.test.ts');
       const report = path.join(scratch, 'integration.json');
       const integration = run(process.execPath, [
@@ -398,7 +317,7 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
         },
       });
       let detail = 'no report';
-      let blamed = null; // unknown until the report says which runtime's tests failed
+      let blamed = null;
       try {
         const json = JSON.parse(fs.readFileSync(report, 'utf8'));
         const kindOf = (file) => Object.entries(dirs).find(([, dir]) => file.includes(`/${dir}/`))?.[0];
@@ -406,17 +325,14 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
         for (const f of json.testResults) {
           const failedHere = f.assertionResults.filter((t) => t.status === 'failed');
           for (const t of failedHere) log(`FAILED: ${t.fullName}`);
-          // A file that crashed before reporting assertions fails without failed assertions.
           if (failedHere.length || f.status === 'failed') blamed.add(kindOf(f.name) ?? '*');
         }
-        // A runtime whose tests all skipped (binary not found) must not read as green.
         const silent = Object.entries(dirs).filter(([, dir]) => !json.testResults.some((f) =>
           f.name.includes(`/${dir}/`) && f.assertionResults.some((t) => t.status === 'passed')));
         for (const [kind] of silent) { log(`NOTHING PASSED for ${kind}: its binary was not exercised`); blamed.add(kind); }
         integration.ok = integration.ok && json.numFailedTests === 0 && silent.length === 0;
         detail = `${json.numPassedTests} passed, ${json.numFailedTests} failed, ${json.numPendingTests} skipped, ${json.testResults.length} files`;
       } catch { integration.ok = false; }
-      // Claude Code tests drive the SDK; Codex tests drive the package Codex (codex-cli follows it).
       const expand = { claude: ['claude', 'claude-sdk'], codex: ['codex'], pi: ['pi'] };
       step(`maker-core integration tier: ${detail}`, integration,
         integration.ok ? [] : blamed && !blamed.has('*') && blamed.size ? [...blamed].flatMap((k) => expand[k]) : null);
@@ -426,7 +342,6 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
     return steps;
   }
 
-  /** Put the given runtimes back on the pins they had before this run, binaries included. */
   function revertKinds(kinds) {
     const files = kinds.flatMap((k) => (k === 'claude-sdk' ? [...SDK_MANIFESTS, 'pnpm-lock.yaml'] : [PIN[k]]));
     for (const rel of [...files, ...headlessProfileFiles()]) fs.writeFileSync(path.join(root, rel), snapshot.get(rel));
@@ -438,11 +353,6 @@ export async function updateVendors({ target = 'latest', kinds = VENDOR_KINDS, m
   }
 }
 
-/**
- * Commit the pin files as they are in the working tree onto PIN_BRANCH (parent = HEAD) and open or
- * refresh its pull request against main. Builds the commit in a scratch index, so the working
- * tree, the index and HEAD stay untouched. Needs push rights on origin and an authenticated `gh`.
- */
 export function openPinPullRequest({ changes, steps = [], rejected = [], dirtyBefore = [], cwd = root, log = defaultLog }) {
   if (dirtyBefore.length) {
     throw new Error(`pin files had local edits before the update (${dirtyBefore.join(', ')}); commit the pins by hand`);
@@ -458,7 +368,6 @@ export function openPinPullRequest({ changes, steps = [], rejected = [], dirtyBe
     return r.stdout.trim();
   };
   git(['fetch', '--quiet', 'origin', 'main']);
-  // A PR parented on an unmerged commit would carry that commit into main too.
   if (spawnSync('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'], { cwd }).status !== 0) {
     throw new Error('HEAD is not on origin/main; commit the pin files by hand');
   }
@@ -479,7 +388,6 @@ export function openPinPullRequest({ changes, steps = [], rejected = [], dirtyBe
       '- :white_check_mark: smoke and maker-core integration gate passed on the new binaries', '',
       `Signed-off-by: ${ident}`].join('\n');
     const commit = git(['commit-tree', tree, '-p', 'HEAD', '-F', '-'], {}, message);
-    // The branch belongs to this automation: each run replaces it with the newest gated set.
     git(['push', '--force', 'origin', `${commit}:refs/heads/${PIN_BRANCH}`]);
     const title = `chore(vendors): 升级 Agent 运行时（${list.join('，')}）`;
     const body = ['## 这次改了什么', '',
@@ -526,7 +434,6 @@ if (isMain) {
     minAgeHours: Number(arg('min-age-hours') ?? DEFAULT_MIN_AGE_HOURS),
     pinsOnly: Boolean(opt['pins-only']),
   }).then(({ changes, steps, dirtyBefore, components, rejected }) => {
-    // The PR job has no gate of its own; the gate job's rejections travel in the record.
     if (from) rejected = JSON.parse(fs.readFileSync(path.resolve(from), 'utf8')).vendors.rejected ?? [];
     if (arg('record')) fs.writeFileSync(path.resolve(arg('record')), JSON.stringify({ vendors: { components, rejected } }, null, 2) + '\n');
     if (!changes.length) return defaultLog('nothing to bump.');

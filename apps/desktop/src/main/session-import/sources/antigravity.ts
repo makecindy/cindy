@@ -1,16 +1,3 @@
-/**
- * Antigravity 来源适配器（CLI / IDE / App 2.0，支持就近交接给 Antigravity ACP 插件引擎）。
- *
- * - 根目录：`~/.gemini/antigravity-cli`、`~/.gemini/antigravity`、`~/.gemini/antigravity-ide`
- *   （支持 `ANTIGRAVITY_HOME` 覆盖）；自动排除 Cindy 自身 `plugin-engine-accounts` 下的私有实例目录；
- * - 索引：优先读取 `conversation_summaries.db`（via snapshotSqlite，不抢锁），子会话
- *   （`nesting_depth > 0` 或有 `parent_conversation_id`）归入 internalCount；无库时兜底扫描
- *   `brain/<id>/.system_generated/logs/transcript[_full].jsonl` 与 `annotations/<id>.pbtxt`；
- * - 历史：优先读 `transcript_full.jsonl`，缺省退回 `transcript.jsonl`。
- *   `USER_INPUT` 拆开 `<USER_REQUEST>` 并去掉 `<ADDITIONAL_METADATA>` / `<USER_SETTINGS_CHANGE>`，
- *   `PLANNER_RESPONSE` 拆出 thinking / assistant / tool_calls，`GENERIC` 按 FIFO 配对为 tool_result。
- */
-
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -74,7 +61,7 @@ function pickWorkspaceCwd(rawUris: unknown): string | null {
     try {
       const parsed = JSON.parse(rawUris) as unknown;
       if (Array.isArray(parsed)) uris = parsed;
-    } catch { /* ignore */ }
+    } catch { }
   } else if (typeof rawUris === 'string' && rawUris.trim()) {
     uris = [rawUris];
   }
@@ -84,7 +71,6 @@ function pickWorkspaceCwd(rawUris: unknown): string | null {
   return paths.find((p) => !isTempDirPath(p)) ?? paths[0] ?? null;
 }
 
-/** 拆开 Antigravity USER_INPUT 的 `<USER_REQUEST>` 包装并去掉元数据块。 */
 export function cleanAntigravityUserText(raw: string): string {
   const unwrapped = raw.match(USER_REQUEST_RE)?.[1] ?? raw.replace(AGY_META_BLOCKS, '');
   return cleanUserText(unwrapped).trim();

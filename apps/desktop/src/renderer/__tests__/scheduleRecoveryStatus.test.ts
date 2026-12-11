@@ -56,8 +56,6 @@ describe('task status after schedule recovery', () => {
     expect(status([failure, success], true).dot).toBe('error');
   });
 
-  // Unit regression: Desktop's sidebar projection must propagate scheduleStatus onto
-  // latestFailedRun so expired one-shot schedule route errors retire after a newer clean turn.
   it('propagates expired scheduleStatus onto latestFailedRun so newer clean turns retire the notice', () => {
     const expiredRun: ScheduleSidebarIndexRun = {
       ...failure,

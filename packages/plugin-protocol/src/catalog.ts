@@ -5,8 +5,8 @@ import { PluginProtocolError, isoDate, object, string } from './internal/parse.j
 
 export interface PluginCatalogCounts {
   all: number; public: number; organization: number; personal: number;
-  /** Subsets of public. Older catalog responses omit the publisher breakdown. */
   official?: number; community?: number;
+  organizationAdopted?: number;
 }
 export function pluginCatalogPublisherGroup(scope: VisiblePluginSummary['scope'], kind: string | null | undefined) {
   if (scope !== 'public') return null;
@@ -16,7 +16,6 @@ export type PluginReadPage = Omit<ListPluginsResponse, 'removals'>;
 export type PluginCatalogFilter = 'official-model-engines';
 export interface PluginCatalogPage extends PluginReadPage {
   counts: PluginCatalogCounts | null;
-  /** Absent on older servers which ignore the optional catalog filter. */
   filterApplied?: PluginCatalogFilter;
 }
 export type PluginRecommendationPublishers = 'official' | 'public';
@@ -71,8 +70,15 @@ export function parsePluginCatalogPage(value: unknown, options?: PluginObjectUrl
       throw new PluginProtocolError(`response.counts.${key} 不合法`);
     result[key] = count;
   }
+  const adopted = counts.organizationAdopted;
+  if (adopted !== undefined) {
+    if (typeof adopted !== 'number' || !Number.isSafeInteger(adopted) || adopted < 0)
+      throw new PluginProtocolError('response.counts.organizationAdopted 不合法');
+    result.organizationAdopted = adopted;
+  }
   if (result.all !== result.public + result.organization + result.personal
-    || (result.official ?? 0) + (result.community ?? 0) > result.public)
+    || (result.official ?? 0) + (result.community ?? 0) > result.public
+    || (result.organizationAdopted ?? 0) > result.public)
     throw new PluginProtocolError('response.counts 总数不一致');
   return { ...page, counts: result };
 }

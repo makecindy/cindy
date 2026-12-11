@@ -1,9 +1,3 @@
-/**
- * Host IPC bindings for the `maker-browser` registry family:
- * - `maker:browser:open-for-login`
- * - `maker:browser:status`
- */
-
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { isBrowserOpenForLoginError } from '../../../desktop/src/shared/browserBackend.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';

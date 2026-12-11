@@ -5,9 +5,6 @@ import { fileURLToPath } from 'node:url';
 
 const guard = fileURLToPath(new URL('../brand-terminology-guard.mjs', import.meta.url));
 
-// Real CLI and pipe, synthetic Git output and virtual files: no dependency on
-// checkout size or thousands of filesystem fixtures (#8132). The existing brand
-// identity tests only cover static mirrors, so this needs its own CLI fixture.
 function runGuard(mode) {
   const producer = "process.stdout.write(('virtual-' + 'a'.repeat(200) + '\\0').repeat(6000) + 'tail.txt\\0')";
   const preload = [

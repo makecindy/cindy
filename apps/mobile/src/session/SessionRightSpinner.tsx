@@ -5,15 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { iconSize, iconStroke, motionDuration, useTheme } from '@/theme';
 
-/**
- * 列表行右侧状态位的运行中转圈：与桌面右槽同款 LoaderCircle，中性色，1s 匀速旋转；
- * 任务行与伙伴 / 群聊行共用。减弱动效时静止。
- */
 export function SessionRightSpinner({ testID }: { testID?: string }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const spin = useRef(new Animated.Value(0)).current;
-  // 常驻循环:减弱动态效果(含首帧未知)下静止,只显示静态图标。
   const animate = useLoopingAnimation();
   useEffect(() => {
     if (!animate) return;

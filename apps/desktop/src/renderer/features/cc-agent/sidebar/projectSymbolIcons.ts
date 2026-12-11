@@ -8,11 +8,6 @@ import {
 
 const icons = new Map<string, LucideIcon>();
 
-/**
- * The component for a project symbol in a color. The list and drawings are
- * shared with Mobile (PROJECT_SYMBOLS in maker-shared); nothing here is per symbol.
- * Filled marks take the symbol color through the svg fill, which Lucide leaves empty.
- */
 export function projectSymbolIcon(name: ProjectSymbolName, color: ProjectIconColor): LucideIcon {
   const drawing = projectSymbolDrawing(name, color);
   const cached = icons.get(drawing.id);
@@ -20,7 +15,7 @@ export function projectSymbolIcon(name: ProjectSymbolName, color: ProjectIconCol
   const icon = createLucideIcon(name, drawing.node as unknown as IconNode);
   const component = drawing.filled
     ? (forwardRef<SVGSVGElement, LucideProps>((props, ref) =>
-        createElement(icon, { ...props, ref, fill: 'currentColor' }),
+        createElement(icon, { ...props, ref, fill: props.fill ?? 'currentColor' }),
       ) as LucideIcon)
     : icon;
   icons.set(drawing.id, component);

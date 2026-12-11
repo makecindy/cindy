@@ -1,15 +1,3 @@
-/**
- * Test value (engineering-conventions §3.2)
- * - Production entry: `idleWorktreeCleanup.ts` (`listWorktreeCleanupCandidates`, `cleanupIdleWorktrees`,
- *   `getWorktreeAutoCleanupPolicy`, `setWorktreeAutoCleanupPolicy`, `runIdleWorktreeAutoCleanupIfEnabled`).
- * - Bug/rule basis: direct zero-AI worktree cleanup and optional auto-cleanup must remain strictly fail-closed:
- *   never delete unmanaged external directories, symlinks, dirty worktrees, active/unarchived sessions, or
- *   `.worktree-keep` directories; always take a Git recovery snapshot before removing unpushed worktrees.
- * - Existing coverage gap: new module with zero prior unit tests.
- * - Minimal failing inputs: disposable temp repo with safe/dirty/unpushed/active/keep/external/symlink linked
- *   worktrees and an in-memory policy store stub.
- * Tier: unit (no Git subprocesses or Electron).
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +16,7 @@ import {
 } from '../idleWorktreeCleanup';
 import { GitExecError } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
+import { readDirectoryIdentity } from '../residualRecovery';
 import * as worktreeStore from '../worktreeStore';
 import type { WorktreeMeta } from '../types';
 
@@ -102,9 +91,18 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       expect.objectContaining({ path: missing, category: 'safe' }),
       expect.objectContaining({ path: nonDirectory, category: 'caution' }),
     ]));
+    expect(result.usesMultibox).toBeUndefined();
+
+    const multiboxResult = await listWorktreeCleanupCandidates(repo, {
+      gitExec: async (args) => ({ stdout: args[0] === 'worktree' ? worktrees : '', stderr: '' }),
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+      usesMultibox: true,
+    });
+    expect(multiboxResult.usesMultibox).toBe(true);
   });
-  // #15530 review: once the physical directory is removed, its registered alias
-  // cannot be resolved. The registry must forget only successfully removed trees.
   it.each(['removed', 'refused', 'rebound'] as const)('cleans aliased registry records only after successful removal: %s', async (outcome) => {
     const { repo, managedRoot } = makeFixtureRepo();
     const target = path.join(managedRoot, 'target');
@@ -125,7 +123,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args) => {
       if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
       if (args[0] === 'worktree' && args[1] === 'remove') {
-        // Registry cleanup must not precede the actual Git removal.
         expect(worktreeStore.get('aliased')?.path).toBe(alias);
         if (outcome === 'refused') throw new Error('Git refused removal');
         fs.rmdirSync(target);
@@ -153,9 +150,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(worktreeStore.get('other')?.path).toBe(unrelated);
   });
 
-  // #15530: scan returns physical paths while Git may retain a repository alias.
-  // Existing tests use identical registered/requested paths; exercise public cleanup
-  // with differing paths, including a target that becomes dirty after scanning (unit tier).
   it.each([false, true])('rechecks physical targets registered through an alias (dirty after scan: %s)', async (dirtyAfterScan) => {
     const { repo, managedRoot } = makeFixtureRepo();
     const target = path.join(managedRoot, 'target');
@@ -366,7 +360,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       isMacOs: false,
     };
 
-    // Pass 1: allowUnpushed = false -> only safeWt removed; all others refused with exact reasons.
     const res1 = await cleanupIdleWorktrees(
       {
         baseRepo: repo,
@@ -384,7 +377,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(r1.get(activeWt)).toMatchObject({ ok: false, skippedReason: 'active-session' });
     expect(r1.get(keepWt)).toMatchObject({ ok: false, skippedReason: 'keep-sentinel' });
     expect(r1.get(externalWt)).toMatchObject({ ok: false, skippedReason: 'not-managed' });
-    // Symlink inside `.cindy-worktrees/` pointing outside resolves to symlinkTarget and is refused as not-managed.
     expect(r1.get(symlinkWt) ?? r1.get(symlinkTarget)).toMatchObject({
       ok: false,
       skippedReason: 'not-managed',
@@ -393,7 +385,6 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(deletedBranches).toEqual(['cindy/safe-one']);
     expect(snapshots).toEqual([]);
 
-    // Pass 2: allowUnpushed = true -> captures recovery snapshot before removing unpushedWt, never deletes unmerged branch.
     const res2 = await cleanupIdleWorktrees(
       {
         baseRepo: repo,
@@ -495,13 +486,11 @@ describe('auto-cleanup policy & background sweep', () => {
     });
     expect(mockStore._dump()).toEqual({});
 
-    // While disabled, sweep is a no-op.
     const listRepos = vi.fn(async () => ['/never-called']);
     const disabledSweep = await runIdleWorktreeAutoCleanupIfEnabled({ listKnownBaseRepos: listRepos });
     expect(disabledSweep).toBe(0);
     expect(listRepos).not.toHaveBeenCalled();
 
-    // Enable policy with 7-day threshold.
     const updated = setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
     expect(updated).toEqual({
       enabled: true,
@@ -536,7 +525,6 @@ describe('auto-cleanup policy & background sweep', () => {
       fs.utimesSync(dir, tenDaysAgo, tenDaysAgo);
     }
 
-    // Automatic cleanup must also re-find the physical path returned by its scan (#15530).
     const oldSafeAlias = path.join(root, `auto-alias-${++seq}`, '.cindy-worktrees', 'old-safe');
     const porcelain = [
       porcelainEntry(repo, 'main'),
@@ -633,7 +621,6 @@ describe('auto-cleanup policy & background sweep', () => {
       return { stdout: '', stderr: '' };
     });
 
-    // When loadLiveSessionKeys returns null (unreadable runtime/Pi lease), fail closed and protect all.
     const failClosed = await listWorktreeCleanupCandidates(repo, {
       gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
       readActiveSessionPaths: async () => [],
@@ -646,7 +633,6 @@ describe('auto-cleanup policy & background sweep', () => {
     });
     expect(failClosed.items.every((i) => i.category === 'protected')).toBe(true);
 
-    // Locked, mid-rebase, lock-busy, and clean-safe handled independently without aborting batch.
     const deps: IdleCleanupDeps = {
       gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
       readActiveSessionPaths: async () => [],
@@ -671,7 +657,7 @@ describe('auto-cleanup policy & background sweep', () => {
     const byPath = new Map(res.results.map((r) => [r.path, r]));
     expect(byPath.get(lockedWt)).toMatchObject({ ok: false, skippedReason: 'locked' });
     expect(byPath.get(rebaseWt)).toMatchObject({ ok: false, skippedReason: 'dirty' });
-    expect(byPath.get(busyWt)).toMatchObject({ ok: false, skippedReason: 'failed' });
+    expect(byPath.get(busyWt)).toMatchObject({ ok: false, skippedReason: 'busy' });
     expect(byPath.get(okWt)).toMatchObject({ ok: true });
     expect(res.results).toHaveLength(4);
     expect(removed).toEqual([okWt]);
@@ -859,7 +845,6 @@ describe('auto-cleanup policy & background sweep', () => {
       activeGitCalls += 1;
       peakGitConcurrency = Math.max(peakGitConcurrency, activeGitCalls);
       try {
-        // Yield a microtask so overlapping concurrent probes actually overlap in-flight.
         await Promise.resolve();
         await Promise.resolve();
         if (cwd === nonGitDir) {
@@ -904,8 +889,6 @@ describe('auto-cleanup policy & background sweep', () => {
     const listKeptRecyclePaths = vi.fn(async () => []);
     const estimateDiskBytes = vi.fn(async (_p: string) => ({ bytes: 1024, approximate: false }));
 
-    // Intentionally omit `readDefaultRef` so production `resolveFallbackDefaultRef`
-    // runs `symbolic-ref`/`rev-parse --verify` through the same concurrency limiter.
     const baseDeps: IdleCleanupDeps = {
       gitExec: gitExecMock,
       listKnownBaseRepos: async () => [missingDir, plainFile, nonGitDir, repoA.repo, repoB.repo, bareRepo],
@@ -920,8 +903,6 @@ describe('auto-cleanup policy & background sweep', () => {
       isMacOs: false,
     };
 
-    // 1. Storage overview: zero ENOENTs on missing/file, single probe on non-git, preserves bare repos,
-    // shared snapshot once, zero git/disk probes on protected worktrees, GIT_LISTING_MAX_BUFFER on ls-files -v.
     const overview = await listWorktreeStorageOverview(baseDeps);
     expect(overview.repos).toHaveLength(3);
     expect(overview.repos.map((r) => r.baseRepo)).toContain(bareRepo);
@@ -938,8 +919,6 @@ describe('auto-cleanup policy & background sweep', () => {
     expect(lsFilesMaxBuffers.every((buf) => (buf ?? 0) >= GIT_LISTING_MAX_BUFFER)).toBe(true);
     expect(peakGitConcurrency).toBeLessThanOrEqual(4);
 
-    // 2. Background auto-cleanup: skips protected, unmanaged, recent-mtime, skips ALL disk estimation,
-    // preserves bare repos, and bounds global probe concurrency (including default-ref probes) to <= 2.
     gitExecMock.mockClear();
     estimateDiskBytes.mockClear();
     peakGitConcurrency = 0;
@@ -953,5 +932,753 @@ describe('auto-cleanup policy & background sweep', () => {
       || cwd === bProtected || cwd === aUnmanaged || cwd === aRecent,
     )).toBe(false);
     expect(peakGitConcurrency).toBeLessThanOrEqual(2);
+  });
+
+  it('includes volume disk space and multibox flag in cleanup candidate listings when provided', async () => {
+    const { repo } = makeFixtureRepo();
+    const res = await listWorktreeCleanupCandidates(repo, {
+      primaryRepoResolved: true,
+      gitExec: async (args) => ({ stdout: args[0] === 'worktree' ? porcelainEntry(repo, 'main') : '', stderr: '' }),
+      usesMultibox: true,
+      readDiskSpace: async () => ({ freeBytes: 12_000_000_000, totalBytes: 200_000_000_000 }),
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+    });
+    expect(res.usesMultibox).toBe(true);
+    expect(res.diskFreeBytes).toBe(12_000_000_000);
+    expect(res.diskTotalBytes).toBe(200_000_000_000);
+  });
+
+  it('allows explicit force removal of dirty, locked, keep-sentinel, and registered external worktrees while blocking running sessions, main repo, and unregistered paths', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const dirtyWt = path.join(managedRoot, 'dirty-force');
+    const lockedWt = path.join(managedRoot, 'locked-force');
+    const keepWt = path.join(managedRoot, 'keep-force');
+    const runningWt = path.join(managedRoot, 'running-force');
+    const externalWt = path.join(root, `external-force-${++seq}`);
+    const unregisteredDir = path.join(root, `unregistered-${++seq}`);
+
+    for (const dir of [dirtyWt, lockedWt, keepWt, runningWt, externalWt, unregisteredDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const porcelain = [
+      porcelainEntry(repo, 'main'),
+      porcelainEntry(dirtyWt, 'cindy/dirty-force'),
+      `worktree ${lockedWt}\0HEAD deadbeef\0branch refs/heads/cindy/locked-force\0locked\0\0`,
+      porcelainEntry(keepWt, 'cindy/keep-force'),
+      porcelainEntry(runningWt, 'cindy/running-force'),
+      porcelainEntry(externalWt, 'perf/external-force'),
+    ].join('');
+
+    const removeCommands: string[][] = [];
+    const snapshots: string[] = [];
+
+    const gitExecMock = vi.fn(async (args: readonly string[], cwd?: string) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status') {
+        if (cwd === dirtyWt || cwd === externalWt) return { stdout: ' M file.ts\0', stderr: '' };
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'merge-base' && args[1] === '--is-ancestor') throw new Error('not merged');
+      if (args[0] === 'rev-list') return { stdout: '1\n', stderr: '' };
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removeCommands.push([...args]);
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    const result = await cleanupIdleWorktrees(
+      {
+        baseRepo: repo,
+        paths: [repo, unregisteredDir, runningWt, dirtyWt, lockedWt, keepWt, externalWt],
+        allowUnpushed: true,
+        force: true,
+        deleteMergedBranches: false,
+      },
+      {
+        gitExec: gitExecMock as unknown as IdleCleanupDeps['gitExec'],
+        readActiveSessionPaths: async () => [{ path: runningWt, running: true }],
+        loadLiveSessionKeys: async () => new Set(),
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        hasKeepSentinel: (p) => p === keepWt,
+        estimateDiskBytes: async () => ({ bytes: 20 * 1024 * 1024, approximate: false }),
+        readDefaultRef: async () => 'refs/remotes/origin/main',
+        captureRecoverySnapshot: async (wtPath) => {
+          snapshots.push(wtPath);
+        },
+        withLock: async (_wt, fn) => fn(),
+        isMacOs: false,
+      },
+    );
+
+    const byPath = new Map(result.results.map((item) => [item.path, item]));
+    expect(result.removedCount).toBe(4);
+    expect(byPath.get(repo)).toMatchObject({ ok: false, skippedReason: 'not-managed' });
+    expect(byPath.get(unregisteredDir)).toMatchObject({ ok: false, skippedReason: 'missing' });
+    expect(byPath.get(runningWt)).toMatchObject({ ok: false, skippedReason: 'active-session' });
+    expect(byPath.get(dirtyWt)).toMatchObject({ ok: true });
+    expect(byPath.get(lockedWt)).toMatchObject({ ok: true });
+    expect(byPath.get(keepWt)).toMatchObject({ ok: true });
+    expect(byPath.get(externalWt)).toMatchObject({ ok: true });
+    expect(removeCommands).toEqual([
+      ['worktree', 'remove', '--force', dirtyWt],
+      ['worktree', 'remove', '--force', '--force', lockedWt],
+      ['worktree', 'remove', '--force', keepWt],
+      ['worktree', 'remove', '--force', externalWt],
+    ]);
+    expect(snapshots).toContain(dirtyWt);
+    expect(snapshots).toContain(externalWt);
+  });
+
+  it('returns an empty candidate listing instead of throwing for non-git directories', async () => {
+    const plainDir = path.join(root, `not-a-git-repo-${++seq}`);
+    fs.mkdirSync(plainDir, { recursive: true });
+    const res = await listWorktreeCleanupCandidates(plainDir, {
+      gitExec: async (args) => {
+        throw new GitExecError({
+          args,
+          exitCode: 128,
+          stdout: '',
+          stderr: 'fatal: not a git repository (or any of the parent directories): .git',
+        });
+      },
+      isMacOs: false,
+    });
+    expect(res).toEqual({
+      baseRepo: plainDir,
+      items: [],
+      totalIdleBytes: 0,
+      safeReclaimableBytes: 0,
+      isMacOs: false,
+    });
+  });
+
+  it('avoids parent-repo dirty bleed for prunable failed-recycle residuals, requires recovery proof for non-force cleanup, and classifies file-locked and busy failures', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const residualDir = path.join(managedRoot, 'bold-edison');
+    const nestedFile = path.join(residualDir, 'client', 'Plugins', 'HarkenEngineDev.dll');
+    fs.mkdirSync(path.dirname(nestedFile), { recursive: true });
+    fs.writeFileSync(nestedFile, 'dll-bytes');
+
+    const prunablePorcelain = [
+      porcelainEntry(repo, 'main'),
+      `worktree ${residualDir}\0HEAD deadbeef\0branch refs/heads/cindy/bold-edison\0prunable gitdir file points to non-existent location\0\0`,
+    ].join('');
+
+    const gitCalls: Array<{ args: readonly string[]; cwd?: string }> = [];
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      gitCalls.push({ args, cwd });
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        return { stdout: prunablePorcelain, stderr: '' };
+      }
+      if (args[0] === 'status') {
+        return { stdout: ' M parent-dirty-1\0 M parent-dirty-2\0', stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        throw new Error('should not call git worktree remove on prunable residual');
+      }
+      return { stdout: '', stderr: '' };
+    };
+
+    const unverifiedListed = await listWorktreeCleanupCandidates(repo, {
+      gitExec: exec,
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [residualDir],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+    });
+
+    expect(unverifiedListed.items).toHaveLength(1);
+    expect(unverifiedListed.items[0]).toMatchObject({
+      path: residualDir,
+      dirtyFiles: 0,
+      unpushedCommits: 0,
+      failedRecycle: true,
+      category: 'caution',
+    });
+    expect(gitCalls.some((c) => c.args[0] === 'status')).toBe(false);
+
+    const refusedWithoutRecoveryProof = await cleanupIdleWorktrees(
+      { baseRepo: repo, paths: [residualDir] },
+      {
+        gitExec: exec,
+        readActiveSessionPaths: async () => [],
+        listFailedRecyclePaths: async () => [residualDir],
+        listKeptRecyclePaths: async () => [],
+        withLegacyGuard: async (fn) => fn(() => true),
+        withLock: async (_p, fn) => fn(),
+      },
+    );
+    expect(refusedWithoutRecoveryProof.removedCount).toBe(0);
+    expect(refusedWithoutRecoveryProof.results[0]).toMatchObject({ ok: false, skippedReason: 'dirty' });
+    expect(fs.existsSync(residualDir)).toBe(true);
+
+    const verifiedResidual = async (wtPath: string) => ({
+      covered: true,
+      identity: await readDirectoryIdentity(wtPath),
+    });
+
+    const listed = await listWorktreeCleanupCandidates(repo, {
+      gitExec: exec,
+      readActiveSessionPaths: async () => [],
+      listFailedRecyclePaths: async () => [residualDir],
+      listKeptRecyclePaths: async () => [],
+      verifyFailedRecycleResidual: verifiedResidual,
+      readDefaultRef: async () => 'refs/heads/main',
+    });
+    expect(listed.items[0]).toMatchObject({
+      path: residualDir,
+      dirtyFiles: 0,
+      unpushedCommits: 0,
+      failedRecycle: true,
+      category: 'safe',
+    });
+
+    const busyRes = await cleanupIdleWorktrees(
+      { baseRepo: repo, paths: [residualDir] },
+      {
+        gitExec: exec,
+        readActiveSessionPaths: async () => [],
+        listFailedRecyclePaths: async () => [residualDir],
+        listKeptRecyclePaths: async () => [],
+        verifyFailedRecycleResidual: verifiedResidual,
+        withLegacyGuard: async (fn) => fn(() => true),
+        withLock: async () => {
+          throw new Error('worktree resource is busy');
+        },
+      },
+    );
+    expect(busyRes.removedCount).toBe(0);
+    expect(busyRes.results[0]).toMatchObject({ ok: false, skippedReason: 'busy' });
+
+    const rmSpy = vi.spyOn(fs.promises, 'rm').mockRejectedValue(
+      Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }),
+    );
+    try {
+      const lockedRes = await cleanupIdleWorktrees(
+        { baseRepo: repo, paths: [residualDir] },
+        {
+          gitExec: exec,
+          readActiveSessionPaths: async () => [],
+          listFailedRecyclePaths: async () => [residualDir],
+          listKeptRecyclePaths: async () => [],
+          verifyFailedRecycleResidual: verifiedResidual,
+          withLegacyGuard: async (fn) => fn(() => true),
+          withLock: async (_p, fn) => fn(),
+        },
+      );
+      expect(lockedRes.removedCount).toBe(0);
+      expect(lockedRes.results[0]).toMatchObject({ ok: false, skippedReason: 'file-locked' });
+      expect(rmSpy).toHaveBeenCalledTimes(3);
+      for (const call of rmSpy.mock.calls) {
+        expect(call[1]).toEqual({ recursive: true, force: true });
+      }
+    } finally {
+      rmSpy.mockRestore();
+    }
+
+    gitCalls.length = 0;
+    const cleaned = await cleanupIdleWorktrees(
+      { baseRepo: repo, paths: [residualDir] },
+      {
+        gitExec: exec,
+        readActiveSessionPaths: async () => [],
+        listFailedRecyclePaths: async () => [residualDir],
+        listKeptRecyclePaths: async () => [],
+        verifyFailedRecycleResidual: verifiedResidual,
+        withLegacyGuard: async (fn) => fn(() => true),
+        withLock: async (_p, fn) => fn(),
+      },
+    );
+    expect(cleaned.removedCount).toBe(1);
+    expect(cleaned.results[0]).toMatchObject({ ok: true });
+    expect(fs.existsSync(residualDir)).toBe(false);
+    expect(gitCalls.some((c) => c.args[0] === 'worktree' && c.args[1] === 'prune')).toBe(true);
+    expect(gitCalls.some((c) => c.args[0] === 'worktree' && c.args[1] === 'remove')).toBe(false);
+  });
+
+  it('blocks force cleanup when a runtime lease or live running session is active or unverifiable, and captures recovery backup when force-removing a protected dirty worktree', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const leasedWt = path.join(managedRoot, 'leased-wt');
+    const lockedDirtyWt = path.join(managedRoot, 'locked-dirty-wt');
+    fs.mkdirSync(leasedWt, { recursive: true });
+    fs.mkdirSync(lockedDirtyWt, { recursive: true });
+
+    const porcelain = [
+      porcelainEntry(repo, 'main'),
+      porcelainEntry(leasedWt, 'cindy/leased-wt'),
+      `worktree ${lockedDirtyWt}\0HEAD deadbeef\0branch refs/heads/cindy/locked-dirty-wt\0locked\0\0`,
+    ].join('');
+
+    const removedPaths: string[] = [];
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        return { stdout: porcelain, stderr: '' };
+      }
+      if (args[0] === 'status' && cwd === lockedDirtyWt) {
+        return { stdout: ' M dirty.ts\0', stderr: '' };
+      }
+      if (args[0] === 'rev-list') {
+        return { stdout: '0\n', stderr: '' };
+      }
+      if (args[0] === 'merge-base') {
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removedPaths.push(args[args.length - 1]);
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+
+    const listedWithLease = await listWorktreeCleanupCandidates(repo, {
+      gitExec: exec,
+      readActiveSessionPaths: async () => [],
+      readRuntimeLeasePaths: async () => new Set([leasedWt]),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      readDefaultRef: async () => 'refs/heads/main',
+    });
+    expect(listedWithLease.items.find((i) => i.path === leasedWt)).toMatchObject({
+      category: 'protected',
+      protectedReason: 'running-session',
+    });
+    expect(listedWithLease.items.find((i) => i.path === lockedDirtyWt)).toMatchObject({
+      category: 'protected',
+      protectedReason: 'locked',
+      dirtyFiles: 0,
+    });
+
+    const leaseBlocked = await cleanupIdleWorktrees(
+      { baseRepo: repo, paths: [leasedWt], force: true },
+      {
+        gitExec: exec,
+        readActiveSessionPaths: async () => [],
+        readRuntimeLeasePaths: async () => new Set([leasedWt]),
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        withLegacyGuard: async (fn) => fn(() => true),
+        withLock: async (_p, fn) => fn(),
+      },
+    );
+    expect(leaseBlocked.removedCount).toBe(0);
+    expect(leaseBlocked.results[0]).toMatchObject({ ok: false, skippedReason: 'active-session' });
+
+    const unavailableBlocked = await cleanupIdleWorktrees(
+      { baseRepo: repo, paths: [leasedWt], force: true },
+      {
+        gitExec: exec,
+        readActiveSessionPaths: async () => [],
+        readRuntimeLeasePaths: async () => null,
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        withLegacyGuard: async (fn) => fn(() => true),
+        withLock: async (_p, fn) => fn(),
+      },
+    );
+    expect(unavailableBlocked.removedCount).toBe(0);
+    expect(unavailableBlocked.results[0]).toMatchObject({ ok: false, skippedReason: 'failed' });
+
+    let leaseReadCount = 0;
+    const midFlightLeaseBlocked = await cleanupIdleWorktrees(
+      { baseRepo: repo, paths: [leasedWt], force: true },
+      {
+        gitExec: exec,
+        readActiveSessionPaths: async () => [],
+        readRuntimeLeasePaths: async () => {
+          leaseReadCount += 1;
+          return leaseReadCount >= 2 ? new Set([leasedWt]) : new Set<string>();
+        },
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        withLegacyGuard: async (fn) => fn(() => true),
+        withLock: async (_p, fn) => fn(),
+      },
+    );
+    expect(midFlightLeaseBlocked.removedCount).toBe(0);
+    expect(midFlightLeaseBlocked.results[0]).toMatchObject({ ok: false, skippedReason: 'active-session' });
+
+    const capturedBackups: string[] = [];
+    const forceLockedRes = await cleanupIdleWorktrees(
+      { baseRepo: repo, paths: [lockedDirtyWt], force: true },
+      {
+        gitExec: exec,
+        readActiveSessionPaths: async () => [],
+        readRuntimeLeasePaths: async () => new Set<string>(),
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        readDefaultRef: async () => 'refs/heads/main',
+        captureRecoverySnapshot: async (wtPath) => {
+          capturedBackups.push(wtPath);
+        },
+        withLegacyGuard: async (fn) => fn(() => true),
+        withLock: async (_p, fn) => fn(),
+      },
+    );
+    expect(forceLockedRes.removedCount).toBe(1);
+    expect(capturedBackups).toEqual([lockedDirtyWt]);
+    expect(removedPaths).toEqual([lockedDirtyWt]);
+  });
+
+  it('trips consecutive status timeout circuit per scan with fail-closed results and disables fsmonitor on cold probes', async () => {
+    const { repo, managedRoot } = makeFixtureRepo();
+    const totalWorktrees = 39;
+    const worktrees = Array.from({ length: totalWorktrees }, (_, index) => {
+      const dir = path.join(managedRoot, `wt-${String(index).padStart(2, '0')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    });
+    const porcelain = [
+      porcelainEntry(repo, 'main'),
+      ...worktrees.map((dir, index) => porcelainEntry(dir, `cindy/wt-${index}`)),
+    ].join('');
+
+    const statusOpts: Array<{ disableFsMonitor?: boolean } | undefined> = [];
+    const statusArgsFirst: string[] = [];
+    let statusCalls = 0;
+
+    const timeoutExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, _cwd, opts) => {
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      if (args[0] === 'status') {
+        statusCalls += 1;
+        statusArgsFirst.push(args[0]);
+        statusOpts.push(opts as { disableFsMonitor?: boolean } | undefined);
+        await Promise.resolve();
+        throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out after 5000ms', timedOut: true });
+      }
+      if (args[0] === 'merge-base') return { stdout: '', stderr: '' };
+      if (args[0] === 'log') return { stdout: `${Math.floor(Date.UTC(2026, 10, 1) / 1000)}\n`, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${Math.floor(Date.UTC(2026, 10, 1) / 1000)}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    };
+
+    const candidates = await listWorktreeCleanupCandidates(repo, {
+      primaryRepoResolved: true,
+      gitExec: timeoutExec,
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      isMacOs: false,
+    });
+
+    expect(statusCalls).toBeLessThanOrEqual(4);
+    expect(statusArgsFirst.every((arg) => arg === 'status')).toBe(true);
+    expect(statusOpts.every((opts) => opts?.disableFsMonitor === true)).toBe(true);
+    expect(candidates.items).toHaveLength(totalWorktrees);
+    expect(candidates.items.every((item) => item.category === 'caution' && item.dirtyFiles === 1)).toBe(true);
+
+    statusCalls = 0;
+    const hostCandidates = await listWorktreeCleanupCandidates(repo, {
+      primaryRepoResolved: true,
+      protectUninspectable: true,
+      gitExec: timeoutExec,
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      isMacOs: false,
+    });
+
+    expect(statusCalls).toBeLessThanOrEqual(4);
+    expect(hostCandidates.items).toHaveLength(totalWorktrees);
+    expect(
+      hostCandidates.items.every(
+        (item) => item.category === 'protected' && item.protectedReason === 'check-unavailable',
+      ),
+    ).toBe(true);
+
+    let healthyStatusCalls = 0;
+    const healthyRes = await listWorktreeCleanupCandidates(repo, {
+      primaryRepoResolved: true,
+      gitExec: async (args) => {
+        if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+        if (args[0] === 'status') {
+          healthyStatusCalls += 1;
+          return { stdout: '', stderr: '' };
+        }
+        if (args[0] === 'merge-base') return { stdout: '', stderr: '' };
+        return { stdout: '', stderr: '' };
+      },
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      isMacOs: false,
+    });
+    expect(healthyStatusCalls).toBe(totalWorktrees);
+    expect(healthyRes.items.every((item) => item.category === 'safe')).toBe(true);
+  });
+
+  it('isolates breaker across repos, resets on non-timeout outcomes, skips auto-cleanup log/reflog after tripping, and never short-circuits single-target cleanup checks', async () => {
+    const slowRepo = makeFixtureRepo();
+    const healthyRepo = makeFixtureRepo();
+    const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const oldDate = new Date(nowMs - 20 * 24 * 60 * 60 * 1000);
+    const oldEpoch = Math.floor(oldDate.getTime() / 1000);
+
+    const slowWorktrees = Array.from({ length: 12 }, (_, index) => {
+      const dir = path.join(slowRepo.managedRoot, `slow-${String(index).padStart(2, '0')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.utimesSync(dir, oldDate, oldDate);
+      return dir;
+    });
+    const healthyWorktrees = Array.from({ length: 6 }, (_, index) => {
+      const dir = path.join(healthyRepo.managedRoot, `ok-${index}`);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.utimesSync(dir, oldDate, oldDate);
+      return dir;
+    });
+
+    const slowPorcelain = [
+      porcelainEntry(slowRepo.repo, 'main'),
+      ...slowWorktrees.map((dir, index) => porcelainEntry(dir, `cindy/slow-${index}`)),
+    ].join('');
+    const healthyPorcelain = [
+      porcelainEntry(healthyRepo.repo, 'main'),
+      ...healthyWorktrees.map((dir, index) => porcelainEntry(dir, `cindy/ok-${index}`)),
+    ].join('');
+
+    let slowStatusCalls = 0;
+    let slowLogCalls = 0;
+    let healthyStatusCalls = 0;
+    const removed: string[] = [];
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+
+    const autoExec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && cwd) {
+        return { stdout: `${path.join(cwd, '.git')}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        return { stdout: cwd === slowRepo.repo ? slowPorcelain : healthyPorcelain, stderr: '' };
+      }
+      if (args[0] === 'status' && cwd) {
+        if (cwd.startsWith(slowRepo.managedRoot)) {
+          slowStatusCalls += 1;
+          await Promise.resolve();
+          throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out', timedOut: true });
+        }
+        healthyStatusCalls += 1;
+        if (cwd === healthyWorktrees[0] || cwd === healthyWorktrees[1]) {
+          throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out', timedOut: true });
+        }
+        if (cwd === healthyWorktrees[2]) {
+          throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: 'fatal: corrupt index' });
+        }
+        return { stdout: '', stderr: '' };
+      }
+      if (args[0] === 'log' && cwd?.startsWith(slowRepo.managedRoot)) {
+        slowLogCalls += 1;
+        return { stdout: `${oldEpoch}\n`, stderr: '' };
+      }
+      if (args[0] === 'log') return { stdout: `${oldEpoch}\n`, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${oldEpoch}}`, stderr: '' };
+      if (args[0] === 'merge-base') return { stdout: '', stderr: '' };
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        removed.push(args[args.length - 1]);
+        return { stdout: '', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    };
+
+    const removedCount = await runIdleWorktreeAutoCleanupIfEnabled({
+      gitExec: autoExec,
+      listKnownBaseRepos: async () => [slowRepo.repo, healthyRepo.repo],
+      readActiveSessionPaths: async () => [],
+      loadLiveSessionKeys: async () => new Set<string>(),
+      listFailedRecyclePaths: async () => [],
+      listKeptRecyclePaths: async () => [],
+      hasKeepSentinel: () => false,
+      estimateDiskBytes: async () => ({ bytes: 0, approximate: false }),
+      readDefaultRef: async () => 'refs/heads/main',
+      withLock: async (_p, fn) => fn(),
+      now: () => nowMs,
+      isMacOs: false,
+    });
+
+    expect(slowStatusCalls).toBe(3);
+    expect(slowLogCalls).toBeLessThanOrEqual(4);
+    expect(healthyStatusCalls).toBe(healthyWorktrees.length + 6);
+    expect(removedCount).toBe(3);
+    expect(removed.every((p) => p.startsWith(healthyRepo.managedRoot))).toBe(true);
+
+    let singleTargetStatusCalls = 0;
+    const singleResult = await cleanupIdleWorktrees(
+      { baseRepo: slowRepo.repo, paths: slowWorktrees.slice(0, 5) },
+      {
+        gitExec: async (args, cwd) => {
+          if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && cwd) {
+            return { stdout: `${path.join(cwd, '.git')}\n`, stderr: '' };
+          }
+          if (args[0] === 'worktree' && args[1] === 'list') {
+            return { stdout: slowPorcelain, stderr: '' };
+          }
+          if (args[0] === 'status') {
+            singleTargetStatusCalls += 1;
+            throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out', timedOut: true });
+          }
+          return { stdout: '', stderr: '' };
+        },
+        readActiveSessionPaths: async () => [],
+        loadLiveSessionKeys: async () => new Set<string>(),
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+        hasKeepSentinel: () => false,
+        readDefaultRef: async () => 'refs/heads/main',
+        withLock: async (_p, fn) => fn(),
+        isMacOs: false,
+      },
+    );
+    expect(singleTargetStatusCalls).toBe(5);
+    expect(singleResult.removedCount).toBe(0);
+    expect(singleResult.results.every((item) => item.skippedReason === 'dirty')).toBe(true);
+  });
+
+  function makeStuckFixture(count: number, prefix: string, mtime?: Date) {
+    const fixture = makeFixtureRepo();
+    const worktrees = Array.from({ length: count }, (_, index) => {
+      const dir = path.join(fixture.managedRoot, `${prefix}-${String(index).padStart(2, '0')}`);
+      fs.mkdirSync(dir, { recursive: true });
+      if (mtime) fs.utimesSync(dir, mtime, mtime);
+      return dir;
+    });
+    const porcelain = [
+      porcelainEntry(fixture.repo, 'main'),
+      ...worktrees.map((dir, index) => porcelainEntry(dir, `cindy/${prefix}-${index}`)),
+    ].join('');
+    return { ...fixture, worktrees, porcelain };
+  }
+
+  function countingExec(
+    porcelain: string,
+    respond: (args: readonly string[], cwd: string | undefined) => Promise<{ stdout: string; stderr: string }>,
+  ) {
+    const spawns = new Map<string, number>();
+    const spawnedWorktrees = new Set<string>();
+    const exec: NonNullable<IdleCleanupDeps['gitExec']> = async (args, cwd, opts) => {
+      if (args[0] === 'rev-parse' && args.includes('--git-common-dir') && cwd) {
+        return { stdout: `${path.join(cwd, '.git')}\n`, stderr: '' };
+      }
+      if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelain, stderr: '' };
+      opts?.assertBeforeSpawn?.();
+      spawns.set(args[0], (spawns.get(args[0]) ?? 0) + 1);
+      if (cwd) spawnedWorktrees.add(cwd);
+      await Promise.resolve();
+      return respond(args, cwd);
+    };
+    const total = () => [...spawns.values()].reduce((sum, value) => sum + value, 0);
+    return { exec, spawns, spawnedWorktrees, total };
+  }
+
+  const timedOut = (args: readonly string[]) =>
+    new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out after 5000ms', timedOut: true });
+
+  const listDeps = (exec: NonNullable<IdleCleanupDeps['gitExec']>): IdleCleanupDeps => ({
+    primaryRepoResolved: true,
+    gitExec: exec,
+    readActiveSessionPaths: async () => [],
+    loadLiveSessionKeys: async () => new Set<string>(),
+    listFailedRecyclePaths: async () => [],
+    listKeptRecyclePaths: async () => [],
+    hasKeepSentinel: () => false,
+    estimateDiskBytes: async () => ({ bytes: 1024, approximate: false }),
+    readDefaultRef: async () => 'refs/heads/main',
+    isMacOs: false,
+  });
+
+  it('stops merge and idle git probes for every remaining worktree once the cleanup candidate scan circuit trips', async () => {
+    const stuck = makeStuckFixture(60, 'stuck', new Date(Date.UTC(2026, 9, 1)));
+    const stuckGit = countingExec(stuck.porcelain, async (args) => {
+      throw timedOut(args);
+    });
+
+    const res = await listWorktreeCleanupCandidates(stuck.repo, listDeps(stuckGit.exec));
+
+    expect(stuckGit.spawns.get('status') ?? 0).toBeLessThanOrEqual(4);
+    expect(stuckGit.spawnedWorktrees.size).toBeLessThanOrEqual(4);
+    expect(stuckGit.total()).toBeLessThanOrEqual(3 * 6);
+    expect(res.items).toHaveLength(60);
+    expect(
+      res.items.every(
+        (item) =>
+          item.category === 'caution' &&
+          item.dirtyFiles === 1 &&
+          item.merged === false &&
+          item.unpushedCommits === 1 &&
+          item.idleDays === 0,
+      ),
+    ).toBe(true);
+
+    const healthyEpoch = Math.floor(Date.UTC(2026, 10, 1) / 1000);
+    const healthyGit = countingExec(stuck.porcelain, async (args) => {
+      if (args[0] === 'log') return { stdout: `${healthyEpoch}\n`, stderr: '' };
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${healthyEpoch}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    const healthy = await listWorktreeCleanupCandidates(stuck.repo, listDeps(healthyGit.exec));
+    expect(Object.fromEntries(healthyGit.spawns)).toEqual({ status: 60, 'ls-files': 60, 'merge-base': 60, log: 60, reflog: 60 });
+    expect(healthy.items.every((item) => item.category === 'safe' && item.merged && item.idleDays > 0)).toBe(true);
+  });
+
+  it('fails the candidate scan closed once merge-base alone times out consecutively while upstream and rev-list probes keep succeeding', async () => {
+    const mergeStuck = makeStuckFixture(30, 'merge');
+    const mergeGit = countingExec(mergeStuck.porcelain, async (args) => {
+      if (args[0] === 'merge-base') throw timedOut(args);
+      if (args[0] === 'rev-parse') return { stdout: 'origin/feature\n', stderr: '' };
+      if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
+      if (args[0] === 'log' || args[0] === 'reflog') throw new GitExecError({ args, exitCode: 128, stdout: '', stderr: 'fatal' });
+      return { stdout: '', stderr: '' };
+    });
+
+    const listed = await listWorktreeCleanupCandidates(mergeStuck.repo, listDeps(mergeGit.exec));
+
+    expect(mergeGit.spawns.get('merge-base') ?? 0).toBeLessThanOrEqual(4);
+    expect(listed.items).toHaveLength(30);
+    expect(listed.items.filter((item) => item.category === 'safe').length).toBeLessThanOrEqual(4);
+    expect(
+      listed.items
+        .filter((item) => item.category !== 'safe')
+        .every((item) => item.category === 'caution' && item.merged === false && item.unpushedCommits + item.dirtyFiles > 0),
+    ).toBe(true);
+  });
+
+  it('stops auto-cleanup idle probes once git log alone times out consecutively while reflog keeps answering', async () => {
+    const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const oldDate = new Date(nowMs - 20 * 24 * 60 * 60 * 1000);
+    const recentReflog = Math.floor((nowMs - 24 * 60 * 60 * 1000) / 1000);
+    const logStuck = makeStuckFixture(16, 'log', oldDate);
+    const logGit = countingExec(logStuck.porcelain, async (args) => {
+      if (args[0] === 'log') throw timedOut(args);
+      if (args[0] === 'reflog') return { stdout: `HEAD@{${recentReflog}}`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    setWorktreeAutoCleanupPolicy({ enabled: true, idleDays: 7 });
+
+    const removedCount = await runIdleWorktreeAutoCleanupIfEnabled({
+      ...listDeps(logGit.exec),
+      primaryRepoResolved: undefined,
+      listKnownBaseRepos: async () => [logStuck.repo],
+      withLock: async (_p, fn) => fn(),
+      now: () => nowMs,
+    });
+
+    expect(removedCount).toBe(0);
+    expect(logGit.spawns.get('log') ?? 0).toBeLessThanOrEqual(4);
+    expect(logGit.spawns.get('status') ?? 0).toBe(0);
   });
 });

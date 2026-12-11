@@ -10,14 +10,11 @@ import {
 } from '@/components/connectionBannerVisibility';
 import { shouldShowCachedHistoryNotice } from '@/session/sessionEmptyState';
 
-// Exercise the real page expressions and banner eligibility function; native paint is irrelevant.
 const page = ts.createSourceFile('files.tsx', readFileSync(resolve(process.cwd(), 'app/files/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const banner = ts.createSourceFile('banner.tsx', readFileSync(resolve(process.cwd(), 'src/components/ConnectionBanner.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const hook = banner.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'useShowConnectionBanner');
 if (!hook) throw new Error('Missing production banner eligibility function');
 const hookCode = ts.transpileModule(hook.getText(banner).replace(/^export /, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-// This expression fixture has no native network; live network transitions are
-// exercised through the real component in connectionBannerRecovery.test.tsx.
 const useShowConnectionBanner = new Function(
   'isBlockingConnectionIssue',
   'resolveConnectionBannerVisibility',
@@ -26,6 +23,7 @@ const useShowConnectionBanner = new Function(
   hookCode + '\nreturn useShowConnectionBanner;',
 )(isBlockingConnectionIssue, resolveConnectionBannerVisibility, resolveVisibleConnectionError, () => 'unknown');
 let visibility: ts.Expression | undefined, cachedNotice: ts.Expression | undefined, render: ts.Expression | undefined, footer: ts.Expression | undefined;
+let nameHeader: ts.Expression | undefined;
 let contentEffect: ts.Expression | undefined, contentHint: ts.Expression | undefined, nameHint: ts.Expression | undefined;
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.name.getText(page) === 'showConnectionBanner') visibility = node.initializer;
@@ -37,6 +35,10 @@ function visit(node: ts.Node) {
   if (ts.isJsxAttribute(node) && node.name.getText(page) === 'ListEmptyComponent' && node.initializer && ts.isJsxExpression(node.initializer)) {
     if (node.initializer.getText(page).includes('testID="files.contentSearchHint"')) contentHint = node.initializer.expression;
     if (node.initializer.getText(page).includes('testID="files.searchHint"')) nameHint = node.initializer.expression;
+  }
+  if (ts.isJsxAttribute(node) && node.name.getText(page) === 'ListHeaderComponent'
+    && node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.getText(page).includes('files.browser.partialNameSearch')) {
+    nameHeader = node.initializer.expression;
   }
   ts.forEachChild(node, visit);
 }
@@ -99,6 +101,18 @@ it('does not add a loading or recovery claim when the connection cannot run a se
       currentContent: null, contentResult: undefined, hasFileIndex: false, nameSearchFailed: false,
     })).toBeUndefined();
   }
+});
+
+it.each([
+  [null, 'files.browser.noNameMatch', undefined],
+  ['20,000', 'files.browser.noPartialNameMatch', 'files.browser.partialNameSearch'],
+])('shows the search scope for a partial index (%s) with and without matches', (partialIndexSize, emptyKey, headerKey) => {
+  const bindings = {
+    React, Text: 'text', styles: {}, t: (key: string) => key, searchQuery: 'needle',
+    searchReady: true, hasFileIndex: true, nameSearchFailed: false, partialIndexSize,
+  };
+  expect(evaluate(nameHint, bindings).props.children).toBe(emptyKey);
+  expect(evaluate(nameHeader, { ...bindings, searchMatches: ['needle.txt'] })?.props.children).toBe(headerKey);
 });
 
 it('does not report no content matches after a timeout and retries the same query on reconnect', async () => {

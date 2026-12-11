@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：验证 resolveRemoteDaemonRoot、assertDaemonRootOutsideAppInstall、
- *   versionDirectoryFor 与 buildPlatformServiceSpec 在 macOS / Windows / Linux 下的独立路径边界与服务配置输出。
- * - Bug／规则依据：docs/remote-daemon-architecture.md（独立安装目录不得位于主 Cindy 安装包内，防止升级清场）。
- * - 现有覆盖缺口：新增独立守护进程包，无既有路径与三端服务定义测试。
- * - 最小失败输入：把 daemonRoot 设为 Cindy.app 内部路径或传入含 `..` 的非法版本号。
- * - tier：unit（纯内存路径与字符串生成，无 I/O 或子进程）。
- */
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {

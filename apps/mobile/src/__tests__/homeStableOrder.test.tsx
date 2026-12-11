@@ -10,7 +10,6 @@ import type { MobileHomePresentation, MobileHomeProjectGroup } from '@/session/m
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
-// Minimal presentation fields consumed by the production section builder.
 function projects(...ids: string[]): HomeSection[] {
   return buildHomeSections({ pinned: [], chats: [], projects: ids.map((id, index) => ({
     key: id, title: id, sessions: [], latestActivityAt: `2026-11-${20 - index}T00:00:00Z`,
@@ -47,7 +46,7 @@ describe('Home display order during incremental loading', () => {
     expect(app.keys()).toEqual(keys('b', 'a', 'c'));
     expect(app.result()[0].data[0]).toBe(latest[0].data[2]);
     app.render({ sections: projects('c', 'b') });
-    expect(app.keys()).toEqual(keys('b', 'c')); // confirmed removal is not resurrected
+    expect(app.keys()).toEqual(keys('b', 'c'));
   });
 
   it('waits for startup preferences and cache before committing the first order', () => {
@@ -103,7 +102,7 @@ describe('Home display order during incremental loading', () => {
     app.render({ sections: [] });
     app.remount();
     app.render({ sections: projects('a', 'b') });
-    expect(app.keys()).toEqual(keys('a', 'b')); // an empty warm mount must not revive the disk seed
+    expect(app.keys()).toEqual(keys('a', 'b'));
   });
 
   it('preserves settled device order while folded even when activity reorders the candidates', () => {
@@ -131,7 +130,6 @@ describe('Home display order during incremental loading', () => {
     const pinned = { key: 'pinned', title: 'Pinned', data: [] };
     const displayed = () => app.result().map(section => section.key);
     app.render({ sections: [pinned, mac, pc], settled: true });
-    // The device picker puts available computers first when Mac goes offline.
     const offlineMac = { ...mac, title: 'Offline Mac' };
     app.render({ sections: [pinned, laptop, pc, offlineMac], collapsedGroups: [mac.key] });
     expect(displayed()).toEqual([pinned.key, mac.key, pc.key, laptop.key]);

@@ -9,16 +9,27 @@ import {
 import { isWorktreeDirty } from '../worktree/dirty.js';
 import { createQuietRunArchive } from './quietRunArchiveCore.js';
 
+let inflightScheduledRunProbe: ((sessionId: string, excludeRunId?: string) => boolean) | null = null;
+
+export function setInflightScheduledRunProbe(
+  probe: ((sessionId: string, excludeRunId?: string) => boolean) | null,
+): void {
+  inflightScheduledRunProbe = probe;
+}
+
+const hasInflightScheduledRun = (id: string, excludeRunId?: string): boolean =>
+  inflightScheduledRunProbe?.(id, excludeRunId) ?? false;
+
 const quietArchivePorts = {
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   isBusy: (id: string) => isSchedulerTargetSessionBusy(id),
   hasPendingInput: (id: string) => hasPendingSchedulerTargetInput(id),
-  async waitForSettlement(id: string, since: number) {
-    // Coordinator rollback after a pre-dispatch cancel (or terminal turn settlement) may
-    // still be unwinding for a tick after runner.fire resolves. Wait briefly while untouched.
+  hasInflightScheduledRun: (id: string, excludeRunId?: string) => hasInflightScheduledRun(id, excludeRunId),
+  async waitForSettlement(id: string, since: number, excludeRunId?: string) {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (
         (getSessionLastUserActionAt(id) ?? 0) >= since ||
+        hasInflightScheduledRun(id, excludeRunId) ||
         (!isSchedulerTargetSessionBusy(id) && !hasPendingSchedulerTargetInput(id))
       ) return;
       await delay(50);
@@ -40,10 +51,6 @@ export const {
   deleteUnusedIfUntouched: deleteUnusedScheduledTask,
 } = createQuietRunArchive(quietArchivePorts);
 
-/**
- * Auto-archive for non-scheduler silent tasks (e.g. `send_to_session(create, silent: true)`).
- * Protects dirty worktrees so uncommitted code changes are never silently stashed/recycled.
- */
 export const {
   archiveIfUntouched: archiveQuietSilentTask,
 } = createQuietRunArchive({

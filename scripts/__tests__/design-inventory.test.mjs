@@ -1,9 +1,3 @@
-/**
- * DS-2a 生产 UI 台账生成器。
- *
- * 钉住治理合同 §2.1 的核心不变量：生成器只重写 GENERATED 区块、人工区原样保留、
- * 连续两次生成字节一致、生产路由全覆盖、裸颜色与 hardcoded-color-audit 共用匹配器。
- */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -99,8 +93,6 @@ test('stripJsComments: 去掉插在对象字面量里的行注释,不碰 https:/
   const stripped = stripJsComments(source);
   assert.equal(stripped.includes('Issue Tracker'), false);
   assert.equal(stripped.includes("path: 'issues'"), true);
-  // 不用 includes(URL) 子串断言(CodeQL js/incomplete-url-substring-sanitization 会拦):
-  // 检查行注释剥离后该行完整保留即可。
   const urlLine = stripped.split('\n').find((line) => line.includes('const url'));
   assert.equal(urlLine, "    const url = 'https://example.test/agent';");
 });
@@ -108,7 +100,6 @@ test('stripJsComments: 去掉插在对象字面量里的行注释,不碰 https:/
 test('extractRouterFacts: 真实 router.tsx 的三类去向逐条钉死', () => {
   const { production, redirects, layouts } = extractRouterFacts(readRouter());
 
-  // 全路径由父子结构拼出，不是手写前缀表 —— 嵌套段与 index 路由都必须落到完整 hash 路径。
   assert.deepEqual(production.map((row) => `${row.path} ${row.component}`), [
     '/add-account AddAccountLoginPage',
     '/apps/:ghostId GhostMainViewFeatureLayout',
@@ -215,12 +206,10 @@ test('extractRouterFacts: 嵌套 children 的全路径由结构拼出,不靠前�
     ]);
   `;
   const { production, redirects, layouts } = extractRouterFacts(fixture);
-  // DeepFeatureLayout 不在布局壳白名单里 → 当生产 surface 登记，逼人显式决策而不是静默丢掉。
   assert.deepEqual(
     production.map((row) => row.path),
     ['/deep', '/deep/nested/:id', '/deep/one'],
   );
-  // index 路由继承父级全路径，不是 '/deep/index'。
   assert.deepEqual(
     redirects.map((row) => `${row.path}->${row.to}`),
     ['/deep->/deep/one'],
@@ -242,9 +231,6 @@ test('连续两次渲染 GENERATED 区块字节一致', () => {
 });
 
 test('排序用码点序而非 localeCompare——跨平台字节一致', () => {
-  // localeCompare 对连字符等标点的排序权重随 ICU 版本(Windows/Linux/macOS 各不同)
-  // 漂移,曾让 --check 在 Windows CI 假红。钉死:同一批输入的排序结果必须与
-  // 码点序逐字节一致,不受宿主 locale 影响。
   const source = `
     export const router = createHashRouter([
       { path: 'b-x', element: <BView /> },
@@ -253,10 +239,8 @@ test('排序用码点序而非 localeCompare——跨平台字节一致', () => 
     ]);
   `;
   const { production } = extractRouterFacts(source);
-  // extractRouterFacts 内部排序:结果必须等于码点序(而非 en collation 的 b-x < bx)。
   const codepointSorted = [...production].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   assert.deepEqual(production, codepointSorted);
-  // 含连字符路径:码点序 '-'(45) < 'x'(120),b-x 排在 bx 前。
   assert.deepEqual(
     production.map((row) => row.path),
     ['/a', '/b-x', '/bx'],
@@ -314,7 +298,6 @@ test('router.tsx 每条生产路由都能映射到 surface,布局壳在排除清
   const mappedPaths = coverage.mapped.map((row) => row.path);
   assert.ok(mappedPaths.includes('/issues'));
   assert.ok(mappedPaths.includes('/login'));
-  // Unlike the pure feature shell, the retained layout renders the catalog itself.
   assert.ok(mappedPaths.includes('/skillhub'));
   assert.ok(mappedPaths.includes('/skillhub/market'));
   assert.equal(mappedPaths.includes('/'), false);
@@ -337,7 +320,6 @@ test('router.tsx 每条生产路由都能映射到 surface,布局壳在排除清
 });
 
 test('GENERATED 只含登记字段,统计与样式来源只进按需报告', () => {
-  // 统计随任意样式改动漂移;入库会让碰到同一 surface 的 PR 必然在同一行冲突。
   const generated = renderGeneratedBlock([tinySurface()], {
     routerCoverage: { mapped: [], missing: [] },
     redirects: [],
@@ -361,7 +343,6 @@ test('GENERATED 只含登记字段,统计与样式来源只进按需报告', () 
 
   const hits = matchBareColors('color:#fff; background:rgb(1, 2, 3); border-color:rgba(0,0,0,.4); hsl(120, 10%, 20%); hsla(1,2%,3%,.5)');
   assert.deepEqual(hits, ['#fff', 'rgb(1, 2, 3)', 'rgba(0,0,0,.4)']);
-  // 数值颜色函数需要样式语境：脱离声明的函数文本与普通字符串一样不计入裸颜色。
   assert.deepEqual(matchBareColors("const label = 'hsl(120, 10%, 20%)';"), []);
 });
 
@@ -446,7 +427,6 @@ test('catalog 路由被删除后 stale 反向核对能发现,不再静默通过'
   const coverage = productionRouterCoverage(routerSource, catalog);
   assert.deepEqual(coverage.missing, []);
   assert.deepEqual(coverage.stale, ['/old-name']);
-  // 反向也钉死:真实路由全部在册时 stale 必须为空。
   const freshCoverage = productionRouterCoverage(routerSource, [
     { id: 'desktop.test.surface', routerPaths: ['/fixture'] },
   ]);
@@ -477,7 +457,6 @@ test('路径保留但 element 换组件时 componentMismatch 能发现', () => {
       surfaceId: 'desktop.test.surface',
     },
   ]);
-  // 组件一致(路径级映射逐字对上)时不得误报。
   const okCoverage = productionRouterCoverage(routerSource, [
     {
       id: 'desktop.test.surface',
@@ -486,7 +465,6 @@ test('路径保留但 element 换组件时 componentMismatch 能发现', () => {
     },
   ]);
   assert.deepEqual(okCoverage.componentMismatch, []);
-  // 未登记 routeEntryComponents 的 surface 只按路径映射,不受影响(历史形态不强制回填)。
   const legacyCoverage = productionRouterCoverage(routerSource, [
     { id: 'desktop.test.surface', routerPaths: ['/fixture'] },
   ]);
@@ -494,7 +472,6 @@ test('路径保留但 element 换组件时 componentMismatch 能发现', () => {
 });
 
 test('多路由 surface 内部换入口组件(并集内)也会被发现', () => {
-  // surface 级并集防不住的场景:两条路径各有入口,把 A 路径换成同 surface 的 B 组件。
   const routerSource = `
     export const router = createHashRouter([
       { path: 'home', element: <DetailView /> },
@@ -520,9 +497,6 @@ test('多路由 surface 内部换入口组件(并集内)也会被发现', () => 
 });
 
 test('componentMismatch 报错路径可完整渲染,不再 TypeError', () => {
-  // 回归:catalogComponents 曾被赋成字符串(routeEntryComponents[path] 的值),CLI 的
-  // 报错拼接 row.catalogComponents.join(' / ') 会 TypeError,把真实的组件不一致
-  // 信息吞掉。此测试钉住两层:共享层输出数组,且 CLI 报错文本可正常生成。
   const routerSource = `
     export const router = createHashRouter([
       { path: 'fixture', element: <SwappedView /> },
@@ -536,10 +510,8 @@ test('componentMismatch 报错路径可完整渲染,不再 TypeError', () => {
     },
   ];
   const coverage = productionRouterCoverage(routerSource, catalog);
-  // 共享层:数组形态(消费侧可安全 join)。
   assert.deepEqual(coverage.componentMismatch[0].catalogComponents, ['FixtureView']);
   assert.ok(Array.isArray(coverage.componentMismatch[0].catalogComponents));
-  // CLI 报错拼接:与 scripts/design-inventory.mjs 的失败路径同构,必须不抛异常。
   const mismatchLine = coverage.componentMismatch
     .map(
       (row) =>
@@ -547,7 +519,6 @@ test('componentMismatch 报错路径可完整渲染,不再 TypeError', () => {
     )
     .join('\n');
   assert.match(mismatchLine, /\/fixture: router 实际 SwappedView, catalog 登记 FixtureView/);
-  // 登记缺路径(undefined)也兜底成空数组,不炸 join。
   const missingPathCatalog = [
     {
       id: 'desktop.test.partial',
@@ -558,7 +529,6 @@ test('componentMismatch 报错路径可完整渲染,不再 TypeError', () => {
   const partial = productionRouterCoverage(routerSource, missingPathCatalog);
   if (partial.componentMismatch.length > 0) {
     assert.ok(Array.isArray(partial.componentMismatch[0].catalogComponents));
-    // 不抛即可:
     partial.componentMismatch[0].catalogComponents.join(' / ');
   }
 });
@@ -570,8 +540,6 @@ test('真实 router.tsx 的每条路由组件都与 catalog 的 routeEntryCompon
     [],
     `组件不一致: ${JSON.stringify(coverage.componentMismatch)}`,
   );
-  // 每个 routerPaths 非空的 surface 都必须登记 routeEntryComponents 且逐路径覆盖
-  // ——防未来新增路由面漏登记、或多路由 surface 漏某条路径的映射。
   const missingRegistration = catalogSurfaces().filter(
     (surface) =>
       (surface.routerPaths ?? []).length > 0 &&
@@ -616,13 +584,10 @@ test('styleRoot 路径不存在时 missingStyleRoots 报告,统计不静默归�
   ];
   const { surfaces, missingStyleRoots } = buildGeneratedSurfaces(ROOT, { catalog });
   assert.deepEqual(missingStyleRoots, ['apps/desktop/src/renderer/does-not-exist.tsx']);
-  // 存在的 root 照常统计;失效的 root 对应 surface 统计为 0——事实是「没有可统计文件」,
-  // 由 missingStyleRoots 让 CLI 报错,而不是让 0 假装是真实统计。
   const ok = surfaces.find((surface) => surface.id === 'desktop.test.surface');
   assert.ok(ok.styleSources.length > 0);
   const gone = surfaces.find((surface) => surface.id === 'desktop.test.gone');
   assert.deepEqual(gone.styleSources, []);
-  // 真实 catalog 上跑一遍:不得有失效 root。
   const real = buildGeneratedSurfaces(ROOT, {});
   assert.deepEqual(real.missingStyleRoots, []);
 });
@@ -647,7 +612,6 @@ test('薄壳 surface 经 extraStyleRoots 继承被委托 surface 的样式事实
   const login = surfaces.find((surface) => surface.id === 'desktop.auth.login');
   const addAccount = surfaces.find((surface) => surface.id === 'desktop.auth.add-account');
   assert.ok(login && addAccount);
-  // AddAccountLoginPage 渲染即委托 LoginPage;统计必须与登录页同一组事实源,不再全 0。
   assert.deepEqual(
     { tokens: addAccount.tokenCount, colors: addAccount.bareColors, radii: addAccount.bareRadii },
     { tokens: login.tokenCount, colors: login.bareColors, radii: login.bareRadii },
@@ -659,8 +623,6 @@ test('Orca 工作台继承会话视图样式事实,不再把聊天界面统计�
   const session = surfaces.find((surface) => surface.id === 'desktop.chat.session');
   const orca = surfaces.find((surface) => surface.id === 'desktop.chat.orca-workflow');
   assert.ok(session && orca);
-  // OrcaSplitView / OrcaWorkerPanel 直接渲染 <CCAgentSessionView compact orcaMode>,
-  // 样式事实必须覆盖会话视图本体(继承 desktop.chat.session),再叠加 Orca 包装层。
   assert.ok(
     orca.reachableComponents.includes('CCAgentSessionView'),
     'CCAgentSessionView 必须列入 orca 可达组件',
@@ -682,13 +644,10 @@ test('inventory 与 audit 共用语义色、注释与 fallback 分类', () => {
   `;
   const hits = filterInventoryBareColors(matchBareColors(stripJsComments(withComments)));
   assert.deepEqual(hits, ['#ff0000']);
-  // 4) 真实台账上不再有注释伪色:登录页的 #EDEDED/#1F1F1E/#104 全在注释里,
-  //    过滤后裸色基线只反映代码真实消费。
   const { surfaces } = buildGeneratedSurfaces(ROOT, {});
   const login = surfaces.find((surface) => surface.id === 'desktop.auth.login');
   assert.ok(login.bareColors < 42, `注释剥离应移除登录页注释色(实际 ${login.bareColors})`);
   const market = surfaces.find((surface) => surface.id === 'desktop.skillhub.market');
-  // market 的 2 个"裸颜色"全部是 hsl(var(--content-area)) → 归零。
   assert.equal(market.bareColors, 0);
 });
 
@@ -705,7 +664,6 @@ test('市场页直接渲染的子组件纳入样式统计', () => {
   assert.ok(market.styleRoots.includes('apps/desktop/src/renderer/features/skillhub/components'));
   const { surfaces } = buildGeneratedSurfaces(ROOT, {});
   const generated = surfaces.find((surface) => surface.id === 'desktop.skillhub.market');
-  // 子组件文件进统计后样式来源必须包含 MarketCard 等真实文件。
   assert.ok(
     generated.styleSources.some((file) => file.endsWith('components/MarketCard.tsx')),
     'MarketCard.tsx 必须进样式来源',
@@ -717,7 +675,6 @@ test('view 分支覆盖守卫: renderer 入口的 view→组件映射必须与 c
   const actualViews = new Map(VIEW_ENTRY_REL_PATHS.flatMap((entryPath) => [
     ...extractViewEntries(fs.readFileSync(path.join(ROOT, entryPath), 'utf8')),
   ]));
-  // 与源码实况钉死:当前 4 个 view 分支各自渲染的组件。
   assert.deepEqual(Object.fromEntries(actualViews), {
     'computer-permission-backdrop': 'ComputerPermissionBackdrop',
     'computer-permission-guide': 'ComputerPermissionGuideWindow',
@@ -737,7 +694,6 @@ test('view 分支覆盖守卫: renderer 入口的 view→组件映射必须与 c
 });
 
 test('extractViewEntries: view 名保留但渲染组件换了会被发现(fixture)', () => {
-  // 这正是「只比 view 名」防不住的场景:view 名不动,浮窗实现换成别的组件。
   const swapped = `
     const isVoiceInputOverlay = view === 'voice-input-overlay';
     if (isVoiceInputOverlay) {
@@ -749,7 +705,6 @@ test('extractViewEntries: view 名保留但渲染组件换了会被发现(fixtur
   assert.deepEqual(Object.fromEntries(mappings), {
     'voice-input-overlay': 'VoiceInputDictionaryToast',
   });
-  // 新增 view 分支。
   const added = `
     const isNewOverlay = view === 'brand-new-overlay';
     if (isNewOverlay) {
@@ -760,7 +715,6 @@ test('extractViewEntries: view 名保留但渲染组件换了会被发现(fixtur
   assert.deepEqual(Object.fromEntries(extractViewEntries(added)), {
     'brand-new-overlay': 'NewOverlay',
   });
-  // 注释里的 view === 不算(无 if 块时映射为空)。
   const withComment = `
     // view === 'commented-view' 已退役
     const isX = view === 'live-view';
@@ -795,10 +749,8 @@ test('CSS 文件同样剥块注释后统计,globals.css 注释色值不进基线
   assert.equal(stripped.includes('#102030'), true);
   const hits = filterInventoryBareColors(matchBareColors(stripped));
   assert.deepEqual(hits, ['#102030']);
-  // 真实 globals.css 上验证:剥注释后裸色显著低于未剥(注释示例色被剔除)。
   const { surfaces } = buildGeneratedSurfaces(ROOT, {});
   const shell = surfaces.find((surface) => surface.id === 'desktop.shell.main-layout');
-  // 上一轮口径(CSS 不剥注释)主窗口裸色为 92;剥注释后应显著下调。
   assert.ok(
     shell.bareColors < 92,
     `CSS 注释剥离后主窗口裸色应低于 92(实际 ${shell.bareColors})`,
@@ -859,19 +811,16 @@ test('主窗口壳纳入全局基础样式 globals.css', () => {
   const catalog = catalogSurfaces();
   const shell = catalog.find((surface) => surface.id === 'desktop.shell.main-layout');
   assert.ok(shell);
-  // main-entry.tsx 无条件导入 globals.css，其中 CINDY 皮肤段直接改写主窗口壳。
   assert.ok(
     shell.styleRoots.includes('apps/desktop/src/renderer/styles/globals.css'),
   );
   const { surfaces } = buildGeneratedSurfaces(ROOT, {});
   const generated = surfaces.find((surface) => surface.id === 'desktop.shell.main-layout');
   assert.ok(generated.styleSources.some((file) => file.endsWith('styles/globals.css')));
-  // globals.css 的 :root 渐变等真实色值进入统计,基线不再低报。
   assert.ok(generated.bareColors > 3, `globals.css 并入后裸色应高于 3(实际 ${generated.bareColors})`);
 });
 
 test('主窗口壳纳入 MainLayout 直接挂载的全局浮层', () => {
-  // MainLayout.tsx:1548,1601,1611,1615 直接渲染四个全局浮层,触发时都是生产可见 UI。
   const catalog = catalogSurfaces();
   const shell = catalog.find((surface) => surface.id === 'desktop.shell.main-layout');
   assert.ok(shell);
@@ -895,9 +844,6 @@ test('主窗口壳纳入 MainLayout 直接挂载的全局浮层', () => {
 });
 
 test('主窗口壳与右侧栏独立窗口纳入 RightSidebarShell 的实现目录', () => {
-  // RightSidebar.tsx:26,263 与 SidebarWindowLayout.tsx:31 都渲染
-  // features/right-sidebar/RightSidebarShell——TabBar/下拉/插件体/FileBrowserBody.css
-  // 的样式事实在那棵树里,只扫 wrapper/layout 目录会系统性低报。
   const rightSidebarTree = 'apps/desktop/src/renderer/features/right-sidebar';
   const catalog = catalogSurfaces();
   for (const surfaceId of ['desktop.shell.main-layout', 'desktop.window.sidebar']) {
@@ -931,8 +877,6 @@ test('主窗口壳与右侧栏独立窗口纳入 RightSidebarShell 的实现目�
 });
 
 test('设置页纳入 sortable.css（providers tab 拖拽行样式）', () => {
-  // ProvidersSection.tsx:2426 的 provider-settings-sortable-row 样式定义在
-  // sortable.css:88-109,由 main-entry.tsx:53 无条件导入。
   const catalog = catalogSurfaces();
   const settings = catalog.find((surface) => surface.id === 'desktop.settings');
   assert.ok(settings);
@@ -945,8 +889,6 @@ test('设置页纳入 sortable.css（providers tab 拖拽行样式）', () => {
 });
 
 test('独立窗口 surface 纳入各自 entry 导入的 globals.css', () => {
-  // resource-usage-entry.tsx / sidebar-window-entry.tsx 都直接导入 globals.css,body/#root 基础
-  // 样式与窗口专用规则在这些窗口实际生效。
   const globalsPath = 'apps/desktop/src/renderer/styles/globals.css';
   const catalog = catalogSurfaces();
   for (const surfaceId of [
@@ -970,15 +912,12 @@ test('独立窗口 surface 纳入各自 entry 导入的 globals.css', () => {
       generated.styleSources.some((file) => file.endsWith('styles/globals.css')),
       `${surfaceId} 统计必须含 globals.css`,
     );
-    // 三个窗口此前只报 4 tokens / 2 bare colors——并入全局样式后基线显著上调。
     assert.ok(generated.tokenCount > 4, `${surfaceId} token 应高于 4(实际 ${generated.tokenCount})`);
     assert.ok(generated.bareColors > 2, `${surfaceId} 裸色应高于 2(实际 ${generated.bareColors})`);
   }
 });
 
 test('语音浮窗纳入 globals.css 与直接渲染的 VoiceInputStatusNotice', () => {
-  // voice-input-overlay-entry.tsx 加载 globals.css（含 data-voice-input-overlay 透明根规则）；
-  // VoiceInputOverlay.tsx:1521 直接渲染 VoiceInputStatusNotice。
   const catalog = catalogSurfaces();
   const overlay = catalog.find((surface) => surface.id === 'desktop.window.voice-overlay');
   assert.ok(overlay);
@@ -991,15 +930,12 @@ test('语音浮窗纳入 globals.css 与直接渲染的 VoiceInputStatusNotice',
   const generated = surfaces.find((surface) => surface.id === 'desktop.window.voice-overlay');
   assert.ok(generated.styleSources.some((file) => file.endsWith('VoiceInputStatusNotice.tsx')));
   assert.ok(generated.styleSources.some((file) => file.endsWith('styles/globals.css')));
-  // 此前 8/2/10——并入全局样式与状态条后基线显著上调。
   assert.ok(generated.tokenCount > 8, `token 应高于 8(实际 ${generated.tokenCount})`);
   assert.ok(generated.bareColors > 2, `裸色应高于 2(实际 ${generated.bareColors})`);
   assert.ok(generated.bareRadii > 10, `裸圆角应高于 10(实际 ${generated.bareRadii})`);
 });
 
 test('裸圆角统计覆盖 React style 对象的 camelCase borderRadius', (t) => {
-  // CI #8356: scan the production generator with an isolated source fixture.
-  // UI refactors may legitimately remove radii; the scanner's contract stays fixed.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-radius-inventory-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = 'apps/desktop/src/renderer/fixture.tsx';
@@ -1017,7 +953,6 @@ test('裸圆角统计覆盖 React style 对象的 camelCase borderRadius', (t) =
 
 test('renderer 模块图入口双向核对: index.tsx 的参数→入口模块映射必须与 catalog 一致', () => {
   const actualEntries = extractRendererEntries(fs.readFileSync(RENDERER_INDEX_PATH, 'utf8'));
-  // 治理合同 §2.1：独立编辑／回放窗口也必须登记，避免入口扫描错位或遗漏样式。
   assert.deepEqual(Object.fromEntries(actualEntries), {
     view: './voice-input-overlay-entry',
     cloudLoginWindow: './cloud-login-entry',
@@ -1046,7 +981,6 @@ test('renderer 模块图入口双向核对: index.tsx 的参数→入口模块�
 });
 
 test('extractRendererEntries: 参数保留但分支换入口模块会被发现(fixture)', () => {
-  // 这正是「只核参数名」防不住的场景:参数不动,窗口实现换成新入口。
   const swapped = `
     const urlParams = new URLSearchParams(window.location.search);
     const isSidebarWindow = urlParams.get('sidebarWindow') === '1';
@@ -1058,7 +992,6 @@ test('extractRendererEntries: 参数保留但分支换入口模块会被发现(f
   assert.deepEqual(Object.fromEntries(extractRendererEntries(swapped)), {
     sidebarWindow: './brand-new-window-entry',
   });
-  // 新增参数入口。
   const added = `
     const urlParams = new URLSearchParams(window.location.search);
     const isNew = urlParams.get('brandNewWindow') === '1';
@@ -1067,7 +1000,6 @@ test('extractRendererEntries: 参数保留但分支换入口模块会被发现(f
   assert.deepEqual(Object.fromEntries(extractRendererEntries(added)), {
     brandNewWindow: './brand-new-entry',
   });
-  // 注释里的 urlParams.get 不算（无 import 分支时映射为空）。
   const withComment = `
     // urlParams.get('retired-window') 已退役
     const isX = urlParams.get('live-window') === '1';
@@ -1089,7 +1021,6 @@ test('extraStyleRoots 失效引用会被报告,不静默展开为空', () => {
       ...base,
       id: 'desktop.test.thin-shell',
       styleRoots: [],
-      // 引用不存在的 surface ID —— 必须报 dangling,不能静默丢继承。
       extraStyleRoots: ['desktop.test.does-not-exist'],
     },
   ];
@@ -1097,7 +1028,6 @@ test('extraStyleRoots 失效引用会被报告,不静默展开为空', () => {
   assert.deepEqual(danglingExtraStyleRoots, ['desktop.test.thin-shell → desktop.test.does-not-exist']);
   const thin = surfaces.find((surface) => surface.id === 'desktop.test.thin-shell');
   assert.deepEqual(thin.styleSources, []);
-  // 真实 catalog 上不得有失效引用。
   const real = buildGeneratedSurfaces(ROOT, {});
   assert.deepEqual(real.danglingExtraStyleRoots, []);
 });
@@ -1168,7 +1098,6 @@ test.describe('CLI', { concurrency: false }, () => {
   });
 
   test('CLI 连续两次 generate,GENERATED 区块字节一致', () => {
-    // 同样在临时拷贝上跑(CINDY_INVENTORY_DOC):真实台账文件不受测试写盘影响。
     const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'design-inventory-idem-'));
     const sandboxDoc = path.join(sandbox, 'design-inventory.md');
     fs.copyFileSync(INVENTORY_PATH, sandboxDoc);
@@ -1192,9 +1121,6 @@ test.describe('CLI', { concurrency: false }, () => {
   });
 
   test('CLI 测试不改写真实台账文件', () => {
-    // 钉死 CINDY_INVENTORY_DOC 沙箱机制的意图:CLI 测试组跑完后,真实台账文件的
-    // 字节必须与本组开始前一致。对比「组内首个用例开跑前」的快照而非 git HEAD,
-    // 开发者未提交的台账改动不算测试污染。
     const before = fs.readFileSync(INVENTORY_PATH, 'utf8');
     const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'design-inventory-guard-'));
     const sandboxDoc = path.join(sandbox, 'design-inventory.md');
@@ -1218,8 +1144,6 @@ test.describe('CLI', { concurrency: false }, () => {
   });
 
   test('CLI generate 不写日期:连续生成字节一致,--check 通过', () => {
-    // 在临时目录拷贝上跑 CLI（CINDY_INVENTORY_DOC 重定向写读）：统计仍扫真实源码，
-    // 但 generate 不再改写受版本控制的真实台账——跨日跑 test:runner 不留脏工作区。
     const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'design-inventory-cli-'));
     const sandboxDoc = path.join(sandbox, 'design-inventory.md');
     fs.copyFileSync(INVENTORY_PATH, sandboxDoc);
@@ -1230,8 +1154,6 @@ test.describe('CLI', { concurrency: false }, () => {
         env: { ...process.env, CINDY_INVENTORY_DOC: sandboxDoc },
       });
     try {
-      // GENERATED 只取决于源码树:不写生成日期,不同日期各自重新生成的分支
-      // 不会在日期行上合并冲突。
       const gen = run([]);
       assert.equal(gen.status, 0, gen.stderr || gen.stdout);
       const doc = fs.readFileSync(sandboxDoc, 'utf8');
@@ -1257,7 +1179,6 @@ test('os.tmpdir 仅作隔离证明:测试不得把绝对路径写进 GENERATED',
   assert.equal(generated.includes(ROOT), false);
 });
 
-// Mobile routes use POSIX repository-relative paths on every host OS.
 test('Mobile actual route families and shared visible consumers are discoverable without claiming migration', async () => {
   const { mobileRouteCoverage, mobileCatalogSurfaces } = await import('../shared/design-inventory.mjs');
   const coverage = mobileRouteCoverage(ROOT);

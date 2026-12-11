@@ -1,6 +1,3 @@
-/**
- * registryService.test.ts — CRUD + 并发 + 损坏文件容忍 单测
- */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,8 +6,6 @@ import { randomUUID } from 'node:crypto';
 
 let userDataDir: string;
 
-// ── setup ─────────────────────────────────────────────────────────────────────
-
 beforeEach(() => {
   userDataDir = path.join(os.tmpdir(), `registry-svc-test-${randomUUID()}`);
 });
@@ -18,7 +13,7 @@ beforeEach(() => {
 afterEach(() => {
   try {
     fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch { /* ignore */ }
+  } catch { }
 });
 
 let addInstall: typeof import('../registryService.js').addInstall;
@@ -91,6 +86,34 @@ function expectInstall(entry: StoredInstall | null | undefined): StoredInstall {
 }
 
 describe('addInstall', () => {
+  it.each(['legacy manifest', 'backup manifest'])('does not publish a %s repair when a guarded import expires during the read', async (source) => {
+    const skillName = 'my-skill';
+    const existing = createSkillDir(skillName);
+    const primary = manifestPath(skillName);
+    const backup = backupManifestPath(skillName);
+    const selected = source === 'legacy manifest' ? primary : backup;
+    const raw = JSON.stringify({ schemaVersion: 1, skillName, installs: { [existing]: makeEntry() } });
+    fs.mkdirSync(path.dirname(selected), { recursive: true });
+    fs.writeFileSync(selected, raw);
+    const readFile = fs.promises.readFile;
+    const expired = new Error('account changed');
+    let current = true;
+    const spy = vi.spyOn(fs.promises, 'readFile').mockImplementation(async (file, options) => {
+      const result = await readFile.call(fs.promises, file, options);
+      if (file === selected) current = false;
+      return result;
+    });
+    try {
+      await expect(addInstall(skillName, globalPath, makeEntry(), { check: () => {
+        if (!current) throw expired;
+      } })).rejects.toBe(expired);
+      expect(fs.readFileSync(selected, 'utf8')).toBe(raw);
+      expect(fs.existsSync(source === 'legacy manifest' ? backup : primary)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('新建文件 + 读回一致', async () => {
     const entry = makeEntry();
     await addInstall('my-skill', globalPath, entry);
@@ -146,9 +169,7 @@ describe('addInstall', () => {
   });
 
   it('manifest 文件存在但 skillName 不符 → 抛 REGISTRY_CORRUPTED', async () => {
-    // 先写一个正常的文件
     await addInstall('my-skill', globalPath, makeEntry());
-    // 再手动改 skillName 字段
     const root = path.join(userDataDir, 'skillhub', 'manifests');
     const filePath = path.join(root, 'my-skill.json');
     const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
@@ -217,7 +238,6 @@ describe('updateInstall', () => {
     const entry = expectInstall(await getInstall('my-skill', globalPath));
     expect(entry.version).toBe('2');
     expect(entry.folderHash).toBe('new');
-    // 未更新字段保持原样
     expect(entry.authorId).toBe('user_alice');
   });
 
@@ -319,7 +339,6 @@ describe('removeInstall', () => {
     await removeInstall('my-skill', globalPath);
     const manifest = await readManifest('my-skill');
     expect(manifest).toBeNull();
-    // 文件确实不存在
     expect(fs.existsSync(manifestPath('my-skill'))).toBe(false);
     expect(fs.existsSync(backupManifestPath('my-skill'))).toBe(false);
   });
@@ -436,8 +455,6 @@ describe('backup restore compatibility', () => {
 });
 
 describe('guarded registry writes keep an unreadable backup', () => {
-  // Counterexample: main manifest gone, the only backup holds another live install. Two swallowed
-  // read errors made reconcile report success and overwrite that backup with one new record.
   it.each([undefined, () => {}])('stops when the backup read fails with EIO and leaves it untouched (guard: %s)', async (check) => {
     const installPath = createSkillDir('existing-skill');
     await addInstall('existing-skill', installPath, makeEntry({ version: '1' }));
@@ -464,7 +481,6 @@ describe('guarded registry writes keep an unreadable backup', () => {
       expect(fs.readFileSync(backupManifestPath('existing-skill'), 'utf-8')).toBe(backupBefore);
       expect(fs.existsSync(manifestPath('existing-skill'))).toBe(false);
     } finally { readFile.mockRestore(); }
-    // The original install record is still recoverable once the volume answers again.
     const recovered = await getInstall('existing-skill', installPath);
     expect(recovered?.version).toBe('1');
   });
@@ -530,7 +546,6 @@ describe('guarded registry writes keep an unreadable backup', () => {
 
 describe('并发安全', () => {
   it('同 skillName 多次并发 addInstall → 最终 installs 条目数正确（无竞态）', async () => {
-    // withLock 的 100 并发压力在 lock.test.ts 覆盖；这里验证 registry IO 接锁后不会丢 entry。
     const installCount = 20;
     const tasks = Array.from({ length: installCount }, (_, i) => {
       const p = path.join(`/projects/p${i}`, '.claude', 'skills', 'concurrent-skill');
@@ -540,7 +555,6 @@ describe('并发安全', () => {
     await Promise.all(tasks);
 
     const manifest = expectManifest(await readManifest('concurrent-skill'));
-    // 不同路径都应该保留下来，不能被最后一次写覆盖成单条。
     expect(Object.keys(manifest.installs)).toHaveLength(installCount);
   });
 });

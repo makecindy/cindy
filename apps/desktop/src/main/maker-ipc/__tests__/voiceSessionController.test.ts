@@ -314,8 +314,6 @@ describe('createVoiceSessionController', () => {
 
   it('reports started when an idle session drains immediately, and queued with position when busy', async () => {
     const h = createHarness();
-    // Idle session: dispatchBotSessionMessage returns wakeKind: 'queued' (autoReviewUserText path),
-    // and coordinator starts consuming immediately.
     const started = await h.controller.dispatch({
       targetSessionId: 'sess-1',
       clientId: 'voice-task:c1:u1',
@@ -328,7 +326,6 @@ describe('createVoiceSessionController', () => {
     expect(started.ok).toBe(true);
     expect(started.delivery).toBe('started');
 
-    // Busy session with existing queue item: reports queued + position + canSteer.
     h.live.running = true;
     h.pending.push(makeQueuedItem('other-1', 'first'));
     h.inspection.push(
@@ -523,9 +520,69 @@ describe('createVoiceSessionController', () => {
     expect(miss.recentInView?.[0]?.id).toBe('sess-billing');
   });
 
-  // 测试价值：生产入口 createVoiceSessionController.stopTurn / getState 与 summarizeInteractionRequestForVoice；
-  // 保护 waiting-for-safe-point 与 unconfirmed 停止不再被误映射为已确认 stopped，并保护挂起审批/提问摘要脱敏输出且过滤 async 提问；
-  // 最小失败输入为返回 waiting-for-safe-point / unconfirmed 及含 Bearer 令牌的权限请求；现有用例仅测 requested→stopped；tier unit。
+  it('aligns voice listTasks with Task Inbox following and projectMuted rules', async () => {
+    const now = 1_700_000_000_000;
+    const h = createHarness({
+      now: () => now,
+      queryFollowingSessionIds: vi.fn(async () => new Set(['sess-followed'])),
+      isProjectMuted: (row) => row.projectDir === '/code/muted-repo',
+      queryVisibleSessions: vi.fn(async () => [
+        {
+          id: 'sess-followed',
+          title: 'PR 跟进任务',
+          status: 'active',
+          source: 'desktop',
+          workspaceKind: 'code',
+          workingDir: '/code/cindy',
+          projectDir: '/code/cindy',
+          summary: null,
+          listPreview: null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          userSendAt: now - 20_000,
+          lastActivityAt: now - 10_000,
+          inboxHandledAt: now - 5_000,
+          activeTurnStartedAt: null,
+          lastTurnEndedAt: now - 10_000,
+          clearedAt: null,
+          createdAt: now - 60_000,
+          companionRole: null,
+          companionName: null,
+        },
+        {
+          id: 'sess-muted',
+          title: '静音项目里的任务',
+          status: 'active',
+          source: 'desktop',
+          workspaceKind: 'code',
+          workingDir: '/code/muted-repo',
+          projectDir: '/code/muted-repo',
+          summary: null,
+          listPreview: null,
+          pinnedAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          userSendAt: now - 20_000,
+          lastActivityAt: now - 10_000,
+          inboxHandledAt: null,
+          activeTurnStartedAt: null,
+          lastTurnEndedAt: now - 10_000,
+          clearedAt: null,
+          createdAt: now - 60_000,
+          companionRole: null,
+          companionName: null,
+        },
+      ]),
+      getSessionActivity: vi.fn(async (sid) => makeActivity({ sessionId: sid, phase: 'idle', attention: false })),
+    });
+
+    const working = await h.controller.listTasks!({ view: 'working', limit: 10 });
+    expect(working.ok).toBe(true);
+    expect(working.counts).toEqual({ inbox: 0, working: 1, needsAttention: 0 });
+    expect(working.tasks.map((t) => t.id)).toEqual(['sess-followed']);
+  });
+
   it('preserves unconfirmed stop statuses and projects redacted pendingInteraction summaries', async () => {
     const h = createHarness({
       stopSessionTurn: vi
@@ -653,7 +710,6 @@ describe('createVoiceSessionController', () => {
       options: ['立即部署', '先取消'],
     });
 
-    // Non-blocking async questions must not trigger waiting_interaction alerts.
     expect(
       summarizeInteractionRequestForVoice({
         requestId: 'q-async-1',
@@ -664,9 +720,6 @@ describe('createVoiceSessionController', () => {
     ).toBeNull();
   });
 
-  // 测试价值：生产入口 summarizeInteractionRequestForVoice（摘要经 getPendingInteractionSummary 发给外部语音供应商）；
-  // 保护直接 MCP 工具的 `input.name` 是业务参数（如联系人姓名），不被当成工具名外发，只有 call_tool 分发器才读 `input.name`；
-  // 最小失败输入为 mcp__contacts__create_contact 带 name 参数；tier unit。
   it('keeps direct MCP argument values out of voice approval summaries', () => {
     expect(summarizeInteractionRequestForVoice({
       requestId: 'perm-mcp-direct',

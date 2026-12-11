@@ -1,10 +1,3 @@
-/**
- * Registry entries for the local Agent browser settings channels:
- * - `maker:browser:open-for-login`
- * - `maker:browser:status`
- * Sorted by channel name.
- */
-
 import type { HostIpcEntry } from '../hostIpcRegistry.js';
 
 export const MAKER_BROWSER_IPC: readonly HostIpcEntry[] = [

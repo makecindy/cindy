@@ -7,14 +7,8 @@ import type {
 } from './forgeIconConversionProtocol.js';
 
 export const FORGE_ICON_CONVERT_TIMEOUT_MS = 5_000;
-/**
- * 失败后首轮等待 utility process 回收的有界隔离窗口。调用方在请求失败时
- * 已经立即回退默认图标；窗口只保护后续转换不与旧 native 任务重叠。
- */
 export const FORGE_ICON_CONVERT_TERMINATION_GRACE_MS = 1_000;
-/** 首轮回收窗口内的 PID 探活间隔。 */
 export const FORGE_ICON_CONVERT_TERMINATION_POLL_MS = 100;
-/** 无法确认死亡时的低频 quarantine 探活间隔。 */
 export const FORGE_ICON_CONVERT_QUARANTINE_POLL_MS = 1_000;
 
 export interface ForgeIconConversionChildLike {
@@ -31,7 +25,6 @@ interface ForgeIconConverterOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
   terminationGraceMs?: number;
-  /** 测试可注入；生产默认使用 process.kill(pid, 0)。 */
   isPidAlive?: (pid: number) => boolean;
 }
 
@@ -46,13 +39,6 @@ interface ActiveForgeIconConversion {
   terminationEscalated?: boolean;
 }
 
-/**
- * 一次只运行一个隔离转换进程；繁忙时直接回退默认图标，不排队。
- * Sharp/libvips 不在 Electron main 内运行：wall-clock 超时会 kill 整个 utility
- * process，锁由子进程 exit 或确认 PID 已死亡后释放，不依赖可能永不 settle 的
- * native promise。若系统无法确认 PID 已死亡，进入低频 quarantine，宁可继续
- * 回退默认图标，也不与仍可能存活的旧 native 任务并发。
- */
 export function createForgeIconConverter(options: ForgeIconConverterOptions) {
   const timeoutMs = options.timeoutMs ?? FORGE_ICON_CONVERT_TIMEOUT_MS;
   const maxOutputBytes = options.maxOutputBytes ?? GHOST_ICON_PORTABLE_MAX_BYTES;
@@ -111,7 +97,6 @@ export function createForgeIconConverter(options: ForgeIconConverterOptions) {
         try {
           return !isPidAlive(pid);
         } catch {
-          // 探活失败时按 alive/unknown 处理，避免与仍可能存活的旧进程并发。
           return false;
         }
       };
@@ -127,8 +112,6 @@ export function createForgeIconConverter(options: ForgeIconConverterOptions) {
       const pollTermination = (): void => {
         if (active !== state) return;
         if (childIsKnownDead()) {
-          // 只有明确确认 PID 已不存在时，才能在缺失 exit 事件的情况下释放
-          // 单飞槽；这也避免 PID 被复用时误判旧进程已结束。
           release();
           return;
         }
@@ -145,11 +128,8 @@ export function createForgeIconConverter(options: ForgeIconConverterOptions) {
         if (!state.terminationEscalated) {
           state.terminationEscalated = true;
           try {
-            // 首轮窗口仍存活时再 best-effort kill 一次；不直接按 PID 发信号，
-            // 避免 PID reuse 误杀无关进程。
             child.kill();
           } catch {
-            // 继续 quarantine，直到 exit 或探活明确确认 PID 已死亡。
           }
         }
         scheduleTerminationPoll(FORGE_ICON_CONVERT_QUARANTINE_POLL_MS);
@@ -157,13 +137,10 @@ export function createForgeIconConverter(options: ForgeIconConverterOptions) {
       const requestTermination = (): void => {
         if (state.terminationStartedAt !== undefined) return;
         state.terminationStartedAt = Date.now();
-        // Electron 会在进程结束后把 child.pid 清空；kill 前保存最后一次有效值，
-        // 即使 exit 事件丢失，后续探活仍能确认旧进程已经消失。
         rememberPid();
         try {
           child.kill();
         } catch {
-          // 仍进入有界隔离窗口；当前请求已经失败，后续调用暂时走默认图标回退。
         }
         pollTermination();
       };
@@ -171,9 +148,6 @@ export function createForgeIconConverter(options: ForgeIconConverterOptions) {
         if (state.settled) return;
         state.settled = true;
         clearTimer();
-        // Keep the slot occupied until exit or a confirmed-dead PID. The response
-        // can arrive just before the process is reaped; releasing here could start
-        // a second Sharp process while the first one is shutting down.
         requestTermination();
         operation();
       };
@@ -181,9 +155,6 @@ export function createForgeIconConverter(options: ForgeIconConverterOptions) {
         if (state.settled) return;
         state.settled = true;
         clearTimer();
-        // 超时/请求失败时不能在 kill 请求后立刻释放：先等 Electron 确认 exit
-        // 或 PID 已死亡，防止旧 native 任务尚未停止时立刻启动第二个子进程。
-        // 当前请求已经立即拒绝，由上层回退默认图标。
         requestTermination();
         reject(error);
       };
@@ -205,8 +176,6 @@ export function createForgeIconConverter(options: ForgeIconConverterOptions) {
       child.on('error', (type, location) => {
         const error = new Error(`AI 图标转换进程异常:${type}${location ? `(${location})` : ''}`);
         if (!state.settled) failAndTerminate(error);
-        // 当前请求已在 failAndTerminate 中立即拒绝；槽位等 exit 或确认 PID
-        // 已死亡后释放，防止 error 后旧进程尚未退出时立刻启动第二个进程。
       });
       child.on('exit', (code) => {
         clearTimer();
@@ -241,8 +210,6 @@ function defaultIsPidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    // 只有 ESRCH 能证明 PID 已不存在；EPERM、EINVAL 等未知结果一律
-    // 按存活/未知处理，避免在旧 utility process 仍可能运行时启动新进程。
     return (error as NodeJS.ErrnoException).code !== 'ESRCH';
   }
 }

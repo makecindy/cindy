@@ -1,22 +1,9 @@
-//! 一阵一阵的业务数据能不能跑满线路（docs/agent-net-session-plan.md 第 7 节第 7 条，2026-11-14）。
-//!
-//! 和 Cindy 的实际用法一样：两端一直有零星小消息（每 500 毫秒各发 200 字节），大数据一阵一阵地来。
-//! 先由 B 向 A 传 1 MiB（A 只回确认），停 2 秒；再由 A 向 B 传三次 1 MiB，中间分别停 2 秒、5 秒。
-//! 每一阵从写入到对端读完算用时，利用率 = 1 MiB ÷ 用时 ÷ 线路速率。
-//!
-//! 和上一轮的 `exp_burst.rs` 相同，多了三个开关（2026-11-14 自动窗口）：`AGENT_NET_WINDOW` 设收发窗口（分片数），
-//! `AGENT_NET_SEND_BUFFER_MIB` 设每条流发送缓冲的上限（默认 4），`AGENT_NET_BULK_MIB` 设每阵大小（默认 1）；
-//! 不设 `AGENT_NET_WINDOW` 时用 `Config::default()`。另加两条线路（跨地区 50M 200ms、千兆 1G 20ms）和缓冲峰值。
-//!
-//! 运行：`AGENT_NET_WINDOW=8192 AGENT_NET_SEND_BUFFER_MIB=24 AGENT_NET_BULK_MIB=20 cargo test --profile sim -p agent-net-sim --test exp_window -- --nocapture`
-//! `AGENT_NET_TRACE=线路名` 时打印每个种子的四阵用时，和 `AGENT_NET_SEED`（默认第一个）上 A 每 50 毫秒的带宽估计、节奏、往返。
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use agent_net_core::{Config, Connection};
 use agent_net_sim::{Link, LinkProfile};
 
-/// AGENT_NET_BULK_MIB 设每阵的大小，默认 1 MiB。
 fn bulk() -> u64 { std::env::var("AGENT_NET_BULK_MIB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(1) << 20 }
 const TAP: u64 = 200;
 const TAP_EVERY_US: u64 = 500_000;
@@ -28,21 +15,17 @@ struct Net {
     heap: BinaryHeap<Reverse<(u64, u64, usize, Vec<u8>)>>,
     order: u64,
     now: u64,
-    /// 每一端还没写进连接的字节数，和已经交给连接的总字节数。
     pending: [u64; 2],
     written: [u64; 2],
-    /// 每一端读到的总字节数（对端写的）。
     read: [u64; 2],
     next_tap: u64,
     trace: bool,
     next_trace: u64,
-    /// 两端各自缓冲占用的峰值（字节）。
     peak: [usize; 2],
 }
 
 impl Net {
     fn new(profile: &LinkProfile, seed: u64, trace: bool) -> Self {
-        // AGENT_NET_WINDOW=1024：发送、接收窗口都改成这么多个包，发送缓冲 4 MiB。
         let config = match std::env::var("AGENT_NET_WINDOW").ok().and_then(|v| v.parse::<u32>().ok()) {
             Some(window) => Config { send_window: window, recv_window: window,
                 send_buffer_bytes: std::env::var("AGENT_NET_SEND_BUFFER_MIB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(4) << 20, ..Config::default() },
@@ -137,10 +120,8 @@ impl Net {
         self.now = next.max(now + 1);
     }
 
-    /// `side` 写 `bytes`，返回对端读完它用了多少微秒。
     fn burst(&mut self, side: usize, bytes: u64) -> u64 {
         let start = self.now;
-        // 已写进连接的和还在排队的都在这一阵前面。
         let target = self.written[side] + self.pending[side] + bytes;
         self.pending[side] += bytes;
         while self.read[1 - side] < target && self.now < LIMIT_US {

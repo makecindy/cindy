@@ -1,6 +1,3 @@
-// The caller holds the only job handle. Attach either this coordinator before it starts
-// any workers, or a gated child before granting it permission to launch descendants.
-// Windows closes the handle on process teardown, including forced termination.
 export const WINDOWS_PROCESS_JOB_SOURCE = `
 using System;
 using System.ComponentModel;
@@ -35,7 +32,6 @@ public static class CindyWindowsProcessJob {
   static extern IntPtr GetCurrentProcess();
   [DllImport("kernel32.dll")]
   static extern bool CloseHandle(IntPtr handle);
-  // Intentionally kept open until OS process teardown, never inherited by a child.
   static IntPtr ownedJob;
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool TerminateJobObject(IntPtr job, uint exitCode);
@@ -62,7 +58,7 @@ public static class CindyWindowsProcessJob {
     IntPtr job = CreateJobObject(IntPtr.Zero, null);
     if (job == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
     ExtendedLimits limits = new ExtendedLimits();
-    limits.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    limits.Basic.Flags = 0x2000;
     if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits)))
         || !AssignProcessToJobObject(job, process)) {
       int error = Marshal.GetLastWin32Error();

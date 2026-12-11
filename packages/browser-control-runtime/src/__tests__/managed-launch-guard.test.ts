@@ -16,12 +16,6 @@ import {
   runWithManagedLaunchGuard,
 } from '../shim/managed-launch-guard.js';
 
-// The host threads its write/owner guard through the runtime so a launch that
-// was admitted before an async probe cannot still write the managed profile or
-// start a process afterwards. These tests exercise the real guard shim and the
-// vendored launcher's guard calls; Chrome itself is never started (the guard
-// refuses first, and fs/spawn are in-memory fakes in the positive control).
-
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
   spawn: vi.fn(),
@@ -53,9 +47,6 @@ vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (orig
   readChromeVersion: vi.fn(async () => ({ webSocketDebuggerUrl: 'ws://127.0.0.1:18800/devtools/browser/test' })),
 }));
 
-// Mocked dispatch: runs the production guard boundary exactly like the vendored
-// start path (a throw inside becomes a 500 response), so runtime.call can be
-// checked for carrying the guard and restoring the host's original error.
 const dispatchMock = vi.hoisted(() => vi.fn());
 vi.mock('../_generated/extension/src/browser/local-dispatch.runtime.js', () => ({
   dispatchBrowserControlRequest: dispatchMock,
@@ -167,7 +158,6 @@ describe('managed launch guard', () => {
     let calls = 0;
     const guard = () => {
       calls += 1;
-      // 1: profile write allowed; 2: decoration check; 3: first spawn refused.
       if (calls >= 3) throw revoked;
     };
     await expect(runWithManagedLaunchGuard(guard, launch)).rejects.toBeInstanceOf(ManagedLaunchRefusedError);
@@ -187,7 +177,6 @@ describe('managed launch guard', () => {
       try {
         assertManagedLaunchAllowed();
       } catch (err) {
-        // The vendored dispatcher converts throws into a generic 500 body.
         return { status: 500, body: { error: String(err) } };
       }
       return { status: 200, body: { ok: true } };

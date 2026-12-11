@@ -74,7 +74,6 @@ export async function importProjectIcon(
   );
   return result.url;
 }
-/** Only called after the profile is persisted, under its owner write lock. */
 export async function releasePreviousProjectImages(
   projectKey: string,
   icon: string | null,
@@ -160,7 +159,6 @@ export async function readProjectIconBytes(
       return dataUrl;
     }
   } catch {
-    // Graceful fallback to original PNG if sharp is unavailable or transcoding fails.
   }
 
   return `data:image/png;base64,${result.buffer.toString('base64')}`;

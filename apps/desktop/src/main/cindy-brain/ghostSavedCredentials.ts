@@ -18,16 +18,12 @@ interface Deps {
   withMutationLock<T>(id: string, task: () => T | Promise<T>): Promise<T>;
 }
 
-/** Existing owner-scoped vault, source catalogue and trusted selection; no
- * credential copies or grant store. The ordinary key carries a non-secret
- * marker so unused credentials keep their existing single-read path. */
 export class GhostSavedCredentialManager {
   constructor(private readonly deps: Deps) {}
 
   private reference(id: string, key: string, strict = false): GhostSavedCredentialReference | null {
     const read = strict ? this.deps.vault.readStrict ?? this.deps.vault.read : this.deps.vault.read;
     if (read(id, key) !== GHOST_SAVED_CREDENTIAL_MARKER) return null;
-    // Cleanup must not mistake a keyring/IO failure for an absent reference.
     const raw = strict ? read(id, referenceKey(key)) : undefined;
     try {
       const ref = JSON.parse((strict ? raw : read(id, referenceKey(key))) ?? 'null') as GhostSavedCredentialReference | null;
@@ -37,8 +33,6 @@ export class GhostSavedCredentialManager {
     } catch { return null; }
   }
 
-  /** Only an explicit uninstall/source archive calls this, never resolve().
-   * Archive keys belong to the existing reversible user-data transaction. */
   async relocateSourceReferences(from: string, to: string | null, targets: readonly { instanceKey: string; keys: readonly string[] }[]): Promise<void> {
     for (const target of targets) {
       const suffix = referenceKey('');
@@ -78,7 +72,6 @@ export class GhostSavedCredentialManager {
     if (!hosts.length || !hosts.every(host => sourceHosts.some(cap => ghostNetworkHostPatternWithinCap(host, cap)))) return null;
     const value = row ? this.deps.connections.resolveTokenByHost(ref.instanceKey, ref.secretKey, row.host)
       : this.deps.vault.read(ref.instanceKey, ref.secretKey);
-    // Never follow another reference or expose Host identity / OAuth / Node-only secrets.
     if (!value || value === GHOST_SAVED_CREDENTIAL_MARKER) return null;
     const option: GhostReusableSavedCredential = { ...ref, pluginName: source.name,
       label: row ? row.label ?? row.host : secret!.label, scopes: [] };

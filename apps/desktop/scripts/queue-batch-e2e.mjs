@@ -1,13 +1,3 @@
-// Manual Electron E2E (orca-team-architecture 1d, #15299 and #15296).
-// Production entry: real Desktop enqueue/queue controls, Codex native Responses
-// and real cindy_helper/cindy_orca MCP tools, SQLite history and rewind UI.
-// Existing unit coverage cannot observe which native requests actually reach the model.
-// Minimum failing input: a busy receiver with two adjacent eligible rows, or one
-// independently revoked grant; three rows distinguish interior boundaries.
-// This uses a fresh, isolated, loopback-only profile; never the user's live app.
-// Run from a terminal in the repo root: pnpm test:e2e:queue-batch
-// (optional --case=P1,P2,R1; --engine=claude-code,pi runs P1/R1 for both).
-// A macOS PTY keeps the isolated dev child owned.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { appendFile, lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -66,7 +56,6 @@ async function until(description, read, timeoutMs = 25_000) {
 
 async function launchDesktop(port, sandbox, evidenceDir) {
   const env = { ...process.env, XDT_CDP_PORT: String(port) };
-  // Let the trusted launcher derive the isolated profile from the fresh name.
   delete env.XDT_USER_DATA_DIR;
   delete env.XDT_USER_DATA_DIR_EPOCH;
   delete env.XDT_ISOLATED_NAME;
@@ -77,9 +66,6 @@ async function launchDesktop(port, sandbox, evidenceDir) {
   for (const name of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
     'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) delete env[name];
   env.XDT_DISABLE_MODELS_FETCH = '1';
-  // Use the same trusted launcher as restart:desktop:remote. Keep its child
-  // alive through a cold build (which can exceed the normal 180s UI budget).
-  // The launcher itself runs the dependency/asset checks via desktop dev.
   if (process.platform === 'darwin') assert.ok(process.stdin.isTTY, 'Run in a terminal (TTY) on macOS');
   const args = [path.join(root, 'scripts/restart-desktop-remote.mjs'),
     `--region=${region}`, `--isolated=${sandbox}`, '--isolated-auth', '--mock', '--passive', '--refuse-running'];
@@ -92,8 +78,6 @@ async function launchDesktop(port, sandbox, evidenceDir) {
   child.stderr.on('data', chunk => { void appendFile(log, chunk); });
   child.on('error', error => { launchError = error; });
   child.on('exit', code => { exited = true; if (code !== 0) launchError = new Error('Desktop launch failed; see ' + log); });
-  // Same readiness/commit check as the launcher verdict, plus exact named
-  // profile, passive mode and CDP PID. Never connect to a different instance.
   const pid = await until('isolated Desktop cold build and readiness', async () => {
     if (launchError) throw launchError;
     const online = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) })
@@ -182,9 +166,6 @@ const answer = text => ({ answer: text });
 function plan(key, steps) {
   assert.ok(!plans.has(key), 'duplicate fixture plan');
   if (engine !== 'codex') {
-    // Anthropic tool_use supports a single scripted call per response, so the
-    // native harness executes them in order. Pi first discloses the real MCP
-    // gateway schema via its production tool discovery.
     const seen = new Set();
     steps = steps.flatMap(step => step.calls ? step.calls.flatMap(call => {
       const scope = call.server + ':' + call.name;
@@ -224,8 +205,6 @@ function outputItem(action, n, body) {
     return { type: 'text', text: action.answer };
   }
   if (action.calls) {
-    // Codex 0.166 executes genuine MCP calls via its code-mode tool. Each
-    // separate await below invokes the real host handler, not a fake queue API.
     const source = action.calls.map(({ server, name, args }) =>
       `text(await tools.mcp__${server}__${name}(${JSON.stringify(args)}));`).join('\n');
     assert.ok(body.tools?.some(t => t.name === 'exec'), 'Native exec tool is not exposed');
@@ -235,8 +214,6 @@ function outputItem(action, n, body) {
     content: [{ type: 'output_text', text: action.answer, annotations: [] }] };
 }
 
-// Same minimal native Messages stream as session-handoff.e2e.mjs, used
-// for Claude and Pi's Anthropic-compatible BYOM provider.
 function sendAnthropic(response, body, block, n) {
   const isTool = block.type === 'tool_use';
   const stop = isTool ? 'tool_use' : 'end_turn';
@@ -286,13 +263,8 @@ const server = createServer(async (request, response) => {
     const input = engine === 'codex' ? body.input ?? [] : body.messages ?? [];
     const rawPrompt = textOf(input.findLast(row => row.role === 'user'
       && !(Array.isArray(row.content) && row.content.some(block => block.type === 'tool_result')))?.content);
-    // Native Claude's auxiliary title model receives a <session> copy of the
-    // prompt. It is a real HTTP request but NOT a conversation turn. Record it
-    // separately; never deduplicate repeated conversation requests.
     const auxiliary = /^<session>\s*[\s\S]*<\/session>\s+Write the title in the predominant language of the session/.test(rawPrompt)
       ? 'title' : undefined;
-    // Claude/Pi can include SDK-owned environment and system reminders inside
-    // the user envelope. Do not persist that unrelated local context.
     const prompt = rawPrompt.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
     const toolOutput = engine === 'codex'
       ? input.filter(row => /call_output$/.test(row.type ?? ''))
@@ -302,8 +274,6 @@ const server = createServer(async (request, response) => {
     const keys = auxiliary ? [] : [...plans.keys()].filter(key => prompt.includes(key));
     assert.ok(keys.length <= 1, 'Unexpected multiple control prompts in one request');
     const key = keys[0];
-    // Store only fixture marker-bearing conversation text, not headers,
-    // credentials, system prompts, or arbitrary tool output/account data.
     const messageIds = [...prompt.matchAll(/QB_[A-Z0-9]+_M[0-9]+/g)].map(m => m[0]);
     const record = { n, engine, auxiliary, key: key ?? null, messageIds, orcaReport: prompt.includes('[Auto-bridged:'), prompt: key || messageIds.length || prompt.includes('Auto-bridged batch') ? prompt : '[auxiliary request]',
       toolResults: toolOutput.map(row => ({
@@ -369,8 +339,6 @@ async function exercise(page, url) {
       model, providerId, permissionMode, effort: 'medium',
     }), { name, workdir, providerId, model, dbEngine, permissionMode })).id;
   const queue = id => evaluate(id => window.electronAPI.maker.input.getProjection(id), id);
-  // IPC returns newest first, including the rowid tie-break for same-ms
-  // inserts. Reverse that real order to compare the visible chronology.
   const rows = async id => (await evaluate(id => window.electronAPI.localDb.messages.list(id, { limit: 100 }), id)).reverse();
   const content = row => textOf(row.content);
   const userRows = async id => (await rows(id)).filter(row => row.role === 'user');
@@ -470,8 +438,6 @@ async function exercise(page, url) {
       outcomes.push({ engine, name, status: 'failed', durationMs: Date.now() - start, error: error.message });
       process.exitCode = 1;
       if (fixtureError) throw error;
-      // Independent cases create independent tasks. Release any held model
-      // responses so a failing assertion does not block later regression cases.
       for (const name of [...pending.keys()]) release(name);
       console.error('FAIL', engine, name, error.message);
     }
@@ -499,15 +465,10 @@ async function exercise(page, url) {
       const edit = row(2).getByRole('button', { name: /编辑|^Edit$/ });
       await edit.waitFor({ timeout: 30_000 });
       assert.ok(await edit.isDisabled());
-      // The message toolbar is intentionally transparent and ignores pointer
-      // events until the user hovers the message. Reveal it first, then hover
-      // the tooltip trigger wrapping the disabled edit button (not the button).
       await row(2).getByText(messages[2], { exact: true }).hover();
       await edit.locator('..').hover();
       await page.getByRole('tooltip').filter({ hasText: /这条和前面的消息在同一轮里发出，请回退这一轮后重新发送|same turn/ }).waitFor();
       await page.screenshot({ path: path.join(evidenceDir, 'P2-edit.png') });
-      // A live turn cannot provide an exact batch withdrawal list. The dialog
-      // must explain the actual next step, not claim a stop timeout.
       await send(receiver, plan(marker('P2', 'BUSY'), [gate('P2-BUSY')]));
       await waitHold('P2-BUSY');
       await row(1).getByText(messages[1], { exact: true }).hover();
@@ -561,7 +522,6 @@ async function exercise(page, url) {
     const [old] = await queued(receiver, [messages[1]]);
     await wait('old sender finished', () => idle(sender));
     assertReceipts([old]);
-    // Real /clear generation fence revokes the old admitted delivery only.
     await evaluate(id => window.electronAPI.maker.input.clearSession(id), sender);
     release('N2-OLD', { calls: [handoff(sender, newRelay)] });
     await waitHold('N2');
@@ -580,7 +540,6 @@ async function exercise(page, url) {
     const messages = [1, 2].map(n => msg('N3', n));
     await send(receiver, plan(marker('N3', 'START'), [gate('N3')]));
     await waitHold('N3');
-    // Direct owner input, not a reply to its original sender: real delegation.
     await send(sender, plan(marker('N3', 'OWNER'), [{ calls: messages.map(message => handoff(receiver, message)) }, answer('QB_RELAY_DONE_N3')]));
     await queued(receiver, messages); release('N3');
     const history = await check(receiver, messages.map(m => [m]));
@@ -590,9 +549,6 @@ async function exercise(page, url) {
   await scenario('N4', async () => {
     const receiver = await create('N4 receiver'), sender = await create('N4 sender');
     const messages = [1, 2].map(n => msg('N4', n));
-    // Admit the sender's relay while the receiver is in Full Access, then
-    // start a tool-free held receiver turn in Ask. Tightening a *running*
-    // Codex turn would interrupt it, so change at idle and loosen at runtime.
     const key = plan(marker('N4', 'RELAY'), [gate('N4-FIRST'), gate('N4-SECOND'), answer('QB_RELAY_DONE_N4')]);
     await send(receiver, plan(marker('N4', 'SETUP'), [{ calls: [handoff(sender, key)] }, answer('QB_READY_N4_SETUP')]));
     await waitHold('N4-FIRST');
@@ -638,7 +594,6 @@ async function exercise(page, url) {
   });
 
   const enableWorker = async (lead, initialTask, label) => {
-    // Same UI admission path as opening collaboration from the composer.
     const result = await evaluate(({ lead, initialTask, label, model, providerId }) =>
       window.electronAPI.maker.enableOrca(lead, {
         workerAgent: 'codex', model, providerId, workerPermissionMode: 'bypassPermissions',
@@ -677,8 +632,6 @@ async function exercise(page, url) {
     assert.equal(workerRows.length, 2);
     const second = workerRows.find(w => w.sessionId !== first).sessionId;
     const messages = [msg('R3', 1), msg('R3', 2)];
-    // Neither Worker calls send_to_lead. Actual turn completion therefore drives
-    // both durable system fallback reports while the Lead's native request is held.
     release('R3-W1', answer(messages[0]));
     await queued(lead, [messages[0]]);
     release('R3-W2', answer(messages[1]));
@@ -717,8 +670,6 @@ async function exercise(page, url) {
     const report = (worker, message) => ({ calls: [tool('orca_worker_bridge', 'send_to_lead', {
       worker_id: worker.id, message, delivery: 'queue',
     })] });
-    // Real MCP calls, with the fixture gates ensuring A/B/A arrival order while
-    // the Lead is busy. Both Workers send explicit reports, not fallback results.
     release('R5-W1', report(a, messages[0]));
     await queued(lead, messages.slice(0, 1)); await waitHold('R5-W1-NEXT');
     release('R5-W2', report(b, messages[1]));
@@ -775,9 +726,6 @@ try {
   page = await until('main Electron renderer', async () =>
     connection.browser.contexts().flatMap(c => c.pages()).find(p =>
       /^http:\/\/localhost:\d+\/(?:#\/cc-agent(?:\/|$)|$)/.test(p.url())));
-  // The process/commit verdict can precede renderer boot, auth and Maker
-  // preparation. Do not mutate the fixture until the normal owner DB and
-  // provider reads are available (also survives the renderer boot auto-reload).
   await until('local mock owner, database and Maker readiness', async () => {
     try {
       return await page.evaluate(async () => {
@@ -824,9 +772,8 @@ try {
         if (!descendants.length) break;
         descendants.forEach(p => owned.add(p.pid));
       }
-      // Only our own still-parented process tree, never a checkout-wide kill.
       for (const pid of [...owned].reverse()) {
-        try { process.kill(pid, 'SIGTERM'); } catch { /* already exited */ }
+        try { process.kill(pid, 'SIGTERM'); } catch { }
       }
     }
   }

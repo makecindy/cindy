@@ -1,10 +1,3 @@
-/**
- * The plugins page under test with its leaves stubbed, shared by pluginsScreen.test.tsx,
- * pluginsScreenMarketFences.test.tsx, pluginsScreenSuccessRead.test.tsx and pluginsScreenSlot.test.tsx (split so each file stays
- * within the unit budget): the fixture, every module mock
- * (registered here, before a test file imports the page), the per-test reset, and the helpers the files use.
- * Test files import it first.
- */
 import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, vi } from "vitest";
@@ -16,7 +9,6 @@ import { createPluginPromptReads } from "@/plugins/pluginPromptReads";
 
 const fixture = vi.hoisted(() => ({
   props: new Map<string, any>(),
-  /** React Native's Keyboard.dismiss (it lets go of the focused text field and hides the keyboard). */
   keyboardDismiss: vi.fn(),
   originalSettingsMounts: 0,
   maker: { getCapabilities: async () => null, listPluginEngines: vi.fn(async (): Promise<any[]> => []) },
@@ -47,7 +39,6 @@ const fixture = vi.hoisted(() => ({
   stubTaskSettings: false,
   extraRows: [] as any[],
   extraDevices: [] as any[],
-  /** Computers no longer in the account's list (the rest stay). */
   removedDevices: new Set<string>(),
   offlineDevices: new Set<string>(),
   devicesFailed: false,
@@ -66,7 +57,6 @@ vi.mock("@/plugins/usePluginManagement", async (importOriginal) => {
   return ({
   ...actual,
   usePluginManagement: (...args: any[]) => {
-    // The market's install controller is keyed "plugin-market:<attempt>"; keep it apart from the detail's.
     if (String(args[3] ?? "").startsWith("plugin-market")) {
       fixture.props.set("marketManagementScope", args);
       return fixture.realManagement ? actual.usePluginManagement(...args) : fixture.marketManagement;
@@ -111,24 +101,20 @@ vi.mock("@/plugins/pluginManagementClient", async (importOriginal) => {
 vi.mock("@/plugins/PluginManagementMenu", () => ({
   PluginManagementMenu: () => null,
 }));
-// The real sheet where a test presses its Allow (`realConfirmation`); elsewhere only what the screen hands it.
 vi.mock("@/plugins/PluginManagementConfirmation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/plugins/PluginManagementConfirmation")>();
   return { PluginManagementConfirmation: (p: any) => {
     fixture.props.set("confirmation", p);
-    // Like the real sheet: a consent shown while active is marked as seen (only that one may be cancelled by leaving).
     const requestId = p.state?.receipt?.consent?.requestId;
     useEffect(() => { if (!fixture.realConfirmation && p.active && p.state?.outcome === "confirmation" && requestId) p.controller?.markConsentShown?.(requestId); });
     return fixture.realConfirmation ? createElement(actual.PluginManagementConfirmation, p) : null;
   } };
 });
-// The app's two-mode prompt, as its iOS path shows it: the system alert (the same buttons showConfirm passes).
 vi.mock("@/session/useSharedTaskConfirmation", () => ({ useSharedTaskConfirmation: () => ({ dialog: null,
   confirm: (request: any) => new Promise((resolve) => fixture.alert(request.title, request.message, request.cancelLabel !== undefined
     ? [{ style: "cancel", text: request.cancelLabel, onPress: () => resolve(false) },
       { style: request.destructive ? "destructive" : "default", text: request.confirmLabel, onPress: () => { request.onConfirm?.(); resolve(true); } }]
     : [{ text: request.confirmLabel, onPress: () => { request.onConfirm?.(); resolve(true); } }])) }) }));
-/** A notice as the real component shows it: its title and its action buttons (tests press them by test id). */
 export function noticeElement(p: any) {
   fixture.props.set(p.testID ?? "notice", p);
   return createElement("span", { "data-testid": p.testID }, p.title, ...(p.actions ?? []).map((action: any) =>
@@ -149,7 +135,6 @@ vi.mock("react-native", async () => {
     Image: view,
     Pressable: (p: any) => {
       if (p.accessibilityLabel) fixture.props.set("pressable." + p.accessibilityLabel, p);
-      // A selection row's state, as the selection rows say it (`accessibilityState.selected`).
       const selected = p.accessibilityState && "selected" in p.accessibilityState ? String(!!p.accessibilityState.selected) : undefined;
       return React.createElement("button", { onClick: p.onPress, disabled: p.disabled, "data-testid": p.testID, "aria-pressed": selected }, p.children);
     },
@@ -207,7 +192,6 @@ vi.mock("lucide-react-native", () =>
   ),
 );
 vi.mock("@/components/AppText", () => ({
-  // Measured text (the confirmation sheet's summary heading and items) reports one layout when it mounts.
   Text: ({ children, onLayout }: any) => {
     useEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 20 } } }); }, []);
     return createElement("span", null, children);
@@ -251,7 +235,6 @@ vi.mock("@/device-link/useDeviceManagement", () => ({
     refresh: () => fixture.devicesRefresh(),
   }),
 }));
-/** The revision the computer gives an installed row and its detail: `[version, approval token]` (desktop mobilePageService). */
 export const INSTALLED_REVISION = JSON.stringify(["1", "approved:12345678-1234-4123-8123-123456789abc"]);
 export const row = () => ({
   key: "mac:plugin",
@@ -308,7 +291,6 @@ vi.mock("@/platform/chrome/NativeSwitch", () => ({
     return null;
   },
 }));
-// iOS draws the page's notice as the first row of these native lists (`pageNotice`): rendered here the same way.
 vi.mock("@/plugins/PluginDirectoryView", () => ({
   PluginDirectoryView: (p: any) => {
     fixture.props.set("directory", p);
@@ -333,8 +315,6 @@ vi.mock("@/session/FileBrowserSegmentedControl", () => ({
     return null;
   },
 }));
-// The Android sheets (market choice, computer picker, list of checks): content without native presentation, drawn only
-// while visible like the native modal; each keeps its props under its surface's testID ("sheet:<testID>").
 vi.mock("@/session/SheetModal", () => ({
   SheetModal: (p: any) => {
     fixture.props.set("sheet:" + (p.children?.props?.testID ?? ""), p);
@@ -343,7 +323,6 @@ vi.mock("@/session/SheetModal", () => ({
 }));
 vi.mock("@/session/SheetSurface", () => ({ SheetSurface: (p: any) => p.children }));
 vi.mock("@/plugins/PluginPage", () => ({ PluginPage: () => null }));
-// The real form, except where a test only needs what the screen hands it (the management slot): `stubTaskSettings`.
 vi.mock("@/plugins/PluginTaskSettings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/plugins/PluginTaskSettings")>();
   return { PluginTaskSettings: (p: any) => {
@@ -359,7 +338,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 export let root: ReturnType<typeof createRoot>;
 export let element: HTMLDivElement;
 beforeEach(() => {
-  // The page slot and retained controllers live per account in modules; every test starts with none.
   slotTesting.reset();
   __retainedForTests?.clear();
   fixture.props.clear();
@@ -408,8 +386,6 @@ beforeEach(() => {
     .mockImplementation(async (_invoke, _device, _plugin, action) => {
       fixture.enabled = action === "enable";
     });
-  // As the computer's installed detail answers: the row with its revision `[version, approval token]` (desktop
-  // mobilePageService); the token is the one of every installed instance in these fixtures.
   fixture.read.mockReset().mockImplementation(async () => ({
     ...row().item,
     blocks: fixture.blocks,
@@ -425,18 +401,11 @@ export async function openDetail() {
   await act(async () => root.render(createElement(PluginsScreen)));
   await act(async () => fixture.props.get("directory").onDetail(row()));
 }
-/**
- * The transport stand-in follows the production order (DeviceLinkContext.invoke → sendInvoke → client.invoke; see
- * plugin-mobile-implementation.md and the contract test in historyViewProvider.test.tsx): `preSend` runs at entry,
- * the request may then wait (queue, reconnect), and `preSend` runs again right before the first socket write, where
- * `onRequestWritten` runs. A reply that never comes after the write is a transport timeout marked `inFlight`.
- */
 export async function transportSend<T>(options: any, write: () => T | Promise<T>, queue?: () => Promise<void> | undefined): Promise<T> {
   options?.preSend?.();
   const queued = queue?.();
   if (queued) await queued;
   options?.preSend?.();
-  // The first socket write of this request: from here on a lost reply is an unknown outcome.
   options?.onRequestWritten?.();
   try { return await write(); }
   catch (error) {
@@ -465,20 +434,14 @@ export const marketItem = (ghostId: string, name: string) => ({
   scope: "public", organizationId: null, defaultInstall: false, releaseId: `${ghostId}@1`, version: "1", publishedAt: "",
   icon: null, installState: "not-installed", enabled: null, sourceType: "server", sourceMarketName: null,
 });
-// An official-market consent for the demo plugin; tests that lose a result after approving answer it first.
 export const demoConsent = (request: MarketWireRequest) => ({ operationId: request.input.operationId, phase: "confirmation", consent: {
   requestId: "consent", initiator: "user", origin: "market", facts: { kind: "install", ghostId: "demo", name: "Demo", version: "1", permissions: [] } } });
-/** Allow from the phone (the Host then loses the reply in these tests). */
 export async function approveOnPhone() {
   await act(async () => { await fixture.props.get("confirmation").controller.answer(true); });
   await settle(14);
 }
 export const marketPage = (items: any[]) => ({ items, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
   nextCursor: null, counts: null });
-/**
- * Both confirmation sheets are review first (maintainer reviews 19:34, 08:37): press every sheet's "Review source and
- * permissions" that can be pressed, as a person does before Allow (reviewing writes nothing).
- */
 export async function reviewConsents() {
   await act(async () => {
     for (const button of element.querySelectorAll('[data-testid="plugins.management.review"]'))
@@ -497,25 +460,14 @@ export const shownMarket = () => fixture.props.get("directory").market;
 export const hostError = (code: string) => new Error(`[${code}] Plugin management request is no longer available`);
 export const demoGhost = { instanceKey: "_root__demo", namespace: null, manifest: { schemaVersion: 3, id: "demo", name: "Demo", version: "1" },
   enabled: true, approval: { state: "approved", revision: "12345678-1234-4123-8123-123456789abc" } };
-/**
- * What a computer adds to its record of an installed plugin for this phone (contract V2.10, hostPluginInstallFacts.ts):
- * this phone's operation (`'self'` with its id), anyone else's install (`'unattributed'`), or, from an older computer,
- * nothing. Nothing either for a plugin that is not installed.
- */
 export function attributed(installed: boolean, own?: string, olderHost = false) {
   if (!installed || olderHost) return {};
   return own ? { installedOperationId: own, installedOperationAttribution: "self" } : { installedOperationAttribution: "unattributed" };
 }
-/**
- * The computer's installed snapshot as it answers this phone (dispatcher R-3): once this phone's install of Demo is there,
- * the snapshot's market records include Demo's, with this phone's operation id (contract V2.9; see
- * hostPluginInstallFacts.ts). `record` replaces that record (another situation's shape).
- */
 export const managementSnapshot = (installed: boolean, record?: unknown) => ({ version: 1, ghosts: installed ? [demoGhost] : [],
   market: { items: installed ? [record ?? { ...marketItem("demo", "Demo"), installState: "installed", installedOperationId: "screen-operation", installedOperationAttribution: "self" }] : [],
     unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] } });
 export { fixture };
-// Shared by pluginsScreen.test.tsx and pluginsScreenSlot.test.tsx (moved here unchanged).
 export function managedScreen() {
   const plugin = {
     instanceKey: "demo",
@@ -544,7 +496,6 @@ export function managedScreen() {
     ghosts: [plugin],
     market: { items: [market], unavailableCustomSourceNames: [] },
   };
-  // A stand-in operation is over at once: it gives back the page slot it was handed (as the real controller does).
   const settleHold = async (...args: any[]) => { args.find((arg) => arg && typeof arg.onSettled === "function")?.onSettled(); };
   const controller = {
     uninstall: vi.fn(settleHold),
@@ -566,7 +517,6 @@ export function managedScreen() {
   return { plugin, market, snapshot, controller };
 }
 
-// Production screen → hook → controller → client. Transport and visual leaves remain isolated.
 export function realManagementHost() {
   const { plugin, market, snapshot } = managedScreen();
   Object.assign(plugin.manifest, { schemaVersion: 3 });

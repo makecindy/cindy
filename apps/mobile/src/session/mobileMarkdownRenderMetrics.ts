@@ -1,10 +1,8 @@
 import type { MobileMarkdownParseResult } from '@/session/messageMarkdown';
 
-/** DEV/perf-harness counters for Markdown parsing and list item allocation. */
 export interface MobileMarkdownRenderMetrics {
   fullParseCount: number;
   incrementalParseCount: number;
-  /** Mounts that reused a settled body's earlier parse instead of parsing again. */
   cacheHitCount: number;
   reusedBlockCount: number;
   parsedSourceUtf16Length: number;
@@ -48,7 +46,6 @@ export function getMobileMarkdownRenderMetrics(): MobileMarkdownRenderMetrics {
   return { ...metrics };
 }
 
-/** Test/perf-harness reset; production behavior does not depend on these counters. */
 export function resetMobileMarkdownRenderMetrics(): void {
   metrics.fullParseCount = 0;
   metrics.incrementalParseCount = 0;

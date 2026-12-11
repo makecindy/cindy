@@ -12,8 +12,6 @@ const work = (key: string, revision: string, endedAtMs = 0): HistoryViewItem<His
 const detail = (revision: string) => ({ messages: [], revision, lastMessageId: 'x', loading: false, complete: true, error: null });
 
 describe('history read ahead', () => {
-  // The bridge and both in-flight queues use this union, so a reconnect cannot
-  // erase a completion outside the five-task list budget in either arrival order.
   it.each([false, true])('selects recent tasks plus explicit completions (recent first=%s)', (recentFirst) => {
     let request = mergeHistoryPrefetchRequest(undefined, recentFirst ? undefined : new Set(['done']));
     request = mergeHistoryPrefetchRequest(request, recentFirst ? new Set(['done']) : undefined);
@@ -46,7 +44,6 @@ describe('history read ahead', () => {
     const sessions = [
       { id: 'old', updatedAt: '2026-10-01T00:00:00Z' },
       { id: 'a', updatedAt: '2026-10-11T00:00:05Z' },
-      // updatedAt stays at the turn start; the turn end is the newer activity.
       { id: 'ended', updatedAt: '2026-10-11T00:00:01Z', activeTurnStartedAt: ms(1), lastTurnEndedAt: ms(6) },
       { id: 'running', updatedAt: '2026-10-01T00:00:00Z', activeTurnStartedAt: ms(2), lastTurnEndedAt: ms(1) },
       { id: 'skip', updatedAt: '2026-10-11T00:00:09Z' },
@@ -166,7 +163,6 @@ describe('history read ahead', () => {
       gapFallbackOnError: false,
     });
 
-    // HistoryViewController with maxGapPages publishes the contiguous fetched window cleanly when a stale cache is far behind.
     const pageTransport = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => {
       if (!before) return latest;
       return readOlder(before);
@@ -222,10 +218,8 @@ describe('history read ahead', () => {
       throw transientErr;
     });
 
-    // Default (prefetch mode): transient mid-gap failure still rejects so previous snapshot stays intact.
     await expect(readContinuousHistoryPage(latest, previous, readOlder, () => true)).rejects.toThrow('timeout');
 
-    // Active HistoryViewController with fallbackOnGapError: publishes the fresh window collected so far.
     const diagnostic = vi.fn();
     const controller = new HistoryViewController<HistoryMessageSource>({
       maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
@@ -252,7 +246,6 @@ describe('history read ahead', () => {
       gap: { pages: 2, capped: false, fallbackOnError: true, errorCode: 'INVOKE_TIMEOUT' },
     }));
 
-    // Capability downgrade errors must never be swallowed by fallbackOnError.
     await expect(readContinuousHistoryPage(
       latest,
       previous,
@@ -301,7 +294,6 @@ describe('history read ahead', () => {
       gap: { pages: 0, capped: true, fallbackOnError: false },
     }));
 
-    // Overlapping latest page still retains earlier cached prefix with zero gap reads.
     const latestOverlap: HistoryViewPage<HistoryMessageSource> = {
       version: 1,
       items: [timedWork(100), timedWork(101)],
@@ -487,7 +479,6 @@ describe('history read ahead', () => {
       error: null,
     }));
 
-    // Phase 1: refresh() resolves immediately once latest arrives — BEFORE the gap page resolves.
     await controller.refresh();
     expect(controller.getSnapshot().loading).toBe(false);
     expect(controller.getSnapshot().stale).toBe(false);
@@ -495,7 +486,6 @@ describe('history read ahead', () => {
     expect(controller.getSnapshot().nextCursor).toBe('46');
     expect(readOlder).toHaveBeenCalledWith('46');
 
-    // A live work patch on the latest tail while Phase 2 is in flight must survive Phase 2 stitching.
     const patched47 = timedWork(47, 'r2');
     controller.applyWorkPatch({
       version: 1,
@@ -505,7 +495,6 @@ describe('history read ahead', () => {
     });
     expect((controller.getSnapshot().items.at(-1) as { type: 'work'; summary: HistoryWorkSummary }).summary.revision).toBe('r2');
 
-    // Phase 2: resolve the held gap page; controller silently bridges and stitches 38..40 behind 41..47.
     releaseGap({
       version: 1,
       items: [timedWork(42), timedWork(43), timedWork(44), timedWork(45)],
@@ -569,8 +558,6 @@ describe('history read ahead', () => {
     expect(controller.isBridgingGap()).toBe(true);
     expect(readOlder).toHaveBeenCalledTimes(1);
 
-    // User scrolls up while Phase 2 is awaiting before='50': reuses that exact promise (no duplicate request),
-    // and then automatically resumes background bridging on before='48' to stitch prior 43..45 + details from memory.
     const scroll1 = controller.refresh(true);
     expect(readOlder).toHaveBeenCalledTimes(1);
     releasePage1({ version: 1, items: [timedWork(48), timedWork(49)], hasMore: true, nextCursor: '48' });
@@ -591,7 +578,6 @@ describe('history read ahead', () => {
       summary: { ...summary(`w-${id}`, 'r1', id * 1000), startedAtMs: id * 1000 },
     });
 
-    // 1. Streaming tail refreshes during a 3-page gap must NOT restart Phase 2 (zero wasted reads).
     const held: Array<(page: HistoryViewPage<HistoryMessageSource>) => void> = [];
     const olderCalls: string[] = [];
     let latestMax = 65;
@@ -628,28 +614,24 @@ describe('history read ahead', () => {
     await streamController.refresh();
     expect(olderCalls).toEqual(['61']);
 
-    // Two overlapping streaming refreshes arrive while page 1 (before='61') is still in flight.
     latestMax = 66;
     await streamController.refresh();
     latestMax = 67;
     await streamController.refresh();
-    expect(olderCalls).toEqual(['61']); // Never restarted!
+    expect(olderCalls).toEqual(['61']);
     expect(streamController.getSnapshot().items.map((item) => item.key)).toEqual(['w-61', 'w-62', 'w-63', 'w-64', 'w-65', 'w-66', 'w-67']);
 
-    // Resolve all 3 gap pages sequentially (each finishes without duplicate fetches).
     held.shift()!({ version: 1, items: [timedWork(41)], hasMore: true, nextCursor: '41' });
     await vi.waitFor(() => expect(olderCalls).toEqual(['61', '41']));
     held.shift()!({ version: 1, items: [timedWork(21)], hasMore: true, nextCursor: '21' });
     await vi.waitFor(() => expect(olderCalls).toEqual(['61', '41', '21']));
     held.shift()!({ version: 1, items: [timedWork(3), timedWork(10)], hasMore: true, nextCursor: '3' });
     await vi.waitFor(() => expect(streamController.isBridgingGap()).toBe(false));
-    expect(olderCalls).toEqual(['61', '41', '21']); // Exactly 3 gap reads!
+    expect(olderCalls).toEqual(['61', '41', '21']);
     expect(streamController.getSnapshot().items.map((item) => item.key)).toEqual([
       'w-1', 'w-2', 'w-3', 'w-10', 'w-21', 'w-41', 'w-61', 'w-62', 'w-63', 'w-64', 'w-65', 'w-66', 'w-67',
     ]);
 
-    // 2. Leaving mid-Phase-2 preserves pendingGap; re-entering waits for a fresh latest read
-    // (avoiding stitching onto a stale tail if Host rewound while away) and then resumes bridging.
     let leaveCalls = 0;
     let releaseFirstAttempt!: (page: HistoryViewPage<HistoryMessageSource>) => void;
     const leaveController = new HistoryViewController<HistoryMessageSource>({
@@ -686,14 +668,11 @@ describe('history read ahead', () => {
     await Promise.resolve();
     leaveController.setActive(true);
     await Promise.resolve();
-    // Does not resume before fresh latest validates the tail against Host rewinds.
     expect(leaveCalls).toBe(1);
     await leaveController.refresh();
     await vi.waitFor(() => expect(leaveController.isBridgingGap()).toBe(false));
     expect(leaveController.getSnapshot().items.map((item) => item.key)).toEqual(['w-4', 'w-5', 'w-15', 'w-20']);
 
-    // 3. Quiet/idle task: 1 transient error auto-retries on backoff timer (no extra refresh needed);
-    // permanently failing gap read releases isBridgingGap() after 3 bounded attempts and notifies listeners.
     vi.useFakeTimers();
     try {
       let failOnce = true;
@@ -727,12 +706,10 @@ describe('history read ahead', () => {
       await Promise.resolve();
       expect(retryController.isBridgingGap()).toBe(true);
       expect(retryController.getSnapshot().error).toBeNull();
-      // No second refresh() needed — backoff timer fires and stitches automatically.
       await vi.advanceTimersByTimeAsync(1_000);
       expect(retryController.isBridgingGap()).toBe(false);
       expect(retryController.getSnapshot().items.map((item) => item.key)).toEqual(['w-9', 'w-10', 'w-20', 'w-30']);
 
-      // Always-failing gap read terminates after 3 attempts and notifies subscribers so disk commits latest.
       const exhaustDiagnostic = vi.fn();
       let failCount = 0;
       const exhaustController = new HistoryViewController<HistoryMessageSource>({
@@ -777,7 +754,6 @@ describe('history read ahead', () => {
       vi.useRealTimers();
     }
 
-    // 4. Host clear mid-Phase-2 cancels bridge cleanly and drops prior.
     let cleared = false;
     const clearController = new HistoryViewController<HistoryMessageSource>({
       refreshOnResume: false,
@@ -812,7 +788,6 @@ describe('history read ahead', () => {
     expect(clearController.isBridgingGap()).toBe(false);
     expect(clearController.getSnapshot().items).toEqual([]);
 
-    // 5. Gap exceeding maxGapPages caps at 4 pages, commits contiguous 5-page window, and ends bridging.
     const capDiagnostic = vi.fn();
     const capController = new HistoryViewController<HistoryMessageSource>({
       refreshOnResume: false,

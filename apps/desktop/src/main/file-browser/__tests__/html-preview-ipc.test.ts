@@ -74,8 +74,6 @@ it.each(['remote', sharedTaskHostPeer('shared', 'host')])('requires a remote rea
   if (deviceId !== 'remote') expect(cached).not.toHaveBeenCalled();
 });
 
-// Unit tier, fake clock: the real metadata reader must survive transient
-// congestion without retrying permanent errors or allowing unbounded waiting.
 it('backs off read-only metadata across congestion and a short disconnect', async () => {
   vi.useFakeTimers();
   try {
@@ -119,9 +117,6 @@ it.each([
   } finally { vi.useRealTimers(); }
 });
 
-// PR #6288: cancellation must reach both SSH stat sends, including the manager's
-// internal rebuild. Existing IPC tests inject stat and cannot observe this adapter.
-// Unit tier: a paused request gate models connection setup, with no real network.
 it.each([[1, false], [2, false], [2, true]] as const)('blocks SSH preview send %s after cancellation (rebuild=%s)', async (cancelAt, rebuild) => {
   const controller = new AbortController();
   const sent: string[] = [];
@@ -134,7 +129,6 @@ it.each([[1, false], [2, false], [2, true]] as const)('blocks SSH preview send %
       sent.push(params.relPath);
     };
     await send();
-    // The manager repeats its gate after a channel loss and rebuild.
     if (rebuild && params.relPath === 'preview/index.html') await send();
     return { type: 'file' };
   });
@@ -216,7 +210,6 @@ it.each(['cancel', 'destroyed', 'navigation'] as const)('cancels pending metadat
   const sender = Object.assign(new EventEmitter(), { id: 10 });
   const result = open({ sender }, { ...args, requestId: 'preview-1' }).catch((e: unknown) => e);
   await ready;
-  // A trusted but different window cannot cancel this sender's allocation.
   await cancel({ sender: { id: 11 } }, 'preview-1');
   expect(signal.aborted).toBe(false);
   if (trigger === 'cancel') await cancel({ sender }, 'preview-1');
@@ -271,9 +264,6 @@ it.each([1, 2])('serves cached HTML while stat is blocked, then refreshes with m
     expect(await (await readResource(second.url, '/index.html')).text()).toContain('old');
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
-// #6292 + #6288 integration, unit tier: previous cancellation cases only cover
-// uncached preparation. Cancel a cached preview during a stalled background stat;
-// its transport must abort and a later open must be able to revalidate again.
 it('releases a cancelled cached refresh so the next preview can revalidate', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-preview-refresh-cancel-'));
   const metadata = { relPath: 'index.html', type: 'file' as const, size: 3, mtimeMs: 1 };
@@ -315,7 +305,6 @@ it('passes the captured owner guard through reference-free cache ingestion', asy
       expect(params.refs).toEqual([]);
       expect(params.isCache).toBe(true);
       params.assertStillValid();
-      // The real ingest helper calls this guard after each asynchronous write/ref operation.
       await Promise.resolve();
       mocks.current = false;
       params.assertStillValid();
@@ -348,7 +337,6 @@ it('serves independent media after cache loss without refs across failure and re
       expect(params.refs).toEqual([]);
       expect(params.isCache).toBe(true);
       if (fail) { fail = false; throw new Error('cache write failed'); }
-      // A reclaimed managed blob is deliberately unavailable; HTTP must use dest.
       return { url: 'cindy-media://blobs/unavailable.png', refIds: [] };
     });
     registerHtmlPreviewIpc({
@@ -405,7 +393,6 @@ async function readResource(url: string, pathname: string) {
   return fetch(new URL(pathname, url), { headers: { cookie } });
 }
 
-// Regression: weak-network stat used to block even a complete, readable cache.
 it('serves cached HTML and assets while stat is pending, retains them on failure, and fences account changes', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-preview-offline-test-'));
   let fail!: () => void;

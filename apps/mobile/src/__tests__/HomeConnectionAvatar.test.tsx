@@ -62,12 +62,6 @@ function mount() {
 const gradientStops = (node: Element, prefix: string) =>
   Array.from(node.querySelector(`[id^="${prefix}"]`)?.children ?? []).map((stop) => stop.getAttribute('stop-color'));
 
-// Covers the full-bleed frameless monochrome + comet lifecycle (DESIGN.md §2):
-// - connecting / waiting keeps the avatar monochrome while spinning the 3.4s rainbow comet;
-// - waiting -> connected restores full color immediately while keeping the comet fading out over 400ms
-//   with one rebound, then unmounts all ring SVGs so connected avatars stay completely clean;
-// - already-connected mounts, hidden transitions and reduced-motion skip loops and settle timers;
-// - offline renders the avatar in frameless monochrome with zero outer SVG ring for both photos and initials.
 it('runs the 3.4s comet over a monochrome avatar while connecting, restores full color on connect, and keeps offline frameless monochrome', async () => {
   vi.useFakeTimers();
   motion.loop.mockClear();
@@ -95,7 +89,6 @@ it('runs the 3.4s comet over a monochrome avatar while connecting, restores full
     expect(node.querySelector('radialGradient[id^="home-avatar-bloom-"]')).not.toBeNull();
     expect(motion.rebound).not.toHaveBeenCalled();
 
-    // Waiting -> connected restores full color immediately while keeping the comet fading out over 400ms.
     await render('connected');
     expect(motion.rebound).toHaveBeenCalledOnce();
     expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: true });
@@ -103,8 +96,6 @@ it('runs the 3.4s comet over a monochrome avatar while connecting, restores full
     await act(async () => { vi.advanceTimersByTime(motionDuration.base * 2 + 10); });
     expect(node.querySelector('svg')).toBeNull();
 
-    // Regression: returning connected -> connecting must not let the previous showComet effect
-    // cleanup cancel the newly started rotation loop.
     motion.cancel.mockClear();
     await render('connecting');
     expect(motion.loop).toHaveBeenCalledTimes(2);
@@ -113,7 +104,6 @@ it('runs the 3.4s comet over a monochrome avatar while connecting, restores full
     await act(async () => { vi.advanceTimersByTime(motionDuration.base * 2 + 10); });
     expect(node.querySelector('svg')).toBeNull();
 
-    // Mounting already connected or transitioning while hidden never replays confirmation and renders no ring.
     await render('connected', true, 'drawer');
     expect(node.querySelector('svg')).toBeNull();
     await render('waiting', false);
@@ -122,7 +112,6 @@ it('runs the 3.4s comet over a monochrome avatar while connecting, restores full
     expect(node.querySelector('svg')).toBeNull();
     expect(motion.rebound).toHaveBeenCalledTimes(2);
 
-    // Reduced motion renders static comet over monochrome avatar while waiting and clean full-color when connected.
     motion.allowed = false;
     motion.launchReduced = true;
     await render('waiting');
@@ -132,7 +121,6 @@ it('runs the 3.4s comet over a monochrome avatar while connecting, restores full
     expect(avatarProps.last).toMatchObject({ monochrome: false });
     expect(node.querySelector('svg')).toBeNull();
 
-    // Offline renders frameless monochrome with zero outer ring for both monogram and photo avatars.
     await render('offline', true, 'home', null);
     expect(avatarProps.last).toMatchObject({ monochrome: true, retryOnline: false });
     expect(node.querySelector('svg')).toBeNull();
@@ -150,8 +138,6 @@ it('runs the 3.4s comet over a monochrome avatar while connecting, restores full
   }
 });
 
-// The toolbar and drawer avatars can mount at the same time on the home screen.
-// Every SVG paint id must remain instance-unique so renderers resolving url(#id) document-wide never collide.
 it('gives simultaneously mounted toolbar and drawer avatars their own gradient ids', async () => {
   const { node, root, unmount } = mount();
   try {

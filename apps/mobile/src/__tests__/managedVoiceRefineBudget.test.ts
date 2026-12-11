@@ -3,9 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-// Every dictation entry that refines through the managed voice session must
-// pass that session's request allowance, or pause refinement can spend the
-// requests the final text needs (the voice-server then rejects it with 409).
 const ENTRIES = [
   'app/sessions/new.tsx',
   'app/sessions/[sessionId].tsx',

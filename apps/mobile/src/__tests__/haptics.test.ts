@@ -1,8 +1,3 @@
-// Unit: unsupported/older builds and native failures must not break the user's action.
-// Covers the optional haptics bridge, legacy-binary fallback when supportedKinds is absent
-// (cold-update compatibility in mobile-development.md), and direct dispatch on new builds.
-// Minimal failure: passing 'success' to an older native binary without supportedKinds would
-// be rejected silently unless resolved to 'commit'.
 import { beforeEach, expect, it, vi } from 'vitest';
 const bridge = vi.hoisted(() => ({
   missing: false,

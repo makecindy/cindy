@@ -64,7 +64,6 @@ it('lets the list close the sheet and the editor pages step back inside it', asy
       />,
     ),
   );
-  // The list is the first page the user sees, and it still needs a back arrow.
   expect(h.sheet.onBack).toBe(onClose);
 
   const back = vi.fn();
@@ -89,7 +88,6 @@ it('passes a saving editor page down so the back arrow is disabled', async () =>
   expect(h.sheet.backDisabled).toBe(false);
   await act(async () => h.pageChange!('edit', () => {}, true));
   expect(h.sheet.backDisabled).toBe(true);
-  // The list can always close the sheet, even while a request is in flight.
   await act(async () => h.pageChange!('list', () => {}, true));
   expect(h.sheet.backDisabled).toBe(false);
 });

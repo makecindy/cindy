@@ -69,8 +69,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Unit: editing a real persona field and closing settings flushes its pending
-// value. A rejected flush still has to reach the user's notification.
 it('reports a refused Telegram persona autosave when settings close', async () => {
   const persona = { botName: 'Fixture bot', soul: 'Old note' };
   const save = vi.fn().mockRejectedValue(new Error('[PRECONDITION_FAILED] fixture refusal'));
@@ -87,8 +85,6 @@ it('reports a refused Telegram persona autosave when settings close', async () =
   expect(errorToast).toHaveBeenCalledExactlyOnceWith('ipcError.PRECONDITION_FAILED');
 });
 
-// Unit. A typed Host refusal on the production persona entry must leave a
-// visible explanation where the editor would otherwise render blank.
 it('explains that the Telegram persona editor is unavailable', async () => {
   vi.stubGlobal('electronAPI', {
     telegramBot: { getPersona: vi.fn().mockRejectedValue(new Error('[UNSUPPORTED_CAPABILITY] fixture refusal')) },

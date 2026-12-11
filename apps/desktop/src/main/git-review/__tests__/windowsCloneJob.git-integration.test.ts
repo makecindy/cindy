@@ -1,4 +1,3 @@
-// #15627: use real pack readers blocked on an incomplete pack, without a network clone.
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -25,7 +24,6 @@ it.each(['index-pack', 'unpack-objects'])(
         const { writeFileSync } = require('node:fs');
         const git = spawn('git', JSON.parse(process.env.PACK_ARGS), { stdio: ['pipe', 'ignore', 'ignore'] });
         git.once('spawn', () => git.stdin.write('PACK', () => writeFileSync('pack.pid', String(git.pid))));
-        // Bound fixture lifetime even if the assertion or supervision regresses.
         setTimeout(() => git.stdin.end(), 30000).unref();
       `);
       const request = runGit(['-c', 'alias.pack-fixture=!"$FIXTURE_NODE" fixture.cjs', 'pack-fixture'], {
@@ -42,7 +40,6 @@ it.each(['index-pack', 'unpack-objects'])(
       controller.abort();
       await expect(request).rejects.toMatchObject({ cloneCleanupUnconfirmed: false });
       const expectExited = () => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
-      // Windows acknowledges zero active job members. POSIX group signalling is asynchronous.
       if (process.platform === 'win32') expectExited();
       else await vi.waitFor(expectExited);
       expect(outsider.exitCode).toBeNull();
@@ -56,7 +53,6 @@ it.each(['index-pack', 'unpack-objects'])(
   },
 );
 
-// Exercise the same supervisor on a successful clone, including Git argument boundaries.
 it('completes a local clone into a Unicode directory containing spaces', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy clone success '));
   try {
@@ -82,5 +78,38 @@ it('reports a confirmed Git failure when the local clone source is absent', asyn
     });
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== 'win32')('reaps the blocked pack reader after Git exits first', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'cindy exited git '));
+  try {
+    execFileSync('git', ['init', '-q', cwd]);
+    await writeFile(path.join(cwd, 'reader.cjs'), `
+      const { spawn } = require('node:child_process');
+      const git = spawn('git', ['index-pack', '--stdin'], { stdio: ['pipe', 'ignore', 'ignore'] });
+      git.once('spawn', () => git.stdin.write('PACK', () => process.send(git.pid)));
+      setTimeout(() => git.stdin.end(), 15000).unref();
+    `);
+    await writeFile(path.join(cwd, 'parent.cjs'), `
+      const { fork } = require('node:child_process');
+      const child = fork('reader.cjs', [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      child.once('message', pid => {
+        process.kill(pid, 0);
+        require('node:fs').writeFileSync('pack.pid', String(pid));
+        child.disconnect();
+        child.unref();
+      });
+    `);
+    const result = await runGit(['-c', 'alias.orphan=!"$FIXTURE_NODE" parent.cjs', 'orphan'], {
+      cwd, killProcessGroup: true, cloneIdleTimeoutMs: 30_000,
+      extraEnv: { FIXTURE_NODE: process.execPath.replaceAll('\\', '/') },
+    });
+    expect(result.exitCode).toBe(0);
+    const pid = Number(await readFile(path.join(cwd, 'pack.pid'), 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
   }
 });

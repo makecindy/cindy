@@ -1,19 +1,11 @@
-/*
- * 测试价值
- * - 生产入口与可观察结果：真实的 registerPluginMarketIpc 在附着模式下注册的窗口 handler；
- *   三条评价族通道经 claimProxiedChannels 之后仍以 UNSUPPORTED_CAPABILITY 拒绝，且本地
- *   市场 service 一次都没有被调用。
- * - Bug／规则依据：4C-1 第 2 轮复审 P1——附着窗口此前直接命中桌面本地的
- *   review-target / reviews / my-review；这两族事实（installedVersion、canReadOwnReview）
- *   在附着模式下必须由 Host 提供，本地 token 与安装快照不能代替。
- * - 现有覆盖缺口：既有 ipcErrorBoundary 只做源码字符串断言，没有真正走到注册出来的 handler。
- * - 最小失败输入：附着模式 + 已通过可信窗口校验的调用。
- * - tier：unit（假 ipcMain + mock service/trusted 判断，不启动 Electron）。
- */
+import { EventEmitter } from 'node:events';
+import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { registerHostIpcProxies } from '../../host-ipc-proxy.js';
 import { ipcMain } from 'electron';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  resolveIcon: vi.fn(),
   service: {
     reviewTarget: vi.fn(),
     reviews: vi.fn(),
@@ -22,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   assertTrustedAppRendererEvent: vi.fn(),
 }));
 
+vi.mock('../serverIconCacheHost.js', () => ({
+  pluginMarketServerIconCache: { resolve: mocks.resolveIcon },
+}));
 vi.mock('../service.js', () => ({
   getPluginMarketService: () => mocks.service,
 }));
@@ -39,7 +34,6 @@ import {
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 type FakeIpcMain = { handle(channel: string, handler: Handler): void; __originalHandle?: unknown };
 
-/** Install a recording handler map on the Electron stub module registerIpc reads. */
 function fakeIpcMain(): { handlers: Map<string, Handler> } {
   const handlers = new Map<string, Handler>();
   const target = ipcMain as unknown as FakeIpcMain;
@@ -58,8 +52,6 @@ describe('attached Host review IPC', () => {
 
   it('refuses the review family without touching the local service', async () => {
     const { handlers } = fakeIpcMain();
-    // 附着模式下这些通道不在 Host 合同里，claimProxiedChannels 不会替换它们——
-    // 上一版正是因此把桌面本地 handler 暴露给了附着窗口。
     claimProxiedChannels(ipcMain, () => {}, []);
     registerPluginMarketIpc({ hostAttached: true });
 
@@ -76,6 +68,25 @@ describe('attached Host review IPC', () => {
     expect(mocks.service.reviewTarget).not.toHaveBeenCalled();
     expect(mocks.service.reviews).not.toHaveBeenCalled();
     expect(mocks.service.myReview).not.toHaveBeenCalled();
+
+    const channel = 'plugin-market:cached-server-icon';
+    const request = { sha256: 'a'.repeat(64), variant: 'thumb', fetch: true };
+    const embeddedHandler = handlers.get(channel)!;
+    expect(() => embeddedHandler(event, request)).toThrow(/served by the attached Host/);
+    const invoke = vi.fn().mockResolvedValue('icon-from-host');
+    const admit = vi.fn();
+    registerHostIpcProxies({
+      ipcMain: { handle: ipcMain.handle.bind(ipcMain), removeHandler: key => { handlers.delete(key); } },
+      proxy: { invoke, captureEvent: vi.fn(), invalidate: vi.fn() },
+      entries: [findHostIpcEntry(channel)!],
+      admit: { 'trusted-app-renderer': admit, 'trusted-main-shell-renderer': admit, 'trusted-main-window-main-frame': admit },
+    });
+    const renderer = { sender: new EventEmitter() };
+    expect(await handlers.get(channel)!(renderer, request)).toBe('icon-from-host');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockRejectedValueOnce(new Error('Host disconnected'));
+    await expect(handlers.get(channel)!(renderer, request)).rejects.toThrow('Host disconnected');
+    expect(mocks.resolveIcon).not.toHaveBeenCalled();
   });
 
 });

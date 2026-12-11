@@ -3,7 +3,6 @@ import { photographMacWindow } from '../remote-desktop/nativeCapture.js';
 import { INPUT_HANDOFF_PICTURE_MAX_BYTES } from '@cindy/device-link';
 import type { FoundQr, WindowCapture, WindowCaptureError } from './types.js';
 
-/** Longest side sent to the owner: legible on a phone, small enough for one sealed offer. */
 const MAX_SIDE = 1400;
 const QUALITIES = [72, 60, 48, 38];
 
@@ -14,7 +13,6 @@ interface Rect {
   height: number;
 }
 
-/** Largest JPEG that fits the offer budget, shrinking the picture only when quality alone is not enough. */
 export function fitJpeg(image: NativeImage): { jpeg: Buffer; width: number; height: number } | null {
   let current = image;
   const size = current.getSize();
@@ -38,11 +36,6 @@ export function fitJpeg(image: NativeImage): { jpeg: Buffer; width: number; heig
   return null;
 }
 
-/**
- * Photographs one window by its window-server id, in memory: its own pixels,
- * never whatever covers it, and never the rest of the display. Nothing is
- * written to disk.
- */
 async function photographWindow(
   frame: number[],
   windowId: number,
@@ -57,7 +50,6 @@ async function photographWindow(
   const image = nativeImage.createFromBuffer(jpeg);
   jpeg.fill(0);
   if (image.isEmpty()) return { error: 'unavailable' };
-  // The picture fills the whole window, so a point in it is the same fraction of the window.
   return { image, area: [...frame] };
 }
 
@@ -72,19 +64,13 @@ export async function captureWindowArea(
   return { ...fitted, area: shot.area, windowFrame: [...frame] };
 }
 
-/** A QR code found in a picture: its content and place, as fractions (x, y, w, h) with a top-left origin. */
 export interface DetectedQr {
   text: string;
   box: number[];
 }
 
-/** Longest side of the code sent to the owner: crisp enough to scan from another screen or a saved photo. */
 const QR_MAX_SIDE = 720;
 
-/**
- * Where to cut the code out of the window: its box plus a quiet zone around
- * it (scanners need one), in picture pixels, kept inside the picture.
- */
 export function qrCrop(box: number[], size: { width: number; height: number }): Rect | null {
   const [bx, by, bw, bh] = box;
   if (![bx, by, bw, bh].every((n) => Number.isFinite(n)) || bw <= 0 || bh <= 0) return null;
@@ -97,7 +83,6 @@ export function qrCrop(box: number[], size: { width: number; height: number }): 
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** The code the owner should scan: the largest one in the window. */
 export function pickQr(codes: DetectedQr[]): DetectedQr | null {
   let best: DetectedQr | null = null;
   for (const code of codes) {
@@ -106,11 +91,6 @@ export function pickQr(codes: DetectedQr[]): DetectedQr | null {
   return best;
 }
 
-/**
- * The QR code the owner should scan in a picture, cut out with its quiet zone:
- * null when there is none, an error when the detector could not look. The
- * picture stays in memory; `detect` reads it from a pipe.
- */
 export async function cutQrFromImage(
   image: NativeImage,
   detect: (jpeg: Buffer) => Promise<DetectedQr[] | null>,
@@ -122,7 +102,6 @@ export async function cutQrFromImage(
   } finally {
     scan.fill(0);
   }
-  // The detector could not look: say so, so a waiting code is not taken as scanned.
   if (!codes) return { error: 'unavailable' };
   const code = pickQr(codes);
   if (!code) return null;
@@ -136,11 +115,6 @@ export async function cutQrFromImage(
   return { text: code.text, ...fitted, cut, size };
 }
 
-/**
- * Looks for a QR code in one window (scan-to-sign-in). Returns the code cut
- * out of the window with its content, null when there is none. The window
- * photo stays in memory; `detect` reads it from a pipe.
- */
 export async function captureWindowQr(
   frame: number[],
   windowId: number,
@@ -158,7 +132,6 @@ export async function captureWindowQr(
       jpeg: found.jpeg,
       width: found.width,
       height: found.height,
-      // Taps on the code (for example "tap to refresh" on an expired one) land on the code in the window.
       area: [x + (cut.x / size.width) * w, y + (cut.y / size.height) * h, (cut.width / size.width) * w, (cut.height / size.height) * h],
       windowFrame: [...frame],
     },

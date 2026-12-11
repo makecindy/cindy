@@ -1,10 +1,3 @@
-/**
- * cardSanitizer.test.ts — 意识聊天卡片 HTML 净化器单测(纯函数,无 Electron)。
- * 覆盖:脚本/事件属性/危险 URL 剥除、cindy-media 图片放行、CSS url/@import
- * 过滤、未知标签拆壳、raw-text 标签连内容丢弃、文本转义、体积上限、畸形
- * 输入不抛异常且输出平衡闭合。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { sanitizeGhostCardHtml } from '../cardSanitizer';
@@ -22,7 +15,6 @@ function ok(html: string): string {
 
 describe('sanitizeGhostCardHtml', () => {
   it('keeps plugin HTML from posing as a card the Host marked superseded', () => {
-    // Views hide a superseded card, so only the Host may set the marker (cardService, with sourceCallId).
     expect(readGhostCardSupersededBy(ok('<div data-cindy-superseded-by="victim" hidden></div><p>x</p>'))).toBeUndefined();
   });
 
@@ -57,7 +49,7 @@ describe('sanitizeGhostCardHtml', () => {
       `<img src="${GOOD_IMG}" alt="猫"/>`,
     );
     const bad = sanitizeGhostCardHtml('<img src="https://evil.com/a.png">');
-    expect(bad.ok).toBe(false); // 只剩空输出 → empty-after-sanitize
+    expect(bad.ok).toBe(false);
     const mixed = ok(`<p>t</p><img src="javascript:alert(1)">`);
     expect(mixed).toBe('<p>t</p>');
   });
@@ -216,10 +208,10 @@ describe('CSS 动画剥除的绕过手法封堵(注释间隔 / ident 转义 / �
   it('CSS ident 转义(anim\\61tion / @\\6b eyframes)fail-closed:整段 CSS 拒收', () => {
     const inline = ok('<div style="color:red;anim\\61tion:spin 1s infinite">x</div>');
     expect(inline).not.toContain('61tion');
-    expect(inline).not.toContain('style='); // 整个 style 属性被拒
+    expect(inline).not.toContain('style=');
     const block = ok('<style>@\\6b eyframes spin{to{transform:rotate(1turn)}}</style><p>x</p>');
     expect(block).not.toContain('eyframes');
-    expect(block).toBe('<p>x</p>'); // 整个 <style> 块被拒
+    expect(block).toBe('<p>x</p>');
   });
 
   it('-webkit-animation 厂商前缀同样剥除', () => {
@@ -281,15 +273,12 @@ describe('animatedHtml(意识自绘动画的白名单校验)', () => {
   });
 
   it('keyframes 字符串名(名字位引号)→ 违规,无 animatedHtml(含块扫描失配的构造)', () => {
-    // 带花括号的字符串名:块匹配正则失配,由"名字位引号 + 计数守卫"双层接住。
     const r = sanitizeGhostCardHtml(
       '<style>@keyframes "a{" {from{margin-left:0}to{margin-left:200px}}</style>' +
         '<div style=\'animation-name:"a{";animation-duration:1s\'>x</div>',
     );
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.animatedHtml).toBeUndefined();
-    // 不带花括号的字符串名:块能正常匹配,仍按"名字位出现引号"显式作废
-    // (与 FORGE_GUIDE"keyframes 里出现引号即作废"的契约一致)。
     const r2 = sanitizeGhostCardHtml(
       '<style>@keyframes "spin" {from{opacity:0}to{opacity:1}}</style>' +
         '<div style=\'animation:"spin" 1s infinite\'>x</div>',
@@ -341,7 +330,6 @@ describe('sanitizeGhostCardHtml · 交互卡按钮(v2,data-ghost-action)', () =>
     for (const bad of ['has space', 'x'.repeat(129), '中文', 'a"b']) {
       const out = ok(`<button data-ghost-action="${bad.replace(/"/g, '&quot;')}">点</button>`);
       expect(out, bad).not.toContain('data-ghost-action');
-      // button 壳与文字仍在(只是点不动)。
       expect(out, bad).toContain('点');
       expect(out, bad).toContain('type="button"');
     }
@@ -367,7 +355,6 @@ describe('sanitizeGhostCardHtml · 交互卡按钮(v2,data-ghost-action)', () =>
     const glb = `cindy-media://blobs/${'b'.repeat(64)}.glb`;
     const out = ok(`<img src="${img}" data-ghost-model="${glb}">`);
     expect(out).toContain(`data-ghost-model="${glb}"`);
-    // 非法:外链 / 非 glb 后缀 / 指纹不合形 —— 属性丢,img 本体保留。
     for (const bad of ['https://evil.com/x.glb', `cindy-media://blobs/${'c'.repeat(64)}.png`, 'cindy-media://blobs/short.glb']) {
       const o = ok(`<img src="${img}" data-ghost-model="${bad}">`);
       expect(o, bad).not.toContain('data-ghost-model');
@@ -378,7 +365,6 @@ describe('sanitizeGhostCardHtml · 交互卡按钮(v2,data-ghost-action)', () =>
   it('data-ghost-prompt(输入类动作声明)随合法 action 保留,占位文案转义', () => {
     const out = ok('<button data-ghost-action="imgPrompt-1" data-ghost-prompt="想怎么改?<输入>">改写</button>');
     expect(out).toContain('data-ghost-prompt="想怎么改?&lt;输入&gt;"');
-    // 空串占位也保留(presence 即声明)。
     const empty = ok('<button data-ghost-action="p1" data-ghost-prompt="">改写</button>');
     expect(empty).toContain('data-ghost-prompt=""');
   });
@@ -392,7 +378,6 @@ describe('sanitizeGhostCardHtml · 交互卡按钮(v2,data-ghost-action)', () =>
   });
 });
 
-// PR 卡片的「跟进中」要持续几天,卡内不能留动画源码;宿主按这个标记播统一光环。
 describe('sanitizeGhostCardHtml · 在线指示(data-ghost-live)', () => {
   it('span / div 上保留为空值属性,其它标签与属性值都不放行', () => {
     expect(ok('<span data-ghost-live="anything">x</span><div data-ghost-live>y</div>')).toBe(
@@ -402,7 +387,6 @@ describe('sanitizeGhostCardHtml · 在线指示(data-ghost-live)', () => {
   });
 });
 
-// 手机端按这两个提示画主按钮和开关;只认 button 上的固定写法。
 describe('sanitizeGhostCardHtml · 手机呈现提示(data-ghost-primary / data-ghost-toggle)', () => {
   it('button 上放行,其它值和标签只丢属性', () => {
     expect(ok('<button data-ghost-action="a" data-ghost-primary="x" data-ghost-toggle="on">x</button>'))
@@ -413,7 +397,6 @@ describe('sanitizeGhostCardHtml · 手机呈现提示(data-ghost-primary / data-
   });
 });
 
-// 图标位:宿主换成 App 里的同名图标;只认登记过的名字,其它值只丢属性、保留插件的兜底图形。
 describe('sanitizeGhostCardHtml · 图标位(data-ghost-icon)', () => {
   it('span / div 上只放行登记的图标名', () => {
     expect(ok('<span data-ghost-icon="settings"><b>x</b></span>')).toBe('<span data-ghost-icon="settings"><b>x</b></span>');
@@ -423,8 +406,6 @@ describe('sanitizeGhostCardHtml · 图标位(data-ghost-icon)', () => {
   });
 });
 
-// 协议 plugin-card-structured(2026-12-05):通用结构提示是手机原生绘制的依据。不合格的值、挂错的标签
-// 必须只丢属性(元素和文字保留),否则手机会把任意插件写的值当状态/进度画出来。
 describe('sanitizeGhostCardHtml · 通用结构提示(data-ghost-status / progress / row …)', () => {
   it.each([
     ['<span data-ghost-status="running">a</span>', '<span data-ghost-status="running">a</span>'],
@@ -437,7 +418,6 @@ describe('sanitizeGhostCardHtml · 通用结构提示(data-ghost-status / progre
       '<div data-ghost-row=""><span data-ghost-row-end="">2 分</span></div><div data-ghost-row="2">s</div><div>t</div>'],
     ['<button data-ghost-action="a:more" data-ghost-disclosure="open">d</button><button data-ghost-disclosure="wide">e</button>',
       '<button data-ghost-disclosure="open" aria-expanded="true" data-ghost-action="a:more" type="button">d</button><button type="button">e</button>'],
-    // The expanded state readers hear comes from the validated marker, never from the plugin's own ARIA.
     ['<button aria-expanded="true" data-ghost-disclosure="closed">c</button><button aria-expanded="true">f</button>',
       '<button data-ghost-disclosure="closed" aria-expanded="false" type="button">c</button><button type="button">f</button>'],
   ])('%s', (input, output) => {
@@ -445,7 +425,6 @@ describe('sanitizeGhostCardHtml · 通用结构提示(data-ghost-status / progre
   });
 });
 
-// 模型下拉框:宿主据此在按钮下方弹模型列表,并凭紧跟动作的这段字面量核对动作确实声明了下拉框。
 describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', () => {
   it('只挂在有动作的 button 上,值只留合格的模型选择', () => {
     const route = { agentKind: 'cc', providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
@@ -457,7 +436,6 @@ describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', ()
     const remote = { ...route, agentDeviceId: 'share:abc' };
     expect(ok(`<button data-ghost-action="pick" data-ghost-model-select="${enc(remote)}">x</button>`))
       .toBe(`<button data-ghost-action="pick" data-ghost-model-select="${enc(remote)}" type="button">x</button>`);
-    // 智能路由(modelGroup)须随 data-ghost-model-select 原样保留，否则重开卡片下拉框无法高亮已选模型组。
     const grouped = { ...route, modelGroup: 'pr-follow-group' };
     expect(ok(`<button data-ghost-action="pick" data-ghost-model-select="${enc(grouped)}">x</button>`))
       .toBe(`<button data-ghost-action="pick" data-ghost-model-select="${enc(grouped)}" type="button">x</button>`);
@@ -467,7 +445,6 @@ describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', ()
     }
     expect(ok('<button data-ghost-model-select="">x</button><div data-ghost-action="a" data-ghost-model-select="">y</div>'))
       .toBe('<button type="button">x</button><div data-ghost-action="a">y</div>');
-    // 配对 clear-action / clear-label 只在模型下拉框按钮上放行,且不破坏 ghostCardDeclaresModelSelect 的紧邻顺序。
     const withClear = ok('<button data-ghost-action="prset:modelPick" data-ghost-model-select="" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务">m</button>');
     expect(withClear).toBe('<button data-ghost-action="prset:modelPick" data-ghost-model-select="" data-ghost-model-clear-action="prset:modelTask" data-ghost-model-clear-label="跟随当前任务" type="button">m</button>');
     expect(ghostCardDeclaresModelSelect(withClear, 'prset:modelPick')).toBe(true);
@@ -477,7 +454,6 @@ describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', ()
       .toBe('<button data-ghost-action="a" type="button">m</button>');
   });
 
-  // PR 设置区标记与选中态提示:只放行受控标签与长度,防超长/非法标签穿透。
   it('放行 div 上的 data-ghost-pr-settings 和 button 上的 data-ghost-selected', () => {
     expect(ok('<div data-ghost-pr-settings="PR 设置"><button data-ghost-action="prset:scope:pr" data-ghost-selected>本 PR</button></div>'))
       .toBe('<div data-ghost-pr-settings="PR 设置"><button data-ghost-selected="" data-ghost-action="prset:scope:pr" type="button">本 PR</button></div>');
@@ -486,7 +462,6 @@ describe('sanitizeGhostCardHtml · 模型下拉框(data-ghost-model-select)', ()
   });
 });
 
-// 宿主把标题栏的 PR 状态填进这个位置;只认 owner/repo#编号,别的值连同它可能夹带的内容都只丢属性。
 describe('sanitizeGhostCardHtml · PR 状态位(data-ghost-pr-status)', () => {
   it('div 上放行 owner/repo#编号,其它值和标签只丢属性', () => {
     expect(ok('<div data-ghost-pr-status="Octo/repo.js#42">CI</div>')).toBe('<div data-ghost-pr-status="Octo/repo.js#42">CI</div>');
@@ -494,16 +469,12 @@ describe('sanitizeGhostCardHtml · PR 状态位(data-ghost-pr-status)', () => {
       .toBe('<div>a</div><div>b</div><span>c</span>');
   });
 
-  // Rule (2026-11-06): a card merged outside it kept saying "following" with live buttons; the host
-  // hides parts marked open-only. Minimal input: each allowed tag, a bad value and a disallowed tag.
   it('放行 div / span / button 上的 data-ghost-pr-open-only,其它值和标签只丢属性', () => {
     expect(ok('<div data-ghost-pr-open-only="o/r#9">a</div><span data-ghost-pr-open-only="o/r#9">b</span><button data-ghost-pr-open-only="o/r#9">c</button>'))
       .toBe('<div data-ghost-pr-open-only="o/r#9">a</div><span data-ghost-pr-open-only="o/r#9">b</span><button data-ghost-pr-open-only="o/r#9" type="button">c</button>');
     expect(ok('<div data-ghost-pr-open-only="o/r">a</div><p data-ghost-pr-open-only="o/r#9">b</p>')).toBe('<div>a</div><p>b</p>');
   });
 
-  // Rule (2026-11-06): the archive-task button is handled by the host, never by the plugin, so it
-  // only stays on a plain button; on one that also dispatches to the plugin or opens a link it is dropped.
   it('只在没有动作和外链的 button 上放行 data-ghost-task-archive 及其快照和自动标记', () => {
     expect(ok('<button data-ghost-task-archive="o/r#9" data-ghost-task-archive-state="merged" data-ghost-task-archive-auto aria-label="A"></button>'))
       .toBe('<button data-ghost-task-archive="o/r#9" data-ghost-task-archive-state="merged" data-ghost-task-archive-auto="" type="button" aria-label="A"></button>');
@@ -522,8 +493,6 @@ describe('sanitizeGhostCardHtml · PR 状态位(data-ghost-pr-status)', () => {
       .toBe('<button type="button">a</button><button type="button">b</button><div>c</div>');
   });
 
-  // Rule (2026-11-14): the copy-link button writes to the user's clipboard through the host, so the value
-  // must be a whole http(s) link (no task links or free text) and the button must not also act, link or archive.
   it('只在普通 button 上放行整串 http(s) 的 data-ghost-copy-link', () => {
     expect(ok('<button data-ghost-copy-link="https://github.com/o/r/pull/9" aria-label="C"></button>'))
       .toBe('<button data-ghost-copy-link="https://github.com/o/r/pull/9" type="button" aria-label="C"></button>');
@@ -534,7 +503,6 @@ describe('sanitizeGhostCardHtml · PR 状态位(data-ghost-pr-status)', () => {
   });
 });
 
-// 宿主按归一后的字面量判断卡片的位置和宽度,净化器只能放出这一种写法。
 describe('sanitizeGhostCardHtml · 位置与宽度声明(data-ghost-placement / data-ghost-width)', () => {
   it('只在 div 上放行 turn-end / full,其它值和标签只丢属性', () => {
     expect(ok('<div data-ghost-placement=" turn-end " data-ghost-width="full">x</div>'))
@@ -659,8 +627,6 @@ it('preserves only navigation-only Cindy task links, never commands or ambiguous
   }
 });
 
-// Unit: older clients need the ordinary action; only safe, input-free buttons
-// may opt into native navigation. Existing href tests do not cover this fallback.
 it('retains the legacy action and validates the optional native task entry', () => {
   expect(ok('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task">Open</button>'))
     .toBe('<button data-ghost-action="open" data-ghost-session-link="cindy://session/task" type="button">Open</button>');

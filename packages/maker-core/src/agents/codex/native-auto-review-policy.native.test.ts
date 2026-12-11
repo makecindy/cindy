@@ -1,6 +1,3 @@
-/** Opt-in native wiring check: fake models and MCP, no credentials or external requests.
- * CINDY_CODEX_TEST_BINARY=<binary> vitest run src/agents/codex/native-auto-review-policy.native.test.ts
- */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -45,14 +42,11 @@ it.skipIf(!binaryPath)(
       for await (const chunk of request) text += chunk;
       const body = JSON.parse(text);
       let output: unknown[];
-      // Native review may use the configured provider's model instead of the
-      // dedicated codex-auto-review model. Identify its verdict schema as well.
       if (body.model === "codex-auto-review" || body.text?.format?.schema?.properties?.outcome) {
         policies.push(body.instructions ?? body.input
           .filter((item: { role?: string }) => item.role === "developer")
           .flatMap((item: { content?: Array<{ text?: string }> }) => item.content ?? [])
           .map((item: { text?: string }) => item.text ?? "").join("\n"));
-        // This verdict exercises transport only. It is NOT a model behavior evaluation.
         output = [
           {
             type: "message",
@@ -74,7 +68,6 @@ it.skipIf(!binaryPath)(
             body.input.filter(
               (item: { role?: string }) =>
                 item.role === "developer" || item.role === "system",
-            // Native 0.153 assigns per-thread IDs; compare all actual prompt content.
             ).map(({ id: _id, ...item }: { id?: string; [key: string]: unknown }) => item),
           ),
         );
@@ -234,8 +227,6 @@ for await (const line of createInterface({input:process.stdin})) {
   45_000,
 );
 
-// Regression: a stock native decline reports "rejected by user"; the following
-// model request must also contain Cindy's actual reason, without binary patches.
 it.skipIf(!binaryPath)("delivers a long-command denial to the model through stock same-turn steer", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "cindy-denial-feedback-"));
   const reason = "Keep the existing document; this rewrite removes its contents.";

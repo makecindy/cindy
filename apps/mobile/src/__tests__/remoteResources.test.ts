@@ -10,6 +10,7 @@ import {
   listRemoteCollection,
   loadRemoteResourceManifest,
   discoverRemoteHomeCollections,
+  planRemoteHomeCollectionDiscovery,
   remoteResourceDiscoveryKey,
   remoteResourceDiscoveryTargets,
   isRemoteResourcesUnsupported,
@@ -28,8 +29,6 @@ const targets = [
 describe('remote resource discovery', () => {
   afterEach(() => vi.useRealTimers());
 
-  // #14908, unit: the real list adapter must preserve task/root query and the
-  // opaque next-page cursor; otherwise results after the first 200 disappear.
   it('forwards scoped card discovery and paging without changing legacy list requests', async () => {
     const invoke = vi.fn<RemoteInvoke>().mockResolvedValue({ collectionId: 'plugin-results', revision: '1', items: [] });
     await listRemoteCollection(invoke as RemoteInvoke, targets[0], 'plugin-results', undefined, '["s","root"]', 'root::sp1');
@@ -41,10 +40,6 @@ describe('remote resource discovery', () => {
     expect(invoke.mock.calls[1][2]?.[0]).not.toHaveProperty('query');
   });
 
-  // PR #10117: a transient manifest failure must recover without presence polling.
-  // Existing unit coverage only exercised one-shot discovery. These inputs cover
-  // partial failure, bounded retries, permanent denial and cancellation/late replies
-  // through the production discovery entry, observing requests and published entries.
   it('publishes healthy hosts immediately and retries only the failed host until recovery', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();
@@ -118,8 +113,6 @@ describe('remote resource discovery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // plugin-security-and-authoring §1.1: preserve Host capability declarations so mobile never guesses support.
-  // Existing discovery tests omitted collection actions. Minimal regression: one plugins management action (unit).
   it('retains bounded collection capability actions from the Host manifest', async () => {
     const invoke = vi.fn(async () => ({ protocolVersion: 1, collections: [{
       id: 'plugins', resourceKind: 'plugin', title: 'Plugins', actions: [{ id: 'management:snapshot', label: 'Manage' }],
@@ -168,6 +161,33 @@ describe('remote resource discovery', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each(['offline', 'recent', 'removed'] as const)('reconciles unlinked hosts without network calls when survivors are %s', async (state) => {
+    const remaining = { deviceId: 'mac-1', deviceName: 'Renamed Studio' };
+    const visible = state === 'removed' ? [] : [{
+      deviceId: remaining.deviceId,
+      name: remaining.deviceName,
+      canOpen: state === 'recent',
+      state: state === 'offline' ? 'offline' : 'online',
+    }];
+    const previous = [
+      { id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets },
+      { id: 'plugin-results', title: 'Results', resourceKind: 'result', placement: 'home-scope', targets: [targets[1]] },
+    ];
+    const planned = planRemoteHomeCollectionDiscovery(
+      remoteResourceDiscoveryTargets(visible, previous), previous, new Map([['mac-1', 10_000]]), 25_000, 30_000,
+    );
+    expect(planned).toEqual(state === 'removed' ? [] : [{ ...remaining, offline: true }]);
+    const invoke = vi.fn(async () => { throw new Error('Unexpected manifest request'); });
+    const publish = vi.fn();
+    const reconciled = await discoverRemoteHomeCollections(invoke, planned!, 'en', previous, publish);
+    expect(reconciled).toEqual(state === 'removed' ? [] : [{ ...previous[0], targets: [remaining] }]);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(reconciled, null);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(planRemoteHomeCollectionDiscovery(
+      remoteResourceDiscoveryTargets(visible, reconciled), reconciled, new Map([['mac-1', 10_000]]), 25_000, 30_000,
+    )).toBeNull();
+  });
+
   it('refreshes an offline cached host when it comes online and removes an empty manifest', async () => {
     const previous = [{ id: 'teammates', title: "Buddies", resourceKind: 'bot', placement: 'home-scope', targets }];
     const selected = remoteResourceDiscoveryTargets([
@@ -182,8 +202,6 @@ describe('remote resource discovery', () => {
   });
 
   it('asks the same computers again only when the discovery targets can differ', () => {
-    // Regression 2026-11-12 (hot phone, about ten manifest requests a second in the debug log): Home
-    // reran discovery for every presence message, although busy state and last-seen time select nothing.
     const previous = [{ id: 'teammates', title: 'Teammates', resourceKind: 'bot', placement: 'home-scope', targets }];
     const ready = [
       { deviceId: 'mac-1', name: 'Studio', canOpen: true, state: 'ready', statusDetail: 'now' },
@@ -423,9 +441,6 @@ it('preserves additive public generation state without interpreting unknown futu
   expect(normalizeRemoteCollectionItems(input({ phase: {}, startedAt: Infinity }), 'teammates')[0].display.generation).toBeUndefined();
 });
 
-// Unit, through the controller's real normalizer (the remote resource cache reads rows back through
-// it too). The inbox offers Snooze for a teammate only when the host sends `inboxSnooze`, and
-// places the row by it: a dropped valid value hides the action, a kept malformed one misplaces the row.
 it('keeps a teammate conversation snooze only when every time is null or a valid date', () => {
   const input = (inboxSnooze?: unknown) => ({ items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' },
     display: { title: 'Cindy', inboxSnooze }, links: [], revision: '1' }] });
@@ -461,8 +476,6 @@ describe('bot group chat block', () => {
     expect(resource.blocks?.[0]).toEqual({ id: 'chat', primitive: 'bot-group-chat', fallbackMarkdown: '**阿布**: 写好了' });
   });
 
-  // Unit through the real Device Link resource calls. A supported Host block enables
-  // the composer, while the same client reading a G1 block stays read-only.
   it('advertises G2 on group reads and actions and keeps a G1 reply read-only', async () => {
     const responseFor = (primitive: string, enabled: boolean) => ({ ...response, blocks: [{ ...response.blocks[0],
       primitive, data: { id: 'g1', name: 'Design review', supportsGroupExecution: enabled, members: [], messages: [] },
@@ -481,8 +494,6 @@ describe('bot group chat block', () => {
   });
 });
 
-// Unit: the actual controller normalizer must retain the host state before any chat is opened.
-// Existing generation coverage missed this optional field and legacy/future host fallback.
 it('preserves optional teammate activity, without interpreting unknown phases', () => {
   const input = (teammateActivity?: unknown) => ({ items: [{ ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' },
     display: { title: 'Cindy', teammateActivity }, links: [], revision: '1' }] });
@@ -491,4 +502,25 @@ it('preserves optional teammate activity, without interpreting unknown phases', 
   }
   expect(normalizeRemoteCollectionItems(input(), 'teammates')[0].display.teammateActivity).toBeUndefined();
   expect(normalizeRemoteCollectionItems(input({ phase: {} }), 'teammates')[0].display.teammateActivity).toBeUndefined();
+});
+
+it('skips recently validated targets during home collection discovery while probing new or stale ones', () => {
+  const validatedAt = new Map([['mac-1', 10_000], ['mac-2', 5_000]]);
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 25_000, 30_000)).toBeNull();
+  expect(planRemoteHomeCollectionDiscovery(targets, [], validatedAt, 35_000, 30_000)).toEqual([
+    { ...targets[0], offline: true },
+    targets[1],
+  ]);
+  const third = { deviceId: 'mac-3', deviceName: 'Mini' };
+  expect(planRemoteHomeCollectionDiscovery(
+    [...targets, third],
+    [],
+    validatedAt,
+    25_000,
+    30_000,
+  )).toEqual([
+    { ...targets[0], offline: true },
+    { ...targets[1], offline: true },
+    third,
+  ]);
 });

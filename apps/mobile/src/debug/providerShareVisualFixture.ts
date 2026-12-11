@@ -1,16 +1,7 @@
-/**
- * 「我分享的供应商」的界面模拟数据(docs/dev-rules/ui-mock-data.md)：模拟电脑上一个建了供应商组、已分享给几个人的
- * Anthropic，带一条待处理申请。只在 `--mock` 且另加 `EXPO_PUBLIC_CINDY_PROVIDER_SHARE_DEMO=1` 时启用，
- * 启用后它的 Anthropic 顶替模拟目录里的同名供应商；平时的模拟场景不变。
- *
- * 全是合成数据，只存在本次进程的内存里：生成的链接打不开，同意、拒绝不会通知任何人。
- * 回包结构与供应商所在电脑的真实回包相同，页面仍走生产的解析与读取节奏。
- */
 const ENABLED = typeof __DEV__ !== 'undefined' && __DEV__ && process.env.EXPO_PUBLIC_CINDY_PROVIDER_SHARE_DEMO === '1';
 
 const PROVIDER_ID = 'anthropic';
 const LINK_ID = 'f'.repeat(64);
-/** 生成链接后过这么久出现它带来的申请，演示「留在这一页等申请」。 */
 const DEMO_REQUEST_DELAY_MS = 8_000;
 
 interface DemoPerson { displayName: string; avatarUrl: null; region: 'global' }
@@ -60,7 +51,6 @@ function quota(deviceId: string) {
   return account(18, 72);
 }
 
-/** 演示用的供应商，顶替模拟目录里的同名项；未启用演示时为空，模拟目录与原有场景一致。 */
 export function providerShareVisualProviders(): unknown[] {
   if (!ENABLED) return [];
   return [{
@@ -76,7 +66,6 @@ export function providerShareVisualProviders(): unknown[] {
   }];
 }
 
-/** `provider-group:remote` 的分享管理与组视图；不是这两类请求或未启用演示时返回 undefined，由调用方照旧处理。 */
 export function providerShareVisualInvoke(deviceId: string, raw: unknown): unknown | undefined {
   if (!ENABLED || !raw || typeof raw !== 'object') return undefined;
   const request = raw as { action?: string; providerId?: string; command?: { action?: string; providerId?: string; requestId?: string } };

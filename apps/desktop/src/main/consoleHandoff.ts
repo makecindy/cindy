@@ -1,16 +1,3 @@
-/**
- * consoleHandoff.ts — Desktop → Web Console 一次性免登链接升级
- * ---------------------------------------------------------------------------
- * 当可信的桌面端主界面外链打开当前登录区域对应的 Console 页面时，由主进程静默向
- * `POST /api/auth/console-handoff` 换取 60 秒一次性 `#code=...` 中转链接再交给系统浏览器：
- * - 绝不在 renderer 暴露 handoff code，也绝不把 access/refresh token 写入 URL；
- * - 仅对可信应用页面触发（`isTrustedAppRendererEvent`）：
- *   - 组织身份会话使用当前 org access token 换发同组织 resource-only 免登；
- *   - 个人身份会话在本地持有 Passport 凭据时使用 account token 换发浏览器独立 account + resource 会话；
- * - 仅匹配当前活跃登录区域的 `authApiBaseUrl/console/*` 或该区域 `client-config` 声明的
- *   `consolePublicOrigin`，非本区/第三方链接零网络开销直接原样放行；
- * - 服务端超时、返回 404（旧服务端）、403 或异常链接时，一律静默回退原 URL。
- */
 import { net } from 'electron';
 import * as authManager from './authManager.js';
 import { getClientEndpointForRealm } from './clientEndpointsService.js';
@@ -92,11 +79,6 @@ export function isAllowedConsoleOriginUrl(parsed: URL): boolean {
   return parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname);
 }
 
-/**
- * 轻量同站提示：仅用于决定是否有必要查询一次 `client-config` 发现独立 Console 域名，
- * 避免点开 github.com 等普通外链时发多余请求。实际安全边界仍由 `client-config`
- * 返回的精确 `consolePublicOrigin` 匹配保证。
- */
 export function sharesConsoleDiscoverySite(
   candidateHostname: string,
   authHostname: string,
@@ -323,7 +305,6 @@ interface CachedConsoleOrigin {
 
 const consoleOriginCache = new Map<string, CachedConsoleOrigin>();
 
-/** Bound the browser-open path without cancelling a shared Passport refresh. */
 export async function withConsoleHandoffDeadline(
   pending: Promise<string>,
   fallbackUrl: string,

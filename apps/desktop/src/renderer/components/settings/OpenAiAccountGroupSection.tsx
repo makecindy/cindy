@@ -178,10 +178,7 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
     return account ? [account] : [];
   }) : [...accountById.values()];
   const blocked = saving || loading || readFailed;
-  // 账号的先后在这里直接拖(2026-11-28 用户裁决：排序放在供应商页，用手柄不用上下箭头)：先后就是「按顺序」时先用谁，
-  // 也是「自动」里一样急、一样闲时的先后，所以不论选法都能排。有账号读不到时不给排：存下去的顺序必须是全部账号。
   const sortable = !!mixedConfig && membership.length === localMembers.length;
-  // 这几个账号按账号进了合并路由时，用哪个、谁先谁后在路由里定：这里不放选择框与手柄。
   const accountsRoute = useAccountsRoute(mixedConfig ? groupProviderId : null);
   const saveAllocation = async (edit: ProviderGroupAccountAllocation) => {
     if (!mixedConfig || blocked || allocationInFlight.current) return;
@@ -210,7 +207,6 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
     return <div key={account.id} className="flex flex-col gap-2 py-3" data-testid="openai-group-account">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {mixedConfig && <div className="flex min-w-0 items-center gap-2">
-          {/* 手柄自带向左 8px 的收边(为了贴着卡片内边距)，这里的行没有内边距，抵掉。 */}
           {handle && <span className="ml-2 flex shrink-0">{handle}</span>}
           <div className="min-w-0 space-y-1">
             <div className="break-words text-13 font-medium">{account.name}</div>
@@ -284,7 +280,6 @@ export function OpenAiAccountGroupSection({ providerId, group, mergeAction, sett
         {targets.map(target => <Link key={target.id} className="text-13 text-[var(--text-primary)] underline"
           to={`/settings?tab=providers&connect=${encodeURIComponent(target.id)}`}>{target.name}</Link>)}
       </div>}
-      {/* 这几个账号怎么分就在这里设置(2026-11-28 用户裁决)，旁边留一个去智能路由看整张图的入口；每个账号的并发、权重、开关与先后在下面。 */}
       {mixedConfig && <RouteStrategyControl strategy={mixedConfig.strategy} providerId={groupProviderId} disabled={blocked} routedBy={accountsRoute?.name}
         onChange={strategy => void saveAllocation({ strategy })} />}
       {mixedConfig && (sortable && !accountsRoute

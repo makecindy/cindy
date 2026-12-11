@@ -10,8 +10,6 @@ import { CompanionImportError } from './types.js';
 import { removeImportedMemoryMedia } from './memoryMedia.js';
 import { closeInvalidImportedConnections } from './connections.js';
 
-// Bot IDs are not reused. Retain a process-local deletion fence so a delayed DB
-// read or saved runtime scope cannot reopen a deleted companion's connection.
 const deletedCompanions = new Set<string>();
 const companionKey = (root: string, botId: string) => fingerprint([root, botId]);
 
@@ -28,7 +26,6 @@ export const companionEnvironmentStore = createCompanionEnvironmentStore({
   },
 });
 
-/** Called only after profile deletion commits; failed deletions retain access. */
 export async function finishCompanionEnvironmentRemoval(root: string, botId: string, assertOwner: () => void): Promise<void> {
   assertOwner();
   deletedCompanions.add(companionKey(root, botId));
@@ -51,7 +48,6 @@ export async function recoverCompanionEnvironmentRemovals(): Promise<void> {
   });
 }
 
-/** Resolve from the main-owned session link, never from a renderer-supplied Bot ID or path. */
 export async function readCompanionSessionScope(sessionId: string) {
   const owner = activeOwnerScopeKey();
   const userData = ownerScopedUserDataPath();

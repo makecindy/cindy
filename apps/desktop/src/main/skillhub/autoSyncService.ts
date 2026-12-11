@@ -1,10 +1,3 @@
-/**
- * skillhub/autoSyncService.ts — product-curated SkillHub auto install/update.
- *
- * This service runs after auth is available. It quietly reconciles a small
- * product-owned whitelist against SkillHub, reusing the existing installer so
- * zip verification, registry writes, and global skill links stay centralized.
- */
 import { fetchOrganizationAutoInstallSkills } from './organizationAutoInstall';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,12 +16,6 @@ import { skillhubCatalogKey, type SkillhubCatalogScope } from '../../shared/skil
 
 const log = createLogger('skillhub:autoSync');
 
-/**
- * Product-owned SkillHub whitelist.
- *
- * Keep this list intentionally explicit. Add published SkillHub slugs here
- * when a release should auto-install / auto-update them for signed-in users.
- */
 export const DEFAULT_SKILLHUB_AUTO_SYNC_SLUGS: readonly string[] = [];
 const SKILLHUB_AUTO_SYNC_CONFIG_PATH = 'cfg/auto-sync-skills.json';
 const CONFIG_FETCH_TIMEOUT_MS = 5_000;
@@ -53,7 +40,6 @@ interface SyncResultItem {
 interface AutoSyncSkill {
   name: string;
   version?: string;
-  /** Product config must identify the catalog that owns this slug. */
   catalogScope?: SkillhubCatalogScope;
 }
 
@@ -92,10 +78,6 @@ interface ClaudeSkillConflict {
   reason: string;
 }
 
-/**
- * Runs a one-shot, best-effort reconciliation between the product whitelist
- * and the local SkillHub registry after a user is authenticated.
- */
 export class SkillhubAutoSyncService {
   private completedUserId: string | null = null;
   private inFlight: Promise<void> | null = null;
@@ -517,7 +499,6 @@ async function fetchRemoteAutoSyncConfig(): Promise<AutoSyncConfigResult> {
   if (organization.status === 'fulfilled') {
     for (const skill of organization.value) skills.set(skill.name, skill);
   } else {
-    // Old servers and transient errors must not erase persisted ignore preferences.
     log.warn('organization skill distribution unavailable');
   }
   return { skills: [...skills.values()], usingFallbackConfig:
@@ -673,10 +654,6 @@ export function parseAutoSyncConfig(value: unknown): AutoSyncSkill[] | null {
   for (const raw of rawSkills) {
     const skill = parseAutoSyncSkill(raw);
     if (!skill) continue;
-    // Global discovery has exactly one ~/.agents/skills/<slug> slot. Preserve
-    // the historical first-entry-wins behavior when a remote config repeats a
-    // slug with different catalog scopes instead of scheduling two installs
-    // that would target the same directory.
     if (seen.has(skill.name)) continue;
     seen.add(skill.name);
     skills.push(skill);
@@ -748,7 +725,6 @@ function buildBlockedGlobalInstallMap(installs: ListedInstall[], autoSyncSlugs: 
 function isAutoSyncedGlobalInstall(install: ListedInstall, autoSyncSlugs: Set<string>): boolean {
   if (install.entry.origin !== 'installed') return false;
   if (install.entry.autoSynced === true) return true;
-  // 兼容旧版本：auto-sync 首版写入的 registry 没有 autoSynced 字段。
   return install.entry.autoSynced === undefined && autoSyncSlugs.has(install.skillName);
 }
 
@@ -814,8 +790,6 @@ async function cleanupAutoSyncedGlobalInstall(params: CancelledInstallCleanup): 
     await cleanupAutoSyncedGlobalInstallUnderLease(params);
     return true;
   });
-  // The existing cancellation journal retries this cleanup; a busy lease must
-  // not be reported as success and silently discard that pending work.
   if (!completed) throw new Error('another client is changing this skill');
 }
 
@@ -890,7 +864,6 @@ async function cleanupBrokenSkillLinks(slug: string, removedPath: string): Promi
         await fs.promises.unlink(candidate);
       }
     } catch {
-      // best effort cleanup only
     }
   }
 }

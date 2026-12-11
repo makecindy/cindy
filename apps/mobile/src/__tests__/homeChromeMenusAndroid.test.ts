@@ -65,10 +65,21 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
       ["devices.list.menu.projectOrderHeading", [["projectOrder.activity", "off"], ["projectOrder.custom", "on"]]],
     ]);
     const filter = resolvePullDownSubmenu(actions, ["filter"]);
-    expect(buildPullDownMenuSections(filter?.subactions ?? []).map((sec) => sec.rows.map((row) => row.id))).toEqual([
-      ["filter.projects", "filter.teammates", "filter.vendor", "filter.lastActivity"],
+    const filterSections = buildPullDownMenuSections(filter?.subactions ?? []);
+    expect(filterSections.map((sec) => sec.rows.map((row) => row.id))).toEqual([
+      ["filter.showTeammates"],
+      ["filter.projects", "filter.vendor", "filter.lastActivity"],
       ["filter.reset"],
     ]);
+    expect(filterSections[0]?.rows[0]?.state).toBe("off");
+    const showingTeammates = buildHomeDisplayPullDownActions({
+      ...displayInput,
+      state: { ...displayInput.state, teammateFilter: "all" },
+    });
+    const enabledFilter = resolvePullDownSubmenu(showingTeammates, ["filter"]);
+    const enabledSections = buildPullDownMenuSections(enabledFilter?.subactions ?? []);
+    expect(enabledSections[0]?.rows[0]?.state).toBe("on");
+    expect(enabledSections[0]?.rows.map((row) => row.id)).toEqual(["filter.showTeammates", "filter.teammates"]);
     const projects = resolvePullDownSubmenu(actions, ["filter", "filter.projects"]);
     expect(buildPullDownMenuSections(projects?.subactions ?? []).map((section) => section.rows.map((row) => row.id)))
       .toEqual([["filter.projects.all"], ["filter.project:dialogue", "filter.project:p1"]]);
@@ -82,17 +93,12 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
     );
     expect(androidHeader).toContain("onPress={openDeviceMenu}");
     expect(androidHeader).toContain("actions={stableDisplayActions}");
-    // Display selection is exercised through the rendered platform component in
-    // nativeGlassControls.test.tsx; do not freeze its JSX prop list here.
     const iosHeader = home.slice(home.indexOf("<HomeNativeStackHeader"), home.indexOf("/>", home.indexOf("<HomeNativeStackHeader")));
     expect(iosHeader).toContain("onOpenDeviceMenu={openDeviceMenu}");
-    // iOS 系统顶栏的菜单项属于顶栏选项:传结构稳定的同一份菜单,后台同步不重建顶栏(会关掉菜单)。
     expect(iosHeader).toContain("displayActions={stableDisplayActions}");
     expect(home).toContain("useStableValue(homeDisplayPullDownActions, pullDownActionsEqual)");
     const nativeHeader = readSource("src/platform/chrome/HomeNativeStackHeader.tsx");
     expect(nativeHeader).toContain("export const HomeNativeStackHeader = memo(");
-    // 三层菜单(分组 → 选项)只能走 Stack.Toolbar.Menu;MenuView 的 iOS 原生层只转两层。
-    // 图标/提醒点的选择由 HomeNativeStackHeader.test.tsx 渲染验证。
     expect(nativeHeader).toContain('<Stack.Toolbar.Menu');
   });
 
@@ -112,7 +118,6 @@ describe("Android home chrome menus follow the iOS pull-down", () => {
   it("routes settings pickers through the pull-down on Android", () => {
     const settings = readSource("app/settings.tsx");
     const appearance = readSource("app/settings/appearance.tsx");
-    // 只按 MenuView 是否可用分流,不按平台:Android 与 iOS 同走系统下拉,自绘 sheet / Alert 仅作回退。
     expect(settings).not.toMatch(/Platform\.OS\s*===\s*['"]ios['"]/);
     expect(appearance).not.toMatch(/Platform\.OS\s*===\s*['"]ios['"]/);
     expect(appearance).toContain("onPress={usesNativePullDownMenu() ? () => undefined : openAppearancePicker}");

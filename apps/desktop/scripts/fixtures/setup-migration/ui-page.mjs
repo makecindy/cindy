@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Fixture data only: device and plugin names are generic examples, never real user data.
 const sources = [
   { deviceId: 'mbp', name: 'MacBook Pro', platform: 'darwin', online: true, lastSeenAt: null },
   { deviceId: 'office', name: 'Office PC', platform: 'win32', online: true, lastSeenAt: null, unavailable: 'remote-control-off' },
@@ -101,7 +100,6 @@ const plan = {
 
 const checklistAfter = [
   { id: 'plugin-setup:_root__gmail', kind: 'plugin-setup', label: 'Gmail', ref: '_root__gmail', details: ['Google account'] },
-  // Keys copied from the other computer: done right away.
   ...plan.checklist.map((item) => (item.kind === 'provider-key' || item.kind === 'mcp-token' || item.kind === 'provider-connection' ? { ...item, done: true } : item)),
   { id: 'ssh-host:build', kind: 'ssh-host', label: 'Build server', ref: 'build' },
 ];
@@ -167,8 +165,6 @@ async function start(page, ui) {
 export default {
   name: 'setup-migration',
   entry: './setup-migration-fixture.tsx',
-  // The window host now watches sign-ins to start the get-started guide. A session already
-  // signed in at startup is not a new sign-in, so the guide stays closed in these scenes.
   stubs: {
     'src/renderer/contexts/AuthContext': {
       partial: "export const useAuth = () => ({ mode: 'cloud', dataOwnerId: 'fixture', isAuthenticated: true, isInitializing: false });",
@@ -258,10 +254,8 @@ export default {
     }
     await next(page, ui);
     if (ui.case === 'default') {
-      // Already-identical items are summarized instead of listed.
       assert.equal(await page.getByText('GitHub', { exact: true }).count(), 0);
       await ui.capture('scrolled', {});
-      // Keys and SSH servers sit at the end of the list.
       await page.getByText(await ui.t('setupMigration.review.groups.ssh'), { exact: true }).scrollIntoViewIfNeeded();
       await ui.capture('keys-and-ssh', {});
       return;

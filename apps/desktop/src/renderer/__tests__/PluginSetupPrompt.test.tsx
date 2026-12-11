@@ -276,7 +276,6 @@ describe('PluginSetupPrompt', () => {
         (screen.getByRole('button', { name: 'Open remote desktop' }) as HTMLButtonElement).disabled,
       ).toBe(false),
     );
-    // A secret entered on this card is saved remotely; nothing to do on the computer.
     rerender(
       <PluginSetupPrompt
         pending={{ ...inlinePending, remoteSecret: true }}
@@ -285,7 +284,6 @@ describe('PluginSetupPrompt', () => {
       />,
     );
     expect(screen.queryByRole('button', { name: 'Open remote desktop' })).toBeNull();
-    // A shared task's host computer is not this account's to control.
     rerender(
       <PluginSetupPrompt
         pending={pending}
@@ -709,8 +707,6 @@ describe('teammate authorization card presentation', () => {
   });
 });
 
-// F23 regression: real local-only prompt (not the cross-device pending setup DTO).
-// Existing setup-card tests don't exercise consent or draft/live-task timing. Unit.
 describe('local interactive-page enable prompt', () => {
   function host(granted = true) {
     const api = { uiPrompts: vi.fn(async () => [{ id: 'demo', name: 'Demo', version: '1' }]),

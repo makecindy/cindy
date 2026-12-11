@@ -15,8 +15,6 @@ const engine = {
 };
 const active = { providerId: engine.providerId, modelId: 'gemini-4-neon' };
 
-// Execute the route's actual JSX prop, rather than duplicating its visibility/policy
-// conditions. Only its JSON-safe display result crosses into the browser fixture.
 function collaboration(sourceText, { enabled = false, policy = {}, plugin = true } = {}) {
   const source = ts.createSourceFile(routePath, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const expressions = [];
@@ -60,8 +58,6 @@ const cases = {
   disabled: { about: 'Disabled policy retains its explanation', data: data({ policy: { enabled: false } }) },
   builtin: { about: 'The built-in Codex draft retains the same collaboration menu', data: data({ plugin: false }) },
 };
-// Optional, explicit old-source comparison; normal CI/main runs never depend on a
-// hard-coded historical commit or require a deep Git checkout.
 if (process.env.CINDY_DRAFT_UI_BASE_SHA) {
   assert.match(process.env.CINDY_DRAFT_UI_BASE_SHA, /^[a-f0-9]{40}$/i, 'The comparison requires an explicit commit SHA');
   const oldSource = execFileSync('git', ['show', `${process.env.CINDY_DRAFT_UI_BASE_SHA}:${routePath}`], { encoding: 'utf8' });

@@ -22,11 +22,6 @@ test('accepts only explicit CN or global identities', () => {
   assert.throws(() => resolveHostRegion('dev'), /must be "cn" or "global"/);
 });
 
-// A release answers the edition it was built for (scripts/build.mjs --region; region row of
-// docs/host/personal-migration-release-table.md). A CINDY_HOST_REGION naming the other edition refuses
-// rather than being ignored: an operator who kept CINDY_HOST_REGION=global from an old systemd unit
-// while installing the cn release must find out. Minimal failing input: release cn with
-// CINDY_HOST_REGION=global returning cn (silently ignored) or global (env wins).
 test('a release answers its build region and refuses a CINDY_HOST_REGION of the other edition', () => {
   assert.equal(resolveHostRegion(undefined, 'cn'), 'cn');
   assert.equal(resolveHostRegion('cn', 'cn'), 'cn');
@@ -71,12 +66,6 @@ test('discovers a single-account profile and refuses to guess across accounts', 
   }
 });
 
-// Release table row 25 (25b): the desktop's Electron appData does not follow $HOME on macOS (measured
-// with the repo's Electron under a temp HOME: desktop lock dir outside it, Host lock dir inside), so
-// a desktop launching the Host passes its appData and the Host must use exactly that; the Skill
-// mutation locks and built-in bundle under <appData>/Cindy depend on it. Gap: no test covered the
-// source of the Host's appData. Minimal failure: a passed value ignored in favour of $HOME/APPDATA.
-// Tier: unit.
 test('the Host uses the app-data root passed by its launcher, refuses a relative one, and computes it otherwise', () => {
   const passed = path.join(os.tmpdir(), 'cindy-passed-app-data');
   assert.equal(resolveHostAppDataDir({ env: { CINDY_HOST_APP_DATA_DIR: passed, APPDATA: path.join(os.tmpdir(), 'other') } }), passed);

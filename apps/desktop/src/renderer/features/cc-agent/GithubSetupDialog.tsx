@@ -25,7 +25,6 @@ export function GithubSetupDialog({
   organization?: string;
 }) {
   const { t } = useTranslation();
-  // The badge changes during setup; keep the original entry reason.
   const [entryAction] = useState(initialAction);
   const [state, setState] = useState<GithubSetupState>({ phase: 'idle' });
   const [pending, setPending] = useState(false);
@@ -55,7 +54,6 @@ export function GithubSetupDialog({
         const next = await window.electronAPI.gitContext.githubSetupStatus();
         if (stopped) return;
         if (isRunning(next.phase)) tracking.current = true;
-        // A previous run's terminal state does not validate a new attempt.
         if (tracking.current) setState(next);
         if (tracking.current && next.phase !== 'idle') setFailed(false);
         if (isRunning(next.phase)) timer = setTimeout(() => void poll(), 750);
@@ -133,7 +131,6 @@ export function GithubSetupDialog({
         await navigator.clipboard?.writeText?.(state.userCode);
         setCopiedCode(state.userCode);
       } catch {
-        /* best-effort auto-copy; keep manual copy button available */
       }
     }
     try {

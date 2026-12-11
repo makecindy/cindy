@@ -1,4 +1,3 @@
-/** Bounded, additive signaling inside the existing peer-authorized desktop channel. */
 export interface RemoteDesktopIceCandidate {
   candidate: string;
   sdpMid: string | null;
@@ -11,7 +10,6 @@ export interface RemoteDesktopIceRequest {
   attemptId: string;
   candidates: RemoteDesktopIceCandidate[];
   after: number;
-  /** Negotiated by iceRegion. Close exactly this old peer before trying another region. */
   retire?: true;
 }
 export interface RemoteDesktopIceReply {
@@ -20,20 +18,14 @@ export interface RemoteDesktopIceReply {
   next: number;
   complete: boolean;
 }
-// Independent operators; neither endpoint is a guarantee of mainland reachability.
 export const REMOTE_DESKTOP_ICE_SERVERS = [
   { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "stun:stun.l.google.com:19302" },
 ];
-// Shared by every TURN configuration fetch (desktop/mobile, video/files).
-// Viewer shells allow bridge delivery after this bounded HTTP/resolver budget.
 export const REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS = 8_000;
-// Sequential host stages, followed by transport and WebView delivery headroom.
-// Keep the outer waits derived from these limits so a valid cold start is not discarded.
 export const REMOTE_DESKTOP_OFFER_BUDGET = {
   captureReadyMs: 10_000,
   platformStatusMs: 8_000,
-  // Windows Node-API probe: pipe open 3s, write 5s, and ready read 5s.
   platformHandshakeMs: 13_000,
   sourcesMs: 5_000,
   hostMs: 18_000,
@@ -62,12 +54,6 @@ export const REMOTE_DESKTOP_NETWORK = {
 export function isDesktopAttemptId(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 }
-/**
- * Link-local host candidates (IPv4 169.254.0.0/16, IPv6 fe80::/10, and
- * IPv4-mapped ::ffff:169.254.0.0/16) come from non-routable virtual/APIPA
- * interfaces (e.g. macOS USB/CoreDevice) and waste ICE check slots and
- * candidate budget without helping cross-host connectivity.
- */
 export function isLinkLocalHostIceCandidate(candidate: string): boolean {
   const parts = candidate.trim().split(/\s+/);
   if (

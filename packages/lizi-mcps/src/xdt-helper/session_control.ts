@@ -1,3 +1,4 @@
+import { visibleSessionQueueBlock, type SessionQueueBlock } from '@cindy/maker-shared/queue';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
@@ -30,7 +31,6 @@ export type SessionQueueControlErrorCode =
   | 'INVALID_ARGS'
   | RemoteSessionControlErrorCode;
 
-/** 排队消息转插话未成功、消息仍留在队列时的原因。 */
 export type SessionQueueSteerReason =
   | 'NO_ACTIVE_TURN'
   | 'STEER_UNSUPPORTED'
@@ -94,13 +94,15 @@ export interface SessionRuntimeRouteSource {
 }
 
 export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> extends SessionActivitySnapshot {
+  queueBlock?: SessionQueueBlock;
+  localAppToolPolicy?: 'native' | 'client-only';
   permissionMode?: PermissionMode;
+  readonly contextTokens?: number;
   runtimeGeneration?: number;
   baselineProfile?: SessionRuntimeProfile<Kind>;
   effectiveProfile?: SessionRuntimeProfile<Kind>;
   pendingMutation?: {
     generation: number;
-    /** user = 用户在面板里登记、下一次发送才生效的选择。 */
     source: 'agent' | 'fallback' | 'user';
     profile: SessionRuntimeProfile;
   } | null;
@@ -109,7 +111,6 @@ export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> ext
   lastRouteChange?: SessionRuntimeRouteChange | null;
 }
 
-/** 任务上下文窗口档位（与上下文圆环浮层同一份推导）；tokens 未知为 null。 */
 export interface SessionContextWindowSnapshot {
   harness: string;
   model: string;
@@ -158,7 +159,6 @@ export interface SessionControlDeps {
     targetSessionId: string;
     queuedMessageId: string;
   }): Promise<ControlResult<{ queuedMessageId: string }, SessionQueueControlErrorCode>>;
-  /** 把一条排队消息转为插话;没插成时消息留在队列,返回 delivery=queued + reason。 */
   steerQueuedMessage(params: {
     callerSessionId?: string;
     targetSessionId: string;
@@ -173,7 +173,6 @@ export interface SessionControlDeps {
       SessionQueueControlErrorCode
     >
   >;
-  /** 调整一条排队消息的位置(position 越界放队尾),返回实际最终位置。 */
   moveQueuedMessage(params: {
     callerSessionId?: string;
     targetSessionId: string;
@@ -182,13 +181,11 @@ export interface SessionControlDeps {
   }): Promise<
     ControlResult<{ queuedMessageId: string; position: number }, SessionQueueControlErrorCode>
   >;
-  /** 把队列停点移到这条消息上(至多一个)。 */
   holdQueuedMessage(params: {
     callerSessionId?: string;
     targetSessionId: string;
     queuedMessageId: string;
   }): Promise<ControlResult<{ queuedMessageId: string }, SessionQueueControlErrorCode>>;
-  /** 解掉目标队列上的停点：session 调用只能解自己的，插件调用与设置停点同权限。 */
   releaseQueueHold(params: {
     callerSessionId?: string;
     targetSessionId: string;
@@ -199,7 +196,6 @@ export interface SessionControlDeps {
     message: string;
   }): Promise<
     ControlResult<{ queuedMessageId: string }, SessionSteerErrorCode> & {
-      /** The target had moved to another computer; the steer followed it there. */
       movedTo?: TaskMovedReceipt;
       data?: Record<string, unknown>;
     }
@@ -229,7 +225,6 @@ export interface SessionControlDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
-      /** null = 退出智能路由托管（保留当前模型与来源，只能单独提交）。 */
       modelGroup?: string | null;
       providerId?: string | null;
       effort?: Effort;
@@ -397,9 +392,6 @@ export function registerCancelSessionQueuedMessageTool(
   });
 }
 
-// 转插话 / 重排的可操作范围(host 校验,不满足返回 NOT_AUTHORIZED):调用方通过
-// send_to_session 投递到目标的消息,或调用方自己任务队列里由其它任务 / 协同成员发来的
-// 机器消息;用户手打、伙伴委派、插件、定时任务消息不可操作。
 const SESSION_QUEUE_MANAGEABLE_SCOPE =
   '可操作的是你通过 send_to_session 投递的消息,或你自己任务队列里由其它任务 / 协同成员发来的机器消息;' +
   '任务不能操作用户手打、伙伴委派、插件、定时任务消息；声明 control 的插件可管理所有来源的待发消息。';
@@ -531,8 +523,6 @@ export function registerReleaseSessionQueueHoldTool(
     handler: async ({ session_id }) => {
       const normalized = normalizeControlSessionId(session_id);
       if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
-      // 插件没有自己的队列：与 hold/插话/排序 一致，插件可操作它正在服务的队列，
-      // 权限由宿主复核；只有既无 session 也无插件身份的调用才拒绝。
       const callerSessionId = requireCallerSession(deps);
       if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
@@ -555,8 +545,10 @@ export function registerSteerSessionTool(
     name: 'steer_session',
     category: 'control',
     description:
-      '向正在运行的本机或同账号已授权电脑上的 session 高优先级插话（跨电脑传 deviceId::sessionId）；消息复用该 session 的原生 same-turn steer，' +
-      '在 provider 的下一个输入安全间隙可见，不等待当前 turn 结束。目标不在运行、不支持或目标电脑版本过旧时明确失败。',
+      '向正在运行的本机或同账号已授权电脑上的 session 严格同轮插话（跨电脑传 deviceId::sessionId）；消息复用该 session 的原生 same-turn steer，' +
+      '在 provider 的下一个输入安全间隙可见，不等待当前 turn 结束。目标不在运行、不支持或目标电脑版本过旧时明确失败，不会退化成排队或唤醒。' +
+      '常规给已有任务发消息/纠偏时优先用 handoff 类的 send_to_session(..., delivery="steer")（运行中优先插话、空闲自动启动、不支持或边界忙时安全回退排队）；' +
+      '仅在明确要求「只在当前轮仍在跑时注入、跑完则放弃不发」时使用本工具。',
     inputShape: {
       session_id: z.string().min(1).describe('目标 session id；跨电脑传 deviceId::sessionId。'),
       message: z.string().min(1).describe('要注入当前 turn 的完整消息正文。'),
@@ -632,12 +624,13 @@ export function registerGetSessionRuntimeTool(
     name: 'get_session_runtime',
     category: 'control',
     description:
+      'queue_block 标明当前受阻的队首 ID。先核对目标队列和历史，仅在目标可用且确认未受理后显式重试。' +
       '只读查询本机或同账号已授权电脑上 session 的统一状态（本机传 session_id 或省略查当前任务，跨电脑传 deviceId::sessionId）：' +
       '记录生命周期、运行/等待/正常结束/出错结束、标题工作流语义、开始时间、最后活动时间、动作摘要、优雅停止状态，' +
       '以及运行时模型组合（含 provider_device_id 供应电脑）、脱敏来源投影（route_source：local/device/share、设备名、本机订阅账号槽位、路由托管方与当前绑定的自定义路由/模型组 model_group）、' +
       '最近一次路由切换归因（last_route_change：时间/发起方/原因码/from→to）、待生效修改和 generation；' +
       'pending.source=user 表示用户在面板里登记、下一条消息发送时才生效的选择。不返回提示词正文、工具参数、邮箱或凭证。' +
-      'fallback_enabled=true 表示该任务由智能路由托管、出错会自动换来源（关掉用 set_session_runtime 的 model_group=null）。上下文窗口与档位用 get_session_context_window。',
+      'fallback_enabled=true 表示该任务由智能路由托管、出错会自动换来源（关掉用 set_session_runtime 的 model_group=null）。可选 context_tokens 为当前上下文 token 数；上下文窗口与档位用 get_session_context_window。',
     inputShape: {
       session_id: z.string().min(1).optional().describe('目标 session id；省略时查询当前任务，跨电脑传 deviceId::sessionId。'),
     },
@@ -658,12 +651,16 @@ export function registerGetSessionRuntimeTool(
       });
       if (!result.ok) return mapControlFailure(result);
       const runtime = result.runtime;
+      const queueBlock = visibleSessionQueueBlock(runtime.queueBlock);
       return okPayload({
+        ...(queueBlock && { queue_block: queueBlock }),
         session_id: normalized.sessionId,
         phase: runtime.phase,
         active: runtime.phase === 'running' || runtime.phase === 'needs-interaction',
         record_status: runtime.recordStatus ?? null,
+        ...(runtime.localAppToolPolicy && { local_app_tool_policy: runtime.localAppToolPolicy }),
         ...(runtime.permissionMode !== undefined ? { permission_mode: runtime.permissionMode } : {}),
+        ...(runtime.contextTokens !== undefined ? { context_tokens: runtime.contextTokens } : {}),
         source: runtime.source,
         attention: runtime.attention,
         workflow: runtime.workflow,
@@ -844,7 +841,6 @@ export function registerSetSessionRuntimeTool(
         return errorPayload('INVALID_ARGS', '至少提供 model_group、provider_device_id、provider_id、model、effort、fast 或 permission_mode 之一。');
       }
       if (expected_generation === undefined) {
-        // schema 已必填,此分支为纵深防御:任何绕过 zod 的调用路径仍拿到同一引导。
         return errorPayload('INVALID_ARGS', '请先调用 get_session_runtime 获取 generation,并作为 expected_generation 传回。');
       }
       const result = await deps.setSessionRuntime({
@@ -900,7 +896,6 @@ function contextWindowPayload(view: SessionContextWindowSnapshot) {
   };
 }
 
-/** 本机、跨电脑（deviceId::sessionId）与协同 Worker（传它的 session_id）共用的目标解析。 */
 function resolveControlTarget(deps: SessionControlDeps, sessionId: string | undefined, verb: string) {
   const rawTarget = sessionId ?? requireCallerSession(deps);
   if (!rawTarget) {

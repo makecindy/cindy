@@ -1,12 +1,3 @@
-/**
- * Auxiliary-model health for the Settings card and the one-time notification
- * (docs/product-rules/auxiliary-model-health.md).
- *
- * Refresh on health changes and configuration repairs. The settings page and
- * main-window notice share a read, coalescing same-microtask invalidations and
- * retaining one trailing read while the IPC is in flight.
- */
-
 import { useEffect, useState } from 'react';
 
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';

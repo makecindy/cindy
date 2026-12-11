@@ -27,18 +27,6 @@ beforeEach(() => {
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 afterEach(cleanup);
 
-// 云授权票据完全在进程内产生：把 run 的结果挡在闸门后，由用例自己放行。
-// 断言不再依赖 Testing Library 的查询窗口有多长——高负载 runner 上一次调度停顿
-// 就能让任何墙钟窗口误报（#14272 Codex 复评）。
-//
-// 测试价值：
-// - 生产入口与可观察结果：真实渲染 CloudBotAuthorization，走真实的 useCloudAuthorization
-//   与 trial 客户端；可观察结果是「云授权完成」按钮出现在官方机器人卡上。
-// - 规则依据：#14272（主干 CI 偶发红）与 Codex 复评（改写后的测试不得再靠墙钟窗口）。
-// - 覆盖缺口：改写前这条用例靠 Testing Library 的 1s 查询窗口判定「票据没出现」，
-//   高负载 runner 上会把调度停顿误报成行为错误。
-// - 最小失败输入：闸门不放行（mutation）→ 断言在 20 轮内失败；放行即转绿。
-// - tier：unit（jsdom）；实测该文件 21 项通过，测试耗时 4.4s（含一条真实 2s 结算等待）。
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((yes) => {
@@ -47,7 +35,6 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-/** 把客户端的 run 结果挡在闸门后；返回放行闸门的方法。 */
 function gateRunOperations(
   client: ReturnType<typeof createTrialCloudSettingsClient>,
 ): { manage: MockInstance<typeof client.manage>; release: () => void } {
@@ -62,10 +49,6 @@ function gateRunOperations(
   return { manage, release: () => gate.resolve() };
 }
 
-/**
- * 推进 React 与异步链直到断言成立：每轮一个宏任务边界，轮次是上限而不是墙钟，
- * 因此高负载 runner 上的调度停顿只会让用例多走几轮，不会误报失败。
- */
 async function flushUntil(assertion: () => void, rounds = 20): Promise<void> {
   for (let round = 0; ; round += 1) {
     try {
@@ -118,8 +101,6 @@ describe('cloud IM authorization', () => {
   );
 });
 
-// Unit/jsdom: official cards used the instance name as description and plain colored
-// text as status; they must show the local channel copy and the local status badge.
 it('shows official channels with the local description and status badge', async () => {
   const client = createTrialCloudSettingsClient();
   render(<CloudBotAuthorization deviceId="cloud-test-device" client={client} online active name="Cloud" trial />);
@@ -135,9 +116,6 @@ it('shows official channels with the local description and status badge', async 
   }
 });
 
-// Regression: the native panel must not hide disconnected credential-based bots.
-// Beyond fieldless OAuth, a connect ticket with required fields
-// must remain visible and submit once through the scoped bridge (unit/jsdom).
 it.each([
   ['wecom', { botId: 'test-bot', secret: 'synthetic-secret' }, 'connect'],
   ['feishu', { appId: 'test-app', appSecret: 'synthetic-secret' }, 'bind'],
@@ -191,8 +169,6 @@ it.each([
   },
 );
 
-// Unit/jsdom: WeChat must share the local confirmation/waiting/bound UI, not a generic switch.
-// No cloud-only switch may skip the native flow, and no local controller may run.
 it('uses native WeChat authorization and a single unbind confirmation', async () => {
   const client = createTrialCloudSettingsClient();
   const { manage, release } = gateRunOperations(client);
@@ -225,8 +201,6 @@ it('uses native WeChat authorization and a single unbind confirmation', async ()
   expect(confirms.confirm).toHaveBeenCalledTimes(3);
 });
 
-// An uncertain remote result must stay recoverable without re-running the action: it is read
-// back on its own (useSettleUnknown; there is no 「检查授权状态」 button).
 it('reads an unknown credential operation back without a second submission', async () => {
   const client = createTrialCloudSettingsClient();
   const original = client.manage!;
@@ -239,7 +213,6 @@ it('reads an unknown credential operation back without a second submission', asy
   fireEvent.click(
     await screen.findByRole('button', { name: 'settings.wechatBot.actions.connect' }),
   );
-  // The first read-back runs 2 s after the lost answer (SETTLE_DELAYS_MS.authorization).
   await waitFor(
     () => expect(manage.mock.calls.some(([c]) => c.operation === 'status')).toBe(true),
     { timeout: 4_000 },
@@ -247,11 +220,7 @@ it('reads an unknown credential operation back without a second submission', asy
   expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
 }, 10_000);
 
-// Unit/jsdom: capabilities and identity details can be absent on an older Host.
-// The shared card must remain honest and must not offer successful-looking no-op actions.
 it('keeps a read-only remote connection visible without enabling unsupported actions', async () => {
-  // An older Host: no IM channel (only that keeps the ticket cards; a failing channel
-  // shows its failure instead), so its IM probe is refused.
   Object.assign(window, {
     electronAPI: new Proxy(
       {},
@@ -296,7 +265,6 @@ it('keeps a read-only remote connection visible without enabling unsupported act
   expect(manage.mock.calls.some(([c]) => c.operation === 'run')).toBe(false);
 });
 
-// Credentials must not survive leaving the native card (previous generic forms unmounted).
 it('clears a credential draft when the channel card is collapsed', async () => {
   const client = createTrialCloudSettingsClient();
   render(<CloudBotAuthorization deviceId="cloud-test-device" client={client} online active name="Cloud" trial />);
@@ -313,9 +281,6 @@ it('clears a credential draft when the channel card is collapsed', async () => {
   );
 });
 
-// The new controller must never save model or group settings to this computer or
-// to an official hook. Mock only the heavy picker, keep the native view/controller.
-// The props the controller passes to the target pickers that these tests inspect.
 type PickerProps = {
   deviceId: string;
   onUnifiedSelect: (selection: Record<string, unknown>) => unknown;
@@ -370,7 +335,6 @@ it('saves an admitted target route, rejects a local-only route and resets only t
     claudeCode: saved.value?.claudeCode,
   });
   view.rerender(<CloudImSettings {...props} states={{ imFeishu: saved }} />);
-  // 「自动选择」是列表首行(model-selector-unified §1.2);云端 IM 的推理强度照常可调。
   expect(pickers.model!.fallbackOption?.active).toBe(false);
   expect(pickers.model!.configurationEnabled).toBeUndefined();
   await act(async () => { await pickers.model!.fallbackOption!.onSelect(); });
@@ -417,8 +381,6 @@ it('keeps missing saved Telegram groups and never applies personal groups to off
   ).toBe(true);
 });
 
-// Unit/jsdom: real shared section must survive per-domain read errors and retry.
-// Covers failed reads, not only ready snapshots; no local controller or credentials may be consulted.
 it.each([
   ['wechat', 'imWechat'],
   ['wecom', 'imWecom'],
@@ -463,7 +425,6 @@ it.each([
         }}
       />,
     );
-    // One line and 「重试」, as the client's settings read failure (CloudRequestError).
     expect(within(section).getByText('cloudSettings.imReadFailed')).toBeTruthy();
     expect(within(section).queryByText('Target model picker')).toBeNull();
     fireEvent.click(

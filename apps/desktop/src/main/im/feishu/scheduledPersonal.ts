@@ -4,7 +4,6 @@ import type { FeishuToolTransport } from '../shared/channelToolScope.js';
 import { applyCardKit } from './cardKit.js';
 import type { CardRoute } from './taskCards.js';
 
-/** Thread IDs (omt_) cannot be used as message reply anchors. Find an actual message in that exact thread. */
 export function personalScheduleChannel(im: FeishuToolTransport, route: CardRoute, assertCurrent: () => void): Pick<ScheduledFeishuChannel, 'route' | 'caller'> {
   const lane = decodeFeishuLaneUserId(route.conversation);
   const chatId = lane?.chatId ?? route.respondent;
@@ -22,7 +21,6 @@ export function personalScheduleChannel(im: FeishuToolTransport, route: CardRout
   return { route, caller: (requestId, check) => ({ route, requestId, assertCurrent,
     async apply(state, req, save) {
       if (lane) {
-        // CardKit updates address the entity directly; IM does not check chat membership on that write.
         await check(); assertCurrent();
         const response = await im.callApi({ method: 'GET', path: '/open-apis/im/v1/chats/' +
           encodeURIComponent(chatId) + '/members/is_in_chat' });

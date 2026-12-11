@@ -6,7 +6,6 @@ vi.mock('../authManager', () => ({ getDeviceId: () => 'computer-a' }));
 vi.mock('../deepLink', () => ({ openMainWindowSettingsNavigation: state.open }));
 vi.mock('../device-link/invoke-context', () => ({ getDeviceLinkInvokeContext: () => state.remote ? { channel: 'maker:settings:navigate' } : null }));
 vi.mock('../utils/ipcValidate', () => ({ throwIpcError: (code: string) => { throw new Error(code); } }));
-// Unit: navigation is device-link-only and cannot target a different computer or run a command.
 it('accepts only a validated navigation intent for this computer', () => {
   registerSettingsNavigationIpc();
   const target = { tab: 'general', deviceId: 'computer-a' };

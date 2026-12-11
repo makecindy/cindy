@@ -15,8 +15,6 @@ import { getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 
-// Owner runtimes have separate temporary roots, even for identical task ids.
-// They share the process identity so orphan recovery never deletes a live peer.
 const log = createLogger('host-attachments');
 const processOwner = { instanceId: randomUUID(), processId: process.pid };
 const unsupportedRemote = () => throwIpcError('UNSUPPORTED_CAPABILITY',
@@ -44,24 +42,15 @@ export function createHostAttachments(deps: {
     const scope = journal.captureMediaRefCompensationScope(`${owner.userId}:${owner.clientEpoch}`);
     return {
       imageCacheStore: images,
-      cindyMediaBlobStore: {
-        ...blobs,
-        // Byte deletion needs a recycler that accounts for every profile using
-        // this shared root. No queue cleanup is allowed to delete those bytes.
-        deleteBlobFile: async () => { throw new Error('Host media recycling is not connected'); },
-      },
+      cindyMediaBlobStore: blobs,
       cindyMediaLedger: {
         removeRefById: id => ledger.removeRefById(id, owner.client.drizzle),
-        // Keep the zero-ref record with its bytes for formal recycling. Looking
-        // at only this owner's ledger cannot prove another owner has no refs.
-        deleteZeroRefBlobRecord: async () => false,
       },
       ingestMedia: async params => {
         try {
           return await ingest.ingestMedia({ ...params, assertStillValid: check,
             refCompensationScope: scope }, owner.client.drizzle);
         } catch (error) {
-          // Preserve the owning store's original error across shared preparation and cleanup.
           operation.error = error;
           throw error;
         }
@@ -70,8 +59,6 @@ export function createHostAttachments(deps: {
       removeRemote: async () => unsupportedRemote(),
     };
   };
-  // Defaults are never used: every non-text entry is bound by run(). No current
-  // account lookup may escape into the deferred cleanup callbacks.
   const normalizer = createAttachmentNormalizer({
     getTempDir: deps.getTempDir ?? os.tmpdir,
     imageCacheStore: images,
@@ -83,7 +70,6 @@ export function createHostAttachments(deps: {
     materializeRemoteAttachment: async () => unsupportedRemote(),
     removeRemote: async () => unsupportedRemote(),
     captureIO,
-    // Keep Host's pre-dispatch classifications and the original account-bound ingest failure.
     rejectAttachment: cause => {
       const failedIngest = operations.getStore()?.error;
       if (failedIngest) throw failedIngest;
@@ -148,7 +134,6 @@ export function createHostAttachments(deps: {
     for (const block of message.content) {
       if (block.type !== 'image' && block.type !== 'file') { retained.push(block); continue; }
       const attachment = block as { path?: string; base64?: string };
-      // Memory images are materialized by the shared normalizer at dispatch.
       const source = attachment.path ?? '';
       if (!attachment.base64 && !await validateRef(source, !!replaySessionId && block.type === 'image')) continue;
       retained.push(block);
@@ -173,8 +158,6 @@ export function createHostAttachments(deps: {
     async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void) {
       return run(checkAdmission, async check => {
         await validateMessage(buildMakerUserMessage(item));
-        // Validate hidden transcript refs as well as the model's input. No
-        // remote reference may be acknowledged just because it was not sent.
         for (const ref of normalizer.collectQueuedAttachmentRefs({ persistedContent: item.persistedContent })) {
           await validateRef(ref);
         }

@@ -1,4 +1,3 @@
-// Check production CJS bundling, then load every command without executing it.
 import { mkdtemp, rm, symlink, readdir, readFile } from "node:fs/promises";
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from "node:os";

@@ -17,9 +17,11 @@ import {
 } from '@cindy/maker-shared/interaction';
 import { scrubToolLoopEvidence } from '../maker-host/tool-loop-reviewer.js';
 import {
-  isTeammateOwnInboxTask,
-  taskInboxSection,
-} from '@cindy/maker-shared/live-task-priority';
+  buildPersistedActivityFactsMap,
+  projectTaskInboxView,
+  type TaskInboxRow,
+  type TaskInboxViewItem,
+} from '../localDb/taskInboxViewCore.js';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import {
@@ -83,7 +85,7 @@ LEFT JOIN messages tail ON tail.rowid = (
 WHERE s.status = 'active'
   AND s.hidden_at IS NULL
   AND ${remoteVisibleSessionSql('s')}
-  AND s.source IN ('desktop', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
+  AND s.source IN ('desktop', 'feishu', 'slack', 'telegram', 'x', 'discord', 'discord-hook', 'wechat', 'dingtalk', 'wecom', 'imessage', 'scheduler', 'learn', 'plugin', 'shared', 'bot')
   AND (s.orca_role IS NULL OR s.orca_role != 'worker')`;
 
 export const VOICE_OPEN_TASK_SQL = `SELECT id, title FROM sessions
@@ -91,30 +93,7 @@ WHERE id = ? AND status != 'deleted' AND hidden_at IS NULL
   AND (orca_role IS NULL OR orca_role != 'worker')
   AND ${remoteVisibleSessionSql('sessions')}`;
 
-export type VoiceVisibleSessionRow = {
-  id: string;
-  title: string | null;
-  status: string;
-  source: string;
-  workspaceKind: string | null;
-  workingDir: string | null;
-  projectDir: string | null;
-  summary: string | null;
-  listPreview: string | null;
-  pinnedAt: number | null;
-  snoozedUntil: number | null;
-  snoozedAt: number | null;
-  userSendAt: number | null;
-  lastActivityAt: number | null;
-  inboxHandledAt: number | null;
-  activeTurnStartedAt: number | null;
-  lastTurnEndedAt: number | null;
-  clearedAt: number | null;
-  createdAt: number;
-  companionRole: string | null;
-  companionName: string | null;
-  terminalErrorAt?: number | null;
-};
+export type VoiceVisibleSessionRow = TaskInboxRow;
 
 const RESERVED_VOICE_QUEUE_CLIENT_PREFIXES = [
   'bot-dm:',
@@ -203,13 +182,14 @@ export interface VoiceSessionControllerDeps {
     position: number,
   ): number | null | 'locked';
   queryVisibleSessions?(): Promise<VoiceVisibleSessionRow[]>;
+  queryFollowingSessionIds?(): Promise<ReadonlySet<string>>;
+  isProjectMuted?(row: VoiceVisibleSessionRow): boolean;
   createBatchActivityReader?(
     persisted: ReadonlyMap<string, PersistedSessionActivityFacts>,
     rows: readonly VoiceVisibleSessionRow[],
   ): (sessionId: string) => Promise<SessionActivitySnapshot>;
   getVisibleSessionTarget?(sessionId: string): Promise<{ id: string; title: string | null } | null>;
   openSessionWindow?(sessionId: string): void;
-  /** Optional redacted summary of the first blocking pending interaction in a session. */
   getPendingInteractionSummary?(sessionId: string): VoiceCallPendingInteractionSummary | null;
   subscribeActivity?: VoiceSessionController['subscribeActivity'];
   now?(): number;
@@ -219,8 +199,6 @@ const HOME_PATH_PREFIX_RE =
   /(?:\/(?:Users|home)\/[^/\s"'`<>|;]+|[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>|;]+)/g;
 
 function scrubVoiceSummaryText(raw: string): string {
-  // Scrub full un-truncated string FIRST (URL userinfo, CLI flags, vendor tokens,
-  // PEM blocks, headers, high-entropy fallback), then strip home path prefixes.
   return scrubToolLoopEvidence(raw).replace(HOME_PATH_PREFIX_RE, '~');
 }
 
@@ -266,20 +244,11 @@ function extractSafeBrowserSummary(input: Record<string, unknown>): string {
         return `browser ${action} (${parsed.hostname})`;
       }
     } catch {
-      /* Ignore malformed URLs; never expose raw string. */
     }
   }
-  // Never forward typed text, form values, cookies, or raw selectors to voice providers.
   return `browser ${action}`;
 }
 
-/**
- * Project a pending interaction into a least-privilege, scrubbed summary safe
- * to send to external realtime voice providers:
- * - Scrubs full strings BEFORE any truncation (`scrubToolLoopEvidence`)
- * - Never forwards shell commands, raw file diffs, browser typed text, raw MCP/plugin arg values,
- *   or full local home paths/cwd annotations.
- */
 export function summarizeInteractionRequestForVoice(
   request: InteractionRequestLike & {
     title?: unknown;
@@ -316,7 +285,6 @@ export function summarizeInteractionRequestForVoice(
       const subject = action.subject || readRawString(input.ghost_id) || 'plugin';
       rawSummary = scrubVoiceSummaryText(`${subject} · ${innerTool}`);
     } else if (action.kind === 'mcp') {
-      // Only the call_tool dispatcher names its inner tool in `input.name`; elsewhere it is an argument.
       const mcpTool = parseMcpToolName(toolName)?.tool ?? toolName;
       const innerTool = mcpTool === 'call_tool' ? readRawString(input.name) || mcpTool : mcpTool;
       rawSummary = scrubVoiceSummaryText(
@@ -406,11 +374,6 @@ export function authorizeVoiceQueueItem(
   return { ok: true };
 }
 
-/**
- * Host-side session controller for live voice calls. Reuses canonical
- * `maker-ipc` activity, steering, graceful-stop, and queue-control boundaries
- * under the call's owner/clear/binding authorization guard.
- */
 export function createVoiceSessionController(
   deps: VoiceSessionControllerDeps,
 ): VoiceSessionController {
@@ -438,7 +401,6 @@ export function createVoiceSessionController(
       deps.steerStoredControlMessage(sessionId, clientId),
     moveQueuedMessage: (sessionId, clientId, position) =>
       deps.moveStoredControlMessage(sessionId, clientId, position),
-    // 语音队列工具暂不暴露停点操作；hold 会因回读不到 held 而判失败，不会静默成功。
     holdQueuedMessage: () => undefined,
     releaseQueueHold: () => undefined,
   });
@@ -582,7 +544,6 @@ export function createVoiceSessionController(
               };
             }
             if (outcome === 'queued') {
-              // The coordinator already owns ACK-uncertain input in a paused queue; never enqueue a second copy.
               const inspection = deps.getQueueInspection(input.targetSessionId);
               const entry = inspection.find((q) => q.queuedMessageId === input.clientId);
               return {
@@ -763,7 +724,6 @@ export function createVoiceSessionController(
           message: nextText,
           updateText: (expected) =>
             deps.updateQueuedMessageText(input.targetSessionId, expected, nextText, (updated) => {
-              // Revoke desktop composer privilege when text is edited via the voice model.
               revokeTrustedDesktopQueuedOrigin(updated);
               updated.autoReviewUserText = { kind: 'agent-request' };
               return updated;
@@ -811,171 +771,57 @@ export function createVoiceSessionController(
           reason: 'TASK_LIST_UNAVAILABLE',
         };
       }
-      const limit = Number.isFinite(input.limit)
-        ? Math.max(1, Math.min(20, Math.floor(input.limit!)))
-        : 10;
-      const needle = input.query?.trim().toLowerCase() ?? '';
-      const nowMs = (deps.now ?? Date.now)();
-      const rows = await deps.queryVisibleSessions();
-      const persisted = new Map<string, PersistedSessionActivityFacts>(
-        rows.map((row) => [
-          row.id,
-          {
-            status: row.status,
-            title: row.title,
-            startedAt: row.activeTurnStartedAt,
-            endedAt: row.lastTurnEndedAt,
-            clearedAt: row.clearedAt,
-          },
-        ]),
-      );
+      const [rows, followingSessionIds] = await Promise.all([
+        deps.queryVisibleSessions(),
+        deps.queryFollowingSessionIds ? deps.queryFollowingSessionIds() : Promise.resolve(undefined),
+      ]);
+      const persisted = buildPersistedActivityFactsMap(rows);
       const readActivity =
         deps.createBatchActivityReader?.(persisted, rows) ??
         ((sessionId: string) => deps.getSessionActivity(sessionId));
-      const toIso = (ms: number | null): string | null =>
-        ms == null ? null : new Date(ms).toISOString();
-
-      type RankedEntry = {
-        item: VoiceTaskListItem;
-        rank: number;
-        sortAt: number;
-        needsAttention: boolean;
-        working: boolean;
-        inInbox: boolean;
-        searchHaystack: string;
-      };
-
-      const entries: RankedEntry[] = await Promise.all(
-        rows.map(async (row) => {
-          const activity = await readActivity(row.id);
-          const live = deps.getLiveSession(row.id);
-          const control = live?.getTurnControlSnapshot?.();
-          const pendingInteraction = (control?.pendingInteractionCount ?? 0) > 0;
-          const running = Boolean(
-            live?.isTurnRunning() || activity.currentTurnActive || activity.phase === 'running',
-          );
-          const waiting = pendingInteraction || activity.phase === 'waiting_interaction';
-          const errored = activity.phase === 'error' && activity.attention;
-          const unread = activity.phase === 'completed' && activity.attention;
-          const canonical = row.companionRole === 'canonical';
-          const inputAt = canonical
-            ? Math.max(row.userSendAt ?? 0, row.lastTurnEndedAt ?? 0) || null
-            : row.userSendAt;
-          const isTeammateTask =
-            !canonical &&
-            isTeammateOwnInboxTask({
-              source: row.source,
-              companion: row.companionRole ? { role: row.companionRole } : null,
-              projectDir: row.projectDir,
-              workingDir: row.workingDir,
-            });
-          const section = canonical
-            ? waiting || errored || unread
-              ? 'inbox'
-              : running
-                ? 'working'
-                : null
-            : taskInboxSection(
-                {
-                  status: row.status,
-                  pinnedAt: toIso(row.pinnedAt),
-                  snoozedUntil: toIso(row.snoozedUntil),
-                  snoozedAt: toIso(row.snoozedAt),
-                  userSendAt: toIso(inputAt),
-                  lastActivityAt: toIso(row.lastActivityAt),
-                  inboxHandledAt: toIso(row.inboxHandledAt),
-                },
-                {
-                  waiting: waiting || errored,
-                  running,
-                  unread,
-                  teammate: isTeammateTask,
-                },
-                nowMs,
-              );
-          const phase = waiting
-            ? 'waiting_interaction'
-            : running
-              ? 'running'
-              : activity.phase || 'idle';
-          const needsAttention = waiting || errored || Boolean(activity.attention);
-          const dir =
-            row.workspaceKind === 'dialogue'
-              ? ''
-              : (row.projectDir || row.workingDir || '').trim();
-          const project = dir ? path.basename(dir) : undefined;
-          const title = (
-            canonical
-              ? row.companionName || row.title || 'Cindy'
-              : row.title || row.companionName || 'Untitled task'
-          )
-            .trim()
-            .slice(0, 100);
-          const action = (activity.currentActionSummary ?? '').trim().slice(0, 100) || undefined;
-          const preview = (row.summary || row.listPreview || '').trim().slice(0, 120) || undefined;
-          const sortAt = Math.max(
-            row.lastActivityAt ?? 0,
-            row.userSendAt ?? 0,
-            row.lastTurnEndedAt ?? 0,
-            row.createdAt ?? 0,
-          );
-          const rank = waiting || errored ? 0 : running ? 1 : section === 'inbox' ? 2 : 3;
-          const item: VoiceTaskListItem = {
-            id: row.id,
-            title,
-            kind: canonical ? 'companion' : 'task',
-            ...(project ? { project } : {}),
-            section,
-            phase,
-            attention: needsAttention,
-            ...(input.currentSessionId === row.id ? { isCurrent: true } : {}),
-            ...(action ? { action } : {}),
-            ...(preview ? { preview } : {}),
-          };
-          return {
-            item,
-            rank,
-            sortAt,
-            needsAttention,
-            working: running || section === 'working',
-            inInbox: section === 'inbox',
-            searchHaystack: `${title} ${project ?? ''} ${preview ?? ''} ${action ?? ''}`.toLowerCase(),
-          };
-        }),
+      const projected = await projectTaskInboxView(
+        rows,
+        {
+          view,
+          query: input.query,
+          limit: input.limit,
+          maxLimit: 20,
+          defaultLimit: 10,
+          currentSessionId: input.currentSessionId,
+        },
+        {
+          readActivity,
+          getLiveSession: deps.getLiveSession,
+          followingSessionIds,
+          isProjectMuted: deps.isProjectMuted,
+          now: deps.now,
+        },
       );
-
-      const counts = {
-        inbox: entries.filter((e) => e.inInbox).length,
-        working: entries.filter((e) => e.working).length,
-        needsAttention: entries.filter((e) => e.needsAttention).length,
-      };
-
-      const viewEntries = entries.filter((entry) => {
-        if (view === 'inbox') return entry.inInbox;
-        if (view === 'working') return entry.working;
-        if (view === 'needs_attention') return entry.needsAttention;
-        if (view === 'snoozed') return entry.item.section === 'snoozed';
-        return true;
+      const toVoiceItem = (item: TaskInboxViewItem): VoiceTaskListItem => ({
+        id: item.id,
+        title: item.title,
+        kind: item.kind,
+        ...(item.project ? { project: item.project } : {}),
+        section: item.section,
+        phase: item.phase,
+        attention: item.attention,
+        ...(item.isCurrent ? { isCurrent: true } : {}),
+        ...(item.action ? { action: item.action } : {}),
+        ...(item.preview ? { preview: item.preview } : {}),
       });
-      const filtered = needle
-        ? viewEntries.filter((entry) => matchesVoiceTaskQuery(entry.searchHaystack, needle))
-        : viewEntries;
-      filtered.sort((a, b) => a.rank - b.rank || b.sortAt - a.sortAt);
-      const recentInView =
-        needle && filtered.length === 0 && viewEntries.length > 0
-          ? [...viewEntries]
-              .sort((a, b) => a.rank - b.rank || b.sortAt - a.sortAt)
-              .slice(0, Math.min(limit, 5))
-              .map((e) => e.item)
-          : undefined;
-
       return {
         ok: true,
-        view,
-        totalMatching: filtered.length,
-        counts,
-        tasks: filtered.slice(0, limit).map((e) => e.item),
-        ...(recentInView ? { queryMatched: false, recentInView } : {}),
+        view: projected.view,
+        totalMatching: projected.totalMatching,
+        counts: {
+          inbox: projected.counts.inbox,
+          working: projected.counts.working,
+          needsAttention: projected.counts.needsAttention,
+        },
+        tasks: projected.tasks.map(toVoiceItem),
+        ...(projected.queryMatched === false && projected.recentInView
+          ? { queryMatched: false, recentInView: projected.recentInView.map(toVoiceItem) }
+          : {}),
       };
     },
 

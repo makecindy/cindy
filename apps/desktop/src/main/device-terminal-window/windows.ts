@@ -1,20 +1,3 @@
-/**
- * Device terminal windows (shared/deviceTerminal.ts): 「终端」 on one of the person's devices opens a window that runs
- * this computer's OpenSSH client with the device's terminal alias, `ssh <alias>`.
- *
- * - Lifecycle: the auxiliary window baseline (resource-usage-window/controller.ts), shaped like the remote desktop
- *   viewer: one window per device plus at most one unbound, hidden spare. Opening the same device again focuses its
- *   window; closing a window ends its SSH session and hides the window for reuse, or releases it when a spare waits. The spare is only kept while some
- *   device has a ready alias, so people who never use SSH do not pay for a hidden renderer: it is checked again whenever
- *   the SSH hosts change, prepared once a device becomes reachable and released once none is.
- * - Authority: the main window asks with a device id only. Main reads the alias from the SSH access controller (the
- *   same ready state the device panel uses to show `ssh <alias>`), validates it and spawns OpenSSH with it as the only
- *   argument, without a shell. The terminal window can only start, type into and resize its own session, and every
- *   call carries the generation it was bound with, so a late call cannot reach the next device's session.
- * - The PTY registry is separate from the task terminals and Agent jobs (terminal/hostTerminalService.ts): these
- *   sessions are never listed to or readable by an Agent, and a destroyed window kills them instead of moving them to
- *   the main window.
- */
 import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -45,9 +28,7 @@ import { isSafeSshAlias, resolveSshProgram, type SshProgram } from './sshCommand
 
 const log = createLogger('device-terminal');
 
-/** xterm grids beyond this are not real windows. */
 const MAX_DIMENSION = 1000;
-/** One paste; larger input is dropped rather than queued into the PTY. */
 const MAX_WRITE_CHARS = 1024 * 1024;
 
 type BoundTarget = DeviceTerminalTarget & { alias: string };
@@ -61,12 +42,9 @@ type Entry = {
 };
 
 export interface DeviceTerminalWindowsOptions {
-  /** Tests inject a fake PTY. */
   spawn?: PtySpawnFn;
-  /** Tests inject the binary lookup. */
   program?: (alias: string) => SshProgram | null;
   platform?: NodeJS.Platform;
-  /** Keep a hidden unbound spare window ready while SSH hosts exist. Default true; desktop disables to avoid idle renderer memory. */
   enableSpareReplenish?: boolean;
 }
 
@@ -90,11 +68,8 @@ export class DeviceTerminalWindows {
   private readonly platform: NodeJS.Platform;
   private readonly enableSpareReplenish: boolean;
   private locale: SupportedLocale | null = null;
-  /** Shared across windows, so a generation names one binding of one window. */
   private generation = 0;
-  /** Bumped by reset(); an asynchronous spare check or open that started before it does nothing afterwards. */
   private epoch = 0;
-  /** Spare checks overlap when the SSH hosts change quickly; only the latest one acts. */
   private spareCheck = 0;
 
   constructor(
@@ -119,7 +94,6 @@ export class DeviceTerminalWindows {
     });
   }
 
-  /** Keeps one hidden, unbound window ready while some device can be reached over SSH, and none otherwise. */
   async syncSpare(): Promise<void> {
     if (!available()) return;
     if (!this.enableSpareReplenish) {
@@ -133,7 +107,6 @@ export class DeviceTerminalWindows {
     const check = ++this.spareCheck;
     const reachable = await hasReadyDeviceSshAlias();
     if (epoch !== this.epoch || check !== this.spareCheck || !available()) return;
-    // An unbound window is always hidden: open() binds before showing, close() hides before unbinding.
     const spares = [...this.entries].filter((e) => !e.target);
     if (reachable) {
       if (spares.length === 0) this.create().controller.prewarm();
@@ -157,7 +130,6 @@ export class DeviceTerminalWindows {
     }
     let entry = [...this.entries].find((e) => e.target?.deviceId === target.deviceId);
     if (entry) {
-      // Already open: keep the session; a rename only changes the title and the alias of the next connection.
       entry.target = { ...target, alias };
       this.publish(entry);
     } else {
@@ -173,7 +145,6 @@ export class DeviceTerminalWindows {
     for (const entry of this.entries) entry.controller.setLocale(locale);
   }
 
-  /** Sign-out, account change, main window teardown and quit: end every session and drop every window. */
   reset(): void {
     this.epoch += 1;
     for (const entry of this.entries) {
@@ -200,7 +171,6 @@ export class DeviceTerminalWindows {
     ipcMain.handle(DEVICE_TERMINAL.START, (event, generation, cols, rows) =>
       this.start(this.entry(event), event.sender, generation, cols, rows),
     );
-    // Keystrokes and resizes are fire-and-forget: a stale or foreign call is dropped, never thrown at the sender.
     ipcMain.on(DEVICE_TERMINAL.WRITE, (event, generation, data) => {
       const entry = this.entryOrNull(event);
       if (!entry?.ptyId || generation !== entry.generation) return;
@@ -218,7 +188,6 @@ export class DeviceTerminalWindows {
     if (!isDimension(cols) || !isDimension(rows)) throwIpcError('INVALID_PARAMS', 'Invalid terminal size');
     const current = () => entry.target !== null && generation === entry.generation && available() && !sender.isDestroyed();
     if (!current()) throwIpcError('PRECONDITION_FAILED', 'DEVICE_TERMINAL_STALE');
-    // Read the alias again: a rename moves it, and access can be turned off while the window stays open.
     const alias = await readyDeviceSshAlias(entry.target!.deviceId);
     if (!current()) throwIpcError('PRECONDITION_FAILED', 'DEVICE_TERMINAL_STALE');
     if (!alias || !isSafeSshAlias(alias)) throwIpcError('PRECONDITION_FAILED', 'SSH_NOT_READY');
@@ -240,9 +209,7 @@ export class DeviceTerminalWindows {
     const entry: Entry = { window: null, controller: null!, target: null, generation: ++this.generation, ptyId: null };
     entry.controller = new ResourceUsageWindowController({
       isOpenSender: this.isOpenSender,
-      // An independent top-level window; it does not follow the main window's minimize/hide.
       prewarmWork: false,
-      // A live SSH session survives minimize, Space switches and fullscreen; only closing ends it.
       pauseWhenHidden: false,
       activityChannel: DEVICE_TERMINAL.ACTIVE,
       activityPayload: () => this.snapshot(entry),
@@ -262,15 +229,12 @@ export class DeviceTerminalWindows {
           register: markDeviceTerminalWindow,
         });
         entry.window = win;
-        // ⌘W closes the window on macOS. Ctrl+W elsewhere belongs to the shell (delete a word), and Windows and
-        // Linux have no application menu that would take it.
         win.webContents.on('before-input-event', (event, input) => {
           if (this.platform === 'darwin' && input.type === 'keyDown' && input.code === 'KeyW' && input.meta) {
             event.preventDefault();
             this.close(entry, win);
           }
         });
-        // A reload, crash or closed window drops the session it was showing.
         const retire = () => this.endSession(entry);
         win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
           if (isMainFrame && !isInPlace) retire();
@@ -295,10 +259,6 @@ export class DeviceTerminalWindows {
     this.publish(entry);
   }
 
-  /**
-   * Closing ends the session. One hidden, unbound window is kept for the next device; when another one already waits,
-   * this window is released instead, so closing several devices' terminals leaves a single hidden window.
-   */
   private close(entry: Entry, win: BrowserWindow): void {
     if (win.isDestroyed()) return;
     if (!this.enableSpareReplenish || [...this.entries].some((other) => other !== entry && !other.target)) {
@@ -344,7 +304,6 @@ export class DeviceTerminalWindows {
     try {
       contents.send(channel, payload);
     } catch {
-      // The window can be destroyed between the check and the send.
     }
   }
 
