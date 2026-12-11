@@ -13828,7 +13828,7 @@
       "deleteDescriptionKeepProject": "Menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal, namun tetap menyimpan folder lokal, file, dan otomasi sebagai proyek biasa.",
       "deleteOfflineDescription": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, otomasi, riwayat obrolan, dan worktree akan dibersihkan otomatis di latar belakang.",
       "deleteOfflineDescriptionKeepProject": "Segera menghapus {{name}} serta memutus obrolan grup dan saluran IM eksternal. Saat komputer asal kembali online, folder lokal, file, dan otomasi akan disimpan otomatis sebagai proyek biasa.",
-      "keepLocalProject": "Simpan folder proyek lokal dan otomasi",
+      "keepLocalProject": "Simpan folder proyek lokal dan Otomasi",
       "deleted": "Rekan dihapus"
     },
     "backToChat": "Kembali ke obrolan",

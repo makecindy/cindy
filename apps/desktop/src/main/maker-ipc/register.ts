@@ -16765,6 +16765,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setSessionSnoozePatchedListener((sessionId) => scheduleBotRemoteResourceChangedForSession(sessionId));
   registerBotLifecycleHandlers({
     maker,
+    async withTaskInputSuspended(ids, work) {
+      const coordinator = agentInputCoordinatorHolder;
+      if (!coordinator) throw new Error('Agent input coordinator is not initialized');
+      const lock = `companion-delete:${randomUUID()}`;
+      for (const id of ids) coordinator.setInteractionLock(id, lock, true, { preserveOnStop: true });
+      try {
+        return await work();
+      } finally {
+        if (agentInputCoordinatorHolder === coordinator) {
+          for (const id of ids) coordinator.setInteractionLock(id, lock, false);
+        }
+      }
+    },
+    async migrateProjectSchedules(from, to, assertCurrent) {
+      const { getProjectAutomationLoader } = await import('../scheduler-host/index.desktop.js');
+      return getProjectAutomationLoader().migrateProjectSchedules(from, to, assertCurrent);
+    },
     restartRuntime: restartBotCanonicalRuntime,
     onBeforeDelete: async (botId) => {
       const ownerKey = activeOwnerScopeKey();
@@ -16788,9 +16805,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .then(async ({ getProjectAutomationLoader }) => {
           const { teammateWorkspaceDir } = await import('./botProjectMemory.js');
           const oldDir = teammateWorkspaceDir(ownerRoot, botId);
-          if (keepLocalProject && context?.retainedProjectDir) {
-            await getProjectAutomationLoader().migrateProjectSchedules(oldDir, context.retainedProjectDir, assertOwner);
-          } else if (!keepLocalProject) {
+          if (!keepLocalProject) {
             await getProjectAutomationLoader().deleteProjectSchedules(oldDir);
           }
         })

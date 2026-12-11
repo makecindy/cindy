@@ -1,3 +1,4 @@
+import { COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE } from '@cindy/device-link';
 import { describe, expect, it, vi } from 'vitest';
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
 import { createBotRemoteSettingsResource, type BotRemoteSettingsDeps } from '../botRemoteSettingsResource.js';
@@ -17,7 +18,7 @@ function fixture() {
   const host = createBotRemoteSettingsResource(deps);
   const context = { controllerDeviceId: 'phone-a' };
   const ref = { collectionId: 'teammates', kind: 'bot', id: source.id };
-  const get = () => host.get(context, source.id);
+  const get = (primitives = [COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE]) => host.get(context, source.id, primitives);
   const request = (actionId: string, input = {}) => ({ collectionId: 'teammates', resourceRef: ref, actionId, input, client: { protocolVersion: 1, primitives: ['form'] } });
   return { host, context, source, settings, deps, get, request, owner: (next: string) => { owner = next; }, time: (next: number) => { time = next; } };
 }
@@ -121,8 +122,10 @@ describe('opaque teammate settings actions', () => {
     expect(JSON.stringify(result)).not.toContain('PRIVATE');
     expect(result.effects.some(effect => effect.kind === 'refresh-resource')).toBe(false);
   });
-  it('accepts legacy confirmName on delete and defaults keepLocalProject to false', async () => {
-    const f = fixture(); const resource = await f.get();
+  it('offers legacy clients a usable confirmation field and defaults to full cleanup', async () => {
+    const f = fixture(); const resource = await f.get(['form', 'action']);
+    expect(resource.actions?.find(action => action.id === actionId(resource, 'delete'))?.fields)
+      .toMatchObject([{ id: 'confirmName', kind: 'text', required: true }]);
     await f.host.invoke(f.context, f.request(actionId(resource, 'delete'), { confirmName: 'Cindy' }));
     expect(f.deps.lifecycle).toHaveBeenCalledWith('bot-a', 'delete', { confirmName: 'Cindy', keepLocalProject: false }, expect.any(Function));
   });

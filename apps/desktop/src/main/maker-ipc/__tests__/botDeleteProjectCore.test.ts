@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths.js';
 import { teammateWorkspaceDir } from '../botProjectMemory.js';
 import {
@@ -73,7 +74,7 @@ describe('botDeleteProjectCore', () => {
     );
     await fs.mkdir(path.join(projectsRoot, 'Aria'), { recursive: true });
 
-    const promoted = await promoteBotWorkspaceToProject({
+    const promote = () => promoteBotWorkspaceToProject({
       ownerRoot,
       botId: 'bot-1',
       displayName: 'Aria',
@@ -81,8 +82,10 @@ describe('botDeleteProjectCore', () => {
       projectCreationRoot: async () => projectsRoot,
     });
 
+    const promoted = await promote();
     expect(promoted.oldProjectDir).toBe(workspace);
-    expect(promoted.retainedProjectDir).toBe(path.join(projectsRoot, 'Aria-2'));
+    expect(promoted.retainedProjectDir).toBe(normalizeWorkingDirForStorage(path.join(projectsRoot, 'Aria-2')));
+    await expect(promote()).resolves.toEqual(promoted);
     expect(await fs.readFile(path.join(promoted.retainedProjectDir!, 'README.md'), 'utf8')).toBe('hello');
     const schedules = JSON.parse(
       await fs.readFile(path.join(promoted.retainedProjectDir!, ...PROJECT_AUTOMATION_REL_SEGMENTS), 'utf8'),
@@ -104,7 +107,7 @@ describe('botDeleteProjectCore', () => {
     );
     const workspace = teammateWorkspaceDir(ownerRoot, 'bot-1');
     await fs.mkdir(path.dirname(workspace), { recursive: true });
-    await fs.symlink(decoupledTarget, workspace);
+    await fs.symlink(decoupledTarget, workspace, process.platform === 'win32' ? 'junction' : 'dir');
 
     const promoted = await promoteBotWorkspaceToProject({
       ownerRoot,
@@ -115,7 +118,7 @@ describe('botDeleteProjectCore', () => {
     });
 
     const expectedRealTarget = await fs.realpath(decoupledTarget);
-    expect(promoted.retainedProjectDir).toBe(expectedRealTarget);
+    expect(promoted.retainedProjectDir).toBe(normalizeWorkingDirForStorage(expectedRealTarget));
     expect(await fs.readFile(path.join(expectedRealTarget, 'notes.txt'), 'utf8')).toBe('decoupled');
     const schedules = JSON.parse(
       await fs.readFile(path.join(expectedRealTarget, ...PROJECT_AUTOMATION_REL_SEGMENTS), 'utf8'),

@@ -29,6 +29,8 @@ export interface BotLifecycleRunOptions {
 export interface BotLifecycleCorePorts {
   db(): DbClient;
   closeSession(id: string): Promise<unknown>;
+  withTaskInputSuspended<T>(ids: string[], work: () => Promise<T>): Promise<T>;
+  migrateProjectSchedules?(from: string, to: string, assertCurrent: () => void): Promise<unknown>;
   resolveBotCanonicalSession: typeof resolveBotCanonicalSession;
   userDataDir(): string;
   ownerScopedUserDataPath(): string;
@@ -325,119 +327,127 @@ export function createBotLifecycleCore(deps: BotLifecycleCorePorts, assertCurren
       const { sessionIds, ownedSessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
         getDbClient().drizzle, ownerRootAtEntry, request.botId,
       );
-      const closed = await closeBotSessions(request.botId);
-      const unlinkedProjectSessionIds = deletion.keepLocalProject
-        ? []
-        : projectSessionIds.filter((id) => !sessionIds.includes(id));
-      assertCurrent?.();
-      const projectClosed = await Promise.allSettled(unlinkedProjectSessionIds.map((sessionId) => deps.closeSession(sessionId)));
-      closed.warnings.push(...projectClosed.flatMap((result, index) => result.status === 'rejected'
-        ? [`SESSION_CLOSE_FAILED:${unlinkedProjectSessionIds[index]}:${String(result.reason)}`] : []));
-
-      assertOwnerUnchanged();
-      await deps.onBeforeDelete?.(request.botId);
-      assertOwnerUnchanged();
-      let retainedProjectDir: string | null = null;
-      if (deletion.keepLocalProject) {
-        const promoted = await promoteBotWorkspaceToProject({
-          ownerRoot: ownerRootAtEntry,
-          botId: request.botId,
-          displayName: profile.displayName,
-          assertCurrent: assertOwnerUnchanged,
-        });
-        retainedProjectDir = promoted.retainedProjectDir;
-      }
-      assertOwnerUnchanged();
-      try {
-        await deleteProfileAndDetachSessions(
-          request.botId,
-          ownedSessionIds,
-          deletion.keepTaskHistory,
-          projectSessionIds,
-          deletion.keepLocalProject
-            ? {
-                preserveProjectSessions: true,
-                oldProjectDir: projectDir,
-                retainedProjectDir: retainedProjectDir ?? undefined,
-                recycleWorktrees: false,
-              }
-            : { recycleWorktrees: deletion.worktreeDisposition === 'recycle' },
-        );
-      } catch (error) {
-        assertOwnerUnchanged();
-        const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
-          .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)
-          .catch(() => { throw error; });
-        assertOwnerUnchanged();
-        if (remaining.length) throw error;
-        preparationWarnings.push('DELETED_BOT_TASK_CLEANUP_PENDING');
-        log.warn('Bot task cleanup failed after committed deletion', { botId: request.botId, error: String(error) });
-      }
-      try {
+      const unlinkedProjectSessionIds = projectSessionIds.filter((id) => !sessionIds.includes(id));
+      const finish = async () => {
+        const closed = await closeBotSessions(request.botId);
         assertCurrent?.();
-        await cancelPending();
-      } catch {
-        preparationWarnings.push('WORKSPACE_MOVE_CANCELLATION_PENDING');
-        log.warn('Deleted companion workspace move cancellation remains pending', { botId: request.botId });
-      }
-      try {
+        const projectClosed = await Promise.allSettled(unlinkedProjectSessionIds.map((sessionId) => deps.closeSession(sessionId)));
+        closed.warnings.push(...projectClosed.flatMap((result, index) => result.status === 'rejected'
+          ? [`SESSION_CLOSE_FAILED:${unlinkedProjectSessionIds[index]}:${String(result.reason)}`] : []));
+
+        if (deletion.keepLocalProject && closed.warnings.length) throw new Error(closed.warnings[0]);
+
         assertOwnerUnchanged();
-        await deps.onDeleted?.(request.botId, assertOwnerUnchanged, {
-          keepLocalProject: deletion.keepLocalProject,
-          retainedProjectDir,
-          skipCloudRetire: options?.skipCloudRetire,
-        });
-      } catch {
-        preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');
-        log.warn('Imported companion environment cleanup remains pending', { botId: request.botId });
-      }
-
-      try {
-        assertCurrent?.();
-        await removeBotProfileFolder(
-          ownerRootAtEntry,
-          request.botId,
-          deps.userDataDir(),
-          ...(assertCurrent ? [assertCurrent] as const : []),
-        );
-      } catch (cause) {
-        log.warn('remove bot profile folder failed', {
-          botId: request.botId,
-          error: String(cause),
-        });
-      }
-
-      try {
-        assertCurrent?.();
-        if (retainedProjectDir) {
-          const changedDirs = await registerRetainedBotProject({
-            oldProjectDir: projectDir,
-            retainedProjectDir,
+        await deps.onBeforeDelete?.(request.botId);
+        assertOwnerUnchanged();
+        let retainedProjectDir: string | null = null;
+        if (deletion.keepLocalProject) {
+          const promoted = await promoteBotWorkspaceToProject({
+            ownerRoot: ownerRootAtEntry,
+            botId: request.botId,
             displayName: profile.displayName,
             assertCurrent: assertOwnerUnchanged,
           });
-          for (const changedDir of changedDirs) {
-            await deps.notifyRecentProjectChanged?.(changedDir);
+          retainedProjectDir = promoted.retainedProjectDir;
+          if (retainedProjectDir) {
+            await deps.migrateProjectSchedules?.(projectDir, retainedProjectDir, assertOwnerUnchanged);
           }
-        } else {
-          await deps.removeRecentProject(projectDir);
         }
-      } catch (cause) {
-        log.warn('remove teammate project from project list failed', { botId: request.botId, error: String(cause) });
-      }
+        assertOwnerUnchanged();
+        try {
+          await deleteProfileAndDetachSessions(
+            request.botId,
+            ownedSessionIds,
+            deletion.keepTaskHistory,
+            projectSessionIds,
+            deletion.keepLocalProject
+              ? {
+                  preserveProjectSessions: true,
+                  oldProjectDir: projectDir,
+                  retainedProjectDir: retainedProjectDir ?? undefined,
+                  recycleWorktrees: false,
+                }
+              : { recycleWorktrees: deletion.worktreeDisposition === 'recycle' },
+          );
+        } catch (error) {
+          assertOwnerUnchanged();
+          const remaining = await getDbClient().drizzle.select({ id: botProfiles.id })
+            .from(botProfiles).where(eq(botProfiles.id, request.botId)).limit(1)
+            .catch(() => { throw error; });
+          assertOwnerUnchanged();
+          if (remaining.length) throw error;
+          preparationWarnings.push('DELETED_BOT_TASK_CLEANUP_PENDING');
+          log.warn('Bot task cleanup failed after committed deletion', { botId: request.botId, error: String(error) });
+        }
+        try {
+          assertCurrent?.();
+          await cancelPending();
+        } catch {
+          preparationWarnings.push('WORKSPACE_MOVE_CANCELLATION_PENDING');
+          log.warn('Deleted companion workspace move cancellation remains pending', { botId: request.botId });
+        }
+        try {
+          assertOwnerUnchanged();
+          await deps.onDeleted?.(request.botId, assertOwnerUnchanged, {
+            keepLocalProject: deletion.keepLocalProject,
+            retainedProjectDir,
+            skipCloudRetire: options?.skipCloudRetire,
+          });
+        } catch {
+          preparationWarnings.push('IMPORTED_ENVIRONMENT_CLEANUP_PENDING');
+          log.warn('Imported companion environment cleanup remains pending', { botId: request.botId });
+        }
 
-      try {
-        assertCurrent?.();
-        await deps.removeWallpaper(request.botId);
-      } catch (cause) {
-        log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
-      }
+        try {
+          assertCurrent?.();
+          await removeBotProfileFolder(
+            ownerRootAtEntry,
+            request.botId,
+            deps.userDataDir(),
+            ...(assertCurrent ? [assertCurrent] as const : []),
+          );
+        } catch (cause) {
+          log.warn('remove bot profile folder failed', {
+            botId: request.botId,
+            error: String(cause),
+          });
+        }
 
-      const result = lifecycleResult(request.botId, 'delete', 'deleted', {
-        sessions: sessionIds.length + unlinkedProjectSessionIds.length,
-      }, [...preparationWarnings, ...closed.warnings]);
-      await notifyLifecycleChanged(request.botId, 'delete');
-      return result;
+        try {
+          assertCurrent?.();
+          if (retainedProjectDir) {
+            const changedDirs = await registerRetainedBotProject({
+              oldProjectDir: projectDir,
+              retainedProjectDir,
+              displayName: profile.displayName,
+              assertCurrent: assertOwnerUnchanged,
+            });
+            for (const changedDir of changedDirs) {
+              await deps.notifyRecentProjectChanged?.(changedDir);
+            }
+          } else {
+            await deps.removeRecentProject(projectDir);
+          }
+        } catch (cause) {
+          log.warn('remove teammate project from project list failed', { botId: request.botId, error: String(cause) });
+        }
+
+        try {
+          assertCurrent?.();
+          await deps.removeWallpaper(request.botId);
+        } catch (cause) {
+          log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
+        }
+
+        const result = lifecycleResult(request.botId, 'delete', 'deleted', {
+          sessions: sessionIds.length + unlinkedProjectSessionIds.length,
+        }, [...preparationWarnings, ...closed.warnings]);
+        await notifyLifecycleChanged(request.botId, 'delete');
+        return result;
+      };
+      return deletion.keepLocalProject
+        ? deps.withTaskInputSuspended([...sessionIds, ...unlinkedProjectSessionIds], finish)
+        : finish();
     });
   };
 

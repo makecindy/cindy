@@ -2,6 +2,7 @@ import {
   createBotLifecycleCore,
   type BotDeletedContext,
   type BotLifecycleRunOptions,
+  type BotLifecycleCorePorts,
 } from './botLifecycleCore.js';
 
 import { app, BrowserWindow, ipcMain } from 'electron';
@@ -35,6 +36,8 @@ const log = createLogger('maker-ipc:bot-lifecycle');
 
 export interface BotLifecycleServiceDeps {
   maker: Maker;
+  withTaskInputSuspended: BotLifecycleCorePorts['withTaskInputSuspended'];
+  migrateProjectSchedules?: BotLifecycleCorePorts['migrateProjectSchedules'];
   deleteProfileAndDetachSessions?: (
     botId: string,
     sessionIds: string[],

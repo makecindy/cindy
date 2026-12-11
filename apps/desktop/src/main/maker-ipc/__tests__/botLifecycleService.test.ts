@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import path from 'node:path';
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -174,6 +175,7 @@ describe('Bot lifecycle coordinator', () => {
   function service(hooks: Partial<import('../botLifecycleService.js').BotLifecycleServiceDeps> = {}) {
     return createBotLifecycleService({
       maker: { closeSession } as unknown as Maker,
+      withTaskInputSuspended: async (_ids, work) => work(),
       deleteProfileAndDetachSessions,
       now: () => 10,
       ...hooks,
@@ -489,11 +491,13 @@ describe('Bot lifecycle coordinator', () => {
     });
 
     const onDeleted = vi.fn();
-    const result = await service({ onDeleted }).run({
-      botId: 'bot-1',
-      action: 'delete',
-      keepLocalProject: true,
-    });
+    const lifecycle = service({ onDeleted });
+    const request = { botId: 'bot-1', action: 'delete', keepLocalProject: true } as const;
+    deleteProfileAndDetachSessions.mockRejectedValueOnce(new Error('Database busy'));
+    await expect(lifecycle.run(request)).rejects.toThrow('Database busy');
+    expect(onDeleted).not.toHaveBeenCalled();
+    expect(closeSession).toHaveBeenCalledWith('project-task');
+    const result = await lifecycle.run(request);
 
     expect(result).toMatchObject({ action: 'delete', status: 'deleted' });
     const ctx = onDeleted.mock.calls[0]?.[2];
@@ -506,7 +510,7 @@ describe('Bot lifecycle coordinator', () => {
     expect(automations.schedules[0].followTeammateModel).toBeUndefined();
     expect(row(sqlite, 'sessions', 'project-task')).toMatchObject({
       status: 'active',
-      working_dir: path.join(retained, 'sub'),
+      working_dir: normalizeWorkingDirForStorage(path.join(retained, 'sub')),
       project_dir: retained,
     });
     expect(row(sqlite, 'sessions', 'canonical')).toMatchObject({

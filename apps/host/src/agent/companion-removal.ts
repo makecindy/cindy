@@ -52,9 +52,7 @@ export function createHostCompanionRemoval(ports: {
     const finalize = async () => {
       assertCurrent();
       const { sessionIds, ownedSessionIds, projectSessionIds } = await readBotDeletionSessions(owner.client.drizzle, owner.userDataDir, botId);
-      const taskIds = keepLocalProject
-        ? [...new Set(sessionIds)]
-        : [...new Set([...sessionIds, ...projectSessionIds])];
+      const taskIds = [...new Set([...sessionIds, ...projectSessionIds])];
       let retainedProjectDir: string | null = null;
       await ports.withTaskInputSuspended(taskIds, async () => {
         for (const id of taskIds) await ports.stopTask(id, assertCurrent);
@@ -81,7 +79,7 @@ export function createHostCompanionRemoval(ports: {
           });
           if (parent && !parent.isDirectory()) throw new Error('INVALID_TEAMMATE_HOME');
           assertCurrent();
-          await removeBotProfileFolder(owner.userDataDir, botId);
+          if (!keepLocalProject) await removeBotProfileFolder(owner.userDataDir, botId);
           if (keepLocalProject && retainedProjectDir) {
             await registerRetainedBotProject({
               oldProjectDir: projectDir,
@@ -110,6 +108,10 @@ export function createHostCompanionRemoval(ports: {
             cleanupSessionRuntimeForTerminalStatus(state.id, state.status);
           }
           ports.tasksChanged(result.sessionStates);
+          if (keepLocalProject) {
+            owner.assertCurrent();
+            await removeBotProfileFolder(owner.userDataDir, botId);
+          }
         });
       });
       ports.onProjectChanged();

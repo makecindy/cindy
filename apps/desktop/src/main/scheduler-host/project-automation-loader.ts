@@ -393,39 +393,25 @@ export class ProjectAutomationLoader {
     toWorkingDir: string,
     assertCurrent?: () => void,
   ): Promise<number> {
-    const oldKey = workingDirKey(fromWorkingDir);
+    if (sameWorkingDir(fromWorkingDir, toWorkingDir)) return 0;
     const oldSpelling = workingDirStoragePath(fromWorkingDir);
-    await this.deleteProjectSchedules(fromWorkingDir, assertCurrent ? {
-      assertCurrent,
-      async finish() {
-        assertCurrent();
-      },
-    } : undefined);
-    assertCurrent?.();
-    const db = this.deps.getDb();
-    if (typeof db?.delete === 'function') {
-      await db
-        .delete(projectAutomationConsents)
-        .where(eq(projectAutomationConsents.workingDir, oldSpelling))
-        .catch(() => undefined);
-    }
-    const allSchedules = await this.deps.storage.list();
-    let migrated = 0;
-    for (const schedule of allSchedules) {
-      if (schedule.source === 'project' || !schedule.workingDir) continue;
-      if (workingDirKey(schedule.workingDir) !== oldKey) continue;
+    return this.serializeProjectMutation(fromWorkingDir, async () => {
       assertCurrent?.();
-      await this.deps.scheduler.update(schedule.id, { workingDir: toWorkingDir });
-      migrated += 1;
-    }
-    assertCurrent?.();
-    const read = await this.readProjectAutomations(toWorkingDir, { force: true });
-    if (read.kind === 'loaded') {
+      const allSchedules = await this.deps.storage.list();
+      const moving = allSchedules.filter(schedule => sameWorkingDir(schedule.workingDir, fromWorkingDir));
+      for (const schedule of moving) {
+        assertCurrent?.();
+        await this.deps.scheduler.update(schedule.id, { workingDir: toWorkingDir });
+      }
       assertCurrent?.();
-      const result = await this.reconcile(toWorkingDir, read.configHash);
-      migrated += result.inserted + result.updated;
-    }
-    return migrated;
+      const db = this.deps.getDb();
+      if (typeof db?.delete === 'function') {
+        await db.delete(projectAutomationConsents).where(eq(projectAutomationConsents.workingDir, oldSpelling));
+      }
+      this.cache.delete(path.resolve(fromWorkingDir));
+      this.cache.delete(path.resolve(toWorkingDir));
+      return moving.length;
+    });
   }
 
   private async serializeProjectMutation<T>(workingDir: string, mutation: () => Promise<T>): Promise<T> {

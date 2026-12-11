@@ -1,6 +1,7 @@
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
 import { parseRemoteBotModelChain, type BotModelRoute } from '../../../shared/botModelChain.js';
 import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import { COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE } from '@cindy/device-link';
 import { createHash, randomUUID } from 'node:crypto';
 import type { RemoteActionDescriptor, RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteLocalizedText, RemoteResource } from '@cindy/device-link';
 import type { getBotRemoteSettingsSource } from './bots.js';
@@ -118,10 +119,12 @@ export function createBoundBotResourceActions(
   return { bind, invoke };
 }
 
-export function botDeleteAction(id: string) {
+export function botDeleteAction(id: string, clientPrimitives: readonly string[]) {
   return { id, label: copy.delete, tone: 'destructive',
     confirmation: { title: copy.delete, body: copy.deleteBody, confirmLabel: copy.delete },
-    fields: [{ id: 'keepLocalProject', label: copy.keepLocalProject, kind: 'toggle' }] } satisfies RemoteActionDescriptor;
+    fields: clientPrimitives.includes(COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE)
+      ? [{ id: 'keepLocalProject', label: copy.keepLocalProject, kind: 'toggle' }]
+      : [{ id: 'confirmName', label: copy.name, kind: 'text', required: true }] } satisfies RemoteActionDescriptor;
 }
 
 const botDeletionReceipts = new WeakMap<object, string>();
@@ -165,7 +168,7 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
     grants.set(id, { owner, controller: context.controllerDeviceId, botId: source.id, version: source.currentVersion, revision: settingsRevision(settings), operation, expires: now() + 15 * 60_000 });
     return id;
   };
-  const get = async (context: RemoteResourceHostContext, botId: string): Promise<RemoteResource> => {
+  const get = async (context: RemoteResourceHostContext, botId: string, clientPrimitives: readonly string[]): Promise<RemoteResource> => {
     const owner = deps.owner();
     deps.assertOwner(owner);
     const settings = await deps.read(botId);
@@ -214,7 +217,7 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
     }
     for (const operation of (source.status === 'paused' ? ['resume', 'delete'] : ['restart', 'delete']) as Array<'restart' | 'delete' | 'resume'>) {
       const id = issue(context, owner, settings, operation);
-      actions.push(operation === 'delete' ? botDeleteAction(id) : {
+      actions.push(operation === 'delete' ? botDeleteAction(id, clientPrimitives) : {
         id, label: copy[operation], tone: 'neutral',
         confirmation: { title: copy[operation], body: operation === 'resume' ? copy.resumeBody : copy.restartBody, confirmLabel: copy[operation] },
       });

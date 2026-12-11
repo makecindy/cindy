@@ -37,7 +37,7 @@ import type Database from 'better-sqlite3';
 import type { DbTxName, SessionsSetTerminalStatusResult } from '../../client/tx/types.js';
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
-import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir.js';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../../../shared/workingDir.js';
 import {
   wechatActivateBindingEpoch,
   wechatCancelForCommand,
@@ -1392,14 +1392,15 @@ function botsDeleteProfile(
       if (relocatedIds.length > 0) {
         const placeholders = relocatedIds.map(() => '?').join(',');
         const hasProjectDir = tableColumns(db, 'sessions').has('project_dir');
-        const oldNormalized = oldProjectDir.replace(/[\\/]+$/, '');
-        const retainedNormalized = retainedProjectDir.replace(/[\\/]+$/, '');
+        const oldNormalized = normalizeWorkingDirForStorage(oldProjectDir)!;
+        const retainedNormalized = normalizeWorkingDirForStorage(retainedProjectDir)!;
         const rewriteDir = (value: string | null | undefined): string | null => {
-          if (!value) return null;
-          const trimmed = value.replace(/[\\/]+$/, '');
-          if (trimmed === oldNormalized) return retainedNormalized;
-          if (value.startsWith(`${oldNormalized}/`) || value.startsWith(`${oldNormalized}\\`)) {
-            return `${retainedNormalized}${value.slice(oldNormalized.length)}`;
+          const normalized = normalizeWorkingDirForStorage(value);
+          if (normalized === null) return null;
+          if (workingDirEquals(normalized, oldNormalized)) return retainedNormalized;
+          if (normalized[oldNormalized.length] === '/'
+            && workingDirEquals(normalized.slice(0, oldNormalized.length), oldNormalized)) {
+            return `${retainedNormalized}${normalized.slice(oldNormalized.length)}`;
           }
           return null;
         };

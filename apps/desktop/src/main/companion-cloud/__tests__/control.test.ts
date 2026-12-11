@@ -2265,6 +2265,17 @@ describe('offline companion deletion and disposition convergence', () => {
     )).toBeNull();
   });
 
+  it('retries legacy disposition reads after a preference request fails', async () => {
+    const unavailable = new Error('Service unavailable');
+    let reads = 0;
+    const { api } = fakeApi((route, method) => {
+      if (route !== '/preferences' || method !== 'GET') return {};
+      if (++reads === 2) throw unavailable;
+      return [{ key: 'companion.deleted.v1:actor-1', value: 'actor-1' }];
+    });
+    await expect(readCompanionDeletionMarker(api, 'actor-1')).rejects.toBe(unavailable);
+  });
+
   it('converges an offline-deleted companion with keep_project when the original home reconnects', async () => {
     const retired: CompanionRuntimeActor[] = [];
     const actors: CompanionRuntimeActor[] = [

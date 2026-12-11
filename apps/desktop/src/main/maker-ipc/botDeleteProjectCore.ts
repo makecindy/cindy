@@ -15,6 +15,9 @@ import { projectCreationRoot } from '../projectCreation.js';
 import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
+import { assertBotHome } from '../workspace-migration/service.js';
+import { entry } from '../workspace-migration/tree.js';
+import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
 export interface ResolvedBotDeletionOptions {
   keepLocalProject: boolean;
@@ -127,11 +130,29 @@ export async function promoteBotWorkspaceToProject(
   deps: PromoteBotWorkspaceDeps,
 ): Promise<PromotedBotWorkspace> {
   const oldProjectDir = teammateWorkspaceDir(deps.ownerRoot, deps.botId);
-  const stat = await fs.lstat(oldProjectDir).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
+  const home = path.dirname(oldProjectDir);
+  if (!await entry(home)) return { oldProjectDir, retainedProjectDir: null };
+  await assertBotHome(deps.ownerRoot, deps.botId);
+  const receiptPath = path.join(home, '.cindy-retained-project');
+  const receipt = await readBoundedFileNoFollow(receiptPath, 16_384, {
+    containWithin: await fs.realpath(home), rejectHardLinks: true, nonBlocking: true,
+  }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
     throw error;
   });
-  if (!stat) return { oldProjectDir, retainedProjectDir: null };
+  const previousTarget = receipt?.toString('utf8');
+  if (receipt !== undefined && !previousTarget) throw new Error('INVALID_RETAINED_PROJECT_DIR');
+  const stat = await entry(oldProjectDir);
+  if (previousTarget && (!path.isAbsolute(previousTarget) || isTeammateProjectPath(previousTarget))) {
+    throw new Error('INVALID_RETAINED_PROJECT_DIR');
+  }
+  if (!stat) {
+    if (!previousTarget) return { oldProjectDir, retainedProjectDir: null };
+    if (!(await entry(previousTarget))?.isDirectory()) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    deps.assertCurrent();
+    await detachTeammateModelFromProjectAutomations(previousTarget);
+    return { oldProjectDir, retainedProjectDir: normalizeWorkingDirForStorage(previousTarget) ?? previousTarget };
+  }
 
   let retainedProjectDir: string;
   if (stat.isSymbolicLink()) {
@@ -140,7 +161,8 @@ export async function promoteBotWorkspaceToProject(
       const targetStat = await fs.stat(resolved).catch(() => null);
       if (targetStat?.isDirectory()) {
         retainedProjectDir = normalizeWorkingDirForStorage(resolved) ?? resolved;
-        await detachTeammateModelFromProjectAutomations(retainedProjectDir).catch(() => false);
+        deps.assertCurrent();
+        await detachTeammateModelFromProjectAutomations(retainedProjectDir);
         return { oldProjectDir, retainedProjectDir };
       }
     }
@@ -149,13 +171,16 @@ export async function promoteBotWorkspaceToProject(
 
   if (!stat.isDirectory()) return { oldProjectDir, retainedProjectDir: null };
 
-  const rootDir = await (deps.projectCreationRoot ?? projectCreationRoot)();
+  const targetDir = previousTarget ?? await allocateRetainedProjectDir(
+    await (deps.projectCreationRoot ?? projectCreationRoot)(), deps.displayName, deps.assertCurrent,
+  );
+  if (await entry(targetDir)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
   deps.assertCurrent();
-  const targetDir = await allocateRetainedProjectDir(rootDir, deps.displayName, deps.assertCurrent);
-  deps.assertCurrent();
+  if (!previousTarget) atomicWriteFileSync(receiptPath, targetDir, { durable: true });
   await moveDirectory(oldProjectDir, targetDir);
+  deps.assertCurrent();
   retainedProjectDir = normalizeWorkingDirForStorage(targetDir) ?? targetDir;
-  await detachTeammateModelFromProjectAutomations(retainedProjectDir).catch(() => false);
+  await detachTeammateModelFromProjectAutomations(retainedProjectDir);
   return { oldProjectDir, retainedProjectDir };
 }
 

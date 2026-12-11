@@ -1,3 +1,4 @@
+import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { localFeishuDeliveryStatus, scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -232,7 +233,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         const local = schedule.notify.desktop
           ? { ...schedule, notify: { ...schedule.notify, desktop: false } }
           : schedule;
-        return guarded.fire(local, ctx);
+        return isTeammateProjectPath(schedule.workingDir) ? guarded.fire(local, ctx) : runner.fire(local, ctx);
       },
     };
   }

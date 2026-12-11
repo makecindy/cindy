@@ -346,7 +346,7 @@ export function createHostCompanionEntry(ports: {
       const remove = ports.deleteCompanion;
       if (!remove || scope.held || !request.client.primitives.includes('action')) return resource;
 
-      const action = botDeleteAction('delete');
+      const action = botDeleteAction('delete', request.client.primitives);
       resource.revision += `:${source.actorId}`;
       resource.actions = [action];
       resource.blocks = [...resource.blocks ?? [], {

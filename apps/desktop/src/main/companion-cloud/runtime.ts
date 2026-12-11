@@ -158,7 +158,7 @@ export async function readCompanionDeletionMarker(
   const row = await readPreference(api, undefined, companionDeletionKey(actorId));
   const value = row?.value;
   if (value === actorId) {
-    const dispositionRow = await readPreference(api, undefined, companionDeletionDispositionKey(actorId)).catch(() => null);
+    const dispositionRow = await readPreference(api, undefined, companionDeletionDispositionKey(actorId));
     return { actorId, disposition: parseDeletionDisposition(dispositionRow?.value) ?? 'purge' };
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {

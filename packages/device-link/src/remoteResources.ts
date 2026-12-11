@@ -1,4 +1,5 @@
 export const REMOTE_RESOURCE_PROTOCOL_VERSION = 1;
+export const COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE = 'companion-delete-keep-project';
 
 export const REMOTE_RESOURCE_MANIFEST_CHANNEL = 'maker:remote-resources:manifest';
 export const REMOTE_RESOURCE_LIST_CHANNEL = 'maker:remote-resources:list';
