@@ -155,22 +155,24 @@ export class LinuxPrivacyScreen {
   async coverOnExit(current: () => boolean): Promise<void> {
     if (this.persistent) return;
     if (this.covering) return this.covering;
+    const hadToken = this.token !== null;
     const pending = (async () => {
       await this.set(true, current);
       const token = this.token;
       if (!token || !current()) {
-        if (token && token === this.token && !this.persistent) this.stop();
+        if (!hadToken && token && token === this.token && !this.persistent) this.stop();
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
+      clearTimeout(this.timer);
       const state = await this.native.call({ op: 'away', token });
-      if (token !== this.token || !['active', 'locking', 'locked'].includes(state))
+      if (token !== this.token || !['active', 'locking', 'locked'].includes(state)) {
+        if (!hadToken && token === this.token && !this.persistent) this.stop();
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      }
       this.generation++;
       this.persistent = true;
       this.keepAwake(true);
-      clearTimeout(this.timer);
       this.schedule(this.generation, () => true);
-      if (!current()) await this.requestLock(token);
     })();
     this.covering = pending;
     try {

@@ -2292,7 +2292,7 @@ export function startLinuxAwayCover(): void {
     prepare: () => prepareLinuxPrivacy(() => true, true),
     readIdleMs: readLinuxPhysicalIdleMs,
     awayAfterMs: () => hostAwayAfterMs() ?? 10 * 60_000,
-    cover: () => linuxPrivacy.coverOnExit(() => privacyScreenEnabled() && !remoteDesktop.state),
+    cover: () => linuxPrivacy.coverOnExit(() => true),
     keepAwake: setLinuxAwayAwake,
     now: Date.now,
     onError: (error) => log.warn('Hyprland away cover unavailable', error),

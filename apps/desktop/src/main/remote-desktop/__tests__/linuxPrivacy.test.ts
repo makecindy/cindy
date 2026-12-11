@@ -315,7 +315,7 @@ it('releases display-awake when Hyprland is locked, idle is unreadable, or cover
   expect(awake).toBe(false);
 });
 
-it('locks an in-flight Linux away cover when disabled mid-startup without leaving it stuck', async () => {
+it('locks an in-flight Linux away cover when disabled mid-adoption without dropping it unlocked', async () => {
   vi.useFakeTimers();
   let finishAway!: (state: string) => void;
   let awayReached!: () => void;
@@ -333,12 +333,12 @@ it('locks an in-flight Linux away cover when disabled mid-startup without leavin
     }
     return baseCall(request);
   });
-  let current = true;
-  const covering = h.owner.coverOnExit(() => current);
+  const covering = h.owner.coverOnExit(() => true);
   await awayStarted;
   expect(h.owner.active).toBe(true);
   expect(h.owner.inputShielded).toBe(false);
-  current = false;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(h.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(false);
   const locking = h.owner.lockOnExit();
   finishAway('active');
   await Promise.all([covering, locking]);
@@ -349,7 +349,7 @@ it('locks an in-flight Linux away cover when disabled mid-startup without leavin
   expect(h.owner.active).toBe(false);
 });
 
-it('stops a Linux away cover cleanly when disabled before away adoption starts', async () => {
+it('waits for a starting Linux away cover before locking on disable and cleans up failed fresh adoption', async () => {
   vi.useFakeTimers();
   let finishStart!: (state: string) => void;
   let startReached!: () => void;
@@ -367,16 +367,23 @@ it('stops a Linux away cover cleanly when disabled before away adoption starts',
     }
     return baseCall(request);
   });
-  let current = true;
-  const covering = h.owner.coverOnExit(() => current);
+  const covering = h.owner.coverOnExit(() => true);
   await startCalled;
-  current = false;
   const locking = h.owner.lockOnExit();
   finishStart('active');
-  await expect(covering).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
-  await locking;
+  await Promise.all([covering, locking]);
+  expect(h.call.mock.calls.filter(([request]) => request.op === 'lock')).toHaveLength(1);
+  expect(h.owner.inputShielded).toBe(true);
+  h.state('locked');
+  await vi.advanceTimersByTimeAsync(1000);
   expect(h.owner.active).toBe(false);
-  expect(h.call.mock.calls.some(([request]) => request.op === 'away')).toBe(false);
-  expect(h.call.mock.calls.some(([request]) => request.op === 'lock')).toBe(false);
-  expect(h.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(true);
+
+  const failing = fixture();
+  const failBase = failing.call.getMockImplementation()!;
+  failing.call.mockImplementation(async (request) =>
+    request.op === 'away' ? 'unavailable' : failBase(request),
+  );
+  await expect(failing.owner.coverOnExit(() => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  expect(failing.owner.active).toBe(false);
+  expect(failing.call.mock.calls.some(([request]) => request.op === 'stop')).toBe(true);
 });
