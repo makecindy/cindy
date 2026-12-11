@@ -9,7 +9,13 @@ import {
   type ShellId,
   type ResolvedShell,
 } from './shellResolver.js';
-import { defaultPtySpawn, releaseWindowsPtyOnExit, type PtySpawnFn } from './ptyFactory.js';
+import {
+  defaultPtySpawn,
+  killWindowsPty,
+  releaseWindowsPtyOnDispose,
+  releaseWindowsPtyOnExit,
+  type PtySpawnFn,
+} from './ptyFactory.js';
 
 const log = createLogger('terminal/pty-manager');
 
@@ -211,7 +217,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     if (!session || session.exit || session.stopping) return;
     session.stopping = true; session.pendingInput = '';
     try {
-      if (this.platform === 'win32') session.pty.kill();
+      if (this.platform === 'win32') killWindowsPty(session.pty, { emitExit: true });
       else session.pty.kill('SIGKILL');
     } catch (error) { session.stopping = false; throw error; }
   }
@@ -313,7 +319,8 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     }
     if (!session.exit && !session.stopping) {
       try {
-        session.pty.kill();
+        if (this.platform === 'win32') killWindowsPty(session.pty);
+        else session.pty.kill();
       } catch (err) {
         log.warn('pty kill failed on dispose', {
           safe: { id },
@@ -321,6 +328,7 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
         });
       }
     }
+    if (this.platform === 'win32') releaseWindowsPtyOnDispose(session.pty);
     log.info('pty disposed', { safe: { id, alreadyExited: session.exit != null } });
   }
 
@@ -388,14 +396,25 @@ export class PtyManager<Owner extends PtyOwner = WebContents> {
     for (const k of ENV_KEYS_TO_STRIP) delete env[k];
     env.TERM = TERMINAL_NAME;
 
-    const spawnOpts: IPtyForkOptions | IWindowsPtyForkOptions = {
-      name: TERMINAL_NAME,
-      cols,
-      rows,
-      cwd: opts.cwd,
-      env,
-      encoding: 'utf8',
-    };
+    const spawnOpts: IPtyForkOptions | IWindowsPtyForkOptions =
+      this.platform === 'win32'
+        ? {
+            name: TERMINAL_NAME,
+            cols,
+            rows,
+            cwd: opts.cwd,
+            env,
+            encoding: 'utf8',
+            useConptyDll: true,
+          }
+        : {
+            name: TERMINAL_NAME,
+            cols,
+            rows,
+            cwd: opts.cwd,
+            env,
+            encoding: 'utf8',
+          };
 
     const pty = this.spawnFn(resolved.command, resolved.args, spawnOpts);
     if (this.platform === 'win32') releaseWindowsPtyOnExit(pty);

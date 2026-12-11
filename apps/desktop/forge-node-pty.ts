@@ -40,6 +40,7 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
   }
 
   pruneOtherPrebuilds(packageDir, `${platform}-${arch}`);
+  pruneDebugSymbols(prebuildDir);
 
   for (const variant of ['Release', 'Debug']) {
     for (const file of ['pty.node', 'conpty.node', 'conpty_console_list.node']) {
@@ -50,6 +51,18 @@ export function preparePackagedNodePty(buildPath: string, platform: string, arch
     fs.chmodSync(path.join(prebuildDir, 'spawn-helper'), 0o755);
   }
   return { rebuild: false, nativePath: path.join(prebuildDir, 'pty.node') };
+}
+
+function pruneDebugSymbols(dir: string): void {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      pruneDebugSymbols(fullPath);
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.pdb')) {
+      fs.rmSync(fullPath, { force: true });
+    }
+  }
 }
 
 function pruneOtherPrebuilds(packageDir: string, keep?: string): void {
