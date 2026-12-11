@@ -5386,7 +5386,7 @@ export function createTurnRunner(
     if (!turn || turn.terminalFinalizationStarted) return;
     turn.terminalFinalizationStarted = true;
     if (turn.interactionFinalizationPromise) await turn.interactionFinalizationPromise;
-    if (state.queue[0] !== turn) return;
+    if (state.queue[0] !== turn || sessionStates.get(state.makerSession.id) !== state || turn.resolveTerminal === null) return;
     state.queue.shift();
     if (completion) turn.presenter.applyDone(completion);
     const completionData = completion?.data as { cancelled?: unknown; stopReason?: unknown } | null | undefined;
@@ -5517,7 +5517,7 @@ export function createTurnRunner(
     if (!turn || turn.terminalFinalizationStarted) return;
     turn.terminalFinalizationStarted = true;
     if (turn.interactionFinalizationPromise) await turn.interactionFinalizationPromise;
-    if (state.queue[0] !== turn) return;
+    if (state.queue[0] !== turn || sessionStates.get(state.makerSession.id) !== state || turn.resolveTerminal === null) return;
     state.queue.shift();
     userId = turn.userId;
     const failedSession = state.makerSession;
@@ -5881,7 +5881,9 @@ export function createTurnRunner(
     if (output.kind !== 'rich-card') return true;
     const state = sessionStates.get(localSessionId);
     const turn = state?.queue[0];
-    if (!state || !turn || turn.done || turn.terminalFinalizationStarted) return false;
+    if (!state) return false;
+    if (!turn) return state.attached;
+    if (turn.done || turn.terminalFinalizationStarted) return false;
     const isCurrent = () => sessionStates.get(localSessionId) === state && turn.resolveTerminal !== null &&
       !turn.streamingOutputInvalidated;
     const handle = turn.streamingHandle;

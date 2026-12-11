@@ -218,6 +218,7 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { getActiveInteractionRoute, installDesktopInteractionHandler } from '../../../maker-ipc/interactionRouter';
+import { createSharedPermission } from '../../../maker-ipc/sharedPermission';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
@@ -269,6 +270,7 @@ interface SessionHarness {
   releaseTurnLease: ReturnType<typeof vi.fn>;
   listenerCount(): number;
   emit(event: AgentEvent): void;
+  emitAsync(event: AgentEvent): Promise<void>;
   dispatchInteraction(request: InteractionRequest): Promise<InteractionDecision>;
 }
 
@@ -333,6 +335,9 @@ function createSessionHarness(
     listenerCount: () => listeners.length,
     emit(event: AgentEvent) {
       for (const listener of [...listeners]) listener(event);
+    },
+    async emitAsync(event: AgentEvent) {
+      await Promise.all([...listeners].map((listener) => listener(event)));
     },
     async dispatchInteraction(request) {
       if (!interactionListener) throw new Error('interaction listener not installed');
@@ -8806,11 +8811,12 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
-    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed'] as const)(
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed', 'continued-done-disposed', 'continued-error-disposed'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
         const continued = mode.startsWith('continued');
-        const earlyTerminal = mode === 'continued-done' || mode === 'continued-error';
+        const earlyTerminal = mode.startsWith('continued-done') || mode.startsWith('continued-error');
+        const errorTerminal = mode.startsWith('continued-error');
         const completed = vi.fn();
         const desktopDecision = deferred<InteractionDecision>();
         if (continued) installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
@@ -8866,6 +8872,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             return;
           }
           let overlapping: Promise<InteractionDecision> | undefined;
+          let terminalDelivery: Promise<void> | undefined;
           if (continued) {
             await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
             desktopDecision.resolve({ kind: 'permission', behavior: 'allow' });
@@ -8876,9 +8883,20 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
               data: { text: 'After approval', isFinal: mode !== 'continued' } });
             if (earlyTerminal) {
               await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledTimes(2));
-              h.emit(mode === 'continued-error'
+              terminalDelivery = h.emitAsync(errorTerminal
                 ? { type: 'error', data: { message: 'provider failed', isTerminal: true } }
                 : { type: 'done', data: {} });
+              if (mode.endsWith('-disposed')) {
+                await localRunner.disposeOneSession('feishu-session');
+                await expect(dispatched.terminal).resolves.toMatchObject({ kind: 'aborted' });
+                conversion.resolve(managed);
+                await terminalDelivery;
+                expect(stream.close).toHaveBeenCalled();
+                expect(stream.finalize).not.toHaveBeenCalled();
+                expect(nextStream.finalize).not.toHaveBeenCalled();
+                expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+                return;
+              }
               await localRunner.runAgentTurn({
                 botContextId: 'tg-bot', userId: '111', userMessageId: '111:13', text: 'next input', attachments: [],
               });
@@ -8913,15 +8931,16 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           if (!earlyTerminal) h.emit({ type: 'done', data: {} });
           await permission;
           await overlapping;
+          await terminalDelivery;
           if (mode === 'overlap' || continued) {
             await waitForAssertion(() => expect(nextStream.finalize).toHaveBeenLastCalledWith(
-              mode === 'continued-error' ? expect.stringContaining('After approval') : 'After approval',
+              errorTerminal ? expect.stringContaining('After approval') : 'After approval',
             ));
             expect(stream.finalize).toHaveBeenCalledOnce();
             expect(stream.finalize).toHaveBeenCalledBefore(nextStream.finalize);
           }
           if (earlyTerminal) {
-            await expect(dispatched.terminal).resolves.toMatchObject({ kind: mode === 'continued-error' ? 'error' : 'done' });
+            await expect(dispatched.terminal).resolves.toMatchObject({ kind: errorTerminal ? 'error' : 'done' });
             await waitForAssertion(() => expect(h.send).toHaveBeenCalledTimes(2));
             expect(stream.finalize).toHaveBeenCalledBefore(completed);
             expect(dmIm.sendInteractiveCard).toHaveBeenCalledBefore(nextStream.finalize);
@@ -8934,6 +8953,35 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         }
       },
     );
+
+    it('presents a migrated shared permission on an attached session without an IM turn', async () => {
+      const h = setupAttachedSession(async () => ({ accepted: true }));
+      const sharedPermission = createSharedPermission();
+      const request: InteractionRequest = {
+        kind: 'permission', requestId: 'migrated-permission', toolName: 'Read', input: { path: 'report.txt' },
+      };
+      mocks.takePendingInteractionsForSession.mockReturnValueOnce([{
+        requestId: request.requestId, request, sharedPermission, resolve: vi.fn(),
+      }]);
+      mocks.feishuIm.sendInteractiveCard.mockResolvedValueOnce({ messageId: 'migrated-permission-card' });
+      mocks.buildPermissionCard.mockReturnValue({ title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }] });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards);
+      try {
+        await localRunner.prewireAttachedSession('cli_test_bot', 'ou_user');
+        await waitForAssertion(() => expect(mocks.feishuIm.sendInteractiveCard).toHaveBeenCalledOnce());
+        expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+        expect(h.send).not.toHaveBeenCalled();
+        expect(sharedPermission.decision).toBeUndefined();
+        const decide = mocks.registerPendingExternal.mock.calls[0]?.[3];
+        expect(decide).toBeTypeOf('function');
+        decide({ kind: 'permission', behavior: 'allow' });
+        await expect(sharedPermission.result).resolves.toMatchObject({ behavior: 'allow' });
+        await waitForAssertion(() => expect(mocks.feishuIm.updateInteractiveCard).toHaveBeenCalled());
+      } finally {
+        sharedPermission.settle({ kind: 'permission', behavior: 'deny', reason: 'session_disposed' });
+        await localRunner.disposeAllSessions();
+      }
+    });
 
     it.each(['claude-code', 'pi', 'pending-start', 'failed-start'] as const)('captures overlapping permission text before queued delivery (%s)', async (mode) => {
       const source = mode === 'pi' ? 'pi' : 'claude-code';
