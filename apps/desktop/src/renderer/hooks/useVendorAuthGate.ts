@@ -7,7 +7,7 @@ import { useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { providerSharePickerState, readProviderMetadataContinuity } from '@cindy/device-link';
+import { isSharedTaskPeer, providerSharePickerState, readProviderMetadataContinuity } from '@cindy/device-link';
 import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import {
   connectedProvidersForAgent,
@@ -190,10 +190,18 @@ interface GateResult {
   proceed: boolean;
 }
 
+interface VendorAuthGateOptions {
+  purpose?: GatePurpose;
+  deviceId?: string;
+  existingSessionRoute?: boolean;
+  remoteHostId?: string | null;
+  allowRemoteRestartWait?: boolean;
+}
+
 interface UseVendorAuthGateReturn {
   checkAndConfirm: (
     vendor: AgentKind,
-    options?: { purpose?: GatePurpose; deviceId?: string; existingSessionRoute?: boolean; remoteHostId?: string | null },
+    options?: VendorAuthGateOptions,
   ) => Promise<GateResult>;
 }
 
@@ -209,7 +217,7 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
   const checkAndConfirm = useCallback(
     async (
       vendor: AgentKind,
-      options?: { purpose?: GatePurpose; deviceId?: string; existingSessionRoute?: boolean; remoteHostId?: string | null },
+      options?: VendorAuthGateOptions,
     ): Promise<GateResult> => {
       if (options?.purpose === 'voice-input') {
         const cached = window.electronAPI.voiceInput.getReadinessCached();
@@ -339,6 +347,15 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
               initialProvidersRes.status === 'fulfilled' &&
               sourceReadyFromProviderList(initialProvidersRes.value, providerAgent, { includeSuspended }) === true))
         ) {
+          return { proceed: true };
+        }
+
+        if (options?.allowRemoteRestartWait && vendor === 'codex' && !catalogRoute &&
+          !selectedShare && !isSharedTaskPeer(deviceId) &&
+          providersRes.status === 'rejected' &&
+          extractIpcError(providersRes.reason)?.code === 'DEVICE_LINK_DEVICE_OFFLINE' &&
+          (statusErrorCode === 'DEVICE_LINK_DEVICE_OFFLINE' ||
+            (status?.binaryReady === true && status.authReady === true && !statusStale))) {
           return { proceed: true };
         }
 
