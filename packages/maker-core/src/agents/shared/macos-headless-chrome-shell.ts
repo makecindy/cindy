@@ -56,8 +56,14 @@ function isDesktopChromeExecutable(executable: string): boolean {
     (match.index === 0 || executable[match.index - 1] === "/");
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end -= 1;
+  return value.slice(0, end);
+}
+
 function isDesktopChromeAppTarget(target: string): boolean {
-  const trimmed = target.replace(/\/+$/, "");
+  const trimmed = stripTrailingSlashes(target);
   if (isDesktopChromeExecutable(trimmed)) return true;
   const base = trimmed.split("/").pop() ?? trimmed;
   return DESKTOP_CHROME_APP_RE.test(base);
@@ -349,7 +355,7 @@ function opensHeadlessChrome(args: string[]): boolean {
         continue;
       }
     }
-    const trimmed = opt.replace(/\/+$/, "");
+    const trimmed = stripTrailingSlashes(opt);
     if (trimmed.toLowerCase().endsWith(".app") && isDesktopChromeAppTarget(trimmed)) return true;
   }
   return false;
@@ -528,7 +534,7 @@ function runsHeadlessChrome(command: string, vars: Map<string, string>, depth: n
       continue;
     }
     if (/^(?:ba|z|da|k)?sh$/.test(head)) {
-      const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg));
+      const flag = args.findIndex((arg) => /^-[a-z]+$/i.test(arg) && arg.toLowerCase().includes("c"));
       if (flag >= 0 && runsHeadlessChrome(args[flag + 1] ?? "", new Map(cmdVars), depth + 1)) return true;
       continue;
     }

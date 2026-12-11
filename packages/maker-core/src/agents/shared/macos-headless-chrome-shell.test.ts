@@ -116,6 +116,7 @@ describe("isMacosHeadlessChromeBundleCommand", () => {
     `CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; CHROME=chrome-headless-shell; "$CHROME" --headless`,
     `export EXAMPLE='"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless'`,
     `node -e 'console.log("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless")'`,
+    `sh -${"c".repeat(4000)}! '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless'`,
     ``,
   ])("leaves safe or read-only command alone on darwin: %s", (command) => {
     expect(isMacosHeadlessChromeBundleCommand(command, "darwin")).toBe(false);
