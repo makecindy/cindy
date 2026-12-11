@@ -239,7 +239,7 @@ test('A4 fork reservation retains the owner directory admitted before writer arb
   const isolation = new HistoryWriteIsolation(path.join(root, 'history.db'));
   t.after(() => isolation.close());
   let changed = false;
-  const operation = openHostForkRequests({ owner: 'fixture', ownerDirectory, isolation, assertOwner() {},
+  const operation = openHostForkRequests({ owner: 'fixture', profileRoot: root, ownerDirectory, isolation, assertOwner() {},
     assertEmbeddedWriterQuiesced() {
       if (changed) return;
       changed = true;

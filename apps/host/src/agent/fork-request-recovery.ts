@@ -35,6 +35,7 @@ interface ForkExecution {
 
 type RecoveryScope = {
   owner: string;
+  profileRoot: string;
   ownerDirectory: string;
   assertOwner(): void;
   assertEmbeddedWriterQuiesced(): void;
@@ -53,7 +54,7 @@ function reserved(record: ForkRequestRecord): boolean {
 
 export async function openHostForkRequests(scope: RecoveryScope) {
   scope.assertOwner();
-  const checkRoot = bindHistoryDirectory(scope.ownerDirectory, () => { scope.assertEmbeddedWriterQuiesced(); scope.assertOwner(); });
+  const checkRoot = bindHistoryDirectory(scope.profileRoot, scope.ownerDirectory, () => { scope.assertEmbeddedWriterQuiesced(); scope.assertOwner(); });
   checkRoot();
   const directory = path.join(scope.ownerDirectory, 'fork-requests');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });

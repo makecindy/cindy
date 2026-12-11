@@ -2,7 +2,8 @@ import { dirname } from 'node:path';
 import { bindHistoryDirectory } from '../maker-orchestration/sessionBranchCreationCore.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
-import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
+import { hasCommittedOwner, ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
+import { getUserDataDir } from '../userDataPath.js';
 
 const log = desktopMakerLogger.child('session-context-budget');
 
@@ -113,7 +114,8 @@ export async function inheritForkBudget(source: string, child: string, assertCur
   const before = store.inspect();
   if (before.status !== 'ready') throw new Error('Session context budget is unreadable');
   if (before.value.budgets[source] === undefined) return null;
-  const checkRoot = bindHistoryDirectory(dirname(file));
+  const directory = dirname(file);
+  const checkRoot = bindHistoryDirectory(hasCommittedOwner() ? getUserDataDir() : directory, directory, assertCurrent);
   const check = () => {
     assertCurrent();
     checkRoot();

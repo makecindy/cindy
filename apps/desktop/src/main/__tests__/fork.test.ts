@@ -321,6 +321,26 @@ const receiptRequest = (target?: ForkTarget): ForkRequest => ({ version: 1, acti
   sourceSessionId: 'src-session', messageClientId: 'a', ...(target ? { target } : {}) });
 
 describe('recoverable fork requests', () => {
+  it.each(['owners', 'owner', 'requests'])('refuses fork receipts under a linked %s directory', async level => {
+    await withForkReceiptDb(async db => {
+      const requests = ownerScopedPath('fork-requests');
+      const owner = path.dirname(requests);
+      const link = level === 'owners' ? path.dirname(owner) : level === 'owner' ? owner : requests;
+      const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-fork-external-'));
+      tempDirs.push(outside);
+      const destination = path.join(outside, path.relative(link, requests));
+      await fs.mkdir(destination, { recursive: true });
+      await fs.mkdir(path.dirname(link), { recursive: true });
+      await fs.symlink(outside, link, 'junction');
+      const request = receiptRequest();
+      await expect(runForkRequest({ ...request, action: 'status' })).rejects.toThrow('Invalid history directory');
+      await expect(runForkRequest(request)).rejects.toThrow('Invalid history directory');
+      expect(await fs.readdir(destination)).toEqual([]);
+      expect(forkSdkSessionMock).not.toHaveBeenCalled();
+      expect(db.select().from(sessions).all()).toHaveLength(1);
+    });
+  });
+
   it.each(['owners', 'owner', 'requests'])('rejects a pre-existing history directory link at %s', async level => {
     await withForkReceiptDb(async () => {
       const requests = ownerScopedPath('side-chat-requests');

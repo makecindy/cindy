@@ -91,7 +91,7 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   const generation = ownerGeneration();
   const directory = childId && owner ? ownerScopedPath('side-chat-requests') : undefined;
   const profile = directory ? getUserDataDir() : undefined;
-  const checkProfile = profile ? bindHistoryDirectory(profile, undefined, profile) : undefined;
+  const checkProfile = profile ? bindHistoryDirectory(profile, profile) : undefined;
   const check = () => {
     writer?.();
     checkProfile?.();

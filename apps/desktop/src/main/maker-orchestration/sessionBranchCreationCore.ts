@@ -34,28 +34,19 @@ export async function createSideChatWithWriter<Session extends { id: string }>(s
   }
 }
 
-export function bindHistoryDirectory(directory: string, beforeCreate?: () => void, profileRoot?: string): () => void {
+export function bindHistoryDirectory(profileRoot: string, directory: string, beforeCreate?: () => void): () => void {
   const absolute = path.resolve(directory);
-  const pending: string[] = [];
-  let parent = absolute;
-  const root = profileRoot === undefined ? undefined : path.resolve(profileRoot);
-  if (root !== undefined) {
-    const relative = path.relative(root, absolute);
-    if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep))
-      throw new Error('History directory outside profile');
-    parent = root;
-    let entry = root;
-    for (const segment of relative.split(path.sep).filter(Boolean)) {
-      entry = path.join(entry, segment);
-      pending.push(entry);
-    }
-  } else {
-    while (!fs.lstatSync(parent, { bigint: true, throwIfNoEntry: false })) {
-      pending.unshift(parent);
-      parent = path.dirname(parent);
-    }
+  const root = path.resolve(profileRoot);
+  const relative = path.relative(root, absolute);
+  if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep))
+    throw new Error('History directory outside profile');
+  const entries: string[] = [];
+  let prefix = root;
+  for (const segment of relative.split(path.sep).filter(Boolean)) {
+    prefix = path.join(prefix, segment);
+    entries.push(prefix);
   }
-  const physicalParent = fs.realpathSync.native(parent);
+  const physicalRoot = fs.realpathSync.native(root);
   const bound = new Map<string, fs.BigIntStats>();
   const bind = (entry: string) => {
     const current = fs.lstatSync(entry, { bigint: true });
@@ -69,18 +60,25 @@ export function bindHistoryDirectory(directory: string, beforeCreate?: () => voi
     }
     bound.set(entry, current);
   };
-  bind(parent);
+  bind(root);
   const check = () => {
-    if (fs.realpathSync.native(parent) !== physicalParent) throw new Error('History directory changed');
+    if (fs.realpathSync.native(root) !== physicalRoot) throw new Error('History directory changed');
     for (const [entry, previous] of bound) {
       const current = fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false });
       if (!current?.isDirectory() || current.dev !== previous.dev || current.ino !== previous.ino)
         throw new Error('History directory changed');
     }
   };
+  let firstMissing = 0;
+  for (const entry of entries) {
+    check();
+    if (!fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false })) break;
+    bind(entry);
+    firstMissing++;
+  }
   beforeCreate?.();
   check();
-  for (const entry of pending) {
+  for (const entry of entries.slice(firstMissing)) {
     check();
     if (!fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false })) {
       try { fs.mkdirSync(entry, { mode: 0o700 }); }
@@ -93,7 +91,7 @@ export function bindHistoryDirectory(directory: string, beforeCreate?: () => voi
 
 export function claimSideChat(profileRoot: string, directory: string, childId: string, parent: string, anchor: string, snapshot: string, check: () => void) {
   check();
-  const current = bindHistoryDirectory(directory, check, profileRoot);
+  const current = bindHistoryDirectory(profileRoot, directory, check);
   const key = createHash('sha256').update(childId).digest('hex');
   const file = path.join(directory, key + '.claim');
   const exclusive = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0);

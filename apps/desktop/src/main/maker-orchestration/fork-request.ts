@@ -11,6 +11,7 @@ import { getDbClient } from '../localDb/client/current';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport';
 import { readForkRequestSession } from './forkRequestResult.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext';
+import { getUserDataDir } from '../userDataPath.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context';
 import { assertTaskActionCurrent, taskActionCallerKey } from '../maker-ipc/taskActionAuthorization';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -86,9 +87,11 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     await assertCurrent();
     return { state: 'not-sent' };
   }
-  checkRoot = bindHistoryDirectory(ownerRoot);
-  if (lstatSync(path.dirname(file), { bigint: true, throwIfNoEntry: false })) checkDirectory = bindHistoryDirectory(path.dirname(file));
-  const existing = await read();
+  checkRoot = bindHistoryDirectory(getUserDataDir(), ownerRoot, checkWriter);
+  if (lstatSync(path.dirname(file), { bigint: true, throwIfNoEntry: false }))
+    checkDirectory = bindHistoryDirectory(ownerRoot, path.dirname(file), checkRoot);
+  checkWriter();
+  const existing = checkDirectory ? await read() : null;
   await assertCurrent();
   if (request.action === 'status') return existing ? result(existing) : { state: 'not-sent' };
   if (existing && existing.phase !== 'failed') return result(existing);
@@ -141,7 +144,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     };
     if (!existing) {
       checkRoot();
-      checkDirectory ??= bindHistoryDirectory(path.dirname(file));
+      checkDirectory ??= bindHistoryDirectory(ownerRoot, path.dirname(file), checkRoot);
       await assertCurrent();
       try {
         createRecord(file);
