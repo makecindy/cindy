@@ -19,6 +19,7 @@ export function createOwnedProxy(ports: {
   }>();
   const states = new Map<string, AgentProxyTunnelState>();
   const queued = new Map<string, Promise<void>>();
+  const resumable = new Map<string, { host: RemoteHost; key: string }>();
   function serialize<T>(id: string, work: () => Promise<T>) {
     const next = (queued.get(id) ?? Promise.resolve()).then(work);
     const done = next.then(() => {}, () => {});
@@ -27,6 +28,7 @@ export function createOwnedProxy(ports: {
     return next;
   }
   async function clear(id: string) {
+    resumable.delete(id);
     const tunnel = tunnels.get(id);
     tunnels.delete(id);
     states.delete(id);
@@ -34,6 +36,11 @@ export function createOwnedProxy(ports: {
       tunnel.stop.abort();
       await tunnel.handle.close();
     }
+  }
+  async function suspend(id: string) {
+    const tunnel = tunnels.get(id);
+    await clear(id);
+    if (tunnel) resumable.set(id, { host: tunnel.host, key: tunnel.key });
   }
   async function ready(host: RemoteHost, check: () => void) {
     check();
@@ -61,6 +68,7 @@ export function createOwnedProxy(ports: {
         });
         try { check(); assertForward(); }
         catch (error) { stop.abort(); await handle.close(); throw error; }
+        resumable.delete(host.id);
         tunnels.set(host.id, { host, key, stop, handle });
       } catch (error) {
         stop.abort();
@@ -81,10 +89,12 @@ export function createOwnedProxy(ports: {
   return {
     state: (id: string) => states.get(id) ?? null,
     invalidate: (id: string) => serialize(id, () => clear(id)),
+    suspend: (id: string) => serialize(id, () => suspend(id)),
     async close() {
       await Promise.allSettled([...queued.values()]);
       await Promise.allSettled([...tunnels.keys()].map(clear));
       states.clear();
+      resumable.clear();
     },
     env: (host: RemoteHost, check: () => void) => serialize(host.id, async () => {
       const url = await ready(host, check);
@@ -103,7 +113,10 @@ export function createOwnedProxy(ports: {
       const markerChanged = original !== (desired?.trim() ?? null);
       const previous = tunnels.get(host.id);
       const wantsTunnel = pref?.enabled && pref.mode === 'tunnel';
-      if ((markerChanged || (wantsTunnel && !previous) || (previous && previous.key !== JSON.stringify(pref))) && ports.live(host.id)) {
+      const key = JSON.stringify(pref);
+      const resume = resumable.get(host.id);
+      const resuming = !previous && resume?.host === host && resume.key === key;
+      if ((markerChanged || (wantsTunnel && !previous && !resuming) || (previous && previous.key !== key)) && ports.live(host.id)) {
         if (states.get(host.id)?.phase === 'active') {
           states.set(host.id, { ...states.get(host.id), phase: 'paused' });
           ports.changed(host);

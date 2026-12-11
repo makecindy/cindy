@@ -9,12 +9,13 @@ import { buildAgentProxyMarkerContent } from '../../../desktop/src/main/remote-s
 import { sshHostPrefsPath } from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.ts';
 import { createOwnedSshRuntime } from './owned-runtime.ts';
 
-test('owned SSH proxy closes the old forward before rearming on a new connection', async t => {
+async function ownedProxyFixture(t, { live = () => false } = {}) {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'owned-ssh-proxy-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const config = { id: 'fixture', hostname: 'fixture.invalid' };
   const agentProxy = { enabled: true, mode: 'tunnel', localHost: '127.0.0.1', localPort: 7890, remotePort: 17893 };
-  await writeFile(sshHostPrefsPath(profileDir), JSON.stringify({ [config.id]: { agentProxy } }));
+  const writePrefs = proxy => writeFile(sshHostPrefsPath(profileDir), JSON.stringify({ [config.id]: { agentProxy: proxy } }));
+  await writePrefs(agentProxy);
   const marker = buildAgentProxyMarkerContent('http://127.0.0.1:17893');
   const assertCurrent = () => {};
   const trace = [];
@@ -51,30 +52,59 @@ test('owned SSH proxy closes the old forward before rearming on a new connection
     captureActionTarget: async () => assertCurrent,
     directory: { list: () => [host.snapshot()], onStatus(listener) { onStatus = listener; return () => {}; } },
   };
+  const session = { id: 'live-session', remoteHostId: config.id, isTurnRunning: live };
   const runtime = createOwnedSshRuntime(pool, {
-    profileDir, homeDir: profileDir, controlDisabled: () => false, maker: () => undefined,
+    profileDir, homeDir: profileDir, controlDisabled: () => false,
+    maker: () => ({ listActiveSessions: () => [session] }), busy: () => false,
     publish(channel, payload) { if (channel === 'maker:remote-ssh:status-changed') statuses.push(payload); },
     logger: { warn() {} },
   }, { profile: realpathSync.native(profileDir), assertCurrent }, new AbortController().signal);
-  try {
-    status = 'ready';
-    onStatus(host.snapshot());
-    await setImmediate();
-    assert.deepEqual(trace, ['open']);
-    assert.equal(statuses.at(-1).agentProxyTunnel?.phase, 'active');
+  t.after(() => runtime.close());
+  return {
+    agentProxy, trace, admissions, statuses, writePrefs,
+    async connect() {
+      status = 'ready';
+      onStatus(host.snapshot());
+      await setImmediate();
+    },
+    async reconnect() {
+      status = 'reconnecting';
+      onStatus(host.snapshot());
+      epoch++;
+      await this.connect();
+    },
+  };
+}
 
-    status = 'reconnecting';
-    onStatus(host.snapshot());
-    epoch++;
-    status = 'ready';
-    onStatus(host.snapshot());
-    await setImmediate();
+test('owned SSH proxy closes the old forward before rearming on a new connection', async t => {
+  const fixture = await ownedProxyFixture(t);
+  await fixture.connect();
+  assert.deepEqual(fixture.trace, ['open']);
+  assert.equal(fixture.statuses.at(-1).agentProxyTunnel?.phase, 'active');
 
-    assert.deepEqual([...trace], ['open', 'close', 'open']);
-    assert.equal(admissions[0].signal.aborted, true);
-    admissions[1].assertCurrent();
-    assert.equal(statuses.at(-1).agentProxyTunnel?.phase, 'active');
-  } finally {
-    await runtime.close();
-  }
+  await fixture.reconnect();
+
+  assert.deepEqual([...fixture.trace], ['open', 'close', 'open']);
+  assert.equal(fixture.admissions[0].signal.aborted, true);
+  fixture.admissions[1].assertCurrent();
+  assert.equal(fixture.statuses.at(-1).agentProxyTunnel?.phase, 'active');
+});
+
+test('owned SSH proxy restores an unchanged forward after reconnect during a live turn and defers real drift', async t => {
+  let live = false;
+  const fixture = await ownedProxyFixture(t, { live: () => live });
+  await fixture.connect();
+  assert.deepEqual(fixture.trace, ['open']);
+
+  live = true;
+  await fixture.reconnect();
+
+  assert.deepEqual([...fixture.trace], ['open', 'close', 'open']);
+  fixture.admissions[1].assertCurrent();
+  assert.equal(fixture.statuses.at(-1).agentProxyTunnel?.phase, 'active');
+
+  await fixture.writePrefs({ ...fixture.agentProxy, localPort: 7891 });
+  await fixture.reconnect();
+
+  assert.deepEqual([...fixture.trace], ['open', 'close', 'open', 'close']);
 });

@@ -147,7 +147,8 @@ export function createOwnedSshRuntime(pool: Pool, services: SshOwnerServices, le
     try { capture()(); } catch { return; }
     publishStatus(snapshot);
     if (snapshot.status === 'ready') observe(snapshot.config.id);
-    else if (snapshot.status === 'reconnecting' || snapshot.status === 'disconnected' || snapshot.status === 'failed') {
+    else if (snapshot.status === 'reconnecting') void proxy.suspend(snapshot.config.id).catch(() => {});
+    else if (snapshot.status === 'disconnected' || snapshot.status === 'failed') {
       void proxy.invalidate(snapshot.config.id).catch(() => {});
     }
   });
