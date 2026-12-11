@@ -24,6 +24,7 @@ import {
   type ComposerPlugin,
 } from '@/session/remoteComposerPlugins';
 import type { OrcaWorkerAgentKind, OrcaWorkerPermissionMode } from "@cindy/maker-shared/orca-team";
+import type { QueueMoveAnchor } from "@cindy/maker-shared/queue";
 import { fetchAgentCapabilities } from "@/session/agentCapabilitiesCache";
 import {
   getMobileAuthOwner,
@@ -808,6 +809,7 @@ export interface MobileMakerTransport {
       sessionId: string,
       clientId: string,
       targetIndex: number,
+      anchor?: QueueMoveAnchor,
     ): Promise<InputProjection>;
     setExpanded(sessionId: string, expanded: boolean): Promise<InputProjection>;
     setInteractionLock(
@@ -1657,8 +1659,8 @@ export function createMobileMakerTransport({
         if (!isCurrent()) throw new Error('Message update superseded');
         return call("maker:input:update-content", [sessionId, clientId, expanded]);
       },
-      move: (sessionId, clientId, targetIndex) =>
-        call("maker:input:move", [sessionId, clientId, targetIndex]),
+      move: (sessionId, clientId, targetIndex, anchor) =>
+        call("maker:input:move", anchor ? [sessionId, clientId, targetIndex, anchor] : [sessionId, clientId, targetIndex]),
       setExpanded: (sessionId, expanded) =>
         call("maker:input:set-expanded", [sessionId, expanded]),
       setInteractionLock: (sessionId, lockId, locked) =>

@@ -63,10 +63,13 @@ export interface WorkerTeamViewProps {
   changeRole: (draft: WorkerDraftValues, role: string) => WorkerDraftValues;
   validateMember: (draft: WorkerDraftValues, id: string) => boolean;
   memberError?: (id: string) => string | undefined;
+  memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
-  onSubmit: (members: readonly WorkerMemberDraft[]) => void;
+  onSubmit: (members: readonly WorkerMemberDraft[], displayNames: readonly string[]) => void;
   title?: string;
+  submitLabel?: string;
+  submitHint?: string;
   headerControls?: (afterVoice: (action: () => void) => void) => ReactNode;
   prepareAllMembers?: boolean;
 }
@@ -78,12 +81,13 @@ interface TeamMemberCard {
   companion: SelectableCompanion | null;
   valid: boolean;
   error?: string;
+  notice?: string;
 }
 
 export function WorkerTeamView({
   open, onClose, lead, draft, onDraftChange, devices, roles, companions, limits,
-  restoreMember, changeRole, validateMember, memberError, modelLabel, Editor, onSubmit, title, headerControls,
-  prepareAllMembers = false,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, Editor, onSubmit, title, headerControls,
+  prepareAllMembers = false, submitLabel, submitHint,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
   const idPrefix = useId();
@@ -129,6 +133,7 @@ export function WorkerTeamView({
       companion,
       valid: validDraft && available && companionAvailable,
       error: memberError?.(member.id),
+      notice: memberNotice?.(member.id),
     };
   });
   const selected = cards.find(({ member }) => member.id === selectedId);
@@ -139,8 +144,8 @@ export function WorkerTeamView({
   const aboveSoftLimit = softLimit !== undefined && total > softLimit;
   const invalidMember = cards.some((card) => !card.valid);
   const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
-  const latestView = useRef({ draft, limits, canSubmit, open, onSubmit, validateMember });
-  latestView.current = { draft, limits, canSubmit, open, onSubmit, validateMember };
+  const latestView = useRef({ draft, cards, limits, canSubmit, open, onSubmit, validateMember });
+  latestView.current = { draft, cards, limits, canSubmit, open, onSubmit, validateMember };
   const canAdd = fitsTeamSize(limits, count + 1);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
   const availableCompanions = companions.filter((companion) => {
@@ -293,6 +298,7 @@ export function WorkerTeamView({
           <span className="text-11 text-[var(--text-secondary)]">{t('orca.teamView.startsImmediately')}</span>
         )}
       </button>
+      {card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
       {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
         : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{t('orca.teamView.invalidMember')}</span>}
       {count > 1 && (
@@ -550,6 +556,7 @@ export function WorkerTeamView({
                         : t('orca.rolePill.softLimitHint', { count: softLimit })}
                 </p>
               )}
+              {submitHint && <span className="mr-auto text-12 text-[var(--text-secondary)]">{submitHint}</span>}
               <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice} onClick={() => {
                 if (!canSubmit) return;
                 void afterVoiceSettles((stopped) => {
@@ -557,11 +564,11 @@ export function WorkerTeamView({
                   if (!latest.canSubmit) return;
                   const members = updateStoppedTask(latest.draft.members, stopped);
                   if (!stopped || members.some((member) => member.id === stopped.id && latest.validateMember(member.values, member.id))) {
-                    latest.onSubmit(members);
+                    latest.onSubmit(members, latest.cards.map(({ name }) => name));
                   }
                 });
               }}>
-                {t('orca.teamView.start', { count })}
+                {submitLabel ?? t('orca.teamView.start', { count })}
               </Button>
             </footer>
           </Dialog.Content>

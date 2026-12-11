@@ -1,3 +1,4 @@
+import { compactDispatchReceipt, compactDispatchException, isSessionRunningError } from './compactDispatchReceiptCore.js';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
@@ -51,7 +52,8 @@ import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGr
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
@@ -996,17 +998,6 @@ function isTurnDispatchUnconfirmedError(err: unknown): boolean {
   return rec.code === 'TURN_DISPATCH_UNCONFIRMED' || rec.name === 'TurnDispatchUnconfirmedError';
 }
 
-function isSessionRunningError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const code = (err as { code?: unknown }).code;
-  if (code === 'SESSION_RUNNING') return true;
-  const message = (err as { message?: unknown }).message;
-  return (
-    typeof message === 'string' &&
-    (message.startsWith('SESSION_RUNNING:') || message.startsWith('[SESSION_RUNNING]'))
-  );
-}
-
 function isSessionRunningSendFailure(result: AgentInputSendFailure): boolean {
   return result.kind === 'host-send' && result.code === 'SESSION_RUNNING';
 }
@@ -1532,16 +1523,23 @@ export class AgentInputCoordinator {
     this.emitProjection(sessionId);
   }
 
-  private emitProjection(sessionId: string): void {
-    const projection = this.getProjection(sessionId);
+  private emitProjection(sessionId: string, projection = this.getProjection(sessionId)): void {
     this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
   }
 
+  private hasPotentialTailError(state: SessionInputState): boolean {
+    if (state.error !== null || state.detachedSteerPersistenceError !== null) return true;
+    const head = state.pendingQueue[0];
+    return state.queuePausedByRestore && !state.recovery && Boolean(head && this.queuedRemoteCompatRefusals.has(head));
+  }
+
   private republishTailRecoveryIfChanged(sessionId: string, state: SessionInputState): void {
     if (this.states.get(sessionId) !== state) return;
-    const tail = tailRecoveryKey(this.getProjection(sessionId).tailRecovery);
-    if (tail !== (this.emittedTailRecoveries.get(state) ?? '')) this.emitProjection(sessionId);
+    const previous = this.emittedTailRecoveries.get(state) ?? '';
+    if (!previous && !this.hasPotentialTailError(state)) return;
+    const projection = this.getProjection(sessionId);
+    if (tailRecoveryKey(projection.tailRecovery) !== previous) this.emitProjection(sessionId, projection);
   }
 
   retryQueueSnapshotPersistence(sessionId: string): void {
@@ -2454,26 +2452,21 @@ export class AgentInputCoordinator {
         },
       );
       if (!this.isActiveTurnCurrent(sessionId, active)) return this.getProjection(sessionId);
-      if (!isSendDispatched(result)) {
-        if (isSessionRunningSendFailure(result)) {
-          return this.deferCompactAfterSessionRunning(
-            sessionId,
-            active,
-            request,
-            reason,
-            sendFailureMessage(result),
-          );
-        }
+      const receipt = compactDispatchReceipt(result);
+      if (receipt.state === 'waiting') {
+        return this.deferCompactAfterSessionRunning(sessionId, active, request, reason, receipt.message);
+      }
+      if (receipt.state === 'refused') {
         const latest = this.getState(sessionId);
         latest.activeTurn = null;
-        latest.error = sendFailureMessage(result);
+        latest.error = receipt.message;
         clearErrorProjectionSignals(latest);
         latest.stickyError = null;
         latest.recovery = null;
         log.warn('compact not dispatched', {
           sessionId,
           reason,
-          ...sendFailureLogFields(result),
+          ...sendFailureLogFields(receipt.failure),
         });
         this.emit(sessionId);
         this.deps.onQueueEmptied?.(sessionId);
@@ -2489,18 +2482,13 @@ export class AgentInputCoordinator {
       return this.getProjection(sessionId);
     } catch (err) {
       if (!this.isActiveTurnCurrent(sessionId, active)) return this.getProjection(sessionId);
-      if (isSessionRunningError(err)) {
-        return this.deferCompactAfterSessionRunning(
-          sessionId,
-          active,
-          request,
-          reason,
-          errorMessage(err),
-        );
+      const receipt = compactDispatchException(err, errorMessage(err), active.sendStarted);
+      if (receipt.state === 'waiting') {
+        return this.deferCompactAfterSessionRunning(sessionId, active, request, reason, receipt.message);
       }
       const latest = this.getState(sessionId);
       latest.activeTurn = null;
-      latest.error = errorMessage(err);
+      latest.error = receipt.message;
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
       latest.recovery = null;
@@ -4517,13 +4505,29 @@ export class AgentInputCoordinator {
     return { merged: true, projection: this.getProjection(sessionId) };
   }
 
-  move(sessionId: string, clientId: string, targetIndex: number): AgentInputProjection {
+  move(sessionId: string, clientId: string, targetIndex: number, anchor?: QueueMoveAnchor): AgentInputProjection {
     const state = this.getState(sessionId);
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
+    if (anchor) {
+      const before = 'beforeClientId' in anchor;
+      const anchorId = before ? anchor.beforeClientId : anchor.afterClientId;
+      const anchorIndex = state.pendingQueue.findIndex((q) => q.clientId === anchorId);
+      if (anchorIndex === fromIndex) throwIpcError('INVALID_PARAMS', 'a queued input cannot be anchored to itself');
+      if (anchorIndex < 0) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: ${anchorId} is no longer queued`);
+      }
+      targetIndex = before ? anchorIndex : anchorIndex + 1;
+    }
     const stopIndex = state.pendingQueue.findIndex((q) => q.held === true);
     if (stopIndex >= 0) {
+      const crossesHold = fromIndex < stopIndex
+        ? targetIndex > stopIndex
+        : fromIndex > stopIndex && targetIndex <= stopIndex;
+      if (anchor && crossesHold) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: a held input now sits between`);
+      }
       if (fromIndex < stopIndex) {
         targetIndex = Math.min(targetIndex, stopIndex);
       } else if (fromIndex > stopIndex) {

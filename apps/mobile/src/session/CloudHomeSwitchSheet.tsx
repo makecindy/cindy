@@ -14,6 +14,7 @@ import {
   type CompanionCloudRemoteTarget,
 } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
+import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useThemedStyles, type ThemeColors } from '@/theme';
 import { lineHeight, spacing, typeScale } from '@/theme/tokens';
@@ -109,14 +110,17 @@ export function CloudHomeSwitchSheet({ visible, onClose, botId, name, homeDevice
     ]);
   };
 
+  const knownHomeName = knownMobileDeviceName(homeDeviceId, homeName);
+  const homeDisplayName = knownHomeName ?? deviceDisplayName(homeDeviceId);
+
   return <CompanionSheet visible={visible} onClose={onClose} title={t('devices.cloudCompanion.homeTitle')} preventDismiss={phase.kind === 'moving'} testID="cloudHome.sheet">
     <View style={styles.content}>
-      <Text style={styles.note}>{t('devices.cloudCompanion.runsOn', { device: homeName })}</Text>
+      {knownHomeName ? <Text style={styles.note}>{t('devices.cloudCompanion.runsOn', { device: knownHomeName })}</Text> : null}
       {phase.kind === 'loading' || phase.kind === 'moving' ? <ActivityIndicator style={styles.spinner} /> : null}
       {phase.kind === 'moving' ? <Text style={styles.note}>{t('devices.cloudCompanion.moving', { name, device: phase.target.name })}</Text> : null}
-      {phase.kind === 'note' ? <Text style={styles.note}>{t(`devices.cloudCompanion.${phase.key}`, { device: homeName })}</Text> : null}
+      {phase.kind === 'note' ? <Text style={styles.note}>{t(`devices.cloudCompanion.${phase.key}`, { device: homeDisplayName })}</Text> : null}
       {phase.kind === 'ready' ? phase.targets.map(target => {
-        const moveLabel = t('devices.cloudCompanion.moveTo', { device: target.name || t('devices.cloudCompanion.unknownDevice') });
+        const moveLabel = t('devices.cloudCompanion.moveTo', { device: deviceDisplayName(target.deviceId, target.name) });
         const limitedLabel = isCloudDeviceId(target.deviceId) ? 'devices.cloudCompanion.projectUnavailable' : 'devices.cloudCompanion.olderTarget';
         return <CompanionSettingsRow key={target.deviceId} icon={null} trailing="chevron"
           label={target.outdated ? `${moveLabel} · ${t(limitedLabel)}` : moveLabel}
