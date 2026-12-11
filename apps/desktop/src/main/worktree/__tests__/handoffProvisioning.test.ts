@@ -1,13 +1,16 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createHandoffProvisioningService,
   INTERRUPTED_PROVISIONING_MESSAGE,
+  WORKTREE_PROVISIONING_LOCK_ID,
   type HandoffProvisioningPorts,
 } from '../handoffProvisioning.js';
+import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.js';
 import type { WorktreeMeta } from '../types.js';
 import type { WorktreeProvisioningSnapshot } from '../../../shared/worktreeProvisioning.js';
 import type { PrepareHandoffWorktreeResult } from '../../maker-ipc/handoffWorktree.js';
@@ -291,6 +294,81 @@ describe('handoffProvisioning', () => {
     expect(result).toEqual(created ? { ok: true } : { ok: false, errorCode: 'INTERNAL', message: 'retry creation failed' });
     expect(h.boundWorktrees.has('admitted-retry')).toBe(created);
     expect(h.service.getSnapshot('admitted-retry')?.status).toBe(created ? undefined : 'failed');
+  });
+
+  it.each(['unbound', 'already bound'] as const)('settles a revoked retry under a new lease for its owner only (%s)', async binding => {
+    const id = 'interrupted';
+    const queue = new AgentInputCoordinator({
+      sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), isTurnRunning: () => false,
+      hasPendingInteraction: () => false, getAgentKind: () => null, getSdkSessionId: vi.fn(),
+      createUserMessage: vi.fn(), touchUserSend: vi.fn(), emitProjection: vi.fn(),
+    });
+    const locked = () => queue.getProjection(id).queueInteractionLocks.includes(WORKTREE_PROVISIONING_LOCK_ID);
+    let owner = 'A';
+    const tokens = { A: {}, B: {} };
+    const token = () => owner === 'A' ? tokens.A : tokens.B;
+    const started = deferred<void>();
+    const finish = deferred<PrepareHandoffWorktreeResult>();
+    const create = vi.fn<HandoffProvisioningPorts['createWorktree']>()
+      .mockResolvedValueOnce({ ok: false, message: 'initial failure' })
+      .mockImplementationOnce(() => { started.resolve(); return finish.promise; })
+      .mockResolvedValueOnce({ ok: true, sessionId: id, meta: makeMeta(id) });
+    const h = await createHarness({
+      getOwnerScopeKey: () => owner, captureOwnerToken: token, isOwnerTokenCurrent: value => value === token(),
+      isQueueBusy: async () => true, createWorktree: create,
+      setProvisioningLock: (sid, value) => { queue.setInteractionLock(sid, WORKTREE_PROVISIONING_LOCK_ID, value, { preserveOnStop: true }); },
+    });
+    const acquire = () => acquireHostAdmission(h.userDataDir, { verifyRetirement: async () => {}, fenceDatabases: async () => {} }, true);
+    let occupancy = await acquire();
+    const journal = path.join(h.userDataDir, 'worktree-provisioning.json');
+    const disk = async () => {
+      const { ino, mtimeNs } = await fs.stat(journal, { bigint: true });
+      return { bytes: await fs.readFile(journal, 'utf8'), ino, mtimeNs };
+    };
+    try {
+      await h.service.reconcileForCurrentOwner();
+      await h.service.beginProvisioning({ sessionId: id, baseRepo: '/repo', workingDir: '/repo' });
+      await h.service.whenIdle(id);
+      const expired = occupancy.admission!.assertCurrent;
+      const retry = h.service.retryProvisioning(id, expired);
+      await started.promise;
+      const before = await disk();
+      expect(JSON.parse(before.bytes).entries[0].status).toBe('provisioning');
+      occupancy.release();
+      finish.resolve({ ok: true, sessionId: id, meta: makeMeta(id) });
+      await expect(retry).rejects.toMatchObject({ code: 'HANDOVER_UNVERIFIED' });
+      await h.service.reconcileForCurrentOwner();
+      expect(await disk()).toEqual(before);
+      expect(locked()).toBe(true);
+      expect(h.boundWorktrees.size).toBe(0);
+      owner = 'B';
+      occupancy = await acquire();
+      const current = occupancy.admission!.assertCurrent;
+      await h.service.reconcileForCurrentOwner(current);
+      expect(h.service.getSnapshot(id)).toBeNull();
+      expect(await disk()).toEqual(before);
+      expect(locked()).toBe(true);
+      owner = 'A';
+      h.lifecycles.set(id, { state: 'missing' });
+      await h.service.reconcileForCurrentOwner(current);
+      expect(await disk()).toEqual(before);
+      expect(locked()).toBe(true);
+      h.lifecycles.set(id, { state: 'active' });
+      if (binding === 'already bound') {
+        const target = makeMeta(id).path;
+        h.lifecycles.set(id, { state: 'active', worktreePath: target, workingDir: target });
+      }
+      await Promise.all([h.service.reconcileForCurrentOwner(current), h.service.reconcileForCurrentOwner(current)]);
+      if (binding === 'unbound') {
+        expect(JSON.parse(await fs.readFile(journal, 'utf8')).entries[0]).toMatchObject({ status: 'failed', interruptedOnRestart: true });
+        expect(locked()).toBe(true);
+        expect(await h.service.retryProvisioning(id, current)).toEqual({ ok: true });
+        expect(h.boundWorktrees.get(id)).toEqual(makeMeta(id));
+      }
+      expect(create).toHaveBeenCalledTimes(binding === 'unbound' ? 3 : 2);
+      expect(locked()).toBe(false);
+      await expect(fs.stat(journal)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { occupancy.release(); }
   });
 
   it('allows only one retry while the first retry awaits the session lookup', async () => {
