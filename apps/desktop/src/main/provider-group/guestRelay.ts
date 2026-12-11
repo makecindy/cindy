@@ -3,7 +3,7 @@ import type { ProviderShareGroupState } from '@cindy/device-link';
 
 import type { ProviderGroupConfig } from '../../shared/providerGroup.js';
 import { reshareKeyForGuest, type RelayRunFailure } from '../remote-agent/host/groupRelay.js';
-import type { GroupRelayLoad, GroupRelayMember, RemoteAgentGroupRelayDeps } from '../remote-agent/host/runHost.js';
+import type { GroupRelayLoad, GroupRelayMember, GroupRelayPlan, RemoteAgentGroupRelayDeps } from '../remote-agent/host/runHost.js';
 import type { RemoteAgentInvoke, RemoteAgentPoller } from '../remote-agent/controller/runClient.js';
 import { RemoteAgentRunClient } from '../remote-agent/controller/runClient.js';
 import { isRemoteRunLimitError } from '../remote-agent/controller/connectionPool.js';
@@ -30,6 +30,47 @@ export interface ProviderGroupGuestRelayDeps {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export async function planGroupReplacement(
+  relay: RemoteAgentGroupRelayDeps | undefined,
+  input: Pick<Parameters<RemoteAgentGroupRelayDeps['plan']>[0], 'kind' | 'providerId' | 'model' | 'exclude' | 'reserve'>,
+  { controller, isCurrent, sameDevice }: {
+    controller: string; isCurrent(): boolean;
+    sameDevice?: { member: GroupRelayMember; canSwitchAccount(): Promise<boolean> };
+  },
+): Promise<GroupRelayPlan | null> {
+  if (!relay || !isCurrent()) return null;
+  const reshareKey = reshareKeyForGuest(controller);
+  const keepIfCurrent = (candidate: GroupRelayPlan | null, matches = true): boolean => {
+    let keep = false;
+    try {
+      keep = matches && isCurrent();
+      return keep;
+    } finally {
+      if (!keep && (candidate?.kind === 'member' || candidate?.kind === 'local')) candidate.load?.release();
+    }
+  };
+  if (sameDevice) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const available = await Promise.race([
+      sameDevice.canSwitchAccount().catch(() => false),
+      new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 2_000); }),
+    ]).finally(() => clearTimeout(timer));
+    if (!isCurrent()) return null;
+    if (available) {
+      const candidate = await relay.plan({ ...input, exclude: new Set(), onlyMember: sameDevice.member.memberKey, reshareKey }).catch(() => null);
+      if (keepIfCurrent(candidate, candidate?.kind === 'member' && sameRelayMember(candidate, sameDevice.member))) return candidate;
+    }
+  }
+  if (!isCurrent()) return null;
+  const candidate = await relay.plan({ ...input, reshareKey }).catch(() => null);
+  return keepIfCurrent(candidate) ? candidate : null;
+}
+
+export function sameRelayMember(left: GroupRelayMember | null, right: GroupRelayMember): boolean {
+  return left?.memberKey === right.memberKey && left.agentDeviceId === right.agentDeviceId
+    && left.providerId === right.providerId && left.sameAccount === right.sameAccount;
 }
 
 export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps): RemoteAgentGroupRelayDeps & {
@@ -94,7 +135,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
 
     noteReshareDenied: (agentDeviceId, reshareKey) => deps.noteReshareDenied?.(agentDeviceId, reshareKey),
 
-    async plan({ kind, model, providerId, capability, exclude, reserve, reshareKey, direct }) {
+    async plan({ kind, model, providerId, capability, exclude, reserve, reshareKey, direct, onlyMember }) {
       const config = deps.readGroup(providerId);
       if (!config) return null;
       const scope = deps.scope();
@@ -104,6 +145,7 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
         }
       }
       const skip = new Set(exclude);
+      if (onlyMember) for (const member of config.members) if (member.key !== onlyMember) skip.add(member.key);
       let capacitySkipped = false;
       for (const member of config.members) {
         if (member.kind === 'device' && member.agentDeviceId && isIncapable(member.agentDeviceId)) skip.add(member.key);
@@ -150,6 +192,14 @@ export function createProviderGroupGuestRelay(deps: ProviderGroupGuestRelayDeps)
     },
 
     connect: (agentDeviceId) => deps.connect(agentDeviceId),
+
+    isSwitchMemberCurrent(providerId, member, reshareKey) {
+      const config = deps.readGroup(providerId);
+      const kind = member.agentDeviceId ? (member.sameAccount ? 'device' : 'share') : 'local';
+      return config?.autoSwitch === true && config.members.some(current => current.kind === kind
+        && current.key === member.memberKey && !current.paused && !reshareBlocked(current, reshareKey)
+        && current.agentDeviceId === (member.agentDeviceId || null) && current.providerId === member.providerId);
+    },
 
     isMemberAllowed(providerId, memberKey) {
       const config = deps.readGroup(providerId);

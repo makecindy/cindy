@@ -417,6 +417,7 @@ export async function loadAllCommands(
   workingDir: string | null | undefined,
   opts?: {
     contextReady?: boolean;
+    requireReviewAvailability?: boolean;
     forceReload?: boolean;
     skipAgentSkills?: boolean;
     skipAgentCommands?: boolean;
@@ -432,6 +433,7 @@ export async function loadAllCommands(
   const { maker: api, hostClientMode } = window.electronAPI;
   type CmdRes = {
     success: boolean;
+    reviewPending?: boolean;
     commands?: unknown[];
     runtimeStatus?: PiPackageCommandRuntimeStatus;
   };
@@ -481,6 +483,7 @@ export async function loadAllCommands(
     : Promise.resolve({ success: true, skills: [] });
 
   const [desktopRes, builtinRes, skillRes] = await Promise.all([desktopP, builtinP, skillP]);
+  if (opts?.requireReviewAvailability && (!desktopRes.success || desktopRes.reviewPending || !Array.isArray(desktopRes.commands))) throw new Error('Review capability unavailable');
   if (agentKind === 'pi' && builtinRes.runtimeStatus) {
     opts?.onPiRuntimeStatus?.(builtinRes.runtimeStatus);
   }

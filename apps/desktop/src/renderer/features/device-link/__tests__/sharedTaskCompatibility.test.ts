@@ -28,6 +28,11 @@ describe('shared-task compatibility errors', () => {
     'gives a new-invitation action for joining with %s', (code, key) => {
       expect(sharedTaskErrorKey(new Error(`Error invoking remote method 'shared-task:account': Error: [${code}] rejected`), 'join')).toBe(key);
     });
+  it.each([['DEVICE_LINK_REMOTE_DISABLED', 'sharedTask.hostRemoteControlOff'], ['DEVICE_LINK_CONTROL_DISABLED', 'sharedTask.hostControlOffHere']])(
+    'names the turned-off remote control for %s instead of suggesting a retry', (code, key) => {
+      expect(sharedTaskErrorKey(Object.assign(new Error('remote control disabled'), { code }))).toBe(key);
+      expect(sharedTaskErrorKey(new Error(`Error invoking remote method 'device-link:open-link': Error: [${code}] remote control disabled`))).toBe(key);
+    });
   it('does not infer a cause from arbitrary error text', () => {
     expect(sharedTaskErrorKey(new Error('NOT_FOUND NETWORK_ERROR'))).toBe('sharedTask.retry');
   });

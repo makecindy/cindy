@@ -5081,6 +5081,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setMediaAssetAttachments({});
   }, [selectedDeviceId, newSessionDraftSyncPaused]);
   const syncedComposerDraft = useSyncedComposerDraft({
+    localDeviceId: auth.deviceId ?? undefined,
     deviceId: selectedDeviceId || undefined,
     sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
     invoke,

@@ -55,12 +55,13 @@ async function readWorkerCreationCapabilities(
 export async function assertRemoteWorkerCreationSupported(
   deviceId: string,
   options: WorkerProjectOptions & Pick<EnableOrcaOptions, 'modelGroup'>,
-): Promise<void> {
+): Promise<boolean> {
   const projectRequested = hasWorkerProjectFields(options) || options.workerDialogue === true;
-  if (!projectRequested && !options.modelGroup) return;
+  if (!projectRequested && !options.modelGroup) return false;
   const raw = await readWorkerCreationCapabilities(deviceId, 'claude-code', projectRequested);
   if (projectRequested) assertWorkerProjectCapability(raw, options.workerDialogue === true);
   if (options.modelGroup) assertWorkerModelGroupCapability(raw);
+  return true;
 }
 
 async function readRemoteCollabCapabilities(

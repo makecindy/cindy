@@ -47,6 +47,8 @@ export interface PiRpcSpawnOptions {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_STARTUP_STDERR_CHARS = 2000;
+const PI_EXTENSION_TOOL_CONFLICT = /^Error: Failed to load extension "<path:([^>]+)>": Tool "[^"]+" conflicts with <path:([^>]+)>$/;
+const CINDY_TOOL_CONFLICT_HINT = 'Cindy startup hint: A Pi extension registered a tool already provided by Cindy. Disable the conflicting extension in Pi Extensions settings, or turn off its tool override if supported, then retry.';
 
 const SENSITIVE_KEY_RE =
   /(^|[\s,{[])("?)([A-Za-z0-9_-]*)(token|secret|api[_-]?key|authorization|password|credential|CINDY_PI_MCP_BRIDGE|CINDY_PI_REMOTE_MCP_SECRET)([A-Za-z0-9_-]*)(\s*["]?\s*[:=]\s*)([^,\s}\]]+)/gi;
@@ -131,7 +133,10 @@ export class PiRpcProcess {
     });
     this.transport.onClose((info) => {
       this.closed = true;
-      this.exitError = this.createExitError(`pi process exited (code=${info.code}, signal=${info.signal})`);
+      this.exitError = this.createExitError(
+        `pi process exited (code=${info.code}, signal=${info.signal})`,
+        info.code === 1 && info.signal === null,
+      );
       this.startupStderr = '';
       this.failAllPending(this.exitError);
       const turnDiagnostic = this.describeUnsettledExit();
@@ -153,10 +158,14 @@ export class PiRpcProcess {
     return this.transport.pid;
   }
 
-  private createExitError(message: string): Error {
-    return new Error(this.startupStderr
-      ? `${message}\nPi startup stderr:\n${this.startupStderr}`
-      : message);
+  private createExitError(message: string, startupFailureExit = false): Error {
+    if (!this.startupStderr) return new Error(message);
+    const hasBridgeToolConflict = startupFailureExit && this.startupStderr.split('\n').some((line) => {
+      const conflict = PI_EXTENSION_TOOL_CONFLICT.exec(line);
+      return conflict?.[1] === 'cindy-bridge.ts' || conflict?.[2] === 'cindy-bridge.ts';
+    });
+    const hint = hasBridgeToolConflict ? `\n${CINDY_TOOL_CONFLICT_HINT}` : '';
+    return new Error(`${message}${hint}\nPi startup stderr:\n${this.startupStderr}`);
   }
 
   get isClosed(): boolean {
