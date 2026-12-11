@@ -703,7 +703,7 @@ export function MainLayout() {
       const route = deviceId === 'local'
         ? Promise.resolve(standardSessionRoute(sessionId))
         : deviceId
-        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId)?.route
+        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
         : resolveSessionRoute(sessionId, remoteSession);
       void route.then((target) => {
@@ -741,7 +741,7 @@ export function MainLayout() {
     },
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
     readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
-      ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId),
+      ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId, true),
     resolveBotRoute: (sessionId) => resolveBotRouteForSessionEntry(sessionId, {
       readProfiles: getBotProfiles,
       loadProfiles: ensureBotProfilesLoaded,

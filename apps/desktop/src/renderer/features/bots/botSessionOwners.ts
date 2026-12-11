@@ -65,14 +65,18 @@ export function pickRemoteBotForSession<T extends RemoteBotSessionCandidate>(
   return best;
 }
 
+export const CANONICAL_COMPANION_ROUTE_PARAM = 'companionChat';
+
 export function remoteBotRouteForSession(
   remoteBots: readonly RemoteBotSessionCandidate[],
   sessionId: string,
+  canonicalEntry = false,
 ): BotSessionEntryTarget | null {
   const bot = pickRemoteBotForSession(remoteBots, sessionId);
   if (!bot) return null;
+  const query = canonicalEntry ? `?${CANONICAL_COMPANION_ROUTE_PARAM}=1` : '';
   return {
-    route: `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`,
+    route: `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}${query}`,
     consumesAlert: false,
   };
 }

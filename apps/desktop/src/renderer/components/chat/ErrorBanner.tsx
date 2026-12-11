@@ -75,7 +75,11 @@ import {
   CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON,
   CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON,
 } from '../../../shared/claudeGatewayError';
-import { isPiImageInputUnsupportedError } from '../../../shared/inputError';
+import {
+  isImageInputUnsupportedError,
+  isModelImageInputUnsupportedError,
+  isPiImageInputUnsupportedError,
+} from '../../../shared/inputError';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 
@@ -557,6 +561,8 @@ export function ErrorBanner({
     displayError = t('chat.errorBanner.codexResumeNotReady');
   } else if (isPiImageInputUnsupportedError(error)) {
     displayError = t('ipcError.PI_IMAGE_INPUT_UNSUPPORTED');
+  } else if (isModelImageInputUnsupportedError(error)) {
+    displayError = t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED');
   } else if (isCredentialSwitchBusy) {
     displayError = t('chat.errorBanner.credentialSwitchBusy');
   } else if (isAccountBoundaryPending) {
@@ -782,7 +788,7 @@ export function ErrorBanner({
     isClaudeGatewayOpusPlanMismatch ||
     isClaudeSubscriptionOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
-    isPiImageInputUnsupportedError(error) ||
+    isImageInputUnsupportedError(error) ||
     isCodexAppServerForceRetired ||
     isCodexThreadStale ||
     isDefaultCodexDisconnected ||

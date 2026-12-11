@@ -1014,7 +1014,7 @@ it('routes a migrated companion session deep link to the target home while rejec
 
   const movedView = render(<SessionLinkChip href="cindy://session/bot-chat?device=new-mini" label="Moved companion" />);
   fireEvent.click(screen.getByRole('button', { name: 'Moved companion' }));
-  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/new-mini/tap/session/bot-chat', undefined));
+  await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/new-mini/tap/session/bot-chat?companionChat=1', undefined));
   movedView.unmount();
 
   mocks.navigate.mockClear();

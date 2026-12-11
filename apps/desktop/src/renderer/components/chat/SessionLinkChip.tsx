@@ -79,7 +79,7 @@ export function useSessionLinkTarget(href: string) {
           deviceId = undefined;
         } else {
           const remoteBotTarget = !separate
-            ? remoteBotRouteForSession(readRemoteBots().filter((bot) => bot.deviceId === targetDeviceId), sessionId)
+            ? remoteBotRouteForSession(readRemoteBots().filter((bot) => bot.deviceId === targetDeviceId), sessionId, true)
             : null;
           if (
             remoteBotTarget

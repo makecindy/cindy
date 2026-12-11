@@ -12,8 +12,9 @@ import { Spinner } from '@/components/ui/spinner';
 import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
 import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
-import { markRemoteBotRead, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
-import { useCompanionCloud } from './companionCloudStore';
+import { markRemoteBotRead, readRemoteBots, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
+import { CANONICAL_COMPANION_ROUTE_PARAM } from './botSessionOwners';
+import { companionCloudApi, useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, homeControlOff, localCompanionNeedsRecovery } from './companionCloudPresentation';
 import { retryDeviceLinkDeviceList, useDeviceLinkDeviceList, useDeviceLinkDeviceListRequestState } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/deviceLinkFirstConnection';
@@ -67,6 +68,7 @@ export function RemoteBotSessionView() {
 function RemoteBotSessionGate() {
   const { deviceId, botId, sessionId: requestedSessionId } = useParams();
   const location = useLocation();
+  const canonicalEntry = new URLSearchParams(location.search).get(CANONICAL_COMPANION_ROUTE_PARAM) === '1';
   const [originalTask, setOriginalTask] = useState(false);
   const { t } = useTranslation();
   const bots = useRemoteBots();
@@ -130,14 +132,30 @@ function RemoteBotSessionGate() {
       }
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(canonicalId);
       const localOrigin = remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId);
-      if (localOrigin && homeActor?.homeDeviceId !== deviceId)
-        throw new Error('Conflicting local companion session owner');
       const needsRebind = localOrigin || Boolean(existingOrigin && existingOrigin !== deviceId);
-      if (needsRebind && !remoteProjectsStore.canRebindCompanionSessionOrigin?.(canonicalId, deviceId))
+      if (needsRebind && !remoteProjectsStore.canRebindCompanionSessionOrigin(canonicalId, deviceId))
         throw new Error('Conflicting remote session owner');
-      if (!needsRebind) {
-        remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
-      }
+      const confirmHome = async () => {
+        if (requestedSessionId && !canonicalEntry) throw new Error('Conflicting remote session owner');
+        if (!cloud.enabled && !localOrigin) {
+          const copies = readRemoteBots().filter(row => row.id === resolved.id && row.sessionId === canonicalId);
+          const online = copies.filter(row => row.online);
+          if (online.length === 1 && online[0]?.deviceId === deviceId
+            && copies.some(row => row.deviceId === existingOrigin && !row.online && row.connectionKnown !== false)) return;
+        }
+        if (!cloud.enabled || !cloud.humanActorId || !homeActor?.id
+          || homeActor.homeDeviceId !== deviceId) throw new Error('Conflicting remote session owner');
+        const current = await companionCloudApi()?.getCompanionCloudState();
+        if (!current?.enabled || current.humanActorId !== cloud.humanActorId
+          || current.selfDeviceId !== cloud.selfDeviceId
+          || !current.actors.some(actor => actor.id === homeActor.id
+            && actor.externalId === resolved.id && actor.homeDeviceId === deviceId))
+          throw new Error('Conflicting remote session owner');
+      };
+      if (needsRebind) {
+        await confirmHome();
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      } else remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
       const isSessionReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, canonicalId);
       const value = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
         canonicalId,
@@ -152,6 +170,13 @@ function RemoteBotSessionGate() {
         (!readIsCurrent && session.deviceLinkConnectionStatus !== 'connected'))
         { setReady(null); throw new Error('Invalid remote companion session'); }
       if (needsRebind) {
+        await confirmHome();
+        if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+        const origin = remoteProjectsStore.getSessionDeviceId(canonicalId);
+        if (!readIsCurrent || !isSessionReadCurrent()
+          || (origin && origin !== existingOrigin && origin !== deviceId)
+          || (!localOrigin && remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId)))
+          throw new Error('Conflicting remote session owner');
         const rebound = remoteProjectsStore.rebindCompanionSessionOrigin?.(
           deviceId,
           currentMirror?.deviceLinkDeviceName ?? bot.deviceName,
@@ -190,7 +215,7 @@ function RemoteBotSessionGate() {
     return () => {
       disposed = true;
     };
-  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, recoveryHere, homeActor?.homeDeviceId, cloud.selfDeviceId]);
+  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, canonicalEntry, recoveryHere, homeActor?.id, homeActor?.homeDeviceId, cloud.enabled, cloud.humanActorId, cloud.selfDeviceId]);
 
   useEffect(() => {
     if (!failed || !bot?.online || !ready) return;

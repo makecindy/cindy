@@ -95,6 +95,7 @@ type OutboxProjectionStore = Pick<typeof remoteSessionStore,
 export function bindOutboxProjection(
   store: OutboxProjectionStore,
   sessionId: string,
+  deviceId: string,
   connectionEpoch: () => number,
 ) {
   const epoch = connectionEpoch();
@@ -102,7 +103,10 @@ export function bindOutboxProjection(
   const remote = store.captureInputProjectionRemoteEpoch(sessionId);
   return (projection: InputProjection) => {
     if (connectionEpoch() !== epoch) return undefined;
-    return store.setInputProjectionIfCurrent(sessionId, projection, authority, remote) ? epoch : undefined;
+    const applied = store.setInputProjectionIfCurrent(sessionId, projection, authority, {
+      expectedRemoteEpoch: remote, source: { deviceId, connectionEpoch: epoch },
+    });
+    return applied ? epoch : undefined;
   };
 }
 
