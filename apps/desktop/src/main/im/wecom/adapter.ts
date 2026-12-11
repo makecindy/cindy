@@ -152,6 +152,51 @@ export function buildWecomAdapter(
       event.speaker && event.speaker.isOwner !== true
         ? createWecomGuestTurnPermissionPolicy(event.messageId)
         : undefined,
+    channelToolScopeFor: (event) => {
+      let lane: ReturnType<typeof decodeWecomLane> | null = null;
+      try {
+        lane = decodeWecomLane(event.senderId);
+      } catch {
+        lane = null;
+      }
+      const isGroup = lane?.kind === 'group';
+      const owner = wecomIm.getOwnerUserId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        isGroup
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
+      const isCompanion = () => Boolean(
+        typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
+      );
+      const companion = isCompanion();
+      const initialStatus = wecomIm.getStatus?.();
+      const initialAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
+      return {
+        channel: 'wecom',
+        botId: event.contextId,
+        laneUserId: event.senderId,
+        chatId: event.chatId?.trim() || lane?.targetId || event.senderId,
+        chatKind: isGroup ? 'group' : 'direct',
+        requesterIsOwner,
+        companion,
+        assertCurrent: () => {
+          event.assertCurrent?.();
+          if (isCompanion() !== companion) throw new Error('WECOM_SCOPE_COMPANION_CHANGED');
+          if (typeof wecomIm.getStatus === 'function') {
+            const liveStatus = wecomIm.getStatus();
+            if (liveStatus.kind !== 'connected' || initialAppId === null || liveStatus.appId !== initialAppId) {
+              throw new Error('WECOM_CONNECTION_CHANGED');
+            }
+          }
+          if (requesterIsOwner && wecomIm.getOwnerUserId?.() !== owner) {
+            throw new Error('WECOM_OWNER_CHANGED');
+          }
+        },
+      };
+    },
     prepareAgentTurnText: async (event) => {
       const { replyBlock, replyContext } = replyContextParts(event);
       const chatId = groupChatIdOf(event.senderId);

@@ -280,6 +280,7 @@ describe('WechatIM host boundary', () => {
         chatKind: string;
         requesterIsOwner: boolean;
         companion: boolean;
+        assertCurrent?: () => void;
       };
     }) => {
       void _input;
@@ -290,6 +291,7 @@ describe('WechatIM host boundary', () => {
       dispatchAgentTurn,
     } } as never);
     await im.init();
+    let capturedScope: { assertCurrent?: () => void } | undefined;
     try {
       await vi.waitFor(() => expect(dispatchAgentTurn).toHaveBeenCalledOnce());
       const input = dispatchAgentTurn.mock.calls[0]![0];
@@ -305,8 +307,12 @@ describe('WechatIM host boundary', () => {
         chatKind: 'direct',
         requesterIsOwner: peer === 'owner',
         companion,
+        assertCurrent: expect.any(Function),
       });
+      capturedScope = input.channelToolScope;
+      expect(() => capturedScope?.assertCurrent?.()).not.toThrow();
     } finally { await im.dispose(); }
+    expect(() => capturedScope?.assertCurrent?.()).toThrow('WECHAT_SCOPE_CHANGED');
   });
 
   it('sends the runner’s companion-unavailable notice through the durable outbox', async () => {

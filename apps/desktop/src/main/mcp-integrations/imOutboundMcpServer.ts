@@ -436,7 +436,7 @@ export function createImOutboundCallerAuthorizer<TDb>(
         deps.getSessionInstanceId(sessionId) !== context.sessionInstanceId ||
         deps.getInputBoundary(sessionId) !== inputBoundary ||
         deps.readChannelScope(context) !== initialScope ||
-        (!initialScope && deps.getInputKey(sessionId) !== initialInputKey)
+        deps.getInputKey(sessionId) !== initialInputKey
       ) {
         throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
       }

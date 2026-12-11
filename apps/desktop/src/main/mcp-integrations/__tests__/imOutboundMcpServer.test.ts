@@ -288,6 +288,10 @@ describe('cindy_im caller authorizer lifecycle', () => {
       expect(() => lease.assertCurrent()).toThrow(ImOutboundError);
       scopeValid = true;
 
+      state.inputKey = '{"input":{"clientId":"turn-2"},"executing":true}';
+      expect(() => lease.assertCurrent()).toThrow(ImOutboundError);
+      state.inputKey = '{"input":{"clientId":"turn-1"},"executing":true}';
+
       state.channelScope = { companion: false, chatKind, requesterIsOwner: true };
       expect(() => lease.assertCurrent()).toThrow(ImOutboundError);
 

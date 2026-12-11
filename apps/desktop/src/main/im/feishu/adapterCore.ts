@@ -243,11 +243,19 @@ export function buildFeishuAdapterCore(
       ? feishuLaneFromRoute(feishuIm.getBotAppId() ?? '', routeKey, feishuIm.getOwnerOpenId() ?? undefined) : undefined,
     channelToolScopeFor: (event): FeishuToolScope => {
       const lane = decodeFeishuLaneUserId(event.senderId);
-      const requesterIsOwner = lane
-        ? event.speaker?.isOwner === true
-        : event.speaker
-          ? event.speaker.isOwner
-          : event.senderId === feishuIm.getOwnerOpenId();
+      const owner = feishuIm.getOwnerOpenId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        lane
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
+      const companion = isCompanion();
+      const initialAppId = feishuIm.getBotAppId?.() ?? null;
+      const initialBinding = feishuIm.cardBindingGeneration?.();
+      const initialStatus = feishuIm.getStatus?.();
+      const initialStatusAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
       return {
         channel: 'feishu',
         im: feishuIm,
@@ -260,7 +268,26 @@ export function buildFeishuAdapterCore(
         requesterIsOwner,
         triggerMessageId: event.messageId,
         ...(event.replyThread?.parentMessageId ? { parentMessageId: event.replyThread.parentMessageId } : {}),
-        companion: isCompanion(),
+        companion,
+        assertCurrent: () => {
+          event.assertCurrent?.();
+          if (isCompanion() !== companion) throw new Error('FEISHU_SCOPE_COMPANION_CHANGED');
+          if (typeof feishuIm.getStatus === 'function') {
+            const liveStatus = feishuIm.getStatus();
+            if (liveStatus.kind !== 'connected' || initialStatusAppId === null || liveStatus.appId !== initialStatusAppId) {
+              throw new Error('FEISHU_CONNECTION_CHANGED');
+            }
+          }
+          if (typeof feishuIm.getBotAppId === 'function' && feishuIm.getBotAppId() !== initialAppId) {
+            throw new Error('FEISHU_BOT_CHANGED');
+          }
+          if (typeof feishuIm.cardBindingGeneration === 'function' && feishuIm.cardBindingGeneration() !== initialBinding) {
+            throw new Error('FEISHU_BINDING_CHANGED');
+          }
+          if (requesterIsOwner && feishuIm.getOwnerOpenId?.() !== owner) {
+            throw new Error('FEISHU_OWNER_CHANGED');
+          }
+        },
       };
     },
     prepareAgentTurnText: async (event) => {

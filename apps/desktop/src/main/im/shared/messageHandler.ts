@@ -410,6 +410,10 @@ export function createMessageHandler(
     const messageOrigin = imMessageOriginFor(event, channelNoteSource);
     try {
       event.assertCurrent?.();
+      const isCompanionTurn = Boolean(turnRunner.companionBotIdFor?.(event.contextId));
+      const fallbackRequesterIsOwner = turnPermissionPolicy?.autoReviewContext
+        ? turnPermissionPolicy.autoReviewContext.requesterAuthority === 'owner'
+        : event.speaker?.isOwner === true;
       const channelToolScope: ChannelToolScope | undefined =
         adapter.channelToolScopeFor?.(event) ??
         (isLaneTurnScopeChannel(channel)
@@ -419,8 +423,17 @@ export function createMessageHandler(
               laneUserId: event.senderId,
               chatId: event.chatId?.trim() || event.senderId,
               chatKind: channelNoteSource?.chatKind ?? (event.speaker ? 'group' : 'direct'),
-              requesterIsOwner,
-              companion: Boolean(turnRunner.companionBotIdFor?.(event.contextId)),
+              requesterIsOwner: fallbackRequesterIsOwner,
+              companion: isCompanionTurn,
+              assertCurrent: () => {
+                event.assertCurrent?.();
+                if (event.delivery?.isCancelled?.() === true) {
+                  throw new Error('IM_INPUT_CANCELLED');
+                }
+                if (Boolean(turnRunner.companionBotIdFor?.(event.contextId)) !== isCompanionTurn) {
+                  throw new Error('IM_SCOPE_COMPANION_CHANGED');
+                }
+              },
             }
           : undefined);
       const fallbackReplyPrefix = !adapter.prepareAgentTurnText && event.replyContext

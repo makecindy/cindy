@@ -1907,6 +1907,12 @@ export function createMakerHookSessionRunner(
               || (ownerHookSource === 'slack' && !/^(?:(?:team-)?slack:)?dm:/.test(req.origin.externalKey)) ? 'group' : 'direct',
             requesterIsOwner: true,
             companion: Boolean(req.companionBotId),
+            assertCurrent: () => {
+              assertAccount?.();
+              if (req.isCancelRequested?.() || req.cancelSignal?.aborted === true) {
+                throw new Error('HOOK_TURN_CANCELLED');
+              }
+            },
             ...(hookUserMessagePersisted ? { inputClientId: turnChangeAnchorClientId } : {}),
           };
           releaseXCompanionScope = beginChannelToolScope({

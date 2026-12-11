@@ -1177,8 +1177,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     const turnInput = prepareWechatTaskTurn(payload);
 
-    const botContextId = this.#epoch?.credentials.ilinkBotId ?? '';
-    const signal = this.#epoch?.abort.signal;
+    const epoch = this.#epoch;
+    const botContextId = epoch?.credentials.ilinkBotId ?? '';
+    const signal = epoch?.abort.signal;
     const companion = runtime.runner.companionBotIdFor?.(botContextId);
     const requesterIsOwner = this.isOwner(task.peerId);
     const active: ActiveTask = { task, terminalCommitted: false };
@@ -1220,6 +1221,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           chatKind: 'direct' as const,
           requesterIsOwner,
           companion: Boolean(companion),
+          assertCurrent: () => {
+            if (
+              !epoch ||
+              this.#epoch !== epoch ||
+              signal.aborted ||
+              Boolean(runtime.runner.companionBotIdFor?.(botContextId)) !== Boolean(companion) ||
+              (requesterIsOwner && !this.isOwner(task.peerId))
+            ) {
+              throw new Error('WECHAT_SCOPE_CHANGED');
+            }
+          },
         },
         ...turnInput,
         attachments: payload.attachments,
