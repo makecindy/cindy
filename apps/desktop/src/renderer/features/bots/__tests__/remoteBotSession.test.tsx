@@ -11,6 +11,9 @@ const h = vi.hoisted(() => ({
   retryRoster: vi.fn(),
   retryDirectory: vi.fn(),
   pin: vi.fn(),
+  markCompanion: vi.fn(),
+  canRebind: vi.fn(() => false),
+  rebind: vi.fn(() => false),
   merge: vi.fn(),
   view: vi.fn(),
   navigate: vi.fn(),
@@ -18,6 +21,8 @@ const h = vi.hoisted(() => ({
   online: true,
   connectionKnown: undefined as boolean | undefined,
   listed: true,
+  extraBots: [] as Array<Record<string, unknown>>,
+  existingOrigin: undefined as string | undefined,
   cached: false,
   lastReplyAt: 0,
   devices: null as Array<{ deviceId: string; online: boolean; remoteControlEnabled: boolean; controlEnabled?: boolean }> | null,
@@ -48,25 +53,31 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('../useRemoteBots', () => ({
   markRemoteBotRead: h.markRead,
   retryRemoteBotRoster: h.retryRoster,
-  useRemoteBots: () => !h.listed ? [] : [
-    {
-      id: 'writer',
-      deviceId: 'home',
-      deviceName: 'Home',
-      name: 'Writer',
-      avatar: '',
-      avatarColor: '',
-      sessionId: 'old-canonical',
-      online: h.online,
-      connectionKnown: h.connectionKnown,
-      lastReplyAt: h.lastReplyAt,
-    },
+  useRemoteBots: () => [
+    ...(!h.listed ? [] : [
+      {
+        id: 'writer',
+        deviceId: 'home',
+        deviceName: 'Home',
+        name: 'Writer',
+        avatar: '',
+        avatarColor: '',
+        sessionId: 'old-canonical',
+        online: h.online,
+        connectionKnown: h.connectionKnown,
+        lastReplyAt: h.lastReplyAt,
+      },
+    ]),
+    ...h.extraBots,
   ],
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     pinSessionOrigin: h.pin,
-    getSessionDeviceId: (id: string) => h.cached && id === 'old-canonical' ? 'home' : undefined,
+    markCompanionSessionOrigin: h.markCompanion,
+    canRebindCompanionSessionOrigin: h.canRebind,
+    rebindCompanionSessionOrigin: h.rebind,
+    getSessionDeviceId: (id: string) => h.existingOrigin ?? (h.cached && id === 'old-canonical' ? 'home' : undefined),
     mergeDeviceSessions: h.merge,
     getDeviceSessions: () => h.cached ? [{ id: 'old-canonical', source: 'bot', status: 'active' }] : [],
     captureSessionRead: () => Object.assign(() => true, { mergeActivity: <T,>(detail: T) => detail }),
@@ -90,6 +101,8 @@ beforeEach(() => {
   h.online = true;
   h.connectionKnown = undefined;
   h.listed = true;
+  h.extraBots = [];
+  h.existingOrigin = undefined;
   h.cached = false;
   h.lastReplyAt = 0;
   h.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
@@ -99,6 +112,9 @@ beforeEach(() => {
   h.profileLoadState = 'ready';
   h.cloudView.mockReset();
   h.pin.mockReset();
+  h.markCompanion.mockReset();
+  h.canRebind.mockReset().mockReturnValue(false);
+  h.rebind.mockReset().mockReturnValue(false);
   h.merge.mockReset();
   h.view.mockReset();
   h.invoke.mockReset().mockImplementation(async (_device, channel, args) => {
@@ -607,4 +623,89 @@ it.each(['missing', 'ACCESS_REVOKED'])('mounts the cached remote task read-only 
     else fail(Object.assign(new Error('revoked'), { code: rejection }));
   });
   expect(screen.queryByText('remote-conversation')).toBeNull();
+});
+
+it('rebinds a migrated companion session after verifying source=bot on the new home computer', async () => {
+  h.existingOrigin = 'old-mac';
+  h.canRebind.mockReturnValue(true);
+  h.rebind.mockReturnValue(true);
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'maker:remote-resources:get') {
+      return {
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+        display: { title: 'Writer' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'old-canonical' } }],
+      };
+    }
+    expect(h.pin).not.toHaveBeenCalled();
+    return { id: 'old-canonical', source: 'bot', status: 'active' };
+  });
+  render(<RemoteBotSessionView />);
+  await screen.findByText('remote-conversation');
+  expect(h.canRebind).toHaveBeenCalledWith('old-canonical', 'home');
+  expect(h.rebind).toHaveBeenCalledWith(
+    'home',
+    'Home',
+    expect.objectContaining({ id: 'old-canonical', source: 'bot', status: 'active' }),
+    { merge: true },
+  );
+  expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({
+    sessionIdProp: 'old-canonical',
+    readOnly: false,
+  }));
+});
+
+it('rejects a conflicting non-bot session owner without reading or rebinding', async () => {
+  h.existingOrigin = 'old-mac';
+  h.canRebind.mockReturnValue(false);
+  h.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'maker:remote-resources:get') {
+      return {
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'writer' },
+        display: { title: 'Writer' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'old-canonical' } }],
+      };
+    }
+    throw new Error('must not read session detail for rejected conflict');
+  });
+  render(<RemoteBotSessionView />);
+  await screen.findByText('bots.sessionLoadFailedDescription');
+  expect(h.canRebind).toHaveBeenCalledWith('old-canonical', 'home');
+  expect(h.rebind).not.toHaveBeenCalled();
+  expect(h.pin).not.toHaveBeenCalled();
+  expect(h.view).not.toHaveBeenCalled();
+});
+
+it('redirects an offline former companion route to the unique online migrated copy when cloud is disabled', () => {
+  h.online = false;
+  h.extraBots = [{
+    id: 'writer',
+    deviceId: 'new-mini',
+    deviceName: 'New Mini',
+    name: 'Writer',
+    avatar: '',
+    avatarColor: '',
+    sessionId: 'old-canonical',
+    online: true,
+    connectionKnown: true,
+  }];
+  render(<RemoteBotSessionView />);
+  expect(h.navigate).toHaveBeenLastCalledWith({
+    to: '/bots/remote/new-mini/writer?keep=1',
+    state: { searchJump: { messageClientId: 'reply' } },
+    replace: true,
+  });
+});
+
+it('redirects a stale remote route to the local companion when cloud confirms it already runs here', () => {
+  h.online = false;
+  h.cloud = {
+    enabled: true,
+    selfDeviceId: 'desk',
+    humanActorId: 'human',
+    demotedBotIds: [],
+    actors: [{ id: 'a-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' }],
+  };
+  render(<RemoteBotSessionView />);
+  expect(h.navigate).toHaveBeenLastCalledWith({ to: '/bots/writer', replace: true });
 });

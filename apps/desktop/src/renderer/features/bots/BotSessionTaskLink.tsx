@@ -21,7 +21,9 @@ import type { Session } from '@/lib/ccAgent.types';
 import type { BotCollaborationMeta } from '../../../shared/botCollaboration';
 import type { BotDelegationView } from '../../../shared/botDelegation';
 import { useBotDelegationRecord } from './botDelegationHistory';
-import { canonicalBotSession } from './botSessionOwners';
+import { canonicalBotSession, pickRemoteBotForSession } from './botSessionOwners';
+import { cloudRemoteBots } from './companionCloudPresentation';
+import { useCompanionCloud } from './companionCloudStore';
 import { useBotProfiles } from './botStore';
 import { useRemoteBots } from './useRemoteBots';
 
@@ -141,6 +143,7 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
   const rightSidebarHost = useRightSidebarHost();
   const navigationMode = useSessionNavigationMode();
   const localBots = useBotProfiles();
+  const cloud = useCompanionCloud();
   const remoteBots = useRemoteBots();
   const parentSessionId = sessionId ?? card.parentSessionId ?? null;
   const parentPartner = useMemo(() => {
@@ -155,7 +158,11 @@ export function useBotTaskSession(card: BotCollaborationMeta, sessionId?: string
         avatarColor: localMatch.avatarColor,
       };
     }
-    const remoteMatch = remoteBots.find((b) => b.sessionId === parentSessionId);
+    const remoteMatch = pickRemoteBotForSession(
+      cloudRemoteBots(cloud, remoteBots),
+      parentSessionId,
+      sourceDevice,
+    );
     if (remoteMatch) {
       return {
         id: remoteMatch.id,

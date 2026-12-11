@@ -34,10 +34,32 @@ export function RemoteBotSessionView() {
   const { deviceId, botId, sessionId: requestedSessionId } = useParams();
   const owner = getDataOwnerGeneration();
   const cloud = useCompanionCloud();
+  const bots = useRemoteBots();
+  const profileLoadState = useBotProfilesLoadState();
   const location = useLocation();
   const home = cloud.enabled ? cloud.actors.find(actor => actor.externalId === botId)?.homeDeviceId : null;
-  if (!requestedSessionId && deviceId && botId && home && home !== deviceId && home !== cloud.selfDeviceId) {
-    return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+  if (!requestedSessionId && deviceId && botId) {
+    if (home && home !== deviceId && home !== cloud.selfDeviceId) {
+      return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(home)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+    }
+    if (
+      home && home === cloud.selfDeviceId && deviceId !== cloud.selfDeviceId
+      && !localCompanionNeedsRecovery(cloud, botId)
+      && !cloud.demotedBotIds.includes(botId)
+      && profileLoadState === 'ready'
+    ) {
+      return <RemoteHomeRedirect to={`/bots/${encodeURIComponent(botId)}`} replace />;
+    }
+    if (!home) {
+      const current = bots.find(row => row.id === botId && row.deviceId === deviceId);
+      if (current && !current.online && current.sessionId) {
+        const migrated = bots.filter(row =>
+          row.id === botId && row.deviceId !== deviceId && row.online && row.sessionId === current.sessionId);
+        if (migrated.length === 1) {
+          return <RemoteHomeRedirect to={`/bots/remote/${encodeURIComponent(migrated[0]!.deviceId)}/${encodeURIComponent(botId)}${location.search}`} state={location.state} replace />;
+        }
+      }
+    }
   }
   return <RemoteBotSessionGate key={JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, botId, requestedSessionId])} />;
 }
@@ -107,9 +129,13 @@ function RemoteBotSessionGate() {
         return;
       }
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(canonicalId);
-      if (existingOrigin && existingOrigin !== deviceId)
+      const needsRebind = Boolean(existingOrigin && existingOrigin !== deviceId);
+      if (needsRebind && !remoteProjectsStore.canRebindCompanionSessionOrigin?.(canonicalId, deviceId))
         throw new Error('Conflicting remote session owner');
-      remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
+      if (!needsRebind) {
+        remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
+        remoteProjectsStore.markCompanionSessionOrigin?.(deviceId, canonicalId);
+      }
       const isSessionReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, canonicalId);
       const value = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
         canonicalId,
@@ -122,9 +148,19 @@ function RemoteBotSessionGate() {
         session.status !== 'active' ||
         (!readIsCurrent && session.deviceLinkConnectionStatus !== 'connected'))
         { setReady(null); throw new Error('Invalid remote companion session'); }
-      if (readIsCurrent) remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
-        isSessionReadCurrent.mergeActivity(session),
-      ]);
+      if (needsRebind) {
+        const rebound = remoteProjectsStore.rebindCompanionSessionOrigin?.(
+          deviceId,
+          currentMirror?.deviceLinkDeviceName ?? bot.deviceName,
+          readIsCurrent ? isSessionReadCurrent.mergeActivity(session) : session,
+          { merge: readIsCurrent },
+        );
+        if (rebound !== true) { setReady(null); throw new Error('Conflicting remote session owner'); }
+      } else if (readIsCurrent) {
+        remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
+          isSessionReadCurrent.mergeActivity(session),
+        ]);
+      }
       readOwner.current = owner;
       setReady({ ...resolved, sessionId: canonicalId, canonicalChat: true });
       setValidatedSessionId(sessionId);
