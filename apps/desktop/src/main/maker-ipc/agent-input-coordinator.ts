@@ -132,8 +132,16 @@ import {
   updateQueuedMessageText,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
-import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, canContinueFailedTurn, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
+import {
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+  INTERRUPTED_TOOL_RESULT_GUIDANCE,
+  REMOTE_RUN_ENDED_REASON,
+  canContinueFailedTurn,
+  isRemoteExecBackgroundWakeupClientId,
+  isRemoteRunEndedContinuationPrompt,
+  isSyntheticTriggerText,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type {
   AgentInputTailRecovery,
@@ -6486,8 +6494,11 @@ export class AgentInputCoordinator {
         : head;
       const recoveryNote = this.reconnectRecoveryNotes.get(head);
       const queueNote = this.describeQueueBehindDispatch(sessionId, noteHead);
-      const withQueueNotes = (message: AgentInputMakerMessage) => appendNoteToMakerUserMessage(
-        appendNoteToMakerUserMessage(message, recoveryNote), queueNote);
+      const appExitGuidance = head.text === CONTINUE_AFTER_APP_EXIT_PROMPT ? INTERRUPTED_TOOL_RESULT_GUIDANCE : undefined;
+      const withQueueNotes = (message: AgentInputMakerMessage) => {
+        const withAppExitGuidance = appendNoteToMakerUserMessage(message, appExitGuidance);
+        return appendNoteToMakerUserMessage(appendNoteToMakerUserMessage(withAppExitGuidance, recoveryNote), queueNote);
+      };
       const wireUserMessage = withQueueNotes(combinedMessage);
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
@@ -8991,7 +9002,7 @@ export class AgentInputCoordinator {
       return null;
     }
     const reason = active.item.sharedTaskAuthor ? 'inbound-shared-turn'
-      : active.item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT) ? 'continuation-already-used'
+      : isRemoteRunEndedContinuationPrompt(active.item.text) ? 'continuation-already-used'
         : state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger) ? 'pending-user-input'
           : undefined;
     if (reason) {
@@ -9218,7 +9229,7 @@ export class AgentInputCoordinator {
     signals?: Omit<NetworkRecoveryErrorSignals, 'message'>,
   ): boolean {
     if (signals?.reason !== REMOTE_RUN_ENDED_REASON || this.isExecutionPaused(sessionId)
-        || item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT)) return false;
+        || isRemoteRunEndedContinuationPrompt(item.text)) return false;
     state.error = message ?? state.error ?? signals.reason;
     this.notifyNetworkRecoverableError(sessionId, item, message, signals);
     if (!isNetworkRecoveryCandidateCurrent(state)) return false;
