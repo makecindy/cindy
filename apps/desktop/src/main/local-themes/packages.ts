@@ -18,12 +18,23 @@ interface InstalledThemeReference {
   id: string;
   packageSha256: string;
   themePath: string;
+  artworkLayout?: 2;
 }
+
 const THEME_MAX_BYTES = 1024 * 1024;
 export const THEME_BRAND_MAX_BYTES = 20 * 1024 * 1024;
 export const THEME_BRAND_MAX_PIXELS = 8_000_000;
 
 export type PackagedThemeEntry = { file: string; theme: LocalThemeDocument; assetRoot: string; packageSha256: string } | { file: string; error: string };
+
+function animatedPng(bytes: Buffer): boolean {
+  for (let offset = 8; offset + 12 <= bytes.length; offset += 12 + bytes.readUInt32BE(offset)) {
+    const chunk = bytes.toString('ascii', offset + 4, offset + 8);
+    if (chunk === 'acTL') return true;
+    if (chunk === 'IDAT' || chunk === 'IEND') break;
+  }
+  return false;
+}
 
 function packageFilePath(root: string, relative: string): string {
   if (!isCindyPackagePath(relative)) throw new CindyFileError('invalid');
@@ -49,9 +60,31 @@ function packageDirectory(parent: string, name: string): string {
   return real;
 }
 
+async function addMissingArtwork(root: string, relative: string, bytes: Buffer) {
+  const parts = relative.split('/');
+  const name = parts.pop()!;
+  let dir = root;
+  for (const part of parts) {
+    try {
+      await fs.promises.mkdir(path.join(dir, part), { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    dir = packageDirectory(dir, part);
+  }
+  const staging = await fs.promises.mkdtemp(path.join(dir, '.artwork-'));
+  try {
+    const file = path.join(staging, 'image');
+    await fs.promises.writeFile(file, bytes, { flag: 'wx', mode: 0o600 });
+    await fs.promises.link(file, path.join(dir, name));
+  } finally {
+    await fs.promises.rm(staging, { recursive: true, force: true });
+  }
+}
+
 function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThemeDocument {
   try {
-    const theme = parseLocalThemeDocument(manifest.formatVersion === 2 ? raw : withoutLegacyDecorations(raw), true);
+    const theme = parseLocalThemeDocument(manifest.formatVersion === 2 ? raw : withoutV2Artwork(raw), true);
     if (theme.appearance && manifest.formatVersion !== 2) throw new CindyFileError('invalid');
     for (const asset of Object.values(theme.brand ?? {})) {
       if (!isCindyPackagePath(asset)) throw new CindyFileError('invalid');
@@ -64,10 +97,21 @@ function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThe
   } catch { throw new CindyFileError('invalid'); }
 }
 
-function withoutLegacyDecorations(raw: unknown): unknown {
+function withoutV2Artwork(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const { decorations: _decorations, ...rest } = raw as Record<string, unknown>;
   void _decorations;
+  return withoutSplash(rest);
+}
+
+function withoutSplash(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const rest = raw as Record<string, unknown>;
+  if (rest.brand && typeof rest.brand === 'object' && !Array.isArray(rest.brand)) {
+    const { splash, ...brand } = rest.brand as Record<string, unknown>;
+    void splash;
+    return { ...rest, brand };
+  }
   return rest;
 }
 
@@ -105,7 +149,7 @@ function readInstalledReferences(packages: string): InstalledThemeReference[] {
       || typeof ref.packageSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(ref.packageSha256)
       || !isCindyPackagePath(ref.themePath)) throw new CindyFileError('invalid');
     ids.add(ref.id);
-    return { id: ref.id, packageSha256: ref.packageSha256, themePath: ref.themePath };
+    return { id: ref.id, packageSha256: ref.packageSha256, themePath: ref.themePath, artworkLayout: ref.artworkLayout === 2 ? 2 : undefined };
   });
 }
 
@@ -123,14 +167,15 @@ export function readPackagedThemesSync(themesDir: string): PackagedThemeEntry[] 
   }
   const byPackage = new Map<string, InstalledThemeReference[]>();
   for (const ref of installed) {
-    const group = byPackage.get(ref.packageSha256) ?? [];
+    const directory = ref.packageSha256;
+    const group = byPackage.get(directory) ?? [];
     group.push(ref);
-    byPackage.set(ref.packageSha256, group);
+    byPackage.set(directory, group);
   }
-  for (const [hash, references] of byPackage) {
-    const file = path.join(PACKAGES_DIR, hash, CINDY_PACKAGE_MANIFEST);
+  for (const [directory, references] of byPackage) {
+    const file = path.join(PACKAGES_DIR, directory, CINDY_PACKAGE_MANIFEST);
     try {
-      const dir = packageDirectory(packages, hash);
+      const dir = packageDirectory(packages, directory);
       const manifestBytes = readBoundedFileNoFollowSync(packageFilePath(dir, CINDY_PACKAGE_MANIFEST), CINDY_MANIFEST_MAX_BYTES, { containWithin: dir });
       if (!manifestBytes) throw new CindyFileError('invalid');
       const manifest = parseCindyPackageManifest(JSON.parse(manifestBytes.toString('utf8')));
@@ -138,7 +183,8 @@ export function readPackagedThemesSync(themesDir: string): PackagedThemeEntry[] 
         if (!manifest.themes.includes(ref.themePath)) throw new CindyFileError('invalid');
         const bytes = readBoundedFileNoFollowSync(packageFilePath(dir, ref.themePath), THEME_MAX_BYTES, { containWithin: dir });
         if (!bytes) throw new CindyFileError('invalid');
-        const theme = parseTheme(JSON.parse(bytes.toString('utf8')), manifest);
+        const raw = JSON.parse(bytes.toString('utf8'));
+        const theme = parseTheme(ref.artworkLayout ? raw : withoutSplash(raw), manifest);
         if (theme.id !== ref.id) throw new CindyFileError('invalid');
         return theme;
       });
@@ -148,9 +194,9 @@ export function readPackagedThemesSync(themesDir: string): PackagedThemeEntry[] 
         if (!size || size > APPEARANCE_RESOURCE_MAX_BYTES[resource.kind]) throw new CindyFileError('invalid');
       }
       const entries = themes.map((theme, i): PackagedThemeEntry => ({
-        file: path.join(PACKAGES_DIR, hash, references[i].themePath),
+        file: path.join(PACKAGES_DIR, directory, references[i].themePath),
         assetRoot: dir,
-        packageSha256: hash,
+        packageSha256: references[i].packageSha256,
         theme: {
           ...theme,
           ...(theme.brand ? { brand: Object.fromEntries(Object.entries(theme.brand).map(([key, relative]) => [key, packageFilePath(dir, relative)])) } : {}),
@@ -187,7 +233,7 @@ export async function installThemePackage(
   };
   await read(CINDY_PACKAGE_MANIFEST, CINDY_MANIFEST_MAX_BYTES);
   const themes: LocalThemeDocument[] = [];
-  const checkedBrands = new Set<string>();
+  const checkedBrands = new Map<string, string>();
   for (const relative of inspected.manifest.themes) {
     let raw: unknown;
     try { raw = JSON.parse((await read(relative, THEME_MAX_BYTES)).toString('utf8')); }
@@ -198,13 +244,18 @@ export async function installThemePackage(
     const theme = parseTheme(raw, inspected.manifest);
     for (const asset of Object.values(theme.brand ?? {})) {
       const bytes = await read(asset, THEME_BRAND_MAX_BYTES);
-      if (checkedBrands.has(asset)) continue;
-      try {
-        const { default: sharp } = await import('sharp');
-        const metadata = await sharp(bytes, { limitInputPixels: THEME_BRAND_MAX_PIXELS }).metadata();
-        if (!metadata.width || !metadata.height || metadata.width * metadata.height > THEME_BRAND_MAX_PIXELS) throw new CindyFileError('invalid');
-      } catch { throw new CindyFileError('invalid'); }
-      checkedBrands.add(asset);
+      let format = checkedBrands.get(asset);
+      if (!format) {
+        try {
+          const { default: sharp } = await import('sharp');
+          const metadata = await sharp(bytes, { limitInputPixels: THEME_BRAND_MAX_PIXELS }).metadata();
+          if (!metadata.width || !metadata.height || metadata.width * metadata.height > THEME_BRAND_MAX_PIXELS) throw new CindyFileError('invalid');
+          const animated = (metadata.pages ?? 1) > 1 || (metadata.format === 'png' && animatedPng(bytes));
+          format = animated ? 'animated' : metadata.format;
+          checkedBrands.set(asset, format);
+        } catch { throw new CindyFileError('invalid'); }
+      }
+      if (asset === theme.brand?.splash && !['png', 'jpeg', 'webp'].includes(format)) throw new CindyFileError('invalid');
     }
     themes.push(theme);
   }
@@ -214,6 +265,12 @@ export async function installThemePackage(
       await prepareAppearanceResource(await read(resource.path, APPEARANCE_RESOURCE_MAX_BYTES[resource.kind]), resource.kind);
     }
   } catch { throw new CindyFileError('invalid'); }
+  const newSplashFiles = new Set(themes.flatMap(theme => theme.brand?.splash ? [theme.brand.splash] : []));
+  for (const theme of themes) {
+    if (theme.brand?.icon) newSplashFiles.delete(theme.brand.icon);
+    if (theme.brand?.logo) newSplashFiles.delete(theme.brand.logo);
+  }
+  for (const resource of inspected.manifest.resources ?? []) newSplashFiles.delete(resource.path);
   for (const relative of files.keys()) {
     const parts = relative.split('/');
     for (let i = 1; i < parts.length; i++) {
@@ -229,12 +286,14 @@ export async function installThemePackage(
     if (!status.held) throw new Error('Theme installation is busy in another process');
     assertCurrent();
     const current = readInstalledReferences(packages);
-    const target = path.join(packages, inspected.packageSha256);
+    const artworkLayout = themes.some(theme => theme.brand?.splash) ? 2 : undefined;
+    const directory = inspected.packageSha256;
+    const target = path.join(packages, directory);
     const names = [...new Set(themes.map(theme => theme.name))];
     const commit = () => {
       const next = new Map(current.map(ref => [ref.id, ref]));
       themes.forEach((theme, i) => next.set(theme.id, {
-        id: theme.id, packageSha256: inspected.packageSha256, themePath: inspected.manifest.themes[i],
+        id: theme.id, packageSha256: inspected.packageSha256, themePath: inspected.manifest.themes[i], artworkLayout,
       }));
       const content = JSON.stringify({ formatVersion: 1, themes: [...next.values()] });
       if (Buffer.byteLength(content) > INDEX_MAX_BYTES) throw new CindyFileError('invalid');
@@ -244,9 +303,17 @@ export async function installThemePackage(
       return names;
     };
     const verifyExisting = async () => {
-      const dir = packageDirectory(packages, inspected.packageSha256);
+      const dir = packageDirectory(packages, directory);
       for (const [relative, bytes] of files) {
-        const existing = await readBoundedFileNoFollow(packageFilePath(dir, relative), bytes.length, { containWithin: dir });
+        let existingPath: string;
+        try {
+          existingPath = packageFilePath(dir, relative);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !newSplashFiles.has(relative)) throw error;
+          await addMissingArtwork(dir, relative, bytes);
+          existingPath = packageFilePath(dir, relative);
+        }
+        const existing = await readBoundedFileNoFollow(existingPath, bytes.length, { containWithin: dir });
         if (!existing?.equals(bytes)) throw new CindyFileError('invalid');
       }
     };

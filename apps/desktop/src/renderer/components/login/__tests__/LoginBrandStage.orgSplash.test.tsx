@@ -27,6 +27,7 @@ vi.mock('@/components/markdown/useIsDarkMode', () => ({
   useIsDarkMode: () => darkState.isDark,
 }));
 
+import { themeService } from '@/themes/theme-service';
 import { LoginBrandStage } from '../LoginBrandStage';
 
 const SAMPLE_SPLASH: DesktopActiveOrgSplash = {
@@ -62,6 +63,22 @@ describe('LoginBrandStage custom enterprise splash', () => {
     render(<LoginBrandStage />);
     expect(screen.getByTestId('login-brand-canvas')).toBeTruthy();
     expect(screen.queryByTestId('org-splash-artwork')).toBeNull();
+  });
+
+  it('uses the active circular illustration below enterprise artwork and falls back on error', () => {
+    const current = vi.spyOn(themeService, 'getCurrentTheme').mockReturnValue({
+      id: 'sample', name: 'Sample', type: 'light', colors: {}, brand: { splash: { src: 'sample.png' } },
+    });
+    try {
+      window.electronAPI = { authGetOrgSplashSync: () => SAMPLE_SPLASH } as typeof window.electronAPI;
+      render(<LoginBrandStage />);
+      fireEvent.error(screen.getByTestId('org-splash-artwork'));
+      const hero = screen.getByTestId('login-brand-hero');
+      expect(hero.getAttribute('src')).toBe('sample.png');
+      expect(hero.style.borderRadius).toBe('50%');
+      fireEvent.error(hero);
+      expect(hero.getAttribute('src')).not.toBe('sample.png');
+    } finally { current.mockRestore(); }
   });
 
   it('renders light/dark custom org splash during splash layout and falls back on image error', () => {

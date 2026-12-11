@@ -28,7 +28,7 @@ assets/background.webp
 ```
 
 Each document has the identity/colors schema in [capabilities](capabilities.md),
-optional `"brand": { "icon": "assets/icon.png", "logo": "assets/logo.png" }`,
+optional `"brand": { "icon": "assets/icon.png", "logo": "assets/logo.png", "splash": "assets/startup.webp" }`,
 and optional appearance defaults. For example:
 
 ```json

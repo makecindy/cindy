@@ -7,7 +7,18 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({ userData: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => fixture.userData } }));
+vi.mock('electron', () => ({ app: { getPath: () => fixture.userData, getAppPath: () => process.cwd() }, nativeTheme: { shouldUseDarkColors: false } }));
+vi.mock('../../shared/builtinThemeFamilies', async original => {
+  const actual = await original<typeof import('../../shared/builtinThemeFamilies')>();
+  return { builtinThemeFamilies: [...actual.builtinThemeFamilies, { id: 'stationery', light: {
+    id: 'stationery-day',
+    appearance: { density: 0.9, uiFont: { resource: 'asset:type' }, wallpaper: { resource: 'asset:paper' } },
+    resources: [
+      { id: 'type', kind: 'font', path: 'system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf' },
+      { id: 'paper', kind: 'image', path: 'icon.png' },
+    ],
+  } }] };
+});
 vi.mock('node:os', async original => {
   const actual = await original<typeof import('node:os')>();
   return { ...actual, default: { ...actual, homedir: () => fixture.userData } };
@@ -43,6 +54,18 @@ describe('terminal appearance overrides', () => {
   afterEach(async () => {
     await appearanceService.select(null);
     fs.rmSync(fixture.userData, { recursive: true, force: true });
+  });
+
+  it('applies a bundled single-variant preset, reloads its font and releases its wallpaper on deselection', async () => {
+    const settings = await appearanceService.select({ familyId: 'stationery', mode: 'dark' });
+    expect(settings.density).toBe(0.9);
+    expect(settings.uiFontResource?.source).toMatchObject({ themeId: 'stationery-day' });
+    expect((await readSelectedThemeFont('uiFont'))?.bytes.byteLength).toBeGreaterThan(0);
+    expect(settings.wallpaperId).toBe('custom');
+    expect(appearanceService.referencedWallpapers()).toContain(settings.customWallpaperUrl);
+    await appearanceService.select(null);
+    expect(appearanceService.referencedWallpapers()).toEqual([]);
+    expect(readSelectedThemeFont('uiFont')).toBeNull();
   });
 
   it('keeps builtin refresh synchronous and cached reads free of added file I/O', () => {

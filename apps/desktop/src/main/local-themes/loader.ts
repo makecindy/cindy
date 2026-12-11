@@ -135,10 +135,12 @@ function inspectBrandAssets(theme: LocalThemeDocument, assetRoot?: string): {
         ...(logo?.bounds ? { logo: logo.bounds } : {}),
       }
     : undefined;
-  const revisions = icon || logo
+  const splash = theme.brand?.splash && assetRoot ? fs.statSync(theme.brand.splash) : undefined;
+  const revisions = icon || logo || splash
     ? {
         ...(icon ? { icon: icon.revision } : {}),
         ...(logo ? { logo: logo.revision } : {}),
+        ...(splash ? { splash: `${splash.size}:${splash.mtimeMs}` } : {}),
       }
     : undefined;
   return {

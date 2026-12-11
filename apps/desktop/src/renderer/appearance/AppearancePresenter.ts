@@ -4,16 +4,22 @@ import type { PluginAppearanceColor } from '@cindy/plugin-protocol/appearance';
 import { themeService } from '../themes/theme-service';
 import type { Theme } from '../themes/types';
 import { SCALABLE_APPEARANCE_TOKENS } from '../styles/generated/token-mappings';
+import { builtinThemeFamilies } from '../../shared/builtinThemeFamilies';
 import { LOCAL_THEME_SUFFIX } from '../../shared/local-themes';
 import type { ThemeSelection } from '../../shared/appearanceDefinition';
 
 let packageSelection: ThemeSelection | undefined;
 
 function packageThemeSelection(theme: Theme): ThemeSelection | undefined {
-  return theme.packageSha256 && theme.appearance ? {
+  if (!theme.appearance) return undefined;
+  if (!theme.packageSha256) {
+    const family = builtinThemeFamilies.find(entry => entry[theme.type]?.id === theme.id);
+    return family ? { mode: theme.type, familyId: family.id } : undefined;
+  }
+  return {
     mode: theme.type,
     familyId: theme.family ? `${theme.family}${LOCAL_THEME_SUFFIX}` : theme.id,
-  } : undefined;
+  };
 }
 
 export function prepareThemeSelection(theme: Theme, commit: () => void, current: () => boolean = () => true): Promise<boolean> | undefined {
