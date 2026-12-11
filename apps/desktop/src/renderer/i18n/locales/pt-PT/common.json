@@ -15330,6 +15330,8 @@
       "desktopSkillTargetOutdated_skill": "«{{device}}» não pode receber o Skill «{{slug}}». O conteúdo tem {{bodyBytes, number}} bytes e excede o limite de 64 KB. {{name}} continua a funcionar no computador original. Atualize o Cindy nesse computador ou escolha outro.",
       "shadowTitle": "Este amigo é agora executado em “{{device}}”",
       "shadowHint": "Este computador mantém a sua conversa só de leitura. Abra a conversa no computador principal para ver as mensagens seguintes.",
+      "localRestorePendingTitle": "A restauração deste amigo neste computador ainda não terminou",
+      "localRestorePendingHint": "Este computador mantém a sua conversa só de leitura. Tente concluir a restauração aqui para continuar.",
       "openOnHome": "Abrir em “{{device}}”",
       "runsOn": "Em execução em «{{device}}»",
       "runsHere": "Executado neste computador",
@@ -24393,6 +24395,19 @@
       "team": "Equipa",
       "newHint": "Novo: organize vários membros em computadores diferentes"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Escrever ao Lead",
+      "createTogether": "O envio da primeira mensagem cria a tarefa e a equipa",
+      "members": "Membros da equipa: {{names}}",
+      "sendAndEnable": "Enviar e iniciar colaboração",
+      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "recheckTeam": "Reveja as definições da equipa antes de enviar pelo novo computador.",
+      "recheckMember": "Verifique as definições deste membro no novo computador.",
+      "teamCount_one": "Equipa · {{count}} membro",
+      "teamCount_many": "Equipa · {{count}} membros",
+      "teamCount_other": "Equipa · {{count}} membros"
+    },
     "teamProgress": {
       "title": "Progresso da criação da equipa",
       "summary": "{{created}} de {{total}} membros criados",
@@ -27683,6 +27698,8 @@
       "only": "A única disponível agora",
       "soonest": "Todas as fontes estão sem quota; esta recupera primeiro",
       "soonestUntil": "Todas as fontes estão sem quota; esta recupera primeiro ({{reset}})",
+      "creditsFallback": "A quota de todas as subscrições esgotou-se; a continuar com créditos",
+      "creditsFallbackSource": "A quota de todas as subscrições esgotou-se; a continuar com os créditos de {{source}}",
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da quota, que só é reposta {{reset}}, por isso fica guardada para depois",
       "off": "Desativada nesta rota",
@@ -27916,6 +27933,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
+      "sourceDisabledCredits": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
     },
