@@ -273,7 +273,7 @@ describe('PiAgent MCP hot-mount', () => {
     }
   });
 
-  it('retries failed servers reported by mcp-sync on the next hot-mount sync', async () => {
+  it('recycles without disposing the active lease on local or existing MCP failure, while retrying newly added remote failures', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-mcp-hot-retry-'));
     tempDirs.push(root);
     const agentHome = path.join(root, 'pi-home');
@@ -282,7 +282,9 @@ describe('PiAgent MCP hot-mount', () => {
     await fs.mkdir(workingDir, { recursive: true });
 
     let slackEnabled = false;
+    let remoteEnabled = false;
     let tokenSeq = 0;
+    const disposed: number[] = [];
     const preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']> = async () => {
       const id = ++tokenSeq;
       return {
@@ -293,9 +295,17 @@ describe('PiAgent MCP hot-mount', () => {
             ...(slackEnabled
               ? [{ name: 'cindy_slack', url: `http://127.0.0.1:${51000 + id}/mcp/cindy_slack?sessionId=pi-retry` }]
               : []),
+            ...(remoteEnabled
+              ? [{
+                  name: 'remote_linear',
+                  url: 'https://linear.example.com/mcp',
+                  remote: { headerEnvVars: {}, startupTimeoutMs: 10_000, requestTimeoutMs: 60_000 },
+                }]
+              : []),
           ],
         },
         mcpEnv: {},
+        disposeSessionCtx: () => { disposed.push(id); },
       };
     };
 
@@ -318,18 +328,25 @@ describe('PiAgent MCP hot-mount', () => {
       slackEnabled = true;
       captured.mcpSyncAckMode = 'partial-fail';
       captured.mcpSyncFailedServers = ['cindy_slack'];
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'requires-recycle' });
+      expect(disposed).not.toContain(1);
+      expect(disposed).toContain(3);
+
+      slackEnabled = false;
+      remoteEnabled = true;
+      captured.mcpSyncAckMode = 'partial-fail';
+      captured.mcpSyncFailedServers = ['remote_linear'];
       await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
-      expect(captured.mcpSyncPayloads).toHaveLength(1);
+      expect(disposed).toContain(1);
 
       captured.mcpSyncAckMode = 'ok';
       captured.mcpSyncFailedServers = [];
       await expect(handle.syncMcpServers!()).resolves.toEqual({
         status: 'synced',
-        added: ['cindy_slack'],
+        added: ['remote_linear'],
         removed: [],
         updated: [],
       });
-      expect(captured.mcpSyncPayloads).toHaveLength(2);
     } finally {
       await handle.close();
       await agent.dispose();

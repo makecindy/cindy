@@ -6756,11 +6756,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const appliedNextEntries = new Map(nextEntries);
         for (const failedName of failedNames) {
-          if (nextEntries.has(failedName)) {
-            appliedNextEntries.delete(failedName);
+          const previous = appliedHostMcpServers.get(failedName);
+          if (previous) {
+            appliedNextEntries.set(failedName, previous);
           } else {
-            const retained = appliedHostMcpServers.get(failedName);
-            if (retained) appliedNextEntries.set(failedName, retained);
+            appliedNextEntries.delete(failedName);
           }
         }
         duplicateMcpChoices = nextDuplicateChoices;

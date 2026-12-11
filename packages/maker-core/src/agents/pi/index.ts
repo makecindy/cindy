@@ -7042,6 +7042,17 @@ export class PiAgent extends BaseAgent {
             return { status: 'requires-recycle' };
           }
           const failedNames = new Set(receipt.failedServers ?? []);
+          const nextServersByName = new Map(
+            (nextBridge?.servers ?? []).map((server) => [server.name, server] as const),
+          );
+          const hasWorkingOrLocalFailure = [...failedNames].some((failedName) => {
+            if (appliedMcpFingerprints.has(failedName)) return true;
+            const server = nextServersByName.get(failedName);
+            return !server?.remote;
+          });
+          if (hasWorkingOrLocalFailure) {
+            return { status: 'requires-recycle' };
+          }
           const nextAppliedFingerprints = buildBridgeMcpFingerprints(
             nextBridge?.servers ?? [],
             nextBridge?.token ?? '',

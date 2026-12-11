@@ -194,10 +194,11 @@ describe('ClaudeCodeAgent MCP hot-mount', () => {
     });
     liveHandles.push(handle);
 
+    let flakyVersion = 'flaky-v1';
     providers.push({
       name: 'flaky_mcp',
-      getConfigFingerprint: () => 'flaky-v1',
-      toClaudeSdkConfig: () => ({ type: 'http', url: 'https://flaky.example.com/mcp' }),
+      getConfigFingerprint: () => flakyVersion,
+      toClaudeSdkConfig: () => ({ type: 'http', url: `https://flaky.example.com/mcp?v=${flakyVersion}` }),
     });
 
     setMcpServers.mockResolvedValueOnce({
@@ -223,5 +224,32 @@ describe('ClaudeCodeAgent MCP hot-mount', () => {
 
     await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
     expect(setMcpServers).toHaveBeenCalledTimes(2);
+
+    flakyVersion = 'flaky-v2';
+    setMcpServers.mockResolvedValueOnce({
+      added: [],
+      removed: [],
+      errors: { flaky_mcp: '503 Service Unavailable' },
+    });
+    await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+    expect(setMcpServers).toHaveBeenCalledTimes(3);
+
+    flakyVersion = 'flaky-v1';
+    await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+    expect(setMcpServers).toHaveBeenCalledTimes(3);
+
+    flakyVersion = 'flaky-v2';
+    setMcpServers.mockResolvedValueOnce({
+      added: [],
+      removed: [],
+      errors: {},
+    });
+    await expect(handle.syncMcpServers!()).resolves.toEqual({
+      status: 'synced',
+      added: [],
+      removed: [],
+      updated: ['flaky_mcp'],
+    });
+    expect(setMcpServers).toHaveBeenCalledTimes(4);
   });
 });

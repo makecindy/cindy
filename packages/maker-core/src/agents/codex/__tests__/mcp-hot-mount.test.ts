@@ -324,6 +324,10 @@ describe('CodexAgent MCP hot-mount', () => {
         disabled: ['docs', 'ssh'],
         refreshDisabledPolicy: true,
       });
+
+      await handle.setVendorOptions!({ orcaRole: 'lead' });
+      disabledPlugins = ['collab', 'docs', 'ssh'];
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
     } finally {
       await handle.close();
       await agent.dispose();

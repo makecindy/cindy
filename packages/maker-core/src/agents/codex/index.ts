@@ -6732,13 +6732,21 @@ assertRouteCurrent();
         ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))].sort()
         : null
     );
+    const resolveLiveDisabledBuiltinPluginIds = (): string[] | null => {
+      if (
+        isolatedBotProfile(opts.botRuntimeProfile)
+        || Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
+        || typeof this.deps.resolveDisabledBuiltinPluginIds !== 'function'
+      ) {
+        return null;
+      }
+      const isOrcaSession = vo.orcaRole === 'lead' || vo.orcaRole === 'worker';
+      return (normalizeDisabledPluginIds(this.deps.resolveDisabledBuiltinPluginIds(opts.workingDir)) ?? []).filter(
+        (id) => !isOrcaSession || id !== 'collab',
+      );
+    };
     let appliedDisabledBuiltinPluginIds: string[] | null =
-      normalizeDisabledPluginIds(vo.__cindyDisabledBuiltinPluginIds)
-      ?? (!isolatedBotProfile(opts.botRuntimeProfile)
-        && !Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
-        && typeof this.deps.resolveDisabledBuiltinPluginIds === 'function'
-        ? normalizeDisabledPluginIds(this.deps.resolveDisabledBuiltinPluginIds(opts.workingDir))
-        : null);
+      normalizeDisabledPluginIds(vo.__cindyDisabledBuiltinPluginIds) ?? resolveLiveDisabledBuiltinPluginIds();
     let appliedSessionMcpFingerprints = new Map<string, string>();
     const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
       appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(config ?? {});
@@ -13762,12 +13770,7 @@ assertRouteCurrent();
         if (computeCodexHostProvidersFingerprint() !== startupHostMcpProvidersFingerprint) {
           return { status: 'requires-recycle' };
         }
-        const canRefreshBuiltinPlugins = !isolatedBotProfile(opts.botRuntimeProfile)
-          && !Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
-          && typeof this.deps.resolveDisabledBuiltinPluginIds === 'function';
-        const nextDisabledBuiltinPluginIds = canRefreshBuiltinPlugins
-          ? normalizeDisabledPluginIds(this.deps.resolveDisabledBuiltinPluginIds!(opts.workingDir)) ?? []
-          : null;
+        const nextDisabledBuiltinPluginIds = resolveLiveDisabledBuiltinPluginIds();
         const prevDisabledSet = new Set(appliedDisabledBuiltinPluginIds ?? []);
         const nextDisabledSet = new Set(nextDisabledBuiltinPluginIds ?? []);
         const newlyEnabledPluginIds = nextDisabledBuiltinPluginIds !== null
