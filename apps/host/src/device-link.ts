@@ -1,6 +1,10 @@
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
-  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
+  COMPANION_CLOUD_REMOTE_HAND_OVER_VERSION, COMPANION_CLOUD_TARGETS_CHANNEL, CREATE_SESSION_AND_ENQUEUE_CHANNEL, companionCloudCapsVersion, companionCloudReceiveVersion, isInFlightDeviceLinkError, parseCompanionCloudRemoteActionResult, parseCompanionCloudRemoteTargets } from '@cindy/device-link';
+import {
+  createDispatchBackedSessionCreateAndEnqueuePorts,
+  runSessionCreateAndEnqueue,
+} from '../../desktop/src/main/maker-ipc/sessionCreateAndEnqueueCore.js';
 import { companionFailureCode, registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
@@ -1353,6 +1357,31 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     };
     return requestedId ? withSendToSessionLock(requestedId, create) : create();
+  });
+  registry.register(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async ([rawRequest]) => {
+    const scope = captureDeviceWorktreeWrite();
+    return runSessionCreateAndEnqueue(
+      rawRequest,
+      createDispatchBackedSessionCreateAndEnqueuePorts({
+        assertOwnerCurrent: () => {
+          assertCurrent();
+          scope.assertWriteAllowed();
+        },
+        getExistingSession: async (sessionId) => {
+          const row = await registry.dispatch('local-db:sessions:get', [sessionId]).catch(() => null);
+          return row && typeof row === 'object' && !Array.isArray(row)
+            ? (row as Record<string, unknown> & { id: string })
+            : null;
+        },
+        dispatchLocal: (channel, args) => registry.dispatch(channel, args),
+        getWorktreeBranchPref: async (baseRepo) => {
+          const pref = await registry.dispatch('worktree:branch-pref:get', [baseRepo]).catch(() => null);
+          return pref && typeof pref === 'object' && !Array.isArray(pref)
+            ? (pref as Record<string, unknown>)
+            : null;
+        },
+      }),
+    );
   });
   registry.register(MAKER_INVOKE.CLOSE_SESSION, async ([sessionId, opts]) => {
     assertCurrent();

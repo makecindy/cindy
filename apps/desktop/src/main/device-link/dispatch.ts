@@ -774,6 +774,7 @@ const REMOTE_PUSH_TRUNCATED_TEXT = '[device-link truncated]';
 
 const PATH_GUARDED_CHANNELS: ReadonlyMap<string, 'workingDir' | 'baseRepo'> = new Map([
   ['maker:create-session', 'workingDir'],
+  ['maker:session:create-and-enqueue', 'workingDir'],
   [ORCA_REMOTE_WORKER_OPEN_CHANNEL, 'workingDir'],
   ['worktree:create', 'baseRepo'],
   ['worktree:sync-branch', 'baseRepo'],
@@ -6922,7 +6923,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         };
       }
       if (guardResult !== true && guardResult.allowed) {
-        if (guardResult.source === 'ssh' && payload.channel === 'maker:create-session') {
+        if (guardResult.source === 'ssh' && (payload.channel === 'maker:create-session' || payload.channel === 'maker:session:create-and-enqueue')) {
           args = [{ ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir }, ...args.slice(1)];
         } else if (guardResult.source === 'filesystem' && guardResult.workingDir) {
           args = [{ ...options, [guardedField]: guardResult.workingDir }, ...args.slice(1)];

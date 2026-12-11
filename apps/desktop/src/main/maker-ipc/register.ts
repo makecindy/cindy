@@ -219,7 +219,7 @@ import { MANAGED_LLAMACPP_PROVIDER_ID, llamaCppModelPreset, llamaCppMaxContextSi
 import { getManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
 import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLlamaCppProvider.js';
 import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-diagnostics/service.js';
-import { CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, isScopedPeer, parseProviderSharePeer } from '@cindy/device-link';
+import { CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, CREATE_SESSION_AND_ENQUEUE_CHANNEL, isScopedPeer, parseProviderSharePeer } from '@cindy/device-link';
 import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { watchNetworkChanges } from '../device-link/networkChanges.js';
@@ -1378,6 +1378,12 @@ import {
 import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from './sharedPermission';
 import { registerMakerMessageDeleteHandler } from './messageDeleteHandler.js';
 import {
+  createAsyncAutoTitleCommitter,
+  createDispatchBackedSessionCreateAndEnqueuePorts,
+  runSessionCreateAndEnqueue,
+} from './sessionCreateAndEnqueueCore.js';
+import { dispatchLocalInvoke, registerDeviceLinkInvokeHandler } from '../device-link/invoke-registry.js';
+import {
   cleanupOrphanedTempAttachments,
   cleanupSessionTempAttachments,
   configureTempAttachmentOwner,
@@ -1630,7 +1636,7 @@ import {
   type StartupWorkerProviderReachability,
 } from './startupWorkerProviderReachability.js';
 import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
-import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
+import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError, readCreateSessionOpts } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
 import {
   createImSessionBootstrap,
@@ -12128,6 +12134,85 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     broadcastSessionCreated,
     logCreateSession: (fields) => log.info('create-session invoked', fields),
     warnStderr: (agentKind, line) => log.warn(`[${agentKind}/stderr] ${line}`),
+  });
+
+  registerDeviceLinkInvokeHandler(CREATE_SESSION_AND_ENQUEUE_CHANNEL, async (rawRequest: unknown) => {
+    const owner = getCurrentDbClientSnapshot();
+    const assertOwnerCurrent = () => {
+      if (!owner || owner !== getCurrentDbClientSnapshot()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed during session creation');
+      }
+    };
+    return runSessionCreateAndEnqueue(
+      rawRequest,
+      createDispatchBackedSessionCreateAndEnqueuePorts({
+        assertOwnerCurrent,
+        getExistingSession: async (sessionId) => {
+          const row = await getSessionRowSnapshot(sessionId);
+          return row ? { id: sessionId, ...row, turnElapsedMs: null, imAttached: false } : null;
+        },
+        dispatchLocal: (channel, args) => dispatchLocalInvoke(channel, args),
+        getWorktreeBranchPref: async (baseRepo) =>
+          (await getNewMakerWorktreeBranchPreference(baseRepo)) as Record<string, unknown> | null,
+        beginWorktreeProvisioning: handoffProvisioningHolder
+          ? (input) => handoffProvisioningHolder!.beginProvisioning(input)
+          : undefined,
+        deleteUnsentSession: (sessionId) => deleteUnsentSessionRow(sessionId).then(() => undefined),
+        prepareDeferredSession: async (rawOpts) => {
+          assertOwnerCurrent();
+          const o = readCreateSessionOpts(rawOpts, {
+            allocateDialogueWorkspace: ensureDialogueWorkspaceDir,
+            createSessionId: createId,
+            now: Date.now,
+          });
+          if (!o.id || o.remoteHostId || o.agentDeviceId || o.orcaRole || o.resumeSessionId || o.agentKind === 'acp') {
+            return null;
+          }
+          await options.waitForAccountProviderModelsReady();
+          assertOwnerCurrent();
+          if (o.workspaceKind !== 'dialogue') {
+            Object.assign(o, await projectForNewTask(o.workingDir, o.projectDir));
+            if (!o.workingDir && o.projectDir) o.workingDir = o.projectDir;
+            assertOwnerCurrent();
+          }
+          const row = await createUserSession({
+            id: o.id,
+            agentKind: makerToDbEngineKind(o.agentKind),
+            workspaceKind: o.workspaceKind ?? 'project',
+            workingDir: o.workingDir,
+            projectDir: o.projectDir,
+            title: o.title,
+            model: o.model,
+            providerId: o.providerId,
+            effort: o.effort,
+            permissionMode: o.permissionMode,
+            fastMode: o.fastMode,
+            planModeEnabled: o.planMode,
+            extraDirs: o.extraDirs,
+            writableDirs: o.writableDirs,
+          }, {
+            assertCurrent: assertOwnerCurrent,
+            ignoreLocalDraftDefaults: true,
+            resolveContextWindow: (session) => resolveSessionContextWindow(getActiveCatalog(), session),
+            senderId: 0,
+            userDataDir: app.getPath('userData'),
+            notifyPluginSessionCreated: (input) => notifyGhostSessionEvent('created', input),
+          });
+          assertOwnerCurrent();
+          markKnownNonOrcaIfApplicable(row.id, o);
+          broadcastSessionCreated(row.id);
+          if (o.workspaceKind !== 'dialogue' && (o.projectDir ?? o.workingDir)) {
+            void touchRecentWorkdir(o.projectDir ?? o.workingDir!).catch(() => undefined);
+          }
+          return {
+            sessionId: row.id,
+            agentKind: o.agentKind,
+            workDir: row.workingDir!,
+            session: { ...row, turnElapsedMs: null, imAttached: false },
+          };
+        },
+      }),
+    );
   });
 
   const writeOrcaRemoteLead = async (sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }) => {
@@ -25148,10 +25233,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return stampSharedTaskInput(item, sharedTask, await readSharedTaskTaskCreateOpts(sid));
   };
 
-  const prepareDeviceLinkAutoTitle = async (
+  const prepareDeviceLinkAutoTitle = (
     sid: string,
     queued: AgentInputQueuedMessage,
-  ): Promise<() => void> => {
+  ): (() => void) => {
     const noop = () => {};
     if (!isDeviceLinkInvoke()) return noop;
     const seed = deriveAutoTitleSeed(queued, {
@@ -25159,25 +25244,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       file: t('ccAgent.autoTitle.file'),
     });
     if (!seed) return noop;
-    let eligible: boolean;
-    try {
-      eligible = await isSessionAutoTitleEligible(sid);
-    } catch (err) {
-      log.warn('[device-link] auto-title precheck failed (scheduling anyway)', {
-        sessionId: sid,
-        err: err instanceof Error ? err.message : String(err),
-      });
-      eligible = true;
-    }
-    if (!eligible) return noop;
-    return () => {
-      scheduleSessionAutoTitle({
-        sessionId: sid,
-        text: seed.text,
-        agentKind: builtinAgentKindOrNull(queued.createOpts.agentKind),
-        isUserText: seed.isUserText,
-      });
-    };
+    const titleOwner = getCurrentDbClientSnapshot();
+    return createAsyncAutoTitleCommitter({
+      sessionId: sid,
+      isEligible: () => isSessionAutoTitleEligible(sid),
+      isOwnerCurrent: () => Boolean(titleOwner && titleOwner === getCurrentDbClientSnapshot()),
+      schedule: () => {
+        scheduleSessionAutoTitle({
+          sessionId: sid,
+          text: seed.text,
+          agentKind: builtinAgentKindOrNull(queued.createOpts.agentKind),
+          isUserText: seed.isUserText,
+        });
+      },
+      onError: (err) => {
+        log.warn('[device-link] auto-title precheck failed (scheduling anyway)', {
+          sessionId: sid,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      },
+    });
   };
 
   const getInputSessionRow = async (sid: string) => {
@@ -25467,7 +25553,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           inputCoordinator.observeClearBoundary(sid, inputSessionRow.clearedAt);
           assertExpectedRemoteInputClearBoundary(sid, clearBoundaryPrecondition, inputSessionRow);
           sendTrace?.finish('already-persisted');
-          return inputCoordinator.getProjection(sid);
+          return { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true };
         }
       } else {
         await restoreQueue.catch(() => undefined);
@@ -25478,9 +25564,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (inputCoordinator.hasKnownClientId(sid, parsed.clientId)) {
         if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
         sendTrace?.finish('known');
-        return inputCoordinator.getProjection(sid);
+        return deviceLinkInvoke
+          ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
+          : inputCoordinator.getProjection(sid);
       }
-      const materialized = await materializeQueuedOssAttachmentsDeferred(sid, parsed);
+      const materialized = await materializeQueuedOssAttachmentsDeferred(
+        sid,
+        parsed,
+        deviceLinkInvoke && parsed.durableDelivery === true
+          ? { deferRemoteOssMaterialization: true }
+          : undefined,
+      );
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
         parsed.clientId,
@@ -25580,6 +25674,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
             resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
+            ...(deviceLinkInvoke && parsed.durableDelivery === true ? { deferDrain: true } : {}),
             onDuplicate: () => {
               duplicate = true;
             },
@@ -25652,7 +25747,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
           sendTrace?.finish('duplicate');
-          return projection;
+          return deviceLinkInvoke ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
         }
         acceptedByCoordinator = true;
         sendTrace?.stage('coordinator');
@@ -25665,7 +25760,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
         sendTrace?.stage('snapshot');
         sendTrace?.finish('accepted');
-        return projection;
+        return deviceLinkInvoke ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
       } catch (err) {
         if (!acceptedByCoordinator) {
           await materialized.cleanupBeforeAcceptance?.();

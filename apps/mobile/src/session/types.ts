@@ -289,6 +289,8 @@ export interface InputProjection {
   errorRetryText: string | null;
   errorCanContinue?: boolean;
   tailRecovery?: AgentInputTailRecovery | null;
+  inputDeliveryVersion?: 1;
+  accepted?: boolean;
   autoResumePending?: Record<string, unknown> | null;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
