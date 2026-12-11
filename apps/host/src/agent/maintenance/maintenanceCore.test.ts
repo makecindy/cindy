@@ -111,6 +111,36 @@ test('ledger, cleanup policy and recycle actions round trip through the on-disk 
   assert.equal(kept?.reason, 'kept');
 });
 
+test('recycle control preserves the retired lease error and leaves the journal unchanged', async t => {
+  const { root, ops, controls } = fixture(t);
+  const record = await newRecycleRecord({ sessionId: 'session', name: 'work', path: path.join(root, 'work'), baseRepo: root,
+    branch: 'feature', sourceBranch: 'main', createdAt: new Date().toISOString() });
+  await writeRecycleRecord(record);
+  const journal = recycleJournalRoot();
+  const file = path.join(journal, record.id + '.json');
+  const before = fs.readFileSync(file, 'utf8');
+  const action = { id: record.id, generation: record.generation, action: 'keep' };
+  controls.onCheck = () => {
+    if (fs.readdirSync(journal).some(name => name.startsWith(record.id + '.json.') && name.endsWith('.tmp'))) {
+      controls.current = false;
+    }
+  };
+  await assert.rejects(ops['worktree-recycle:control'](action), { message: 'retired lease' });
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(journal), [path.basename(file)]);
+
+  controls.onCheck = () => {};
+  controls.current = true;
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (...args: Parameters<typeof rename>) => {
+    await rename(...args);
+    if (args[1] === file) controls.current = false;
+  });
+  await ops['worktree-recycle:control'](action);
+  assert.equal(controls.current, false);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).retryPolicy.state, 'kept');
+});
+
 test('Host worktree ledger and policy read backup-only files without restoring them', async t => {
   const { root, ops, options } = fixture(t);
   const record = { dataOwnerId: 'A', deviceId: 'device', sessionId: 'session', createdAt: Date.now(), phase: 'reserved', recoveryKey: 'recovery-key-111111' };

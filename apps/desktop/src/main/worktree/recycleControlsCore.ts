@@ -80,8 +80,8 @@ async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () =>
 }
 
 const log = createLogger('worktree-recycle-controls');
-async function ipcAction<T>(action: () => Promise<T>, assertCurrent?: () => void): Promise<T> {
-  try { return await action(); }
+async function ipcAction<T>(assertCurrent: (() => void) | undefined, action: (checkCurrent: (() => void) | undefined) => Promise<T>): Promise<T> {
+  try { return await action(assertCurrent); }
   catch (error) {
     if (isIpcError(error)) throw error;
     assertCurrent?.();
@@ -90,8 +90,8 @@ async function ipcAction<T>(action: () => Promise<T>, assertCurrent?: () => void
   }
 }
 export function listWorktreeRecycleStatus(isSuspended: (record: WorktreeRecycleRecord) => boolean, assertCurrent?: () => void): Promise<WorktreeRecycleStatus[]> {
-  return ipcAction(() => listWorktreeRecycleStatusInner(isSuspended, assertCurrent), assertCurrent);
+  return ipcAction(assertCurrent, checkCurrent => listWorktreeRecycleStatusInner(isSuspended, checkCurrent));
 }
 export function controlWorktreeRecycle(value: unknown, assertCurrent?: () => void): Promise<void> {
-  return ipcAction(() => controlWorktreeRecycleInner(value, assertCurrent));
+  return ipcAction(assertCurrent, checkCurrent => controlWorktreeRecycleInner(value, checkCurrent));
 }
