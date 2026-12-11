@@ -45,11 +45,11 @@ function validConfig(value: unknown): value is MarketSourceConfig {
 }
 
 export class MarketSourceStore {
-  constructor(private readonly filePathSource: string | (() => string)) {}
+  constructor(private readonly filePathSource: string | (() => string), private readonly assertCurrent?: () => void) {}
 
   bind(filePath: string): MarketSourceStore {
     return typeof this.filePathSource === 'function'
-      ? new MarketSourceStore(filePath)
+      ? new MarketSourceStore(filePath, this.assertCurrent)
       : this;
   }
 
@@ -59,12 +59,12 @@ export class MarketSourceStore {
       : this.filePathSource;
   }
 
-  list(): MarketSourceConfig[] {
-    return this.read().sources;
+  list(options?: { repair: false }): MarketSourceConfig[] {
+    return this.read(options).sources;
   }
 
-  get(name: string): MarketSourceConfig | null {
-    return this.read().sources.find((source) => source.name === name) ?? null;
+  get(name: string, options?: { repair: false }): MarketSourceConfig | null {
+    return this.read(options).sources.find((source) => source.name === name) ?? null;
   }
 
   add(config: MarketSourceConfig): void {
@@ -94,8 +94,9 @@ export class MarketSourceStore {
     return this.read().sources.some((config) => sourcesEqual(config.source, source));
   }
 
-  private read(): MarketSourcesData {
-    const text = readAtomicFileSync(this.filePath());
+  private read(options?: { repair: false }): MarketSourcesData {
+    this.assertCurrent?.();
+    const text = readAtomicFileSync(this.filePath(), options);
     if (text === null) return emptySources();
     let raw: unknown;
     try {
@@ -111,6 +112,7 @@ export class MarketSourceStore {
   }
 
   private write(data: MarketSourcesData): void {
+    this.assertCurrent?.();
     atomicWriteFileSync(this.filePath(), `${JSON.stringify(data, null, 2)}\n`);
   }
 }

@@ -1056,6 +1056,34 @@ it('collects, refreshes and launches plugin engine quota sources through the ove
   expect(mocks.pluginEngineListeners.size).toBe(0);
 });
 
+it('does not publish an already-read Bailian quota after local authorization changes', async () => {
+  const now = Date.now();
+  const first = Promise.withResolvers<ReturnType<typeof emptyMenubarInputs>>();
+  const collected = emptyMenubarInputs(now, 'Fixture');
+  const oldSource = {
+    kind: 'subscription' as const, id: 'personal-a', providerId: 'personal-a', family: 'bailian-personal' as const,
+    logoSvg: '', brand: 'Bailian Token Plan', account: null, plan: null, credits: null, creditsUnlimited: false,
+    prepaidUsd: null, updatedAtMs: now,
+    windows: [{ kind: 'period' as const, label: 'monthly', usedPercent: 20, resetsAtMs: now + 60_000, windowMinutes: 0 }],
+  };
+  const other = { ...oldSource, id: 'personal-b', providerId: 'personal-b' };
+  mocks.collect.mockReturnValueOnce(first.promise).mockResolvedValue({ ...collected, sources: [other] });
+  const seen: string[][] = [];
+  const off = overview.subscribe(build => { seen.push(build.view.sources.map(source => source.id)); });
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    overview.rebuildLocalQuotaView();
+    first.resolve({ ...collected, sources: [oldSource, other] });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(seen).toEqual([['personal-b']]);
+  } finally {
+    off();
+    release();
+  }
+});
+
 it('rebuilds menu bar and widget labels immediately when a subscription provider is renamed or reset', async () => {
   mocks.pool = {
     providerId: 'openai',

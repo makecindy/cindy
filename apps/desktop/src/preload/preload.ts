@@ -1,3 +1,4 @@
+import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -58,7 +59,7 @@ import {
   COPY_TEXT_TO_CLIPBOARD_CHANNEL,
   type CopyTextToClipboardParams,
 } from '../shared/textClipboard';
-import type { ByokStatus } from '../shared/modelAccess.js';
+import type { ByokRetryStatus, ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
 import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
@@ -79,6 +80,7 @@ import {
 } from '../shared/startupGateStall';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { createRemoteReadBridge } from './remoteReadBridge';
+import { createRemoteControlConsentSubscriptions } from './remoteControlConsentSubscriptions';
 import { createChatFolderUpload } from './chatFolderUpload';
 import { DESKTOP_LOCAL, type RemoteDesktopApi } from '../shared/remoteDesktop';
 import { LOCAL_NETWORK_LOCAL, type LocalNetworkApi, type LocalNetworkState } from '../shared/localNetwork';
@@ -713,6 +715,7 @@ const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 );
 const fanOutHostOrcaMembers = createIpcFanOut('host-client:orca-members-changed');
+const fanOutOrcaSavedTeamsChanged = createIpcFanOut('maker:orca-saved-teams:changed');
 const fanOutOrcaWorkerChanged = createIpcFanOut('maker:orca:worker-changed');
 const fanOutRsbWindowStateChanged = createIpcFanOut(RSB_WINDOW_STATE_CHANGED_CHANNEL);
 const fanOutRsbWindowContextChanged = createIpcFanOut(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
@@ -966,12 +969,7 @@ const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
 const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:control-target-changed');
 const fanOutDeviceLinkControlEnabledChanged = createIpcFanOut('device-link:control-enabled-changed');
-const fanOutDeviceLinkRemoteControlConsentRequest = createIpcFanOut(
-  DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_REQUEST,
-);
-const fanOutDeviceLinkRemoteControlConsentDismissed = createIpcFanOut(
-  DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED,
-);
+const remoteControlConsentSubscriptions = createRemoteControlConsentSubscriptions(ipcRenderer);
 const fanOutDeviceLinkRemoteTerminalEnabledChanged = createIpcFanOut('device-link:remote-terminal-enabled-changed');
 const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake-changed');
 const fanOutDeviceLinkRemotePowerControlChanged = createIpcFanOut('device-link:remote-power-control-changed');
@@ -1216,6 +1214,14 @@ function readAuthStartupHints(): DesktopAuthStartupHints | null {
 
 contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  orcaSavedTeams: {
+    get: (owner: OrcaSavedTeamsOwner): Promise<OrcaSavedTeamsReadResult> =>
+      ipcRenderer.invoke('maker:orca-saved-teams:get', owner),
+    apply: (owner: OrcaSavedTeamsOwner, operation: OrcaSavedTeamsMutation): Promise<OrcaSavedTeamsApplyResult> =>
+      ipcRenderer.invoke('maker:orca-saved-teams:apply', owner, operation),
+    onChanged: fanOutOrcaSavedTeamsChanged,
+  },
+
   setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
     ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
@@ -1548,12 +1554,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('model-groups:unbind-session', request),
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
-    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean; excludeCurrentModel?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
       ipcRenderer.invoke('model-groups:switch-offer', request),
     applySwitchOffer: (request: {
       sessionId: string;
       offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
       providerGroupExhausted?: boolean;
+      excludeCurrentModel?: boolean;
     }): Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult> =>
       ipcRenderer.invoke('model-groups:apply-switch-offer', request),
   },
@@ -1615,6 +1622,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         expectedPackageSha256: string;
         expectedInstalledApproval: string;
         expectedInstalledInstanceId: string;
+        alwaysConfirm?: boolean;
       },
     ): Promise<{ ghost: unknown }> => ipcRenderer.invoke('ghosts:update', lizFilePath, opts),
     errandPrefsSync: (
@@ -1878,7 +1886,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:record-view-activation', activation),
     usageHistory: (): Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]> => ipcRenderer.invoke('ghosts:usage-history'),
     usageHistorySummary: (subjectId: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-history-summary', subjectId),
-    clearUsage: (subjectId: string | null): Promise<void> => ipcRenderer.invoke('ghosts:usage-clear', subjectId),
     readme: (id: string, locale?: string): Promise<import('@cindy/plugin-protocol').GhostReadmeContent | null> =>
       ipcRenderer.invoke('ghosts:readme', id, locale),
     libraryOverview: (id: string): Promise<import('../shared/ghost').GhostLibraryOverview> =>
@@ -2639,7 +2646,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   modelAccess: {
     getByokStatus: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-status'),
-    retryByok: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-retry'),
+    retryByok: (pluginId?: string): Promise<ByokRetryStatus> => pluginId === undefined
+      ? ipcRenderer.invoke('model-access:byok-retry')
+      : ipcRenderer.invoke('model-access:byok-retry', pluginId),
     getStatus: (): Promise<ModelAccessStatusPayload> =>
       ipcRenderer.invoke('model-access:get-status'),
     retry: (): Promise<ModelAccessStatusPayload> => ipcRenderer.invoke('model-access:retry'),
@@ -3288,14 +3297,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     >,
   ): void => ipcRenderer.send('maker:sync-provider-model-memory', snapshot),
 
-  syncSessionModelPref: (pref: {
-    sessionId: string;
-    agent: 'claude-code' | 'codex';
-    providerId: string;
-    model: string;
-    effort?: string;
-    fast?: boolean | 'ultrafast';
-  }): void => ipcRenderer.send('maker:sync-session-model-pref', pref),
+  setSessionModelPref: (pref: import('../shared/sessionModelPreference').SessionModelPreference): Promise<void> =>
+    ipcRenderer.invoke('maker:set-session-model-pref', pref),
+  syncSessionModelPref: (receipt: import('../shared/sessionModelPreference').SessionPreferenceReceipt,
+    result: import('../shared/sessionModelPreference').SessionPreferenceAck): void =>
+    ipcRenderer.send('maker:sync-session-model-pref', receipt, result),
 
   onMakerDraftPrefApply: fanOutMakerDraftPrefApply,
   onMakerWorktreePrefApply: fanOutMakerWorktreePrefApply,
@@ -5157,8 +5163,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:composer-draft:list'),
     mutate: (
       mutation: import('@cindy/device-link').ComposerDraftMutation,
+      owner?: DataOwnerPushStamp,
     ): Promise<import('@cindy/device-link').ComposerDraftMutateResult> =>
-      ipcRenderer.invoke('maker:composer-draft:mutate', mutation),
+      ipcRenderer.invoke('maker:composer-draft:mutate', mutation, owner),
     onChanged: (
       callback: (
         event: import('@cindy/device-link').ComposerDraftChangedEvent,
@@ -5539,8 +5546,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onKeepAwakeChanged: fanOutDeviceLinkKeepAwakeChanged,
     onRemotePowerControlChanged: fanOutDeviceLinkRemotePowerControlChanged,
     onControlEnabledChanged: fanOutDeviceLinkControlEnabledChanged,
-    onRemoteControlConsentRequest: fanOutDeviceLinkRemoteControlConsentRequest,
-    onRemoteControlConsentDismissed: fanOutDeviceLinkRemoteControlConsentDismissed,
+    onRemoteControlConsentRequest: remoteControlConsentSubscriptions.onRequest,
+    onRemoteControlConsentDismissed: remoteControlConsentSubscriptions.onDismissed,
     answerRemoteControlConsent: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER, requestId, confirmed),
     onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
@@ -5970,7 +5977,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       alias: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-default-workspace', { provider, alias }),
-    bindStart: (): Promise<{ ok: true }> => ipcRenderer.invoke('maker:hook-control:bind-start', {}),
     bindRevoke: (): Promise<{ ok: true }> => ipcRenderer.invoke('maker:hook-control:bind-revoke'),
     addBinding: (): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:add-binding'),
@@ -7333,11 +7339,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:local-model:abort', reason, name),
     localModelEnsure: (): Promise<{ ok: true; created: boolean }> =>
       ipcRenderer.invoke('maker:local-model:ensure'),
-    localModelSetInPicker: (
-      name: string,
-      enabled: boolean,
-    ): Promise<{ ok: true; created: boolean }> =>
-      ipcRenderer.invoke('maker:local-model:set-in-picker', name, enabled),
     localModelDelete: (name: string): Promise<{ ok: true; created: boolean }> =>
       ipcRenderer.invoke('maker:local-model:delete', name),
     localModelDiscardPaused: (name: string): Promise<{ ok: true }> =>

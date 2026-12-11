@@ -233,14 +233,41 @@ describe('MakerScheduleRunner pre-run hook cwd 解析', () => {
     }
   });
 
-  it.each(['archived', 'deleted'])('does not restore files when a managed target becomes %s while acquiring its route lock', async (status) => {
+  it('skips without restoring files when a managed target becomes archived while acquiring its route lock', async () => {
     const workingDir = '/repo/.cindy-worktrees/task';
     mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'active', workingDir })
-      .mockResolvedValue({ status, workingDir });
+      .mockResolvedValue({ status: 'archived', workingDir });
+    const { runner } = createRunner(vi.fn() as never);
+    await expect(runner.fire(baseSchedule({ targetSessionId: 'owner' }), createFireContext()))
+      .resolves.toEqual({
+        sessionId: 'owner',
+        skipped: true,
+        resultText: 'Scheduled target archived during preparation',
+      });
+    expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
+    expect(mocks.getManagedWorktreeReadinessForSession).not.toHaveBeenCalled();
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+  });
+
+  it('fails without restoring files when a managed target becomes deleted while acquiring its route lock', async () => {
+    const workingDir = '/repo/.cindy-worktrees/task';
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'active', workingDir })
+      .mockResolvedValue({ status: 'deleted', workingDir });
     const { runner } = createRunner(vi.fn() as never);
     await expect(runner.fire(baseSchedule({ targetSessionId: 'owner' }), createFireContext()))
       .rejects.toThrow(/unavailable/i);
     expect(mocks.restoreArchivedSessionForSend).not.toHaveBeenCalled();
+    expect(mocks.getManagedWorktreeReadinessForSession).not.toHaveBeenCalled();
+    expect(mocks.executePreRunHook).not.toHaveBeenCalled();
+  });
+
+  it('fails when restoring an already-archived managed target leaves it archived', async () => {
+    const workingDir = '/repo/.cindy-worktrees/task';
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'archived', workingDir });
+    const { runner } = createRunner(vi.fn() as never);
+    await expect(runner.fire(baseSchedule({ targetSessionId: 'owner' }), createFireContext()))
+      .rejects.toThrow(/unavailable/i);
+    expect(mocks.restoreArchivedSessionForSend).toHaveBeenCalledTimes(1);
     expect(mocks.getManagedWorktreeReadinessForSession).not.toHaveBeenCalled();
     expect(mocks.executePreRunHook).not.toHaveBeenCalled();
   });

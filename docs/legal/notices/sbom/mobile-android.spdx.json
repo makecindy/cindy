@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-android",
-  "documentNamespace": "https://cindy.app/spdx/mobile-android/5328b5e4a660c3805d7166ae57f875d39b87b6502cb21674a107108e92387f1c",
+  "documentNamespace": "https://cindy.app/spdx/mobile-android/8b9d2b5e33f686df895acb49cfc3b5da99119b8f18577397eb40bba6a876ec68",
   "creationInfo": {
-    "created": "2026-12-11T00:09:25Z",
+    "created": "2026-12-11T13:48:25Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -5910,8 +5910,8 @@
     },
     {
       "name": "glob",
-      "SPDXID": "SPDXRef-Package-c214157324ec02b4",
-      "versionInfo": "13.0.6",
+      "SPDXID": "SPDXRef-Package-ab2c1f348522536f",
+      "versionInfo": "13.0.7",
       "downloadLocation": "https://github.com/isaacs/node-glob",
       "filesAnalyzed": false,
       "licenseConcluded": "BlueOak-1.0.0",
@@ -5921,7 +5921,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/glob@13.0.6"
+          "referenceLocator": "pkg:npm/glob@13.0.7"
         }
       ]
     },
@@ -10330,8 +10330,8 @@
     },
     {
       "name": "zod",
-      "SPDXID": "SPDXRef-Package-db999faf406e0717",
-      "versionInfo": "4.3.6",
+      "SPDXID": "SPDXRef-Package-2ea309b5513a378c",
+      "versionInfo": "4.6.7",
       "downloadLocation": "https://github.com/colinhacks/zod",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -10341,7 +10341,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/zod@4.3.6"
+          "referenceLocator": "pkg:npm/zod@4.6.7"
         }
       ]
     },
@@ -12122,7 +12122,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-c214157324ec02b4"
+      "relatedSpdxElement": "SPDXRef-Package-ab2c1f348522536f"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13422,7 +13422,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-db999faf406e0717"
+      "relatedSpdxElement": "SPDXRef-Package-2ea309b5513a378c"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

@@ -30,7 +30,7 @@ const defaultPrefs = {
   manualProjectOrder: [],
   projectFilter: 'all',
   projectFilterOwner: '',
-  teammateFilter: 'none',
+  teammateFilter: 'all',
   teammateFilterOwner: '',
   vendorFilter: 'all',
   lastActivityFilter: 'all',
@@ -45,11 +45,11 @@ describe('homeViewPreferenceStore', () => {
     store.set(__testing.storageKey, JSON.stringify({ vendorFilter: 'pi' }));
     expect((await readHomeViewPreferences(OWNER)).inboxFilters).toBeUndefined();
     const reset = {
-      projectFilter: { owner: OWNER, value: 'all' }, teammateFilter: { owner: OWNER, value: 'none' },
+      projectFilter: { owner: OWNER, value: 'all' }, teammateFilter: { owner: OWNER, value: 'all' },
       vendorFilter: 'all', lastActivityFilter: 'all', hideAutomations: false, hideTaskCreated: false,
     } as const;
     const inbox = {
-      projectFilter: { owner: OWNER, value: ['inbox-project'] }, teammateFilter: { owner: OWNER, value: 'all' },
+      projectFilter: { owner: OWNER, value: ['inbox-project'] }, teammateFilter: { owner: OWNER, value: 'none' },
       vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true,
     } as const;
     await Promise.all([
@@ -59,9 +59,9 @@ describe('homeViewPreferenceStore', () => {
     const loaded = await readHomeViewPreferences(OWNER);
     expect(loaded).toMatchObject({ vendorFilter: ['pi'], lastActivityFilter: '30d', inboxFilters: {
       vendorFilter: ['codex'], lastActivityFilter: '1d', hideAutomations: true, hideTaskCreated: true,
-      projectFilter: ['inbox-project'], teammateFilter: 'all',
+      projectFilter: ['inbox-project'], teammateFilter: 'none',
     } });
-    expect((await readHomeViewPreferences('owner-b')).inboxFilters).toMatchObject({ projectFilter: 'all', teammateFilter: 'none' });
+    expect((await readHomeViewPreferences('owner-b')).inboxFilters).toMatchObject({ projectFilter: 'all', teammateFilter: 'all' });
     await saveHomeViewPreferences(reset, 'tasks');
     expect((await readHomeViewPreferences(OWNER)).inboxFilters).toEqual(loaded.inboxFilters);
     await saveHomeViewPreferences({ vendorFilter: ['cc'], hideAutomations: true, hideTaskCreated: true });
@@ -104,16 +104,22 @@ describe('homeViewPreferenceStore', () => {
     });
   });
 
-  it('persists teammate multi-selection and explicit show-all for its owner without changing project choices', async () => {
-    const { saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
+  it('persists teammate multi-selection and explicit hide-none for its owner and migrates legacy v2 none to all', async () => {
+    const { __testing, saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
     await saveHomeViewPreferences({ teammateFilter: { owner: OWNER, value: ['cindy', 'filo'] }, projectFilter: { owner: OWNER, value: ['project'] } });
     expect((await readHomeViewPreferences(OWNER)).teammateFilter).toEqual(['cindy', 'filo']);
-    expect((await readHomeViewPreferences('another-owner')).teammateFilter).toBe('none');
-    await saveHomeViewPreferences({ teammateFilter: { owner: OWNER, value: 'all' } });
-    expect((await readHomeViewPreferences(OWNER)).teammateFilter).toBe('all');
-    expect((await readHomeViewPreferences('another-owner')).teammateFilter).toBe('none');
+    expect((await readHomeViewPreferences('another-owner')).teammateFilter).toBe('all');
     await saveHomeViewPreferences({ teammateFilter: { owner: OWNER, value: 'none' } });
-    expect(await readHomeViewPreferences(OWNER)).toMatchObject({ teammateFilter: 'none', projectFilter: ['project'] });
+    expect((await readHomeViewPreferences(OWNER)).teammateFilter).toBe('none');
+    expect((await readHomeViewPreferences('another-owner')).teammateFilter).toBe('all');
+    await saveHomeViewPreferences({ teammateFilter: { owner: OWNER, value: 'all' } });
+    expect(await readHomeViewPreferences(OWNER)).toMatchObject({ teammateFilter: 'all', projectFilter: ['project'] });
+    store.set(__testing.storageKey, JSON.stringify({
+      teammateFilter: 'none',
+      teammateFilterOwner: OWNER,
+      teammateFilterVersion: 2,
+    }));
+    expect((await readHomeViewPreferences(OWNER)).teammateFilter).toBe('all');
   });
   it('does not overwrite saved grouping when the merge read fails', async () => {
     const { saveHomeViewPreferences, readHomeViewPreferences } = await import('@/session/homeViewPreferenceStore');
@@ -203,7 +209,7 @@ describe('homeViewPreferenceStore', () => {
       ...defaultPrefs,
       ...expected,
       taskListMode: 'tasks',
-      teammateFilter: 'none',
+      teammateFilter: 'all',
       teammateFilterOwner: '',
       selectedDevice: { deviceId: 'devA', name: 'Mac A' },
     });

@@ -10,6 +10,7 @@ import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
@@ -60,6 +61,8 @@ import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
   ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
   ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
   UPSTREAM_SERVER_ERROR_MAX_CONSECUTIVE_ATTEMPTS,
 } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
@@ -831,6 +834,9 @@ test('a startup scheduled continuation keeps its run origin, accepts once and re
     async item => { if (!(await h.queue.enqueueStartupContinuation('scheduled-task', item, () => true))) throw new Error('refused'); });
   await sent.completion;
   await waitFor(() => h.maker.getSession('scheduled-task')?.sent.length === 1);
+  assert.deepEqual(h.maker.getSession('scheduled-task').sent, [
+    `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`,
+  ]);
   assert.deepEqual(h.maker.getSession('scheduled-task').sendOptions[0].origin, requests[0].request.origin);
   await waitFor(() => requests[0].accepted.length === 1);
   assert.deepEqual(requests[0].accepted, [{ permissionMode: 'ask', planMode: false }]);
@@ -3857,7 +3863,7 @@ for (const { name, agentKind, prepare } of [
       const [result] = await Promise.all([delivery, preparation]);
       assert.deepEqual(order, ['runtime prepared', 'target validated']);
       assert.deepEqual(result, { ok: true, agentKind, wakeKind: 'queued',
-        targetTitle: stored.title, targetLastUserSendAt: null });
+        queuedMessageId: clientId, targetTitle: stored.title, targetLastUserSendAt: null });
       await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
       assert.deepEqual(h.persisted.filter(row => row.clientId === clientId).map(row => row.clientId), [clientId]);
     } finally {
@@ -4320,6 +4326,29 @@ test('context usage: a Done status arriving after the turn ended still writes th
   session.emit({ type: 'status', data: { isRunning: false, status: 'Done', contextTokens: 42_000, contextWindow: 128_000 }, ...stamp });
   await waitFor(() => row().context_tokens !== 0);
   assert.deepEqual(row(), { context_tokens: 42_000, context_window: 128_000 });
+});
+
+test('context usage: the ACP terminal persists a known zero and ignores a late prompt end', async t => {
+  const db = await recoveryDatabase(t);
+  const { h } = assembledRuntime(t, db);
+  const id = 'acp-usage';
+  await db.createTask(id);
+  db.db.prepare('UPDATE sessions SET context_tokens = 150, context_window = 200 WHERE id = ?').run(id);
+  const session = await h.maker.createSession({ id, agentKind: 'acp', workingDir: db.root });
+  session.generation = 1;
+  h.queue.wireHostSession(session);
+  await h.queue.beginHostTurn(id);
+  const stamp = { sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId };
+  const data = { type: 'acp/prompt_end', stopReason: 'end_turn', status: 'completed',
+    contextSnapshot: { contextTokens: 0, contextWindow: 500 } };
+  const row = () => db.db.prepare('SELECT context_tokens, context_window, context_window_runtime FROM sessions WHERE id = ?').get(id);
+  session.emit({ type: 'status', data: { isRunning: true, ...data.contextSnapshot }, ...stamp });
+  assert.equal(row().context_tokens, 150);
+  session.emit({ type: 'done', data, ...stamp });
+  await waitFor(() => row().context_window_runtime === 500);
+  session.emit({ type: 'done', data: { ...data, contextSnapshot: { contextTokens: 4, contextWindow: 100 } }, ...stamp });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(row(), { context_tokens: 0, context_window: 500, context_window_runtime: 500 });
 });
 
 const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000, 'xai/big': 200_000 };
@@ -7237,6 +7266,123 @@ test('auto-resume Antigravity transient 400: Host fails fast on fresh first beat
   } finally {
     t.mock.timers.reset();
     await resumed.h.queue.dispose();
+  }
+});
+
+test('auto-resume Antigravity stale model catalog with model-group routing: Host requires context and rebuilds once with a continuation', async t => {
+  const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const AGY_STALE_CATALOG = {
+    reason: 'acp-request-failed',
+    message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+    isTerminal: true,
+  };
+  const agyOverrides = {
+    readModelGroupAutoSwitchMode: async () => 'enabled',
+    readSession: async sessionId => ({
+      id: sessionId,
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      workingDir: os.tmpdir(),
+      providerId: AGY_PROVIDER,
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    }),
+  };
+  const assertContinuationOnly = session => {
+    const resumedInput = String(session.sent.at(-1));
+    assert.notEqual(resumedInput, 'long job', 'the original message must not be sent again');
+    assert.match(resumedInput, /continue from where it left off/);
+  };
+  const waitForRebuild = async (r, previous) => {
+    for (let i = 0; i < 100; i += 1) {
+      const current = r.h.maker.sessions.get('r');
+      if (current && current !== previous && current.sent.length >= 1) return current;
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    return r.h.maker.sessions.get('r');
+  };
+
+  const fresh = await resumeHarness(t, agyOverrides);
+  try {
+    fresh.session.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(fresh.response.writableEnded, true, 'fresh first-beat stale catalog must fail fast');
+    assert.equal(fresh.streamed().find(e => e.type === 'error')?.autoResumePending, undefined);
+    assert.equal(fresh.errorRows().length, 1);
+    assert.equal(fresh.session.sent.length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await fresh.h.queue.dispose();
+  }
+
+  const recovered = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = recovered.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(recovered.response.writableEnded, false, 'stale catalog after progress must auto-resume');
+    const pending = recovered.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    assert.equal(pending?.maxAttempts, ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS);
+    const rebuiltSession = await waitForRebuild(recovered, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be closed and rebuilt before continuing');
+    assert.equal(getSessionProvider('r'), AGY_PROVIDER, 'closeRuntime rebuild must keep session provider');
+    assertContinuationOnly(rebuiltSession);
+    rebuiltSession.emit({ type: 'text', data: { text: 'finished after rebuild', isFinal: true } });
+    rebuiltSession.emit({ type: 'done', data: {} });
+    await settle();
+    assert.equal(recovered.response.writableEnded, true);
+    assert.deepEqual(recovered.errorRows(), []);
+  } finally {
+    t.mock.timers.reset();
+    await recovered.h.queue.dispose();
+  }
+
+  const resumed = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = resumed.session;
+    firstSession.resumedFromNativeSession = true;
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    assert.equal(resumed.response.writableEnded, false, 'resumed native session must auto-resume without prior output');
+    const pending = resumed.streamed().find(e => e.type === 'error')?.autoResumePending;
+    assert.equal(pending?.reason, ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON);
+    assert.equal(pending?.attempt, 1);
+    const rebuiltSession = await waitForRebuild(resumed, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession, 'stale agy process must be rebuilt for a resumed native session');
+    assertContinuationOnly(rebuiltSession);
+  } finally {
+    t.mock.timers.reset();
+    await resumed.h.queue.dispose();
+  }
+
+  const repeated = await resumeHarness(t, agyOverrides);
+  try {
+    const firstSession = repeated.session;
+    firstSession.emit({ type: 'text', data: { text: 'inspected files', isFinal: true } });
+    firstSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    const rebuiltSession = await waitForRebuild(repeated, firstSession);
+    assert.ok(rebuiltSession && rebuiltSession !== firstSession);
+    rebuiltSession.resumedFromNativeSession = true;
+    rebuiltSession.emit({ type: 'error', data: AGY_STALE_CATALOG });
+    await settle();
+    for (let i = 0; i < 20; i += 1) {
+      t.mock.timers.tick(500);
+      await settle();
+    }
+    assert.equal(repeated.h.maker.sessions.get('r'), rebuiltSession, 'a second stale catalog in a row must not rebuild again');
+    assert.equal(repeated.response.writableEnded, true);
+    const last = repeated.streamed().filter(e => e.type === 'error').at(-1);
+    assert.equal(last.autoResumePending, undefined);
+    assert.equal(repeated.errorRows().length, 1);
+  } finally {
+    t.mock.timers.reset();
+    await repeated.h.queue.dispose();
   }
 });
 
@@ -11327,4 +11473,66 @@ test('maintenance refuses an input prepared before the fence even if admission r
   await assert.rejects(late, /MAINTENANCE_RETRY/);
   assert.equal(h.persisted.length, 0);
   assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
+});
+
+test('handoff with delivery="steer" steers an active Host turn and falls back to queue when unsupported', { timeout: 10000 }, async t => {
+  const id = 'handoff-steer-host';
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'initial', text: 'start working' });
+  await waitFor(() => h.queue.orcaCoordinator().hasActiveDispatchedTurn(id));
+  const session = h.maker.getSession(id);
+  assert.equal(session.isTurnRunning(), true);
+
+  const steered = await h.queue.enqueue(id, { clientId: 'steer-1', text: 'correct course now' }, {
+    delivery: 'steer',
+    autoReviewUserText: 'correct course now',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(steered, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'steered',
+    queuedMessageId: 'steer-1',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.ok(session.sent.some(entry => entry.includes('correct course now')));
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+
+  session.capabilities.sameTurnSteer = { supported: false };
+  const deadline = Date.now() + 60_000;
+  const fallback = await h.queue.enqueue(id, { clientId: 'steer-2', text: 'fallback when unsupported' }, {
+    delivery: 'steer',
+    expiresAtMs: deadline,
+    autoReviewUserText: 'fallback when unsupported',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(fallback, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'queued',
+    queuedMessageId: 'steer-2',
+    steerFallbackReason: 'STEER_UNSUPPORTED',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
+  assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
 });

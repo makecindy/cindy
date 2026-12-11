@@ -272,6 +272,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     return id === deviceId ? online :
       remoteResourceConnectionState(status, getPresenceAvailability(id)) !== false;
   }, [deviceId, online, status, getPresenceAvailability, presenceVersion]);
+  const [allActive, setAllActive] = useState(false);
   const [allSnoozed, setAllSnoozed] = useState(false);
   const [allArchived, setAllArchived] = useState(false);
   const statusVersion = useSyncExternalStore(
@@ -328,8 +329,8 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       onOpen={() => onOpenTask(item.session.id, item.session.deviceLinkDeviceId)}
     />
   );
-  const inboxRows = taskSummary.inbox.map(renderTaskRow);
-  const workingRows = taskSummary.working.map(renderTaskRow);
+  const activeVisible = allActive ? taskSummary.sidebarTasks : taskSummary.sidebarTasks.slice(0, TASK_PREVIEW);
+  const activeRows = activeVisible.map(renderTaskRow);
   const snoozedVisible = allSnoozed ? taskSummary.snoozed : taskSummary.snoozed.slice(0, TASK_PREVIEW);
   const snoozedRows = snoozedVisible.map(renderTaskRow);
   const archivedVisible = allArchived ? taskSummary.archived : taskSummary.archived.slice(0, TASK_PREVIEW);
@@ -338,14 +339,18 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
     {[...scheduleHosts].filter(isDeviceOnline).map(id => <TaskScheduleReader key={id} deviceId={id} receive={receiveSchedules} />)}
     {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
-    {inboxRows.length ? (
-      <Section label={t('devices.list.menu.inbox.inbox')}>
-        {joinRows(inboxRows, true, styles)}
-      </Section>
-    ) : null}
-    {workingRows.length ? (
-      <Section label={t('devices.list.menu.inbox.working')}>
-        {joinRows(workingRows, true, styles)}
+    {activeRows.length ? (
+      <Section label={t('devices.glance.recentTasks')}>
+        {joinRows(activeRows, true, styles)}
+        {taskSummary.sidebarTasks.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allActive ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allActive}
+            onPress={() => setAllActive(value => !value)}
+            testID="companion.glance.active.more"
+          />
+        ) : null}
       </Section>
     ) : null}
     {snoozedRows.length ? (
@@ -363,7 +368,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       </Section>
     ) : null}
     {archivedRows.length ? (
-      <Section label={t('devices.list.menu.inbox.archived')}>
+      <Section label={t('devices.list.menu.status.archived')}>
         {joinRows(archivedRows, true, styles)}
         {taskSummary.archived.length > TASK_PREVIEW ? (
           <FoldRow
