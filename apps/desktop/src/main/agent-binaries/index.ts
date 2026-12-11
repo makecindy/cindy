@@ -92,8 +92,10 @@ import type {
   BinaryProvisioner,
   BinaryDownloadProgressPayload,
   CachedBinaryStatus,
+  HotUpdateResult,
   PrepareOpts,
   PrepareResult,
+  ReadyBinaryChangeEvent,
   VendorKey,
   VendorRuntimeState,
 } from './types.js';
@@ -168,6 +170,26 @@ function getBase(kind: AgentBinaryKind): BinaryProvisioner {
 }
 
 const lastReadyPath = new Map<AgentBinaryKind, string>();
+const readyBinaryChangeListeners = new Set<(event: ReadyBinaryChangeEvent) => void>();
+
+export function onReadyBinaryChanged(
+  listener: (event: ReadyBinaryChangeEvent) => void,
+): () => void {
+  readyBinaryChangeListeners.add(listener);
+  return () => {
+    readyBinaryChangeListeners.delete(listener);
+  };
+}
+
+function notifyReadyBinaryChanged(event: ReadyBinaryChangeEvent): void {
+  for (const listener of readyBinaryChangeListeners) {
+    try {
+      listener(event);
+    } catch (error) {
+      log.warn(`ready binary change listener failed for ${event.kind}: ${String((error as Error)?.message ?? error)}`);
+    }
+  }
+}
 
 let piKernelManager: PiKernelManager | undefined;
 export function getPiKernelManager(): PiKernelManager {
@@ -193,6 +215,128 @@ export async function prefetch(
     return true;
   }
   return getBase(kind).prefetch(opts);
+}
+
+export async function hotUpdate(
+  kind: 'claude-code' | 'codex',
+  opts: { manifest?: Manifest; signal?: AbortSignal } = {},
+): Promise<HotUpdateResult> {
+  if (!app.isPackaged) return { ready: false, applied: false, changed: false };
+  const manifest = opts.manifest ?? getCachedManifest();
+  if (!manifest) return { ready: false, applied: false, changed: false };
+  const cfg = CONFIG[kind];
+  const asset = getVendorAsset(manifest, cfg.manifestField);
+  if (!asset) {
+    await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
+    return { ready: false, applied: false, changed: false };
+  }
+  const assetPlatform = asset.file.match(/\/(linux-x64|linux-arm64|darwin-arm64|darwin-x64|win32-x64|win32-arm64)\//)?.[1];
+  if (assetPlatform && assetPlatform !== getPlatformKey()) {
+    return { ready: false, applied: false, changed: false };
+  }
+  const targetVersion = normalizeBinaryVersion(asset.version);
+  if (!targetVersion) return { ready: false, applied: false, changed: false };
+
+  const previousPath = lastReadyPath.get(kind);
+  const previousVersion = previousPath
+    ? await probeBinaryVersion(previousPath, opts.signal).catch(() => null)
+    : null;
+  if (previousPath && previousVersion && isBinaryVersionNotOlder(previousVersion, targetVersion)) {
+    await clearPreparedBinaryDownloads(cfg.vendorKey).catch(() => undefined);
+    return { ready: true, applied: true, changed: false, path: previousPath, version: previousVersion };
+  }
+
+  const base = getBase(kind);
+  const prefetched = await base.prefetch({ manifest, signal: opts.signal });
+  if (!prefetched) return { ready: false, applied: false, changed: false };
+
+  const prepared = await base.prepare({
+    manifest,
+    checkForUpdates: true,
+    allowDownload: false,
+    preserveExistingVersions: true,
+    verifyBinary: async (binaryPath, signal) => {
+      const version = await probeBinaryVersion(binaryPath, signal).catch(() => null);
+      if (!version) return false;
+      if (!isBinaryVersionNotOlder(version, targetVersion)) return false;
+      if (previousVersion && !isBinaryVersionNotOlder(version, previousVersion)) return false;
+      return true;
+    },
+    signal: opts.signal,
+  });
+  const candidatePath = prepared.ready ? prepared.binaryPath : '';
+  const installedVersion = candidatePath
+    ? await probeBinaryVersion(candidatePath, opts.signal).catch(() => null)
+    : null;
+  if (
+    !candidatePath
+    || !installedVersion
+    || !isBinaryVersionNotOlder(installedVersion, targetVersion)
+    || (previousVersion && !isBinaryVersionNotOlder(installedVersion, previousVersion))
+  ) {
+    return {
+      ready: hasPreparedBinaryDownload(cfg.vendorKey, asset),
+      applied: false,
+      changed: false,
+    };
+  }
+
+  const currentReadyPath = lastReadyPath.get(kind);
+  if (currentReadyPath && currentReadyPath !== previousPath) {
+    const currentVersion = await probeBinaryVersion(currentReadyPath, opts.signal).catch(() => null);
+    if (currentVersion && isBinaryVersionNotOlder(currentVersion, installedVersion)) {
+      return {
+        ready: true,
+        applied: true,
+        changed: false,
+        path: currentReadyPath,
+        version: currentVersion,
+      };
+    }
+  }
+
+  const changed = candidatePath !== currentReadyPath;
+  lastReadyPath.set(kind, candidatePath);
+  if (changed) {
+    notifyReadyBinaryChanged({
+      kind,
+      previousPath: currentReadyPath,
+      binaryPath: candidatePath,
+      version: installedVersion,
+    });
+  }
+  return {
+    ready: true,
+    applied: true,
+    changed,
+    path: candidatePath,
+    version: installedVersion,
+  };
+}
+
+function resolveManagedVersionDir(
+  kind: 'claude-code' | 'codex',
+  binaryPath: string,
+): { installRoot: string; versionDir: string } | null {
+  const cfg = CONFIG[kind];
+  const installRoot = path.resolve(app.getPath('userData'), cfg.installSubdir);
+  const resolvedBinary = path.resolve(binaryPath);
+  const relative = path.relative(installRoot, resolvedBinary);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  const versionDir = relative.split(path.sep)[0];
+  if (!versionDir) return null;
+  if (path.resolve(installRoot, versionDir, cfg.binaryName) !== resolvedBinary) return null;
+  return { installRoot, versionDir };
+}
+
+export async function cleanupObsoleteVersions(
+  kind: 'claude-code' | 'codex',
+  activeBinaryPath: string,
+): Promise<void> {
+  if (!app.isPackaged || !activeBinaryPath) return;
+  const managed = resolveManagedVersionDir(kind, activeBinaryPath);
+  if (!managed) return;
+  await getBase(kind).cleanup(managed.versionDir);
 }
 
 export function isVettedAgentBinaryPath(kind: AgentBinaryKind, candidate: string): boolean {
@@ -626,4 +770,12 @@ export function getBaseProvisioner(kind: AgentBinaryKind): BinaryProvisioner {
   return getBase(kind);
 }
 
-export type { BinaryProvisioner, BinaryDownloadProgressPayload, CachedBinaryStatus, PrepareOpts, PrepareResult };
+export type {
+  BinaryProvisioner,
+  BinaryDownloadProgressPayload,
+  CachedBinaryStatus,
+  HotUpdateResult,
+  PrepareOpts,
+  PrepareResult,
+  ReadyBinaryChangeEvent,
+};

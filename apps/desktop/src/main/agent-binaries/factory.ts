@@ -263,7 +263,7 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
           }
           opts = { ...opts, allowDownload: false, checkForUpdates: false };
         }
-        let manifest = getCachedManifest();
+        let manifest = opts?.manifest ?? getCachedManifest();
         if (!manifest) manifest = await fetchManifest(undefined, opts?.signal);
         
         if (!manifest) {
@@ -409,10 +409,18 @@ export function createBinaryProvisioner(config: BinaryProvisionerConfig): Binary
         if (process.platform !== 'win32') {
           try { fs.chmodSync(finalBinPath, 0o755); } catch { }
         }
+        if (opts?.verifyBinary) {
+          const valid = await opts.verifyBinary(finalBinPath, opts.signal);
+          if (!valid) {
+            throw new Error('extracted_binary_verification_failed');
+          }
+        }
         fs.writeFileSync(getVerifiedMarker(config.installSubdir, asset.version), '', 'utf-8');
         failedInstallDirectory = undefined;
 
-        cleanupOldVersions(config.installSubdir, asset.version);
+        if (!opts?.preserveExistingVersions) {
+          cleanupOldVersions(config.installSubdir, asset.version);
+        }
 
         emit({
           status: 'ready',

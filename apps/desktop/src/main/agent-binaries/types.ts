@@ -31,10 +31,13 @@ export interface BinaryProvisioner {
   getState(): Promise<VendorRuntimeState>;
 
   prepare(opts?: {
+    manifest?: Manifest;
     localOnly?: boolean;
     onProgress?: (p: VendorRuntimeState) => void;
     checkForUpdates?: boolean;
     allowDownload?: boolean;
+    preserveExistingVersions?: boolean;
+    verifyBinary?: (binaryPath: string, signal?: AbortSignal) => Promise<boolean>;
     signal?: AbortSignal;
   }): Promise<{ ready: boolean; binaryPath: string; error?: string }>;
 
@@ -44,9 +47,11 @@ export interface BinaryProvisioner {
 }
 
 export interface PrepareOpts {
+  manifest?: Manifest;
   localOnly?: boolean;
   checkForUpdates?: boolean;
   allowDownload?: boolean;
+  preserveExistingVersions?: boolean;
   step?: 1 | 2 | 3;
   totalSteps?: 2 | 3;
   broadcastProgress?: boolean;
@@ -59,6 +64,21 @@ export interface PrepareResult {
   path?: string;
   error?: string;
   downloaded?: boolean;
+}
+
+export interface ReadyBinaryChangeEvent {
+  kind: 'claude-code' | 'codex';
+  previousPath: string | undefined;
+  binaryPath: string;
+  version: string;
+}
+
+export interface HotUpdateResult {
+  ready: boolean;
+  applied: boolean;
+  changed: boolean;
+  path?: string;
+  version?: string;
 }
 
 export interface BinaryDownloadProgressPayload {

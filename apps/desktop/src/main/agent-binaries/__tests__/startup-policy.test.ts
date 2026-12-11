@@ -393,3 +393,176 @@ describe('Linux local discovery before any update download', () => {
     expect(mocks.download).toHaveBeenCalledTimes(broken ? 1 : 0);
   });
 });
+
+describe('live hot-update and obsolete version cleanup', () => {
+  it.each(['darwin', 'win32', 'linux'] as const)('hot-updates Codex in place on %s, preserves old files until next startup cleanup, and notifies once', async (platform) => {
+    await reloadBinaries(platform);
+    const version = newerStableVersion(PINNED_CODEX_VERSION);
+    const source = fs.mkdtempSync(path.join(tempRoot, 'hot-update-codex-'));
+    const binaryName = path.join('bin', platform === 'win32' ? 'codex.exe' : 'codex');
+    writeExecutable(path.join(source, binaryName), `codex-cli ${version}`);
+    fs.writeFileSync(path.join(source, 'codex-package.json'), '{}');
+    const archivePath = path.join(source, 'payload.tar.gz');
+    await createTar({ file: archivePath, cwd: source, gzip: true }, ['bin', 'codex-package.json']);
+    const bytes = fs.readFileSync(archivePath);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const manifest: Manifest = {
+      app: { version: '2.0.0' },
+      codexPackage: {
+        version,
+        file: `codex-package/${version}/runtime.tar.gz`,
+        sha256,
+        size: bytes.length,
+      },
+    };
+    const oldPath = installManaged('codex', PINNED_CODEX_VERSION);
+    await expect(binaries.prepare('codex', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: oldPath });
+
+    mocks.backgroundDownload.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(targetPath, bytes);
+      return { path: targetPath, sha256, size: bytes.length };
+    });
+
+    const events: Array<{ kind: string; previousPath?: string; binaryPath: string; version: string }> = [];
+    const unsubscribe = binaries.onReadyBinaryChanged((event) => events.push(event));
+    try {
+      const [first, second] = await Promise.all([
+        binaries.hotUpdate('codex', { manifest }),
+        binaries.hotUpdate('codex', { manifest }),
+      ]);
+      const nextPath = path.join(mocks.userDataDir, 'codex-package', version, binaryName);
+      expect([first.applied, second.applied]).toEqual([true, true]);
+      expect([first.changed, second.changed].filter(Boolean)).toHaveLength(1);
+      expect(binaries.getReadyBinaryPath('codex')).toBe(nextPath);
+      expect(fs.existsSync(oldPath)).toBe(true);
+      expect(fs.existsSync(nextPath)).toBe(true);
+      expect(events).toEqual([{
+        kind: 'codex',
+        previousPath: oldPath,
+        binaryPath: nextPath,
+        version,
+      }]);
+      expect(mocks.download).not.toHaveBeenCalled();
+
+      const repeat = await binaries.hotUpdate('codex', { manifest });
+      expect(repeat).toEqual({ ready: true, applied: true, changed: false, path: nextPath, version });
+      expect(events).toHaveLength(1);
+
+      await reloadBinaries(platform);
+      await expect(binaries.prepare('codex', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: nextPath });
+      await binaries.cleanupObsoleteVersions('codex', nextPath);
+      expect(fs.existsSync(nextPath)).toBe(true);
+      expect(fs.existsSync(path.dirname(path.dirname(oldPath)))).toBe(false);
+    } finally {
+      unsubscribe();
+      fs.rmSync(source, { recursive: true, force: true });
+    }
+  });
+
+  it('hot-updates Claude Code in place while preserving the previous version directory', async () => {
+    await reloadBinaries('darwin');
+    const oldPath = installManaged('claude-code', PINNED_CLAUDE_VERSION);
+    await expect(binaries.prepare('claude-code', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: oldPath });
+    const nextVersion = newerStableVersion(PINNED_CLAUDE_VERSION);
+    const archive = gzipSync(Buffer.from(`${nextVersion} (Claude Code)`));
+    const sha256 = createHash('sha256').update(archive).digest('hex');
+    const manifest: Manifest = {
+      app: { version: '2.0.0' },
+      claudeCode: {
+        version: nextVersion,
+        file: `claude-code/${nextVersion}/darwin-arm64/claude.gz`,
+        sha256,
+        size: archive.length,
+      },
+    };
+    mocks.backgroundDownload.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(targetPath, archive);
+      return { path: targetPath, sha256, size: archive.length };
+    });
+    const events: Array<{ kind: string; version: string; binaryPath: string }> = [];
+    const unsubscribe = binaries.onReadyBinaryChanged((event) => events.push(event));
+    try {
+      const result = await binaries.hotUpdate('claude-code', { manifest });
+      const nextPath = path.join(mocks.userDataDir, 'claude-code', nextVersion, 'claude');
+      expect(result).toEqual({ ready: true, applied: true, changed: true, path: nextPath, version: nextVersion });
+      expect(binaries.getReadyBinaryPath('claude-code')).toBe(nextPath);
+      expect(fs.existsSync(oldPath)).toBe(true);
+      expect(events).toEqual([{ kind: 'claude-code', version: nextVersion, binaryPath: nextPath, previousPath: oldPath }]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('never downgrades a newer Linux system Claude binary and ignores system paths during cleanup', async () => {
+    await reloadBinaries('linux');
+    const manifestVersion = newerStableVersion(PINNED_CLAUDE_VERSION);
+    const systemVersion = newerStableVersion(manifestVersion);
+    const archive = gzipSync(Buffer.from(`${manifestVersion} (Claude Code)`));
+    const sha256 = createHash('sha256').update(archive).digest('hex');
+    const systemPath = writeExecutable(path.join(tempRoot, 'system-newer-claude'), `${systemVersion} (Claude Code)`);
+    mocks.systemCommands.set('claude', systemPath);
+    await expect(binaries.prepare('claude-code', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: systemPath });
+    mocks.backgroundDownload.mockClear();
+    const skipped = await binaries.hotUpdate('claude-code', {
+      manifest: {
+        app: { version: '2.0.0' },
+        claudeCode: {
+          version: manifestVersion,
+          file: `claude-code/${manifestVersion}/linux-x64/claude.gz`,
+          sha256,
+          size: archive.length,
+        },
+      },
+    });
+    expect(skipped).toEqual({ ready: true, applied: true, changed: false, path: systemPath, version: systemVersion });
+    expect(mocks.backgroundDownload).not.toHaveBeenCalled();
+    await binaries.cleanupObsoleteVersions('claude-code', systemPath);
+    expect(fs.existsSync(systemPath)).toBe(true);
+  });
+
+  it('keeps the running binary intact and cleans up a broken extracted hot-update', async () => {
+    await reloadBinaries('darwin');
+    const oldPath = installManaged('claude-code', PINNED_CLAUDE_VERSION);
+    await expect(binaries.prepare('claude-code', { ...quiet, localOnly: true })).resolves.toMatchObject({ ready: true, path: oldPath });
+    const nextVersion = newerStableVersion(PINNED_CLAUDE_VERSION);
+    const brokenArchive = gzipSync(Buffer.from('unparseable output'));
+    const sha256 = createHash('sha256').update(brokenArchive).digest('hex');
+    mocks.backgroundDownload.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(targetPath, brokenArchive);
+      return { path: targetPath, sha256, size: brokenArchive.length };
+    });
+    const listener = vi.fn();
+    const unsubscribe = binaries.onReadyBinaryChanged(listener);
+    try {
+      const result = await binaries.hotUpdate('claude-code', {
+        manifest: {
+          app: { version: '2.0.0' },
+          claudeCode: {
+            version: nextVersion,
+            file: `claude-code/${nextVersion}/darwin-arm64/claude.gz`,
+            sha256,
+            size: brokenArchive.length,
+          },
+        },
+      });
+      expect(result).toEqual({ ready: false, applied: false, changed: false });
+      expect(binaries.getReadyBinaryPath('claude-code')).toBe(oldPath);
+      expect(listener).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(mocks.userDataDir, 'claude-code', nextVersion))).toBe(false);
+      expect(binaries.getCachedBinaryStatus('claude-code')).toMatchObject({ binaryReady: true, binaryPath: oldPath });
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('selects the highest semver verified directory in cached binary status when multiple versions coexist', async () => {
+    await reloadBinaries('darwin');
+    installManaged('codex', '0.9.0');
+    installManaged('codex', '0.10.0-beta.1');
+    const stable = installManaged('codex', '0.10.0');
+    expect(binaries.getCachedBinaryStatus('codex')).toMatchObject({
+      binaryReady: true,
+      binaryPath: stable,
+    });
+  });
+});

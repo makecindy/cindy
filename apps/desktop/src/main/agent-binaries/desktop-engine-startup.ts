@@ -11,6 +11,7 @@ export function createDesktopEngineStartup(ports: {
   hasCachedManifest(): boolean;
   fetchManifest(timeoutMs: number): Promise<unknown>;
   prepare(kind: AgentBinaryKind, options: PrepareOpts): Promise<PrepareResult>;
+  cleanupObsoleteVersions?(kind: 'claude-code' | 'codex', activeBinaryPath: string): Promise<void> | void;
   isClaudeAuthRevoked(): boolean;
   refreshClaudeLoginStatus(): Promise<unknown>;
   ensureRipgrepReady(): unknown;
@@ -39,6 +40,8 @@ export function createDesktopEngineStartup(ports: {
       const localOptions = { localOnly: true, broadcastProgress: false, broadcastFailure: false };
       const claude = await ports.prepare('claude-code', localOptions);
       const codex = await ports.prepare('codex', localOptions);
+      if (claude.ready && claude.path) await ports.cleanupObsoleteVersions?.('claude-code', claude.path);
+      if (codex.ready && codex.path) await ports.cleanupObsoleteVersions?.('codex', codex.path);
       if (claude.ready && !ports.isClaudeAuthRevoked()) void ports.refreshClaudeLoginStatus();
       const engines = {
         claudeCode: { status: claude.ready ? 'passed' as const : 'failed' as const, path: claude.path },

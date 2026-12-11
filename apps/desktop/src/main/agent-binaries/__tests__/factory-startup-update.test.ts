@@ -125,6 +125,47 @@ describe('background downloads handed to the existing installer', () => {
     expect(fs.existsSync(oldPath)).toBe(false);
   });
 
+  it('preserves the existing version directory when preparing a live hot-update and keeps it intact if extraction fails', async () => {
+    const oldPath = installLocal('1.0.0');
+    const provisioner = createBinaryProvisioner(config);
+    await expect(provisioner.prefetch({ manifest: { app: {} } as never })).resolves.toBe(true);
+
+    const result = await provisioner.prepare({
+      manifest: { app: {} } as never,
+      checkForUpdates: true,
+      allowDownload: false,
+      preserveExistingVersions: true,
+    });
+    expect(result).toEqual({ ready: true, binaryPath: path.join(mocks.userDataDir, config.installSubdir, asset.version, 'claude') });
+    expect(fs.readFileSync(result.binaryPath, 'utf8')).toBe('runtime');
+    expect(fs.existsSync(oldPath)).toBe(true);
+    expect(fs.readFileSync(oldPath, 'utf8')).toBe('local');
+    expect(mocks.download).not.toHaveBeenCalled();
+
+    const corruptBytes = Buffer.from('not-a-gzip');
+    mocks.getVendorAsset.mockReturnValue({
+      ...asset,
+      version: '4.0.0',
+      sha256: createHash('sha256').update(corruptBytes).digest('hex'),
+      size: corruptBytes.length,
+    });
+    mocks.backgroundDownload.mockImplementationOnce(async ({ targetPath }: { targetPath: string }) => {
+      fs.writeFileSync(targetPath, corruptBytes);
+      return { path: targetPath, size: corruptBytes.length };
+    });
+    await expect(provisioner.prefetch({ manifest: { app: {} } as never })).resolves.toBe(true);
+    const failed = await provisioner.prepare({
+      manifest: { app: {} } as never,
+      checkForUpdates: true,
+      allowDownload: false,
+      preserveExistingVersions: true,
+    });
+    expect(failed.binaryPath).toBe(result.binaryPath);
+    expect(fs.existsSync(path.join(mocks.userDataDir, config.installSubdir, '4.0.0'))).toBe(false);
+    expect(fs.existsSync(oldPath)).toBe(true);
+    expect(fs.existsSync(result.binaryPath)).toBe(true);
+  });
+
   it('shares a simultaneous background and manual prefetch of the same target', async () => {
     let finish!: () => void;
     const started = Promise.withResolvers<void>();

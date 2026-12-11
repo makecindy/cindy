@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createDesktopEngineStartup } from '../desktop-engine-startup.js';
+import type { AgentBinaryKind } from '../binaryStatus.js';
+import type { PrepareOpts, PrepareResult } from '../types.js';
 
 function startup(hostClientMode: boolean) {
   const download = vi.fn();
@@ -8,6 +10,7 @@ function startup(hostClientMode: boolean) {
   const prefetch = vi.fn();
   const markUnavailable = vi.fn();
   const retryPi = vi.fn(async () => false);
+  const cleanupObsoleteVersions = vi.fn(async () => {});
   const ports = {
     hostClientMode,
     isPackaged: true,
@@ -16,11 +19,12 @@ function startup(hostClientMode: boolean) {
     registerLocalServices: vi.fn(async () => {}),
     hasCachedManifest: vi.fn(() => false),
     fetchManifest: vi.fn(async () => null),
-    prepare: vi.fn(async (_kind, options) => {
+    prepare: vi.fn(async (_kind: AgentBinaryKind, options: PrepareOpts): Promise<PrepareResult> => {
       if (options.localOnly) installCachedArchive();
       else download();
-      return { ready: false as const, error: 'runtime_not_installed' };
+      return { ready: false, error: 'runtime_not_installed' };
     }),
+    cleanupObsoleteVersions,
     isClaudeAuthRevoked: vi.fn(() => false),
     refreshClaudeLoginStatus: vi.fn(async () => {}),
     ensureRipgrepReady: vi.fn(),
@@ -51,10 +55,24 @@ it('registers window services without preparing or updating engines in a package
   expect(ports.onStartupReady).toHaveBeenCalledOnce();
   expect(ports.registerLocalServices).toHaveBeenCalledBefore(ports.onStartupReady);
   for (const enginePort of [
-    ports.hasCachedManifest, ports.fetchManifest, ports.prepare, download, installCachedArchive,
+    ports.hasCachedManifest, ports.fetchManifest, ports.prepare, ports.cleanupObsoleteVersions, download, installCachedArchive,
     ports.createPiRecovery, markUnavailable, retryPi, ports.startBackgroundUpdates, subscribeToManifest,
     prefetch, ports.ensureRipgrepReady,
   ]) expect(enginePort).not.toHaveBeenCalled();
+});
+
+it('cleans obsolete version directories for ready claude-code and codex on embedded startup', async () => {
+  const { ports } = startup(false);
+  ports.prepare.mockImplementation(async (kind) => {
+    if (kind === 'claude-code') return { ready: true, path: '/userData/claude-code/2.0.0/claude' };
+    if (kind === 'codex') return { ready: true, path: '/userData/codex-package/0.177.1/bin/codex' };
+    return { ready: false, error: 'runtime_not_installed' };
+  });
+  const engineStartup = createDesktopEngineStartup(ports);
+  await engineStartup.checkEnvironment();
+  expect(ports.cleanupObsoleteVersions).toHaveBeenCalledTimes(2);
+  expect(ports.cleanupObsoleteVersions).toHaveBeenNthCalledWith(1, 'claude-code', '/userData/claude-code/2.0.0/claude');
+  expect(ports.cleanupObsoleteVersions).toHaveBeenNthCalledWith(2, 'codex', '/userData/codex-package/0.177.1/bin/codex');
 });
 
 it('keeps packaged embedded startup on the local engine path when engines are missing', async () => {

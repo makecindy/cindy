@@ -46,6 +46,35 @@ function isExecutableFile(candidate: string): boolean {
   }
 }
 
+function parseVersionDirectory(name: string): { core: number[]; prerelease: string | null } | null {
+  const match = /^v?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(name.trim());
+  if (!match) return null;
+  return {
+    core: match[1].split('.').map(part => Number.parseInt(part, 10)),
+    prerelease: match[2] ?? null,
+  };
+}
+
+function compareVersionDirectoriesDesc(left: string, right: string): number {
+  const parsedLeft = parseVersionDirectory(left);
+  const parsedRight = parseVersionDirectory(right);
+  if (parsedLeft && parsedRight) {
+    const maxLen = Math.max(parsedLeft.core.length, parsedRight.core.length);
+    for (let i = 0; i < maxLen; i += 1) {
+      const a = parsedLeft.core[i] ?? 0;
+      const b = parsedRight.core[i] ?? 0;
+      if (a !== b) return b - a;
+    }
+    if (parsedLeft.prerelease === null && parsedRight.prerelease !== null) return -1;
+    if (parsedLeft.prerelease !== null && parsedRight.prerelease === null) return 1;
+    if (parsedLeft.prerelease !== null && parsedRight.prerelease !== null) {
+      return parsedRight.prerelease.localeCompare(parsedLeft.prerelease, undefined, { numeric: true });
+    }
+    return 0;
+  }
+  return right.localeCompare(left, undefined, { numeric: true });
+}
+
 export function readCachedBinaryStatus(options: ReadBinaryStatusOptions): CachedBinaryStatus {
   if (options.cachedPath && isExecutableFile(options.cachedPath)) {
     return { binaryReady: true, binaryPath: options.cachedPath };
@@ -60,10 +89,13 @@ export function readCachedBinaryStatus(options: ReadBinaryStatusOptions): Cached
   const layout = AGENT_BINARY_LAYOUT[options.kind];
   const installRoot = path.join(options.userDataDir, layout.installSubdir);
   try {
-    for (const entry of fs.readdirSync(installRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const binary = path.join(installRoot, entry.name, layout.binaryName);
-      if (fs.existsSync(binary) && fs.existsSync(path.join(installRoot, entry.name, '.verified'))) {
+    const verifiedDirectories = fs.readdirSync(installRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort(compareVersionDirectoriesDesc);
+    for (const directory of verifiedDirectories) {
+      const binary = path.join(installRoot, directory, layout.binaryName);
+      if (fs.existsSync(binary) && fs.existsSync(path.join(installRoot, directory, '.verified'))) {
         return { binaryReady: true, binaryPath: binary };
       }
     }
