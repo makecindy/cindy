@@ -485,29 +485,35 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     vi.useFakeTimers({ now });
     const sevenDay = (utilization: number) => ({ sevenDay: { utilization, resetsAt: Math.floor((now + 5 * 86_400_000) / 1000) } });
     const pool = () => store.readPoolRecords('anthropic:work')[0];
-    for (const sessionId of ['booked', 'slow']) accounts.bindings.set(`anthropic|task:${sessionId}`, 'work');
+    for (const sessionId of ['booked', 'slow', 'later']) accounts.bindings.set(`anthropic|task:${sessionId}`, 'work');
+    const bookTurn = (sessionId: string, seconds: number, usd: number) => {
+      vi.setSystemTime(at(seconds));
+      settleLocalCapacityTurn(sessionId, 1);
+      const finish = beginLocalCapacityBooking(sessionId, true, 1);
+      recordSubscriptionCapacityTurn({
+        sessionId, agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
+        billingRoute: 'subscription', atMs: at(seconds),
+        money: { amount: usd, currency: 'USD', kind: 'actual-cost', approximate: false },
+        tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+      }, store);
+      finish?.();
+    };
     observeClaudeCapacityQuota('work', sevenDay(12), at(0), store);
     markLocalCapacityTurnInFlight('booked', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
-    vi.setSystemTime(at(100));
-    settleLocalCapacityTurn('booked', 1);
-    const finishBooked = beginLocalCapacityBooking('booked', true, 1);
-    recordSubscriptionCapacityTurn({
-      sessionId: 'booked', agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5',
-      billingRoute: 'subscription', atMs: at(100),
-      money: { amount: 100, currency: 'USD', kind: 'actual-cost', approximate: false },
-      tokens: { inputTokens: 200_000, outputTokens: 20_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
-    }, store);
-    finishBooked?.();
+    bookTurn('booked', 100, 100);
     markLocalCapacityTurnInFlight('slow', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
     vi.setSystemTime(at(200));
     observeClaudeCapacityQuota('work', sevenDay(22), at(200), store);
+    vi.setSystemTime(at(210));
+    markLocalCapacityTurnInFlight('later', 'anthropic', 'claude-opus-5-5', 'claude-code', false, 1);
+    bookTurn('later', 240, 40);
     vi.setSystemTime(at(250));
     settleLocalCapacityTurn('slow', 1);
     const finishSlow = beginLocalCapacityBooking('slow', true, 1);
     vi.setSystemTime(at(250 + 3 * 60));
     observeClaudeCapacityQuota('work', sevenDay(23), at(250 + 3 * 60), store);
     expect(pool()?.samples).toEqual([]);
-    expect(pool()?.active?.pendingCut).toMatchObject({ usedPercent: 22, segmentUsd: 100 });
+    expect(pool()?.active).toMatchObject({ segmentUsd: 40, pendingCut: { usedPercent: 22, segmentUsd: 100 } });
 
     store.flush();
     // reset-modules: 模拟应用重启，在途对话表随进程重新开始
@@ -515,10 +521,10 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     const relaunched = await import('../subscriptionCapacityRuntime.js');
     const { SubscriptionCapacityStore: RelaunchedStore } = await import('../subscriptionCapacityStore.js');
     const relaunchedStore = new RelaunchedStore(() => file, 0);
-    relaunched.observeClaudeCapacityQuota('work', sevenDay(23), at(500), relaunchedStore);
+    relaunched.observeClaudeCapacityQuota('work', sevenDay(30), at(500), relaunchedStore);
     const [afterRelaunch] = relaunchedStore.readPoolRecords('anthropic:work');
     expect(afterRelaunch?.samples).toEqual([]);
-    expect(afterRelaunch?.active).toMatchObject({ baselineUsedPercent: 22 });
+    expect(afterRelaunch?.active).toMatchObject({ baselineUsedPercent: 30, segmentUsd: 0 });
     expect(afterRelaunch?.active?.pendingCut).toBeUndefined();
     finishSlow?.();
   });

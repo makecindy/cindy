@@ -606,14 +606,15 @@ export function observeCapacityQuota(
     || !turnsInFlight
     || (typeof input.localTurnsUnbookedSinceMs === 'number' && input.localTurnsUnbookedSinceMs >= pendingCut.atMs)
   );
-  const droppedPending: DiscardedCapacitySegment | undefined = pendingCut && pendingUnverifiable && pendingCut.segmentTurns > 0
+  const droppedPending: DiscardedCapacitySegment | undefined = pendingCut && pendingUnverifiable
+    && pendingCut.segmentTurns + active.segmentTurns > 0
     ? {
         reason: 'turn-tracking-restarted',
-        turns: pendingCut.segmentTurns,
+        turns: pendingCut.segmentTurns + active.segmentTurns,
         droppedSamples: 0,
-        usd: pendingCut.segmentUsd,
+        usd: pendingCut.segmentUsd + active.segmentUsd,
         baselineUsedPercent: pendingCut.baselineUsedPercent,
-        lastUsedPercent: pendingCut.usedPercent,
+        lastUsedPercent: active.lastUsedPercent,
         usedPercent,
         resetShiftMinutes: null,
       }
@@ -651,7 +652,14 @@ export function observeCapacityQuota(
     && hasLocalSpend
     && nextActive.pendingCut === undefined
     && deltaPercent >= minDelta * CAPACITY_IN_FLIGHT_CUT_DELTA_MULTIPLIER;
-  if (deltaPercent >= minDelta && (!turnsInFlight || freezeWhileTurnsRun)) {
+  if (pendingUnverifiable) {
+    nextActive = {
+      ...nextActive,
+      baselineUsedPercent: usedPercent,
+      baselineAtMs: atMs,
+      ...EMPTY_CAPACITY_SEGMENT,
+    };
+  } else if (deltaPercent >= minDelta && (!turnsInFlight || freezeWhileTurnsRun)) {
     if (freezeWhileTurnsRun) {
       nextActive = {
         ...nextActive,

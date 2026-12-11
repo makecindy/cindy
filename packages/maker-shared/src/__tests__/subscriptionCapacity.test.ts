@@ -140,11 +140,11 @@ describe('subscriptionCapacity', () => {
     expect(idle.record.samples[1]?.fullUsd).toBeCloseTo(2_000, 6);
     expect(computeCapacityEstimate(idle.record, { nowMs: at(400) }).fullUsd).toBeCloseTo(2_000, 6);
 
-    const relaunched = observeCapacityQuota(restored, { ...quota, localTurnTrackerId: 'launch-b', usedPercent: 23, atMs: at(600) });
+    const relaunched = observeCapacityQuota(secondTurn, { ...quota, localTurnTrackerId: 'launch-b', usedPercent: 29, atMs: at(600) });
     expect(relaunched.record.samples).toEqual([]);
-    expect(relaunched.record.active).toMatchObject({ baselineUsedPercent: 22, segmentUsd: 0 });
+    expect(relaunched.record.active).toMatchObject({ baselineUsedPercent: 29, segmentUsd: 0, segmentTurns: 0 });
     expect(relaunched.record.active?.pendingCut).toBeUndefined();
-    expect(relaunched.discardedSegment).toMatchObject({ reason: 'turn-tracking-restarted', turns: 1, usd: 100 });
+    expect(relaunched.discardedSegment).toMatchObject({ reason: 'turn-tracking-restarted', turns: 3, usd: 260 });
 
     const reset = observeCapacityQuota(frozen.record, {
       ...quota, usedPercent: 2, resetsAtMs: RESET_MS + 7 * 86_400_000, atMs: at(500), ...launch, localTurnInFlight: true, localTurnsUnbookedSinceMs: at(100),
