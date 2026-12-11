@@ -74,9 +74,22 @@ export const SCROLL_IN_PAGE_FN = `function (element, selector, dx, dy) {
   var y = Math.round(target.scrollTop);
   var maxX = Math.max(0, Math.round(target.scrollWidth - target.clientWidth));
   var maxY = Math.max(0, Math.round(target.scrollHeight - target.clientHeight));
-  var rtl = maxX > 0 && getComputedStyle(target).direction === "rtl";
-  var leftEdge = rtl ? -maxX : 0;
-  var rightEdge = rtl ? 0 : maxX;
+  var style = getComputedStyle(target);
+  var mode = style.writingMode;
+  var vertical = mode !== "horizontal-tb";
+  var inlineReversed = (style.direction === "rtl") !== (mode === "sideways-lr");
+  var blockReversed = mode === "vertical-rl" || mode === "sideways-rl";
+  if (target !== root && /^(inline-)?flex$/.test(style.display)) {
+    if (style.flexDirection === "row-reverse") inlineReversed = !inlineReversed;
+    if (style.flexDirection === "column-reverse") blockReversed = !blockReversed;
+  }
+  var edges = function (offset, extent, reversed) {
+    var lower = reversed ? -extent : 0;
+    var upper = reversed ? 0 : extent;
+    return { atLower: extent === 0 || offset <= lower + 1, atUpper: extent === 0 || offset >= upper - 1 };
+  };
+  var horizontalEdges = edges(x, maxX, vertical ? blockReversed : inlineReversed);
+  var verticalEdges = edges(y, maxY, vertical ? inlineReversed : blockReversed);
   var movedX = Math.round(target.scrollLeft - beforeX);
   var movedY = Math.round(target.scrollTop - beforeY);
   return {
@@ -84,7 +97,8 @@ export const SCROLL_IN_PAGE_FN = `function (element, selector, dx, dy) {
     target: target === root ? "page" : "element",
     scroll: {
       x: x, y: y, maxX: maxX, maxY: maxY, movedX: movedX, movedY: movedY,
-      atTop: y <= 1, atBottom: y >= maxY - 1, atLeft: x <= leftEdge + 1, atRight: x >= rightEdge - 1
+      atTop: verticalEdges.atLower, atBottom: verticalEdges.atUpper,
+      atLeft: horizontalEdges.atLower, atRight: horizontalEdges.atUpper
     }
   };
 }`;

@@ -88,9 +88,8 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
   return Object.keys(result).length ? result as ToolResultDiagnostics : undefined;
 }
 
-const MAX_DIAGNOSTIC_TEXT_LENGTH = 1024 * 1024;
-
 export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true): ToolResultDiagnostics | undefined {
+  const maxDiagnosticTextLength = 1024 * 1024;
   let value = content;
   let isError = false;
   for (let layer = 0; layer < 2 && typeof value === 'string'; layer += 1) {
@@ -108,7 +107,7 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       text = text.slice(16, -17).trim();
       isError = true;
     }
-    if (text.length > MAX_DIAGNOSTIC_TEXT_LENGTH) return isError ? { isError: true } : undefined;
+    if (text.length > maxDiagnosticTextLength) return isError ? { isError: true } : undefined;
     if (!text.startsWith('{') && !text.startsWith('"')) return isError ? { isError: true } : undefined;
     try { value = JSON.parse(text); } catch { return isError ? { isError: true } : undefined; }
   }
@@ -122,7 +121,7 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     let payload: unknown;
     if (block.type === 'text' && typeof block.text === 'string') {
       if (rest.length === 0) payload = block.text;
-      else if (block.text.length <= MAX_DIAGNOSTIC_TEXT_LENGTH && rest.every(item => object(item).type === 'image')) {
+      else if (block.text.length <= maxDiagnosticTextLength && rest.every(item => object(item).type === 'image')) {
         try {
           const batch = object(JSON.parse(block.text));
           if (batch.action === 'batch' && batch.ok === false && batch.tool === undefined && Array.isArray(batch.steps)) payload = batch;

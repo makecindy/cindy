@@ -13,19 +13,22 @@ interface FakeNode {
   clientWidth: number;
   clientHeight: number;
   parentElement: FakeNode | null;
-  style: { overflowX: string; overflowY: string; direction: 'ltr' | 'rtl' };
+  reverseX: boolean;
+  reverseY: boolean;
+  style: { overflowX: string; overflowY: string; direction: string; writingMode: string; display: string; flexDirection: string };
   scrollBy(options: { left: number; top: number }): void;
 }
 
 function node(scrollHeight: number, overflowY: string, parentElement: FakeNode | null = null): FakeNode {
   return {
     nodeType: 1, scrollLeft: 0, scrollTop: 0, scrollWidth: 100, scrollHeight, clientWidth: 100, clientHeight: 100,
-    parentElement, style: { overflowX: 'visible', overflowY, direction: 'ltr' },
+    parentElement, reverseX: false, reverseY: false,
+    style: { overflowX: 'visible', overflowY, direction: 'ltr', writingMode: 'horizontal-tb', display: 'block', flexDirection: 'row' },
     scrollBy({ left, top }) {
       const maxX = this.scrollWidth - this.clientWidth;
-      const rtl = this.style.direction === 'rtl';
-      this.scrollLeft = Math.max(rtl ? -maxX : 0, Math.min(rtl ? 0 : maxX, this.scrollLeft + left));
-      this.scrollTop = Math.max(0, Math.min(this.scrollHeight - this.clientHeight, this.scrollTop + top));
+      const maxY = this.scrollHeight - this.clientHeight;
+      this.scrollLeft = Math.max(this.reverseX ? -maxX : 0, Math.min(this.reverseX ? 0 : maxX, this.scrollLeft + left));
+      this.scrollTop = Math.max(this.reverseY ? -maxY : 0, Math.min(this.reverseY ? 0 : maxY, this.scrollTop + top));
     },
   };
 }
@@ -78,26 +81,42 @@ describe('browser scroll', () => {
   });
 
   it.each([
-    ['page', 'ltr'], ['page', 'rtl'], ['element', 'ltr'], ['element', 'rtl'],
-  ] as const)('reports physical horizontal edges for a %s with %s direction', (area, direction) => {
+    ['page', 'horizontal-tb', 'ltr', 'block', 'row', false, false],
+    ['page', 'horizontal-tb', 'rtl', 'block', 'row', true, false],
+    ['page', 'horizontal-tb', 'ltr', 'flex', 'column-reverse', false, false],
+    ['page', 'vertical-rl', 'rtl', 'block', 'row', true, true],
+    ['element', 'horizontal-tb', 'ltr', 'block', 'column-reverse', false, false],
+    ['element', 'horizontal-tb', 'ltr', 'inline-flex', 'column-reverse', false, true],
+    ['element', 'horizontal-tb', 'rtl', 'flex', 'column-reverse', true, true],
+    ['element', 'horizontal-tb', 'ltr', 'flex', 'row-reverse', true, false],
+    ['element', 'horizontal-tb', 'rtl', 'flex', 'row-reverse', false, false],
+    ['element', 'vertical-rl', 'ltr', 'flex', 'row-reverse', true, true],
+    ['element', 'vertical-rl', 'ltr', 'flex', 'column-reverse', false, false],
+    ['element', 'vertical-lr', 'rtl', 'block', 'row', false, true],
+    ['element', 'sideways-rl', 'ltr', 'block', 'row', true, false],
+    ['element', 'sideways-lr', 'ltr', 'block', 'row', false, true],
+  ] as const)('reports physical edges for %s in %s, %s, %s, %s', (area, writingMode, direction, display, flexDirection, reverseX, reverseY) => {
     const { root, feed, context } = page(3000);
     const target = area === 'page' ? root : feed;
     target.scrollWidth = 300;
-    target.style.overflowX = 'auto';
-    target.style.direction = direction;
-    const rtl = direction === 'rtl';
-    const inward = rtl ? -1 : 1;
+    target.scrollHeight = 300;
+    target.reverseX = reverseX;
+    target.reverseY = reverseY;
+    target.style = { overflowX: 'auto', overflowY: 'auto', writingMode, direction, display, flexDirection };
+    const inwardX = reverseX ? -1 : 1;
+    const inwardY = reverseY ? -1 : 1;
     const element = area === 'page' ? 'null' : 'item';
-    const scroll = (delta: number) => runInNewContext(
-      `(${SCROLL_IN_PAGE_FN})(${element}, null, ${delta}, 0)`,
+    const scroll = (distance: number) => runInNewContext(
+      `(${SCROLL_IN_PAGE_FN})(${element}, null, ${inwardX * distance}, ${inwardY * distance})`,
       context,
     );
 
-    expect(scroll(-inward * 50)).toMatchObject({ target: area, scrolled: false,
-      scroll: { x: 0, maxX: 200, movedX: 0, atLeft: !rtl, atRight: rtl } });
-    expect(scroll(inward * 50)).toMatchObject({ scrolled: true,
-      scroll: { x: inward * 50, movedX: inward * 50, atLeft: false, atRight: false } });
-    expect(scroll(inward * 200)).toMatchObject({ scroll: { x: inward * 200, movedX: inward * 150, atLeft: rtl, atRight: !rtl } });
+    expect(scroll(-50)).toMatchObject({ target: area, scrolled: false,
+      scroll: { x: 0, y: 0, maxX: 200, maxY: 200, movedX: 0, movedY: 0, atLeft: !reverseX, atRight: reverseX, atTop: !reverseY, atBottom: reverseY } });
+    expect(scroll(50)).toMatchObject({ scrolled: true,
+      scroll: { x: inwardX * 50, y: inwardY * 50, movedX: inwardX * 50, movedY: inwardY * 50, atLeft: false, atRight: false, atTop: false, atBottom: false } });
+    expect(scroll(200)).toMatchObject({ scroll: { x: inwardX * 200, y: inwardY * 200, movedX: inwardX * 150, movedY: inwardY * 150,
+      atLeft: reverseX, atRight: !reverseX, atTop: reverseY, atBottom: !reverseY } });
   });
 
   it('preserves selectors containing special characters without inserting them literally into generated code', () => {
@@ -119,7 +138,7 @@ describe('browser scroll', () => {
   it('turns non-finite deltas into no movement when constructing the scroll function', () => {
     const { context } = page(3000);
     const fn = buildScrollFnSource({ deltaX: Number.NaN, deltaY: Number.POSITIVE_INFINITY });
-    expect(runInNewContext(`(${fn})()`, context)).toMatchObject({ scrolled: false, scroll: { x: 0, y: 0 } });
+    expect(runInNewContext(`(${fn})()`, context)).toMatchObject({ scrolled: false, scroll: { x: 0, y: 0, maxX: 0, atLeft: true, atRight: true } });
   });
 
   it('dispatches scroll on the dedicated browser as a fixed in-page function on the referenced element', () => {
