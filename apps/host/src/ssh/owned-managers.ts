@@ -29,7 +29,7 @@ ${stop ? 'kill "$PID" 2>/dev/null; i=0; while ours; do if [ "$i" -eq 25 ]; then 
 
 async function ccProcess(io: ManagerHost, stop = false) {
   const script = ccManagerProcessScript(stop);
-  const result = await io.exec(`bash -c ${shellQuoteSh(script)}`, { timeoutMs: 5_000, label: stop ? 'cc-mgr-upgrade-stop' : 'cc-mgr-alive' });
+  const result = await io.exec(`bash -c ${shellQuoteSh(script)}`, { timeoutMs: stop ? 15_000 : 5_000, label: stop ? 'cc-mgr-upgrade-stop' : 'cc-mgr-alive' });
   if (result.exitCode !== 0) throw new Error('Could not verify the CC manager process');
   return result.stdout.trim() === 'ALIVE';
 }

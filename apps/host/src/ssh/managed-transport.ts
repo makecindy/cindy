@@ -1,12 +1,14 @@
 import type { RemoteHost } from '@cindy/maker-remote-ssh';
 
-export function managedSshTransport(host: RemoteHost, check: () => void, signal?: AbortSignal):
+export function managedSshTransport(
+  host: RemoteHost, check: () => void, signal?: AbortSignal, beforeDispatch = check,
+):
   Pick<RemoteHost, 'id' | 'exec' | 'execStream'> {
   return {
     id: host.id,
     async exec(command, options) {
       check();
-      const result = await host.exec(command, { ...options, signal, beforeDispatch: check, beforeInput: check });
+      const result = await host.exec(command, { ...options, signal, beforeDispatch, beforeInput: check });
       check();
       return result;
     },

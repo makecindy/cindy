@@ -7,9 +7,10 @@ import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { buildAgentProxyMarkerContent } from '../../../desktop/src/main/remote-ssh/agentProxyMarkerCore.ts';
 import { sshHostPrefsPath } from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.ts';
+import { createOwnedProxy } from './owned-proxy.ts';
 import { createOwnedSshRuntime } from './owned-runtime.ts';
 
-async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => {}, writeMarker = () => {} } = {}) {
+async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, writeMarker = () => 0, beforeStop = () => {} } = {}) {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'owned-ssh-proxy-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const config = { id: 'fixture', hostname: 'fixture.invalid' };
@@ -37,13 +38,16 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => {},
       } };
     },
     async exec(_command, options) {
+      if (options.label === 'kill-codex-daemon') beforeStop();
+      options.beforeDispatch?.();
+      let exitCode = 0;
       if (options.label === 'write-agent-proxy-marker') {
-        marker = options.input;
-        markerWrites.push(marker.trim());
-        writeMarker();
+        markerWrites.push(options.input.trim());
+        exitCode = writeMarker(options.input.trim()) ?? 0;
+        if (exitCode === 0) marker = options.input;
       }
-      if (options.label === 'kill-codex-daemon') stopDaemon();
-      return { stdout: options.label === 'read-agent-proxy-marker' ? marker : '', stderr: '', exitCode: 0 };
+      if (options.label === 'kill-codex-daemon') exitCode = stopDaemon() ?? 0;
+      return { stdout: options.label === 'read-agent-proxy-marker' ? marker : '', stderr: '', exitCode };
     },
     async ensureRemoteForward({ admission }) {
       admission.assertCurrent();
@@ -185,5 +189,115 @@ test('owned SSH proxy retries a deferred change after a transient failure', asyn
 
   await fixture.afterTurnSettled();
   assert.equal(fixture.markerWrites.at(-1), proxyMarker(17894));
+  assert.deepEqual(fixture.trace, ['open']);
+});
+
+for (const rollbackFails of [false, true]) {
+  test('owned SSH proxy retries a nonzero daemon stop with rollback ' + (rollbackFails ? 'failure' : 'success'), async t => {
+    let live = true;
+    let stops = 0;
+    const fixture = await ownedProxyFixture(t, {
+      live: () => live,
+      stopDaemon: () => ++stops === 1 ? 3 : 0,
+      writeMarker: content => rollbackFails && content === proxyMarker(17893) ? 1 : 0,
+    });
+    await fixture.writePrefs({ ...fixture.agentProxy, remotePort: 17894 });
+    await fixture.connect();
+
+    live = false;
+    await fixture.afterTurnSettled();
+    assert.equal(stops, 1);
+    assert.deepEqual(fixture.markerWrites, [proxyMarker(17894), proxyMarker(17893)]);
+    assert.deepEqual(fixture.trace, []);
+
+    await fixture.afterTurnSettled();
+    assert.equal(stops, 2);
+    assert.deepEqual(fixture.markerWrites, [17894, 17893, ...(rollbackFails ? [] : [17894])].map(proxyMarker));
+    assert.deepEqual(fixture.trace, ['open']);
+  });
+}
+
+test('owned SSH proxy rolls back and defers if a turn begins at stop dispatch', async t => {
+  let live = true;
+  let startAtDispatch = true;
+  let stops = 0;
+  const fixture = await ownedProxyFixture(t, {
+    live: () => live,
+    beforeStop() { if (startAtDispatch) { startAtDispatch = false; live = true; } },
+    stopDaemon() { stops++; },
+  });
+  await fixture.writePrefs({ ...fixture.agentProxy, remotePort: 17894 });
+  await fixture.connect();
+  live = false;
+
+  await fixture.afterTurnSettled();
+  assert.equal(stops, 0);
+  assert.deepEqual(fixture.markerWrites, [17894, 17893].map(proxyMarker));
+  assert.deepEqual(fixture.trace, []);
+
+  live = false;
+  await fixture.afterTurnSettled();
+  assert.equal(stops, 1);
+  assert.deepEqual(fixture.trace, ['open']);
+});
+
+test('owned SSH proxy does not rebuild a live forward from env or installer while a marker change is pending', async t => {
+  let live = false;
+  let marker = proxyMarker(17893);
+  let pref = { enabled: true, mode: 'tunnel', localHost: '127.0.0.1', localPort: 7890, remotePort: 17893 };
+  const check = () => {};
+  const trace = [];
+  const host = {
+    id: 'fixture', getStatus: () => 'ready',
+    async exec(_command, options) {
+      options.beforeDispatch();
+      if (options.label === 'write-agent-proxy-marker') marker = options.input;
+      if (options.label === 'kill-codex-daemon') trace.push('stop');
+      return { stdout: marker, exitCode: 0 };
+    },
+    async ensureRemoteForward({ preferredRemotePort }) {
+      trace.push(preferredRemotePort);
+      return { async close() { trace.push('close'); } };
+    },
+  };
+  const proxy = createOwnedProxy({
+    pref: () => pref, live: () => live, capture: async () => check, changed() {}, retirement: new AbortController().signal,
+  });
+  t.after(() => proxy.close());
+  await proxy.reconcile(host, check);
+  live = true;
+  pref = { ...pref, remotePort: 17894 };
+  assert.equal((await proxy.reconcile(host, check)).deferredForLiveTurn, true);
+
+  assert.equal((await proxy.env(host, check)).HTTP_PROXY, 'http://127.0.0.1:17893');
+  assert.equal((await proxy.installer(host, check)()).trim(), proxyMarker(17893));
+  assert.deepEqual(trace, [17893]);
+
+  live = false;
+  await proxy.retryDeferred();
+  assert.equal(marker.trim(), proxyMarker(17894));
+  assert.deepEqual(trace, [17893, 'stop', 'close', 17894]);
+});
+
+test('owned SSH proxy processes the only settle event when it arrives during rollback', async t => {
+  let live = true;
+  let stops = 0;
+  let settledDuringRollback;
+  const fixture = await ownedProxyFixture(t, {
+    live: () => live,
+    stopDaemon: () => ++stops === 1 ? 3 : 0,
+    writeMarker(content) {
+      if (content === proxyMarker(17893)) settledDuringRollback = fixture.afterTurnSettled();
+    },
+  });
+  await fixture.writePrefs({ ...fixture.agentProxy, remotePort: 17894 });
+  await fixture.connect();
+  live = false;
+
+  await fixture.afterTurnSettled();
+  assert.ok(settledDuringRollback);
+  await settledDuringRollback;
+  assert.equal(stops, 2);
+  assert.deepEqual(fixture.markerWrites, [17894, 17893, 17894].map(proxyMarker));
   assert.deepEqual(fixture.trace, ['open']);
 });

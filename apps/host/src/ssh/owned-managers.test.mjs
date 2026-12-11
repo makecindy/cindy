@@ -27,7 +27,7 @@ async function remoteHome(t) {
       return child;
     },
     managerArgs: [path.join(dir, 'cc-mgr.mjs'), '--socket', path.join(dir, 'cc-mgr.sock')],
-    exec: (stop, env = {}) => run('bash', ['-c', ccManagerProcessScript(stop)], { env: { ...process.env, HOME: home, ...env }, timeout: 5_000 }),
+    exec: (stop, env = {}) => run('bash', ['-c', ccManagerProcessScript(stop)], { env: { ...process.env, HOME: home, ...env }, timeout: 15_000 }),
     async psReusedAfter(calls) {
       const bin = path.join(home, 'bin');
       await mkdir(bin);
@@ -39,7 +39,7 @@ async function remoteHome(t) {
   };
 }
 
-const posix = { skip: process.platform === 'win32', timeout: 10_000 };
+const posix = { skip: process.platform === 'win32', timeout: 20_000 };
 const alive = child => child.exitCode === null && child.signalCode === null;
 
 test('CC manager stop leaves a reused foreign PID running and lets the upgrade continue', posix, async t => {
