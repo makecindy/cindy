@@ -4086,6 +4086,7 @@
         "imported": "Já importadas",
         "sourceError": "Não foi possível ler o histórico de {{name}}"
       },
+      "directoryUnconfirmed": "Estado da pasta por confirmar",
       "missingDir": "Pasta em falta",
       "groupTasks_one": "{{count}} tarefa",
       "groupTasks_other": "{{count}} tarefas",

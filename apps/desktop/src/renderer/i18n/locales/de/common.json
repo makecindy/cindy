@@ -4038,6 +4038,7 @@
         "imported": "Bereits importiert",
         "sourceError": "Verlauf von {{name}} konnte nicht gelesen werden"
       },
+      "directoryUnconfirmed": "Ordnerstatus noch unbestätigt",
       "missingDir": "Ordner fehlt",
       "groupTasks_one": "{{count}} Aufgabe",
       "groupTasks_other": "{{count}} Aufgaben",

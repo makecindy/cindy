@@ -3999,6 +3999,7 @@
         "imported": "已经导入过的任务",
         "sourceError": "{{name}} 的记录读不出来"
       },
+      "directoryUnconfirmed": "目录状态尚未确认",
       "missingDir": "原文件夹已不存在",
       "groupTasks_other": "{{count}} 个任务",
       "dialogue": "对话",
