@@ -16,6 +16,7 @@ export function createSessionPreferenceWriter(
   captureWrite: (caller: PreferenceCaller) => () => void,
   windowCall: (operation: PreferenceWindowOperation, signal: AbortSignal) => Promise<unknown>,
   publish: (pref: SessionModelPreference, owner: DataOwnerPushStamp) => void,
+  assertOwner: (owner: DataOwnerPushStamp) => void,
 ) {
   let tail = Promise.resolve();
   return async (raw: unknown, caller: PreferenceCaller): Promise<void> => {
@@ -47,6 +48,7 @@ export function createSessionPreferenceWriter(
       admit();
       const saved = await windowCall({ method: 'preference.applySessionModel', owner: caller.owner, ticket }, signal);
       current();
+      assertOwner(caller.owner);
       if (saved !== ticket) throwIpcError('PRECONDITION_FAILED', 'Preference was not saved');
       publish(pref, caller.owner);
     });

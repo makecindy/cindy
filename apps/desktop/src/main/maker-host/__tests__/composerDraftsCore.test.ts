@@ -555,6 +555,24 @@ describe('composerDraftsCore', () => {
     expect(restarted.getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
   });
 
+  it('withholds media protection when the drafts file cannot be verified instead of reporting no references', async () => {
+    expect(makeStore().getAllProtectedMediaUrlsSync()).toEqual([]);
+    const store = makeStore();
+    await store.mutate({
+      op: 'addAttachment',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      attachment: { id: 'att-1', name: 'photo.png', mimeType: 'image/png', size: 4096, ext: '.png', category: 'image', mediaUrl: BLOB_A },
+    }, { caller: 'remote', sourceDeviceId: 'iphone-1' });
+    const file = path.join(tmpDir, owner, 'composer-drafts.json');
+    await fs.link(file, path.join(tmpDir, 'linked-drafts.json'));
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+    expect(() => store.getAllProtectedMediaUrlsSync()).toThrow();
+    await fs.unlink(path.join(tmpDir, 'linked-drafts.json'));
+    expect(makeStore().getAllProtectedMediaUrlsSync()).toEqual([BLOB_A]);
+    await fs.writeFile(file, '{');
+    expect(() => makeStore().getAllProtectedMediaUrlsSync()).toThrow();
+  });
+
   it('clears stale richDoc when mobile updates plain text and keeps richDoc on same text', async () => {
     const store = makeStore();
     await store.mutate(

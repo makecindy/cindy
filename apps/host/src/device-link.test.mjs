@@ -734,7 +734,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     applySessionModelPreference: createSessionPreferenceWriter(() => () => {}, async op => {
       sessionPreferenceStages.push(op.method);
       return op.ticket ?? 'window-ticket';
-    }, (pref, ownerStamp) => hub.publish({ type: 'session_model_pref_changed', pref, ownerStamp })),
+    }, (pref, ownerStamp) => hub.publish({ type: 'session_model_pref_changed', pref, ownerStamp }), () => {}),
     setExtraDirs: async (sessionId, dirs) => ({ dirs, rejectedCount: 0, changed: true }),
     publish: event => hub.publish(event),
     isBusyForProjectArchive: () => {

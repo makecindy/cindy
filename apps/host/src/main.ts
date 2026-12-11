@@ -440,7 +440,7 @@ import { botProfiles, messages as messageTable, sessions as sessionTable } from 
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
-import { captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
+import { assertHostTaskOwner, captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { setBotSkillMigrationWriteAdmission } from '../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
 import { createHostMessageTurn } from './assembly/maker-message-turn.js';
 import { createHostSessionStop } from './assembly/maker-session-stop.js';
@@ -3101,6 +3101,7 @@ const applySessionModelPreference = createSessionPreferenceWriter(
     return platformClient.call(operation, { signal });
   },
   (pref, ownerStamp) => eventHub.publish({ type: 'session_model_pref_changed', pref, ownerStamp }),
+  owner => assertHostTaskOwner(taskWriteAdmission, owner),
 );
 configureHostComposerDraftWrites(() => captureHostTaskWriteAdmission(taskWriteAdmission));
 setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(taskWriteAdmission));

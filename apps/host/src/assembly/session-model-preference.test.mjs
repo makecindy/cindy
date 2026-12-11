@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createSessionPreferenceWriter } from '../../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
-import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.ts';
+import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.ts';
 import { sessionModelPreferenceAssembly } from './session-model-preference.ts';
 
 test('local binding and controller share ordering; cancellation before commit skips storage and publication', async t => {
@@ -24,7 +24,7 @@ test('local binding and controller share ordering; cancellation before commit sk
       }
       commits.push(op.ticket);
       return op.ticket;
-    }, pref => published.push(pref.model));
+    }, pref => published.push(pref.model), stamp => assertHostTaskOwner(admission, stamp));
   const binding = sessionModelPreferenceAssembly.bind({ applySessionModelPreference: writer })['maker:set-session-model-pref'];
   const first = { sessionId: 'task', providerId: 'provider', model: 'first', agent: 'pi', fast: 'ultrafast' };
   const cancel = new AbortController();
@@ -64,8 +64,38 @@ test('a changed database, hold generation, or controller cannot authorize a prep
         if (changed === 'hold') generation++;
         if (changed === 'controller') allowed = false;
         return 'ticket';
-      }, () => assert.fail('published revoked write'));
+      }, () => assert.fail('published revoked write'), stamp => assertHostTaskOwner(admission, stamp));
     await assert.rejects(write(pref, request));
     assert.deepEqual(stages, ['preference.prepareSessionModel'], changed);
+  }
+});
+
+test('after the window saves, a hold change still publishes but an owner generation change does not', async t => {
+  const db = { queryOne: async () => ({ id: 'task' }) };
+  t.after(() => clearCurrentDbClient());
+  const pref = { sessionId: 'task', providerId: 'provider', model: 'model', agent: 'codex' };
+  for (const changed of ['hold', 'owner']) {
+    setCurrentDbClient(db, 'a');
+    const owner = { dataOwnerId: 'a', ownerGeneration: 1 };
+    let generation = 0;
+    const admission = { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => generation, assertWritable() {} };
+    const published = [];
+    const write = createSessionPreferenceWriter(caller => captureHostTaskWriteAdmission(admission, caller),
+      async op => {
+        if (op.method === 'preference.applySessionModel') {
+          if (changed === 'hold') generation++;
+          else owner.ownerGeneration++;
+        }
+        return 'ticket';
+      }, (saved, stamp) => published.push([saved.model, stamp.ownerGeneration]), stamp => assertHostTaskOwner(admission, stamp));
+    const request = { owner: { dataOwnerId: 'a', ownerGeneration: 1 }, signal: new AbortController().signal };
+    if (changed === 'hold') {
+      await write(pref, request);
+      assert.deepEqual(published, [['model', 1]]);
+    } else {
+      await assert.rejects(write(pref, request), /Active account changed/);
+      assert.deepEqual(published, []);
+    }
   }
 });

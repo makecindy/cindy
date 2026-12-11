@@ -1384,9 +1384,14 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   }
 
   function getAllProtectedMediaUrlsSync(): string[] {
+    let target: DraftScope;
+    try {
+      target = currentScope();
+    } catch {
+      return [];
+    }
     let state: PersistedDraftFile;
     try {
-      const target = currentScope();
       const existing = cachedFor(target);
       if (existing) state = adoptRead(target, existing);
       else {
@@ -1399,7 +1404,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           state = adoptRead(target, read);
         } finally { fs.closeSync(fd); }
       }
-    } catch { return []; }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
     const urls = new Set<string>();
     for (const draft of Object.values(state.drafts)) {
       for (const att of draft.attachments) {

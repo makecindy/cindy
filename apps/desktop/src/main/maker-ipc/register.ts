@@ -298,6 +298,7 @@ import {
 } from '../maker-host/remote-provider-access-store.js';
 import { readProviderRunLocation, setProviderRunLocation } from '../maker-host/provider-run-location-store.js';
 import { createSessionPreferenceWriter } from './sessionModelPreferenceCore.js';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createSessionPreferenceWindow } from '../host-platform/session-model-preference.desktop.js';
 import { registerModelFavoritesSync } from './modelFavoritesSync.js';
 import { advanceRuntimeRecoveryNotice } from '../im/shared/runtimeRecoveryNotice.js';
@@ -8749,14 +8750,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const preferenceWindow = createSessionPreferenceWindow(ipcMain, getDeepLinkMainWindow, () =>
     isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp());
+  const assertPreferenceOwner = (owner: DataOwnerPushStamp) => {
+    const current = getActiveDataOwnerPushStamp();
+    if (isAppSessionBoundaryPending() || current.ownerGeneration !== owner.ownerGeneration || current.dataOwnerId !== owner.dataOwnerId)
+      throwIpcError('OWNER_CHANGED', 'Session account changed');
+  };
   const writeSessionPreference = createSessionPreferenceWriter(
-    ({ owner }) => () => {
-      const current = getActiveDataOwnerPushStamp();
-      if (isAppSessionBoundaryPending() || current.ownerGeneration !== owner.ownerGeneration || current.dataOwnerId !== owner.dataOwnerId)
-        throwIpcError('OWNER_CHANGED', 'Session account changed');
-    },
+    ({ owner }) => () => assertPreferenceOwner(owner),
     preferenceWindow,
     (pref, owner) => tapWindowBroadcast(MAKER_PUSH.SESSION_MODEL_PREF_CHANGED, pref, owner),
+    assertPreferenceOwner,
   );
   ipcMain.handle(MAKER_INVOKE.SET_SESSION_MODEL_PREF, (event, pref: unknown) => {
     const caller = getDeviceLinkInvokeContext();
