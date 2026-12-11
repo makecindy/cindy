@@ -136,7 +136,7 @@ describe('main 日志的记录边界（写侧）', () => {
     const trace = new RelaySwitchTrace('host', originalRun, relaySwitchReason({
       code: sensitive[0],
       message: sensitive.join(' '),
-    })).forOpen(nextRun)!;
+    }, 'run')).forOpen(nextRun)!;
     trace.downstream(sensitive[0]);
     trace.record('handoff', 'attempted');
     trace.record('handoff', 'failed');

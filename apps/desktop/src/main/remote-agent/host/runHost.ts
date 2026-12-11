@@ -2335,7 +2335,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       && isClaudeSubscriptionStartupRejection(error.info);
     if (run.groupResumed && run.kind === 'claude-code') {
       const info = error instanceof RemoteAgentRemoteError ? error.info : remoteAgentErrorInfo(error);
-      run.switchOfferTrace = new RelaySwitchTrace('host', run.id, relaySwitchReason(info), deps.relaySwitchLog);
+      run.switchOfferTrace = new RelaySwitchTrace('host', run.id, relaySwitchReason(info, 'start'), deps.relaySwitchLog);
       if (downstreamRunId) run.switchOfferTrace.downstream(downstreamRunId);
       run.switchOfferTrace.record('rejection', isClaudeSubscriptionStartupRejection(info) ? 'classified' : 'ignored');
     }
@@ -2743,11 +2743,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ...(failureDescription.errorStatus !== undefined ? { errorStatus: failureDescription.errorStatus } : {}),
     };
     if (run.groupRouted && run.kind === 'claude-code' && !run.switchOfferTrace) {
-      const reason = relaySwitchReason({
-        ...failure,
-        code: typeof failureDescription.code === 'string' ? failureDescription.code : undefined,
-        usageLimit: failure.usageLimit || (decision.action === 'switch' && decision.cause === 'usage-limit'),
-      });
+      const reason = relaySwitchReason(failure, phase);
       run.switchOfferTrace = new RelaySwitchTrace('host', run.id, reason, deps.relaySwitchLog);
       if (run.relay) run.switchOfferTrace.downstream(run.relay.client.runId);
       run.switchOfferTrace.record('rejection', reason === 'member-unavailable'

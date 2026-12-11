@@ -1,6 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { createLogger } from '../logger';
-import { isRemovedClaudeSubscriptionStartupRejection } from './subscriptionAccountRejection';
+import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, type ProviderGroupFailurePhase } from '../provider-group/failurePolicy';
+import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume';
+import { claudeSubscriptionUnavailableReason } from './subscriptionAccountRejection';
 
 export const RELAY_SWITCH_LOG_SCOPE = 'remote-agent:account-switch';
 export const RELAY_SWITCH_LOG_EVENT = 'remote agent account switch';
@@ -8,7 +10,7 @@ export const RELAY_SWITCH_LOG_EVENT = 'remote agent account switch';
 type SwitchRole = 'visitor' | 'host';
 type SwitchStage = 'rejection' | 'candidate' | 'credential' | 'redemption' | 'handoff' | 'startup' | 'terminal';
 type SwitchReason = 'quota' | 'paused' | 'removed' | 'login' | 'member-unavailable' | 'account-unavailable'
-  | 'no-candidate' | 'cancelled' | 'invalid-offer' | 'other';
+  | 'connection-unavailable' | 'no-candidate' | 'cancelled' | 'invalid-offer' | 'other';
 type SwitchOutcome = 'classified' | 'ignored' | 'selected' | 'unavailable' | 'issued' | 'received'
   | 'abandoned' | 'accepted' | 'rejected' | 'attempted' | 'started' | 'failed' | 'unconfirmed' | 'completed' | 'closed';
 type RelaySwitchTarget = 'same-device' | 'other-device' | 'host-local' | 'none' | 'unknown';
@@ -23,23 +25,28 @@ function runRef(runId: string | undefined): string | undefined {
 }
 
 export function relaySwitchReason(
-  failure: { code?: string; name?: string; message?: string; sdkError?: string; usageLimit?: boolean },
+  failure: InterruptedTurnErrorSignals & { code?: string; name?: string },
+  phase: ProviderGroupFailurePhase,
 ): SwitchReason {
-  if (failure.message === 'the assigned provider group member is paused or no longer available'
-    || failure.message === '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available') {
-    return 'member-unavailable';
-  }
-  if (failure.name === 'AgentNotAuthenticatedError' && failure.message === 'Subscription account was removed') return 'removed';
-  if (isRemovedClaudeSubscriptionStartupRejection({
-    code: failure.code ?? '', name: failure.name, message: failure.message ?? '',
-  }) || failure.message === '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Subscription account was disconnected') return 'removed';
-  if (failure.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' || failure.name === 'AgentNotAuthenticatedError'
-    || failure.sdkError === 'authentication_failed') return 'login';
-  if (failure.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || failure.usageLimit === true) return 'quota';
-  if (failure.message === '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts') {
-    return 'paused';
-  }
-  return failure.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' ? 'account-unavailable' : 'other';
+  const { code, name, message = '' } = failure;
+  const signals = providerGroupFailureSignals({
+    ...failure,
+    message: code && !message.startsWith('[') ? `[${code}] ${message}` : message,
+    ...(name === 'AgentNotAuthenticatedError' ? { sdkError: 'authentication_failed' } : {}),
+  });
+  const decision = decideProviderGroupFailure(signals, phase);
+  const details = describeProviderGroupFailure(signals, decision);
+  const availability = claudeSubscriptionUnavailableReason({
+    code: typeof details.code === 'string' ? details.code : code ?? '',
+    name,
+    message,
+  });
+  if (availability) return availability;
+  if (decision.action !== 'switch') return 'other';
+  if (decision.cause === 'usage-limit') return 'quota';
+  if (decision.cause === 'auth') return 'login';
+  if (decision.cause === 'unavailable') return decision.connection ? 'connection-unavailable' : 'member-unavailable';
+  return 'other';
 }
 
 export class RelaySwitchTrace {

@@ -2160,9 +2160,14 @@ describe('remote agent round trip', () => {
     } finally { host.dispose(); }
   });
 
-  it.each(['background', 'turn'] as const)(
-    'preserves the foreground refusal reason after a later %s error before replacement', async scope => {
+  it.each([
+    { label: 'a later background error', scope: 'background' },
+    { label: 'a later turn error', scope: 'turn' },
+    { label: 'an SDK rate limit without a usage flag', scope: undefined },
+  ] as const)(
+    'preserves the shared quota reason with $label', async ({ scope }) => {
       const eventQueues: Array<ReturnType<typeof queue>> = [];
+      const rows: Record<string, unknown>[] = [];
       const host = createRemoteAgentHost({
         isAgentAvailable: () => true,
         controllerTrust: () => 'guest',
@@ -2187,10 +2192,10 @@ describe('remote agent round trip', () => {
         captureOwner: () => 'owner',
         isOwnerCurrent: () => true,
         runsRoot: hostRoot,
+        relaySwitchLog: (_message, row) => rows.push(row),
       });
       const switchState = createProviderGroupGuestSwitch();
       const task = 'switch-log-reason';
-      const rows: Record<string, unknown>[] = [];
       const laterErrorSeen = Promise.withResolvers<void>();
       const opts = { sessionId: task, workingDir: project, model: 'm', providerId: 'claude-subscription' };
       const deps: StartRemoteAgentDeps = {
@@ -2205,17 +2210,19 @@ describe('remote agent round trip', () => {
         const first = await startRemoteAgentSession('claude-code', opts, {
           ...deps, groupSwitch: { offer: (token, trace) => switchState.offer(task, token, trace) },
         });
-        eventQueues[0].push({ type: 'error', source: 'claude-code', data: {
+        eventQueues[0].push({ type: 'error', source: 'claude-code', data: scope ? {
           message: '[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset',
           isTerminal: true, usageLimit: true,
-        } });
+        } : { sdkError: 'rate_limit', errorStatus: 429, isTerminal: true } });
         await vi.waitFor(() => expect(rows).toContainEqual(expect.objectContaining({
           role: 'visitor', stage: 'rejection', reason: 'quota',
         })));
-        eventQueues[0].push({ type: 'error', source: 'claude-code', turnScope: scope, data: {
-          message: 'a later task error', isTerminal: true,
-        } });
-        await laterErrorSeen.promise;
+        if (scope) {
+          eventQueues[0].push({ type: 'error', source: 'claude-code', turnScope: scope, data: {
+            message: 'a later task error', isTerminal: true,
+          } });
+          await laterErrorSeen.promise;
+        }
         expect(switchState.claim(task)).toBe(true);
         const token = switchState.takeForOpen(task);
         expect(token).toBeTypeOf('string');
@@ -2225,9 +2232,11 @@ describe('remote agent round trip', () => {
           ...deps, groupSwitch: { token, trace, offer: () => {} },
         });
         try {
-          expect(rows.filter(row => row.stage === 'credential')).toHaveLength(1);
-          expect(rows.filter(row => row.stage === 'rejection').map(row => row.reason)).toEqual(['quota']);
-          expect(rows.filter(row => row.stage === 'handoff' || row.stage === 'startup')).toEqual([
+          expect(rows.filter(row => row.role === 'visitor' && row.stage === 'credential')).toHaveLength(1);
+          expect(rows.filter(row => row.stage === 'rejection').map(({ role, reason }) => ({ role, reason }))).toEqual([
+            { role: 'host', reason: 'quota' }, { role: 'visitor', reason: 'quota' },
+          ]);
+          expect(rows.filter(row => row.role === 'visitor' && (row.stage === 'handoff' || row.stage === 'startup'))).toEqual([
             expect.objectContaining({ stage: 'handoff', reason: 'quota' }),
             expect.objectContaining({ stage: 'startup', reason: 'quota' }),
           ]);

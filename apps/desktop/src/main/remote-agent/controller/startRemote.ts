@@ -1,4 +1,4 @@
-import { isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
+import { claudeSubscriptionUnavailableReason, isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
@@ -32,7 +32,6 @@ import {
   createAcpMcpResultBackfiller,
   expandPluginEngineSkillInvocation,
   isolatedBotProfile,
-  isTerminalAgentErrorEvent,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
 import { ANTIGRAVITY_MCP_CLIENT_NAME, isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -67,6 +66,7 @@ import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcp
 import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
+import { relayRunFailureOf } from '../host/groupRelay';
 import type {
   RemoteAgentOpenPayload,
   RemoteAgentWireAncestorFile,
@@ -891,9 +891,9 @@ async function prepareAndStartRemoteAgentSession(
         if (!isCurrent()) return;
         touch();
         const typed = event as AgentEvent | null;
-        if (offeredTrace && typed && typed.turnScope !== 'background' && !typed.agentMeta?.parentUuid
-          && isTerminalAgentErrorEvent(typed) && typed.data && typeof typed.data === 'object') {
-          offeredTrace.record('rejection', 'classified', relaySwitchReason(typed.data));
+        if (offeredTrace && typed && typed.turnScope !== 'background' && !typed.agentMeta?.parentUuid) {
+          const failure = relayRunFailureOf(typed);
+          if (failure) offeredTrace.record('rejection', 'classified', relaySwitchReason(failure, 'run'));
         }
         if (typed?.type === 'done') {
           oneShotPending = false;
@@ -1122,8 +1122,8 @@ async function prepareAndStartRemoteAgentSession(
         && error.phase === 'start' ? 'failed' : 'unconfirmed');
       if (kind === 'claude-code' && payload.acceptsGroupSwitch && !payload.groupAssigned
         && expectedResume && error instanceof RemoteAgentRemoteError) {
-        const reason = relaySwitchReason(error.info);
-        if (accountStartupStopped || reason === 'member-unavailable') {
+        if (accountStartupStopped || claudeSubscriptionUnavailableReason(error.info) === 'member-unavailable') {
+          const reason = relaySwitchReason(error.info, 'start');
           const trace = offeredTrace ?? new RelaySwitchTrace('visitor', runId, reason, deps.relaySwitchLog);
           trace.record('rejection', accountStartupStopped ? 'classified' : 'ignored', reason);
           if (!offeredTrace) trace.record('credential', 'abandoned');
