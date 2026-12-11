@@ -200,6 +200,11 @@ const LAUNCH_COOLDOWN_DISCONNECTED_MESSAGE =
 const UNPAIRED_MESSAGE =
   '浏览器扩展已连到 Cindy,但还没完成配对或授权:请让用户在 Cindy Chrome 插件页确认这个浏览器,或重新启用插件后再查询 status。';
 
+function needsPairing(clients: BrowserExtensionClientInfo[]): boolean {
+  return clients.some(c => c.trusted === false) &&
+    !clients.some(c => c.connected || c.authenticationPending);
+}
+
 const DEFAULT_RECONNECT_WAIT_MS = 8_000;
 const DEFAULT_LAUNCH_COOLDOWN_MS = 60_000;
 
@@ -291,9 +296,18 @@ export class UserBrowserBackend implements BrowserBackend {
             }
           }
         }
-        if (!stillCurrent() || !status.ok || status.clients.some(c => c.connected || c.trusted === false)) {
-          return undefined;
-        }
+        const waitForAuthentication = async () => {
+          const deadline = now() + (this.opts.startupWaitMs ?? 35_000);
+          while (stillCurrent() && status.ok && !status.clients.some(c => c.connected) &&
+            status.clients.some(c => c.authenticationPending) && now() < deadline) {
+            await sleep(250);
+            status = await control.bridge.status();
+          }
+          return status.ok && needsPairing(status.clients) ? UNPAIRED_MESSAGE : undefined;
+        };
+        if (!stillCurrent() || !status.ok || status.clients.some(c => c.connected)) return undefined;
+        if (needsPairing(status.clients)) return UNPAIRED_MESSAGE;
+        if (status.clients.some(c => c.authenticationPending)) return waitForAuthentication();
 
         const hadConnected = status.hadConnectedClient === true || this.everReady.size > 0;
         const launcher = this.opts.getLauncher?.(control) ?? this.opts;
@@ -308,17 +322,9 @@ export class UserBrowserBackend implements BrowserBackend {
           ) {
             await sleep(500);
             status = await control.bridge.status();
-            if (!status.ok || status.clients.some(c => c.connected || c.trusted === false)) {
-              if (status.ok) {
-                for (const c of status.clients) {
-                  if (c.connected) {
-                    this.everReady.add(c.id);
-                    this.lastFailedLaunchAt = null;
-                  }
-                }
-              }
-              return undefined;
-            }
+            if (!status.ok || status.clients.some(c => c.connected)) return undefined;
+            if (needsPairing(status.clients)) return UNPAIRED_MESSAGE;
+            if (status.clients.some(c => c.authenticationPending)) return waitForAuthentication();
           }
           if (!stillCurrent() || this.connectedClients(control).length > 0) return undefined;
           browserState = await this.checkBrowserState(launcher);
@@ -367,11 +373,11 @@ export class UserBrowserBackend implements BrowserBackend {
           await launchIfWanted();
           if (skippedBecauseRunning) return BROWSER_RUNNING_DISCONNECTED_MESSAGE;
           status = await control.bridge.status();
-          if (status.ok && status.clients.some(c => c.trusted === false)) return undefined;
+          if (status.ok && needsPairing(status.clients)) return UNPAIRED_MESSAGE;
         }
         if (launched && stillCurrent() && this.connectedClients(control).length === 0) {
           const finalStatus = await control.bridge.status();
-          if (finalStatus.ok && !finalStatus.clients.some(c => c.connected || c.trusted === false)) {
+          if (finalStatus.ok && !finalStatus.clients.some(c => c.connected) && !needsPairing(finalStatus.clients)) {
             this.lastFailedLaunchAt = now();
           }
         }
@@ -825,17 +831,15 @@ export class UserBrowserBackend implements BrowserBackend {
       });
     }
     let status = await control.bridge.status();
-    const deadline = (this.opts.now ?? Date.now)() + (this.opts.reconnectWaitMs ?? 8000);
-    if (status.ok) for (const c of status.clients) if (c.connected) this.everReady.add(c.id);
-    while (
-      status.ok &&
-      (status.hadConnectedClient === true || this.everReady.size > 0) &&
-      !status.clients.some((c) => c.connected || c.trusted === false) &&
-      (this.opts.now ?? Date.now)() < deadline
-    ) {
-      await sleep(500);
+    const now = this.opts.now ?? Date.now;
+    const deadline = now() + Math.min(this.opts.reconnectWaitMs ?? 2_000, 2_000);
+    while (status.ok && !this.disposed && !status.clients.some(c => c.connected) &&
+      (status.clients.some(c => c.authenticationPending) || (this.preparing && !needsPairing(status.clients))) &&
+      now() < deadline) {
+      await sleep(Math.min(250, deadline - now()));
       status = await control.bridge.status();
     }
+    if (status.ok) for (const c of status.clients) if (c.connected) this.everReady.add(c.id);
     if (!status.ok) {
       return actionOk(req.action, {
         ready: false,
@@ -858,7 +862,7 @@ export class UserBrowserBackend implements BrowserBackend {
         fullFeatures: extensionSupportsParity(c.version),
       }));
     const outdatedClients = clients.filter((c) => !c.fullFeatures);
-    const unpaired = clients.length === 0 && status.clients.some((c) => !c.trusted);
+    const unpaired = needsPairing(status.clients);
     return actionOk(req.action, {
       ready: clients.length > 0,
       running: clients.length > 0,
