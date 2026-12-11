@@ -10557,7 +10557,8 @@ it('assigns separate private history homes to default and linked external OpenAI
   };
   h.read.mockResolvedValue({ authenticated: true, identity: 'linked@example.test', planType: 'plus' });
   const linkedExternal = await acquireSubscriptionAccount('openai', 'gpt-6', []);
-  expect(linkedExternal?.account?.historyDir).toMatch(/^\/existing-cindy\/codex-accounts\/[a-f0-9]{64}\/linked-[a-f0-9]{32}$/);
+  const linkedHistoryPath = linkedExternal?.account?.historyDir?.split(path.sep).join('/');
+  expect(linkedHistoryPath).toMatch(/^\/existing-cindy\/codex-accounts\/[a-f0-9]{64}\/linked-[a-f0-9]{32}$/);
   linkedExternal?.release();
 
   h.pools.openai = {
