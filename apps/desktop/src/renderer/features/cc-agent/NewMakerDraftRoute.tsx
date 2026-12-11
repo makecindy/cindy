@@ -2294,7 +2294,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return resolveNewMakerDraftEffort({
       currentEffort: chatPrefs.effort,
       presetEffort:
-        (localAlternate?.fromRecent ? localAlternate.prefs.effort : undefined) ??
+        (localAlternate?.recentScope ? localAlternate.prefs.effort : undefined) ??
         activeRestoredWorkdir?.builtin?.effort ??
         getProviderModelEffort(
           capabilityAgentKind,
@@ -4614,9 +4614,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         });
       };
       const localRemoteChoice = !isDeviceLinkDraft && !effectiveRemoteHostId && selection.agentDevice;
-      const useAlternate = !localRemoteChoice && !effectiveRemoteHostId &&
-        ((localAlternate && !localAlternate.fromRecent) || (!usesDeviceCatalog && localModelIssue));
-      if (useAlternate || selection.fromRecent) {
+      const keepModelTaskOnly = !localRemoteChoice && !effectiveRemoteHostId && (
+        (localAlternate && localAlternate.recentScope !== 'effort-only') || (!usesDeviceCatalog && localModelIssue)
+      );
+      if (keepModelTaskOnly || selection.fromRecent) {
         if (localAlternate?.agentDevice) {
           setDlSel(null);
           dlSeedKeyRef.current = null;
@@ -4636,9 +4637,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           fast: selection.fast,
           favoriteUid: selection.favoriteUid,
-          ...(selection.fromRecent ? { fromRecent: true as const } : {}),
+          ...(selection.fromRecent && { recentScope: keepModelTaskOnly ? 'task-only-model' : 'effort-only' }),
         });
-        if (useAlternate) return;
+        if (keepModelTaskOnly) return;
       } else {
         setAlternateModel(null);
       }

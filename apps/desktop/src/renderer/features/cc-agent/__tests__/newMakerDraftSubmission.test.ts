@@ -319,7 +319,7 @@ async function submit(options: {
   >;
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
   rememberedPluginEngineDeviceId?: string;
-  localAlternate?: boolean | 'recent';
+  localAlternate?: boolean | AlternateDraftModel['recentScope'];
   presetEffort?: Effort;
   effort?: Effort;
   submittedEffort?: Effort;
@@ -401,7 +401,7 @@ async function submit(options: {
     prefs: { model: selectedModel, providerId: selectedProviderId, effort: options.effort ?? 'medium' },
     fast: false,
     favoriteUid: null,
-    ...(options.localAlternate === 'recent' ? { fromRecent: true as const } : {}),
+    ...(typeof options.localAlternate === 'string' && { recentScope: options.localAlternate }),
     agentDevice: options.agentDeviceId ? { deviceId: options.agentDeviceId, name: options.agentDeviceId } : null,
   } : null;
   const chatPrefs = Object.freeze({ effort: options.effort ?? 'medium' });
@@ -1663,11 +1663,12 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.sendMessage.mock.calls[0][3]).toBe('high');
   });
   it.each([
-    { fromRecent: true, expected: 'medium' },
-    { fromRecent: false, expected: 'max' },
-  ] as const)('uses $expected for creation and first send when fromRecent=$fromRecent', async ({ fromRecent, expected }) => {
+    { localAlternate: 'effort-only', expected: 'medium' },
+    { localAlternate: 'task-only-model', expected: 'medium' },
+    { localAlternate: false, expected: 'max' },
+  ] as const)('uses $expected for creation and first send when localAlternate=$localAlternate', async ({ localAlternate, expected }) => {
     const result = await submit({
-      localAlternate: fromRecent && 'recent', effort: 'medium', presetEffort: 'max',
+      localAlternate, effort: 'medium', presetEffort: 'max',
       providers: [provider(providerId, ['medium', 'max'])],
     });
     expect(result.errors).toEqual([]);
