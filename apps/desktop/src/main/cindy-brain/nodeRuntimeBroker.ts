@@ -1143,7 +1143,18 @@ export class GhostNodeRuntimeBroker {
     for (const proc of [...(this.liveProcesses.get(ghostId) ?? [])]) proc.reconcileExit?.();
   }
 
-  private readonly childReservations = new Map<string, number>();
+  private readonly childReservations = new Map<WorkerEntry, number>();
+
+  private currentChildReservations(ghostId: string): number {
+    let total = 0;
+    for (const [entry, count] of this.childReservations) {
+      if (
+        GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId
+        && this.workers.get(GhostNodeRuntimeBroker.keyOf(ghostId, entry.entryRel)) === entry
+      ) total += count;
+    }
+    return total;
+  }
 
   private replyToWorker(entry: WorkerEntry, message: GhostNodeChildToWorkerMessage): void {
     if (!this.ownerScopeUsable(GhostNodeRuntimeBroker.instanceId(entry.ghost), entry.ownerScopeSnapshot)) return;
@@ -1191,19 +1202,19 @@ export class GhostNodeRuntimeBroker {
       fail('子进程入口必须逐字命中 ghost.json 申报清单(node.entry / node.entries)');
       return;
     }
-    const reserved = this.childReservations.get(ghostId) ?? 0;
+    const reserved = this.currentChildReservations(ghostId);
     if (this.childCountOf(ghostId) + reserved >= GHOST_NODE_MAX_CHILDREN_PER_GHOST) {
       fail(`同时在世的子进程最多 ${GHOST_NODE_MAX_CHILDREN_PER_GHOST} 个`);
       return;
     }
-    this.childReservations.set(ghostId, reserved + 1);
+    this.childReservations.set(entry, (this.childReservations.get(entry) ?? 0) + 1);
     this.clearIdleTimer(entry);
     try {
       await this.spawnChildReserved(entry, message, ghostId);
     } finally {
-      const left = (this.childReservations.get(ghostId) ?? 1) - 1;
-      if (left <= 0) this.childReservations.delete(ghostId);
-      else this.childReservations.set(ghostId, left);
+      const left = (this.childReservations.get(entry) ?? 1) - 1;
+      if (left <= 0) this.childReservations.delete(entry);
+      else this.childReservations.set(entry, left);
       this.scheduleIdleStop(entry);
     }
   }
