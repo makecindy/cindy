@@ -691,8 +691,8 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
   });
 
-  it('locates a selected personal mention beyond the ordinary quote page limit', async () => {
-    const original = msg({ id: 'old-mention', sequence: 1, authorKind: 'user', authorBotId: 'nana', authorName: 'Nana', content: '@Me old original' });
+  it.each([false, true])('locates a selected personal mention beyond the ordinary quote page limit (deleted=%s)', async deleted => {
+    const original = msg({ id: 'old-mention', sequence: 1, deleted, authorKind: 'user', authorBotId: 'nana', authorName: 'Nana', content: '@Me old original' });
     const latest = msg({ id: 'latest', sequence: 70, content: 'Newest message' });
     const base = detail({ serverBacked: true, hasMoreBefore: true, messages: [latest], pageOldestSequence: 70 });
     mocks.getBotGroup.mockImplementation(async (_id: string, options?: { beforeSequence?: number }) => {
@@ -711,10 +711,12 @@ describe('BotGroupChatView', () => {
     await screen.findByTestId('bot-group-timeline');
     fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
     fireEvent.click(document.querySelector('[data-mention-message="old-mention"]')!);
-    await waitFor(() => expect(document.querySelector('[data-bot-group-message-id="old-mention"]')).not.toBeNull());
+    if (deleted) await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledWith('bots.groupChat.quote.deleted'));
+    else await waitFor(() => expect(document.querySelector('[data-bot-group-message-id="old-mention"]')).not.toBeNull());
     expect(mocks.getBotGroup.mock.calls.filter(([, options]) => options?.beforeSequence).map(([, options]) => options!.beforeSequence))
       .toEqual([70, 60, 50, 40, 30, 20, 10]);
     expect(mocks.toastInfo).not.toHaveBeenCalledWith('bots.groupChat.quote.unavailable');
+    expect(mask.markMentionsRead).not.toHaveBeenCalled();
   });
 
   it('offers jump to bottom while scrolling down through read history', async () => {

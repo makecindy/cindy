@@ -1249,6 +1249,25 @@ describe('chat interaction controls', () => {
     expect(screen.getByText('Latest reply')).toBeTruthy();
   });
 
+  it('does not autofocus the composer when reopening a cached personal mention', async () => {
+    const room = { ...group, id: 'cached-mention-focus', historyRevision: 'cached-mention-focus' };
+    const reply = { ...message, id: 'cached-personal-reply', sequence: 2, threadRootId: 'root', content: '@Me cached reply', reactions: [] };
+    mocks.thread.mockResolvedValue({ ok: true, historyRevision: room.historyRevision, root: { ...message, id: 'root', reactions: [] },
+      replies: [reply], hasMore: false });
+    const first = render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} />);
+    await screen.findByText('@Me cached reply');
+    first.unmount();
+    const draft = document.createElement('textarea');
+    document.body.append(draft);
+    draft.focus();
+    onTestFinished(() => draft.remove());
+    render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} focus={{ messageId: reply.id, nonce: 1, personalMention: true }} />);
+    expect(screen.getByText('@Me cached reply')).toBeTruthy();
+    expect(document.activeElement).toBe(draft);
+    await act(async () => {});
+    expect(document.activeElement).toBe(draft);
+  });
+
   it.each(['MESSAGE_NOT_FOUND', 'CONVERSATION_NOT_FOUND'])('scopes warm topic eviction to the error (%s)', async errorCode => {
     const room = { ...group, id: `scope-${errorCode}`, historyRevision: `scope-${errorCode}` };
     mocks.thread.mockImplementation(async ({ rootId }: { rootId: string }) => ({ ok: true,

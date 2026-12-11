@@ -219,7 +219,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const onMemberContextMenu = useCallback((member: BotGroupMemberView, x: number, y: number, origin: HTMLElement) => {
     setMemberContextMenu({ member, x, y, origin });
   }, []);
-  useEffect(() => focusBotGroupComposer(panelRef.current), []);
+  const [focusComposerOnMount] = useState(() => !locatedFocus?.personalMention);
+  useEffect(() => {
+    if (focusComposerOnMount) focusBotGroupComposer(panelRef.current);
+  }, [focusComposerOnMount]);
   useEffect(() => {
     shareSelectionStore.exitIfNotSession(shareScope);
     return () => { if (shareSelectionStore.isActive(shareScope)) shareSelectionStore.exit(); };

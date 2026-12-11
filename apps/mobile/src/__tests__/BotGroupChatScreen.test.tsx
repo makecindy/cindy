@@ -2684,11 +2684,15 @@ describe('group settings', () => {
     expect(byId('botGroup.mentionHint')).toBeNull();
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
     await act(async () => { h.scroll.onTouchStart(); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     await render({ ...data, messages: [...data.messages], updatedAt: data.updatedAt + 1 }, 'ready', undefined, 'mac', room);
-    await act(async () => { await vi.advanceTimersByTimeAsync(399); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
     expect(readBatches).toEqual([]);
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(readBatches).toEqual([[first.id]]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    await render({ ...data, messages: [...data.messages], updatedAt: data.updatedAt + 2 }, 'ready', undefined, 'mac', room);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(readBatches).toEqual([[first.id]]);
     expect(h.row.value).toBe('还没有发送的草稿');
     await click('botGroup.mentionsButton');

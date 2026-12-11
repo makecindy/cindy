@@ -1,4 +1,5 @@
 import { useNavigation } from 'expo-router';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 import { Image } from 'expo-image';
 import { memo, useCallback,
   useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -168,6 +169,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   annotation,
   autoAnnotate = false,
 }: ImageLightboxProps) {
+  useNativeSheetPresentation({ kind: 'sheet-modal', name: 'image-lightbox', visible: true });
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { width, height } = useWindowDimensions();

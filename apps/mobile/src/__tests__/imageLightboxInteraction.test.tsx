@@ -20,6 +20,7 @@ import {
   ImageLightbox,
   type ImageLightboxProps,
 } from "@/session/ImageLightbox";
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 
 type Handler = (...args: any[]) => void;
 type GestureNode = {
@@ -299,6 +300,14 @@ function mount(overrides: Partial<ImageLightboxProps> = {}) {
   render();
   return { props, render };
 }
+
+it('registers the full-screen image preview until it is removed', () => {
+  expect(hasActiveNativeModal()).toBe(false);
+  mount();
+  expect(hasActiveNativeModal()).toBe(true);
+  act(() => root.render(null));
+  expect(hasActiveNativeModal()).toBe(false);
+});
 
 describe('pending image gallery updates', () => {
   const collect = (thumbs: MobileOutboxThumb[]) => collectMobileMessageGalleryImages([{
