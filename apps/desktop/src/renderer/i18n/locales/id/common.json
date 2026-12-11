@@ -14942,6 +14942,7 @@
         "description": "Saat Rekan ini menemui info login, kata sandi, atau kode verifikasi yang harus kamu isi sendiri, ia boleh memintamu mengisinya di perangkat mana pun. Isianmu tidak diberikan kepadanya."
       },
       "intro": "Pilih Skill, alat, dan MCP yang bisa dipakai Rekan ini; berlaku mulai pesan berikutnya.",
+      "projectIntro": "Rekan ini mewarisi Skill dari Plugin lokal yang tersedia di proyeknya.",
       "alwaysOn": "Selalu aktif",
       "core": {
         "group": "Skill inti",
@@ -18107,6 +18108,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Bersihkan worktree & branch menganggur",
+      "branchOnlyTitle": "Banyak branch lokal",
+      "branchOnlyEmpty": "Pengingat ini muncul karena jumlah branch lokal. Tidak ada worktree yang bisa langsung dibersihkan.",
       "entryUrgentTitle": "Bersihkan worktree menganggur",
       "entrySub": "{{cindyBranches}} branch historis & {{idleWorktrees}} salinan menganggur menumpuk",
       "entrySubWithFailed": "{{cindyBranches}} branch historis, {{idleWorktrees}} salinan menganggur & {{failed}} sisa",
@@ -18608,6 +18611,7 @@
       "acpImagePromptTooLarge": "Pesan kamu tidak terkirim. Kirim lebih sedikit gambar sekaligus atau perkecil ukurannya, lalu coba lagi.",
       "piRetryHistoryTooLarge": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mencoba lagi setelah satu frame melewati batas lokal 16 MiB. Kamu bisa melanjutkan di tugas baru.",
       "piRetryHistoryUnavailable": "Pesanmu tidak terkirim. Pi tidak dapat membaca riwayat yang diperlukan untuk mengirimnya. Kamu bisa mencoba lagi, atau melanjutkan di tugas baru.",
+      "requestBudgetExceeded": "Permintaan ini melebihi anggaran yang tersedia.",
       "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
       "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
       "messageNotSent": "Pesanmu tidak terkirim.",

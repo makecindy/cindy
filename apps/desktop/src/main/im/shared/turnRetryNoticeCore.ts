@@ -8,6 +8,7 @@ import {
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   isAutoReviewConfirmUndeliveredNotice,
@@ -413,7 +414,8 @@ export function createTurnRetryNotices(
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'silent-stop-exhausted') {
       return imText('imBot.text.shared.outputLimit.silentStopExhausted');
     }
-    const { message, errorStatus, codexErrorInfo } = terminalErrorRecord(data);
+    const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
+    if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
     if (data && typeof data === 'object' && 'reason' in data
       && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
       return imText('chat.errorBanner.acpImagePromptTooLarge');

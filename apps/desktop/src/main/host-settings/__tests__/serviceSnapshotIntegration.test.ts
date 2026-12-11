@@ -20,7 +20,7 @@ vi.mock('../../appearance-settings-ipc.js', async () => {
     resetAppearanceFromSettings: async () => { appearanceApplied(); return store.resetAppearanceSettings(); },
   };
 });
-const appWindow = vi.hoisted(() => ({ userPrompt: undefined as string | undefined, answers: true, onRead: null as null | (() => Promise<void>) }));
+const appWindow = vi.hoisted(() => ({ userPrompt: undefined as string | undefined, answers: true, onRead: vi.fn() }));
 vi.mock('../../app-settings/preferences.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../app-settings/preferences.js')>(),
   manageAppPreferences: async (operation: string, _patch?: unknown, _visibility?: unknown, { userPrompt }: { userPrompt?: string } = {}) => {
@@ -52,7 +52,7 @@ import {
 } from '../index.js';
 import { projectSettingsSnapshot } from '../snapshotProjection.js';
 import { inspectPreferenceSettingsForSnapshot } from '../readers/preferences.js';
-import { captureHostPersonalization, createOwnerBoundStartupSignal } from '../startup.js';
+import { captureHostPersonalization, createOwnerBoundStartupSignal, inheritDesktopOrdinaryUserPrompt } from '../startup.js';
 import { configureDelegatedPersonalization, readPersonalization, windowUserPrompt } from '../personalization.js';
 import { personalizationService } from '../personalization-ipc.js';
 import { ownerScopedPath } from '../../dataOwnerPath.js';
@@ -72,7 +72,7 @@ async function change(domain: HostSettingsDomain, values: Pick<HostSettingsUpdat
 beforeEach(() => {
   isolated.root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-service-snapshot-'));
   isolated.owner = 'fixture-owner'; isolated.generation += 1; isolated.pending = false; isolated.managed = true; isolated.signedOut = false;
-  appWindow.userPrompt = undefined; appWindow.answers = true; appWindow.onRead = null;
+  appWindow.userPrompt = undefined; appWindow.answers = true; appWindow.onRead.mockReset();
   isolated.preInvalidationListeners.clear();
   vi.clearAllMocks(); warning.mockImplementation(() => {});
   configureHostSettingsApplication({ databaseWarning: warning });
@@ -137,7 +137,8 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
   it('普通桌面新任务迁移旧提示词，后续任务读取主进程权威值', async () => {
     isolated.managed = false;
     appWindow.userPrompt = '桌面旧提示词';
-    const first: Parameters<typeof captureHostPersonalization>[0] = {};
+    const first = { agentKind: 'codex' } as Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] & Parameters<typeof captureHostPersonalization>[0];
+    await inheritDesktopOrdinaryUserPrompt(first);
     await captureHostPersonalization(first);
     expect(first.userPrompt).toBe('桌面旧提示词');
     const owner = { dataOwnerId: isolated.owner, ownerGeneration: isolated.generation };
@@ -145,7 +146,8 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     if (current.status !== 'ready') throw new Error('fixture settings not ready');
     await personalizationService.save(owner, '主进程新提示词', current.revision, () => {});
     appWindow.userPrompt = '过时的窗口副本';
-    const next: Parameters<typeof captureHostPersonalization>[0] = {};
+    const next = { agentKind: 'codex' } as Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] & Parameters<typeof captureHostPersonalization>[0];
+    await inheritDesktopOrdinaryUserPrompt(next);
     await captureHostPersonalization(next);
     expect(next.userPrompt).toBe('主进程新提示词');
     expect(first.hostStartupPreferences?.userPrompt).toBe('桌面旧提示词');
@@ -155,10 +157,10 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     isolated.managed = false;
     appWindow.userPrompt = '旧账户提示词';
     const previousOwner = isolated.owner;
-    appWindow.onRead = async () => { isolated.owner = 'replacement-owner'; isolated.generation += 1; };
-    const opts: Parameters<typeof captureHostPersonalization>[0] = { userPrompt: '任务原值' };
-    await expect(captureHostPersonalization(opts)).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
-    expect(opts.userPrompt).toBe('任务原值');
+    appWindow.onRead.mockImplementationOnce(async () => { isolated.owner = 'replacement-owner'; isolated.generation += 1; });
+    const opts: Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] = { agentKind: 'codex' };
+    await expect(inheritDesktopOrdinaryUserPrompt(opts)).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(opts.userPrompt).toBeUndefined();
     expect(fs.existsSync(ownerScopedPath(isolated.root, previousOwner, 'personalization.json'))).toBe(false);
     expect(fs.existsSync(ownerScopedPath(isolated.root, isolated.owner, 'personalization.json'))).toBe(false);
   });
@@ -166,8 +168,8 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
   it('普通桌面退出登录后使用临时空值，不导入先前账户的窗口提示词', async () => {
     isolated.managed = false; isolated.signedOut = true;
     appWindow.userPrompt = '此前账户的提示词';
-    const opts: Parameters<typeof captureHostPersonalization>[0] = {};
-    await captureHostPersonalization(opts);
+    const opts: Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(opts);
     expect(opts.userPrompt).toBe('');
   });
   it('云实例连接 Host 时从 Host 读取任务提示词，并拒绝绕开 Host 的写入', async () => {
@@ -418,5 +420,72 @@ describe('真实 Host 领域保存到脱敏快照的集成', () => {
     fs.writeFileSync(file, '{broken-fixture');
     expect(projectSettingsSnapshot(readHostSettings()).databaseWarning).toEqual({ status: 'unavailable', scope: 'profile', boundary: 'immediate' });
     expect(fs.readFileSync(file, 'utf8')).toBe('{broken-fixture');
+  });
+});
+
+
+describe('本机后台新普通任务的个性化启动快照', () => {
+  type Startup = Parameters<typeof inheritDesktopOrdinaryUserPrompt>[0] & Parameters<typeof captureHostPersonalization>[0];
+
+  it('按启动时保存值冻结快照，清空后只影响下一任务', async () => {
+    isolated.managed = false;
+    appWindow.userPrompt = 'synthetic instruction';
+    const first: Startup = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(first);
+    await captureHostPersonalization(first);
+    expect(first.hostStartupPreferences?.userPrompt).toBe('synthetic instruction');
+    const owner = { dataOwnerId: isolated.owner, ownerGeneration: isolated.generation };
+    const current = personalizationService.inspect(owner, () => {});
+    if (current.status !== 'ready') throw new Error('fixture settings not ready');
+    await personalizationService.save(owner, '', current.revision, () => {});
+    const next: Startup = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(next);
+    await captureHostPersonalization(next);
+    expect(next.hostStartupPreferences?.userPrompt).toBe('');
+    expect(first.hostStartupPreferences?.userPrompt).toBe('synthetic instruction');
+    expect(appWindow.onRead).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['explicit override', ''])('保留显式调用值 %j，不读取窗口', async userPrompt => {
+    isolated.managed = false;
+    appWindow.userPrompt = 'saved value';
+    const opts: Startup = { agentKind: 'codex', userPrompt };
+    await inheritDesktopOrdinaryUserPrompt(opts);
+    expect(opts.userPrompt).toBe(userPrompt);
+    expect(appWindow.onRead).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { agentKind: 'acp' }, { agentDeviceId: 'other-device' }, { remoteHostId: 'other-host' },
+    { reviewMode: true },
+  ])('不向其他执行范围读取本机指令 %j', async patch => {
+    isolated.managed = false;
+    const opts = { agentKind: 'codex', ...patch } as Startup;
+    await inheritDesktopOrdinaryUserPrompt(opts);
+    expect(opts.userPrompt).toBeUndefined();
+    expect(appWindow.onRead).not.toHaveBeenCalled();
+  });
+
+  it('窗口返回时若 owner 已变化，拒绝把新 owner 的文字写入旧任务', async () => {
+    isolated.managed = false;
+    appWindow.onRead.mockImplementationOnce(() => {
+      isolated.owner = 'different-owner'; isolated.generation += 1; appWindow.userPrompt = 'different owner';
+    });
+    const opts: Startup = { agentKind: 'codex' };
+    await expect(inheritDesktopOrdinaryUserPrompt(opts)).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(opts.userPrompt).toBeUndefined();
+  });
+
+  it('窗口未就绪保留旧启动行为，边界待定时不读取指令', async () => {
+    isolated.managed = false;
+    const first: Startup = { agentKind: 'codex' };
+    appWindow.answers = false;
+    await inheritDesktopOrdinaryUserPrompt(first);
+    expect(first.userPrompt).toBe('');
+    appWindow.answers = true; isolated.pending = true;
+    const next: Startup = { agentKind: 'codex' };
+    await inheritDesktopOrdinaryUserPrompt(next);
+    expect(next.userPrompt).toBeUndefined();
+    expect(appWindow.onRead).not.toHaveBeenCalled();
   });
 });

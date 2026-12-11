@@ -21,6 +21,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
+  request_budget_exceeded: 'chat.errorBanner.requestBudgetExceeded',
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
   'malformed-tool-markup': 'logic.errors.malformedToolMarkup',
   'empty-response': 'logic.errors.emptyResponse',

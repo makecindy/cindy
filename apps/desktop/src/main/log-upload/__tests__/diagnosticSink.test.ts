@@ -44,6 +44,45 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(event)).not.toContain('alice@example.com');
   });
 
+  it('drops benign unsubscribe failures when the peer is already offline', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    recordSyncDiagnostic({
+      operation: 'unsubscribe',
+      channel: 'unsubscribe',
+      code: 'DEVICE_OFFLINE',
+      rawError: 'target device is offline',
+      peerId: '0123456789abcdef',
+    });
+    expect(recorder).not.toHaveBeenCalled();
+
+    recordSyncDiagnostic({
+      operation: 'unsubscribe',
+      channel: 'unsubscribe',
+      code: 'INVOKE_TIMEOUT',
+      peerId: '0123456789abcdef',
+    });
+    expect(recorder).toHaveBeenCalledTimes(1);
+    expect(recorder.mock.calls[0]?.[0]).toMatchObject({
+      category: 'sync-error',
+      code: 'SYNC_TIMEOUT',
+      meta: { action: 'unsubscribe', channel: 'unsubscribe' },
+    });
+
+    recordSyncDiagnostic({
+      operation: 'invoke',
+      channel: 'local-db:sessions:list',
+      code: 'DEVICE_OFFLINE',
+      peerId: '0123456789abcdef',
+    });
+    expect(recorder).toHaveBeenCalledTimes(2);
+    expect(recorder.mock.calls[1]?.[0]).toMatchObject({
+      category: 'sync-error',
+      code: 'SYNC_OFFLINE',
+      meta: { action: 'invoke', channel: 'local-db:sessions:list' },
+    });
+  });
+
   it('records TURN failures with numeric context only', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);

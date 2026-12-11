@@ -6384,7 +6384,7 @@ SECTION 3: cargo packages (298 packages)
 - clap_lex@1.1.0 — MIT OR Apache-2.0 — https://github.com/clap-rs/clap
 - colorchoice@1.0.5 — MIT OR Apache-2.0 — https://github.com/rust-cli/anstyle.git
 - convert_case@0.6.0 — MIT — https://github.com/rutrum/convert-case
-- cookie@0.18.1 — MIT OR Apache-2.0 — https://github.com/SergioBenitez/cookie-rs
+- cookie@0.18.3 — MIT OR Apache-2.0 — https://github.com/SergioBenitez/cookie-rs
 - cpufeatures@0.2.17 — MIT OR Apache-2.0 — https://github.com/RustCrypto/utils
 - crc32fast@1.5.0 — MIT OR Apache-2.0 — https://github.com/srijs/rust-crc32fast
 - crc32fast@1.5.5 — MIT OR Apache-2.0 — https://github.com/srijs/rust-crc32fast
@@ -9981,7 +9981,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[23] Applies to: cargo:cookie@0.18.1
+[23] Applies to: cargo:cookie@0.18.3
 ------------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
