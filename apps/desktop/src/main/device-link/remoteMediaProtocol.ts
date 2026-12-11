@@ -441,7 +441,10 @@ export function registerRemoteMediaProtocolHandler(): void {
     handleRemoteMedia(request.url, request.headers.get('range'), request.signal),
   );
   if (!sweepTimer) {
-    sweepTimer = setInterval(() => void cache.sweepIdleStreams(), cache.__testing.STREAM_TTL_MS);
+    sweepTimer = setInterval(() => {
+      cache.sweepIdleLocalEntries();
+      void cache.sweepIdleStreams();
+    }, cache.__testing.STREAM_TTL_MS);
     sweepTimer.unref?.();
   }
 }

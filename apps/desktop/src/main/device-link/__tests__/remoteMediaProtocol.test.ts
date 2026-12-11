@@ -44,6 +44,7 @@ vi.mock('../remoteMediaCacheStore', () => ({
   releaseStream,
   evictEntry,
   sweepIdleStreams: vi.fn(),
+  sweepIdleLocalEntries: vi.fn(),
   __testing: { STREAM_TTL_MS: 1000 },
 }));
 vi.mock('../../logger', () => ({

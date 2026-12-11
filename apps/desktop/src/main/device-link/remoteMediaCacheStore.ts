@@ -134,6 +134,12 @@ function evictLocalIfNeeded(): void {
   }
 }
 
+export function sweepIdleLocalEntries(now: number = nowMs()): void {
+  for (const [key, entry] of entries) {
+    if (entry.kind === 'local' && now - entry.lastAccess > STREAM_TTL_MS) entries.delete(key);
+  }
+}
+
 export async function sweepIdleStreams(now: number = nowMs()): Promise<void> {
   for (const [k, e] of [...entries]) {
     if (e.kind === 'stream' && e.inFlight === 0 && now - e.lastAccess > STREAM_TTL_MS) {
