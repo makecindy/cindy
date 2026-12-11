@@ -143,7 +143,7 @@ function alignmentDetails(
     return { ...view(rowById.get(move.sessionId)!, task), destination: destination(move.sessionId, move.targetKey, move.to), reasons };
   });
   return {
-    older: rows.filter(row => Math.max(row.lastTurnEndedAt ?? 0, row.lastActivityAt ?? 0) < since && !selected.get(row.id)?.alignment).length,
+    older: rows.filter(row => Math.max(row.lastTurnEndedAt ?? 0, row.lastActivityAt ?? 0) <= since && !selected.get(row.id)?.alignment).length,
     actualRatio: roundedRatio(plan.sources.map(source => source.actual)),
     targetRatio: roundedRatio(plan.sources.flatMap(source => source.target === null ? [] : [source.target])),
     pending, proposed, unchanged, unchangedCounts: [...unchangedCounts].map(([reason, count]) => ({ reason, count })),
@@ -189,11 +189,12 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     });
     assertScope(scope);
     const live = ports.running();
+    const effectiveRoutes = new Map<string, ModelGroupRoute>();
     const factsByRoute = new Map<string, Promise<{ route: ModelGroupRoute; facts: ModelGroupCandidateFacts[] }>>();
     const tasks = await Promise.all(rows.map(async (row): Promise<AlignmentTask | null> => {
       const { binding, pendingTarget, choice } = row;
       const activeAt = Math.max(row.lastTurnEndedAt ?? 0, row.lastActivityAt ?? 0);
-      if (activeAt < since) return null;
+      if (activeAt <= since) return null;
       const running = live.has(row.id) || !!(row.activeTurnStartedAt && row.activeTurnStartedAt > (row.lastTurnEndedAt ?? 0));
       const contextTokens = Number.isFinite(row.contextTokens) ? row.contextTokens ?? 0 : 0;
       if (choice?.kind === 'route') {
@@ -208,6 +209,7 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
       let reading = factsByRoute.get(resolved.route.id);
       if (!reading) {
         const local = { ...resolved.route, candidates: resolved.route.candidates.filter(candidate => !candidate.agentDeviceId) };
+        effectiveRoutes.set(local.id, local);
         reading = ports.candidateFacts(local, { cachedQuota: true }).then(facts => ({ route: local, facts }));
         factsByRoute.set(resolved.route.id, reading);
       }
@@ -256,7 +258,8 @@ export function createModelGroupAlignmentRuntime(ports: AlignmentRuntimePorts) {
     const plan = planModelGroupAlignment(route.sources, recentTasks, route.strategy, now);
     const views = new Map(rows.map(row => [row.id, row.title]));
     const planId = createHash('sha256').update(JSON.stringify([
-      routeId, plan, plan.moves.map(move => selected.get(move.sessionId)),
+      routeId, route.strategy, route.sources, [...effectiveRoutes].sort(([a], [b]) => a.localeCompare(b)),
+      plan, plan.moves.map(move => selected.get(move.sessionId)),
     ])).digest('hex');
     const details = alignmentDetails(rows, recentTasks, plan, selected, config, route.sourceKey, since, now);
     return {
