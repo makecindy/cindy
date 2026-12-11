@@ -479,6 +479,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
   hostActivityBySessionId: ReadonlyMap<string, RemoteHostActivityPhase | undefined>,
   pushSeqsAtRequest?: ReadonlyMap<string, number>,
   absentMeansInactive = false,
+  coveredSessionIds?: ReadonlySet<string>,
 ): void {
   const activities = activityByDevice.get(deviceId);
   if (!activities) return;
@@ -487,6 +488,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
     const host = hostActivityBySessionId.get(sessionId);
     if (host === undefined && !hostActivityBySessionId.has(sessionId)) {
       if (!absentMeansInactive) continue;
+      if (coveredSessionIds && !coveredSessionIds.has(sessionId)) continue;
       if (pushSeqsAtRequest && pushSeqsAtRequest.get(sessionId) !== currentSeqs?.get(sessionId)) continue;
       if (activity.phase === 'running') {
         removeRemoteSessionActivityEntry(sessionId, deviceId);
@@ -537,7 +539,7 @@ export function reconcileRemoteSessionActivityWithHostPhase(
       );
       if (newerTurn) clearSuppressionEntry(deviceId, sessionId);
       const attention = newerTurn ? true : activity.attention;
-      if (attention !== activity.attention || errorAttention !== previousErrorAttention) {
+      if (attention !== activity.attention || errorAttention !== previousErrorAttention || newerTurn) {
         writeRemoteSessionActivityEntry(sessionId, deviceId, {
           ...rest,
           attention,
