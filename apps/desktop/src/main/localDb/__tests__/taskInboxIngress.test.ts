@@ -13,7 +13,7 @@ import { prepareImInputReceipt } from '../../im/shared/inputReceipt.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
-import { getTaskInboxIngress, WAIT_WAKE_SOURCE, type InboxWaitCondition } from '../taskInboxIngress.js';
+import { EXECUTION_TERMINAL_EVENT_TYPE, getTaskInboxIngress, WAIT_WAKE_SOURCE, type InboxExecutionTerminalOutcome, type InboxWaitCondition } from '../taskInboxIngress.js';
 import { createBackgroundCommandInbox } from '../../maker-ipc/backgroundCommandInbox.js';
 import { notifyTaskInboxAvailability } from '../../maker-ipc/task-event-inbox.js';
 
@@ -254,6 +254,82 @@ describe('conditional task inbox wakes', () => {
       expect(await inbox.pending(WAIT_WAKE_SOURCE, true)).toEqual([]);
       expect(db.sqlite.prepare('SELECT * FROM task_inbox_waits').all()).toEqual([]);
       expect(db.sqlite.prepare('SELECT * FROM task_inbox_observations').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+});
+
+describe('execution terminal waits', () => {
+  const condition = { sessionId: 'task', waitId: 'execution-result', clearedAt: null, executorId: 'build' };
+  const outcomes: InboxExecutionTerminalOutcome[] = ['completed', 'failed', 'timeout', 'cancelled', 'abnormal-exit'];
+
+  it.each(outcomes)('wakes a result waiter on %s, not just successful completion', async outcome => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      expect(await inbox.declareExecutionWait(condition)).toMatchObject({ eventType: EXECUTION_TERMINAL_EVENT_TYPE, state: 'waiting' });
+      await inbox.recordWaitObservation({ ...condition, eventType: 'running', eventId: 'progress', result: 'running' });
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+
+      const terminal = { ...condition, eventId: 'exit', outcome, result: `build ended: ${outcome}` };
+      expect(await inbox.recordExecutionTerminal(terminal)).toEqual(terminal);
+      const [wake] = await inbox.pendingWaitWakes();
+      expect(wake.observation).toMatchObject({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE, eventId: terminal.eventId });
+      expect(await inbox.readExecutionTerminal(wake.observation, wake.observation.eventId)).toEqual(terminal);
+      await inbox.recordExecutionTerminal(terminal);
+      const later = { ...terminal, eventId: 'later', result: 'late diagnostics' };
+      await inbox.recordExecutionTerminal(later);
+      expect(await inbox.pendingWaitWakes()).toEqual([wake]);
+      expect(await inbox.readExecutionTerminal(condition, later.eventId)).toEqual(later);
+      expect(await inbox.readExecutionTerminal(condition, 'progress')).toBeUndefined();
+    } finally { db.close(); }
+  });
+
+  it.each(['timeout', 'abnormal-exit'] as const)('recovers early %s across restart and hands it to the existing queue once', async outcome => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-terminal-'));
+    const file = path.join(folder, 'test.sqlite');
+    let db = connect(file, true);
+    const terminal = { ...condition, eventId: 'exit', outcome, result: 'terminated before a result could be returned' };
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      await getTaskInboxIngress().recordExecutionTerminal(terminal);
+      expect(await getTaskInboxIngress().pendingWaitWakes()).toEqual([]);
+      db.close(); db = connect(file);
+      let inbox = getTaskInboxIngress();
+      expect(await inbox.declareExecutionWait(condition)).toMatchObject({ state: 'matched', matchedEventId: terminal.eventId });
+      const [wake] = await inbox.pendingWaitWakes();
+      expect(await inbox.claim(wake.row, () => {}, wake.row.payload, wake.target)).toBe(true);
+      db.close(); db = connect(file);
+      inbox = getTaskInboxIngress();
+      const [claimed] = await inbox.pendingWaitWakes();
+      expect(claimed.target).toEqual(wake.target);
+      expect(claimed.row.phase).toBe('claimed');
+      expect(await inbox.readExecutionTerminal(claimed.observation, claimed.observation.eventId)).toEqual(terminal);
+      const queued = { clientId: claimed.target.clientId, text: terminal.result, persistedContent: terminal.result,
+        chatMessage: {}, createOpts: { agentKind: 'pi' } };
+      db.sqlite.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?, ?, 1)').run('task', JSON.stringify([queued]));
+      expect(await inbox.read(WAIT_WAKE_SOURCE, wake.row.messageId)).toMatchObject({ phase: 'settled' });
+      await inbox.recordExecutionTerminal(terminal);
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      expect(await inbox.readExecutionTerminal(condition, terminal.eventId)).toEqual(terminal);
+    } finally { db.close(); rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it('rejects nonterminal or malformed terminal facts without settling the wait', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active')");
+      const inbox = getTaskInboxIngress();
+      await inbox.declareExecutionWait(condition);
+      for (const result of ['not JSON', '{"outcome":"running","result":"running"}', '{"outcome":"timeout"}']) {
+        await expect(inbox.recordWaitObservation({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE,
+          eventId: 'exit', result })).rejects.toThrow('Invalid execution terminal result');
+      }
+      expect(await inbox.readWait(condition)).toMatchObject({ state: 'waiting' });
+      expect(await inbox.readWaitObservations(condition)).toEqual([]);
+      expect(await inbox.pendingWaitWakes()).toEqual([]);
+      await inbox.recordExecutionTerminal({ ...condition, eventId: 'exit', outcome: 'abnormal-exit', result: '' });
+      expect(await inbox.pendingWaitWakes()).toHaveLength(1);
     } finally { db.close(); }
   });
 });
