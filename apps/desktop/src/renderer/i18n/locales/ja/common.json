@@ -1213,7 +1213,7 @@
       "scrollHint": "選択範囲内を上下にスクロールするか、自動スクロールを選択してください",
       "recordHint": "プレビューに描いた注釈は録画に含まれます。",
       "format": "形式",
-      "videoFormat": "動画 (WebM)",
+      "videoFormat": "動画 (MP4)",
       "prepareHint": "開始を押すと3秒後に録画します。",
       "countdown": "{{count}}秒後に録画開始",
       "systemAudio": "スピーカー",
@@ -1361,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "再接続中…",
     "connectionTimeout": "接続がタイムアウトしました。ネットワークとコンピューターがオンラインであることを確認してから、再接続してください。",
+    "lockScreenServiceRequired": "接続先の Windows コンピューターはロック中で、「ロック画面の操作」が有効になっていません（Cindy のアップデートや再起動後は再承認が必要です）。先にコンピューターのロックを解除し、Cindy の「設定 → リモート接続 → リモートデスクトップ → ロック画面の操作」で再承認してから再接続してください。",
     "connectionBusy": "別のデバイスがこのリモートデスクトップに接続しています。そのデバイスでリモートデスクトップを終了してから、もう一度接続してください。",
     "takeoverConnection": "接続を引き継ぐ",
     "connectionBusyTakeover": "別のデバイスが接続中です。接続を引き継ぐと、そのデバイスは切断されます。",
@@ -3998,6 +3999,7 @@
         "imported": "インポート済み",
         "sourceError": "{{name}} の記録を読み取れません"
       },
+      "directoryUnconfirmed": "フォルダーの状態は未確認です",
       "missingDir": "元のフォルダなし",
       "groupTasks_other": "{{count}} 件",
       "dialogue": "会話",
@@ -7427,6 +7429,7 @@
       },
       "toast": {
         "revoked": "このデバイスのアクセス権を撤回しました",
+        "databasePending": "設定を保存しました。データベースの確認待ちです",
         "revokeFailed": "撤回に失敗しました",
         "restored": "このデバイスのアクセス権を復元しました",
         "restoreFailed": "復元に失敗しました"
@@ -10281,6 +10284,8 @@
         "subscribeToolExecutionDetail": "ツール名、入力、結果、エラーを受信します。実行は変更せず、監視のみ行います。",
         "subscribeNativeRecovery": "ネイティブ復旧イベント",
         "subscribeNativeRecoveryDetail": "再試行、コンテキストの圧縮、タスクの停止に関するエンジンの状態を受信します。",
+        "subscribeComposerState": "入力欄の下書きイベント",
+        "subscribeComposerStateDetail": "開いているローカルタスクの未送信テキスト、添付ファイルのメタデータ、次回の実行設定、コンテキストのトークン数を受信します。",
         "subscribeTaskState": "タスク状態のイベント",
         "subscribeTaskStateDetail": "タスクの実行、待機、完了、アーカイブ、非表示の状態変更を受信します。",
         "subscribeActivity": "AI が思考中のタイミングと、あなたの操作を待っているタイミングを把握",
@@ -10436,6 +10441,7 @@
             "composer_toolbar": "入力欄のツールバー",
             "session_header": "タスクのヘッダー",
             "statusbar": "ステータスバー",
+            "statusbar_trailing": "状態バーの右側",
             "message_actions": "メッセージの操作バー",
             "message_menu": "メッセージのその他メニュー",
             "turn_footer": "返信の下部",
@@ -10609,7 +10615,9 @@
         "browserActivated": "ブラウザー拡張機能を選択しました",
         "browserActivationFailed": "選択できませんでした。プラグインを有効にし、接続の切り替えを確認してください。",
         "automationHostSelect": "このコンピュータで「{{name}}」の自動タスクを実行しますか？",
+        "automationHostSelectOther": "「{{device}}」で「{{name}}」の自動タスクを実行しますか？",
         "automationHostClear": "「{{name}}」の自動タスク用コンピュータの指定を解除しますか？",
+        "automationHostClearCurrent": "「{{name}}」の自動タスクに現在指定されているコンピュータを解除しますか？",
         "browserSwitchTitle": "ブラウザー拡張機能の接続を切り替えますか？",
         "browserSwitchMessage": "この接続で「{{name}}」を使用しますか？",
         "browserSwitchDetail": "インスタンス: {{instance}}\n登録名: {{host}}\n現在の登録を置き換え、拡張機能をこのプラグインに接続します。",
@@ -14807,12 +14815,7 @@
       },
       "failureHint": {
         "title": "返信に失敗",
-        "one": "{{name}} の返信に失敗",
-        "oneAnonymous": "1 件の返信に失敗",
-        "many_one": "{{count}} 件の返信に失敗",
-        "many_other": "{{count}} 件の返信に失敗",
-        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
-        "dismissAll": "すべてクリア"
+        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした"
       },
       "topicCard": {
         "replyTopic": "トピックに返信",
@@ -14881,6 +14884,7 @@
         "description": "サインイン情報、パスワード、確認コードなど本人の入力が必要なとき、この仲間がいずれかのデバイスでの入力を依頼できます。入力した内容が仲間に渡ることはありません。"
       },
       "intro": "この仲間が使えるスキル、ツール、MCP を選びます。次のメッセージから反映されます。",
+      "projectIntro": "この仲間は、所属するプロジェクトからローカルプラグインのスキルを引き継ぎます。",
       "alwaysOn": "常にオン",
       "core": {
         "group": "コアスキル",
@@ -15110,6 +15114,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
       "shadowTitle": "この仲間は「{{device}}」で動作しています",
       "shadowHint": "このコンピュータには読み取り専用の会話履歴が残ります。以降のメッセージはメインのコンピュータで確認できます。",
+      "localRestorePendingTitle": "この仲間のこのコンピュータへの復元が未完了です",
+      "localRestorePendingHint": "このコンピュータには読み取り専用の会話履歴が残ります。右側のボタンから復元を再試行してください。",
       "openOnHome": "「{{device}}」で開く",
       "runsOn": "「{{device}}」で実行中",
       "runsHere": "このパソコンで実行中",
@@ -16214,7 +16220,14 @@
           "earlierSteps_one": "… それ以前の {{count}} 件は省略しています",
           "earlierSteps_other": "… それ以前の {{count}} 件は省略しています",
           "recordTitle_one": "経過記録 · {{count}} 件 · {{elapsed}}",
-          "recordTitle_other": "経過記録 · {{count}} 件 · {{elapsed}}"
+          "recordTitle_other": "経過記録 · {{count}} 件 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前の {{count}} 件を省略",
+          "planOmittedBefore_other": "… 前の {{count}} 件を省略",
+          "planOmittedAfter_one": "… 残り {{count}} 件を省略",
+          "planOmittedAfter_other": "… 残り {{count}} 件を省略",
+          "planRecordTitle": "経過記録 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "経過記録 · {{completed}}/{{total}} · {{count}} 件 · {{elapsed}}",
+          "recordTitleWithPlan_other": "経過記録 · {{completed}}/{{total}} · {{count}} 件 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "{{count}} 枚の画像を添付ファイルとして送信できませんでした。",
@@ -17445,6 +17458,7 @@
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
+      "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "other": "この操作は完了しませんでした。しばらくしてからもう一度お試しください。",
       "deleteConfirmTitle": "このメッセージを削除しますか？",
@@ -18014,6 +18028,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",
+      "branchOnlyTitle": "ローカルブランチが多数あります",
+      "branchOnlyEmpty": "ローカルブランチの数に対する通知です。直接整理できる worktree はありません。",
       "entryUrgentTitle": "未使用の worktree を整理",
       "entrySub": "履歴ブランチ {{cindyBranches}} 件・未使用コピー {{idleWorktrees}} 件が蓄積",
       "entrySubWithFailed": "履歴ブランチ {{cindyBranches}} 件・未使用 {{idleWorktrees}} 件・回収保留 {{failed}} 件",
@@ -18508,6 +18524,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
@@ -18815,6 +18832,24 @@
       "zoomOut": "縮小",
       "zoomIn": "拡大",
       "close": "閉じる"
+    },
+    "svg": {
+      "viewSource": "ソースを表示",
+      "viewImage": "画像を表示",
+      "copy": "コピー",
+      "copied": "コピー済み",
+      "viewOriginal": "元の画像を表示",
+      "lossyHint": "一部の効果は表示されていません。元の画像で確認できます",
+      "unsupported": "画像として表示できません",
+      "background": "背景",
+      "backgroundLight": "ライト",
+      "backgroundDark": "ダーク",
+      "backgroundChecker": "市松模様",
+      "fit": "ウインドウに合わせる",
+      "actualSize": "1:1",
+      "download": "ダウンロード",
+      "zoomIn": "拡大",
+      "zoomOut": "縮小"
     },
     "lightbox": {
       "pathCopied": "パスをコピーしました",
@@ -19203,6 +19238,9 @@
         "directory": "ディレクトリ：",
         "baseline": "基準ブランチ：",
         "additionalDirectories": "ほかに：",
+        "deliverySent": "レビュー結果が元のタスクに届きました。",
+        "deliveryNotSent": "レビュー結果は元のタスクに送信されませんでした。",
+        "deliveryUnknown": "届いたかどうか確認できません。再送する前に元のタスクを確認してください。",
         "unverifiedResult": "以下の指摘は生成されましたが、現在も有効か確認できませんでした。"
       }
     },
@@ -19514,6 +19552,7 @@
     },
     "turnChanges": {
       "title": "{{count}} ファイルを変更",
+      "recordedTitle": "記録済みファイル: {{count}} 件",
       "partialTitle": "このメッセージのファイル変更を完全には取得できませんでした",
       "review": "レビュー",
       "undo": "元に戻す",
@@ -20284,6 +20323,7 @@
         "custom": "プロジェクト行をドラッグ"
       },
       "filterCreatorsHeading": "仲間",
+      "showTeammateTasks": "仲間のタスクを表示",
       "filterCreatorsAny": "すべて",
       "hideHeading": "非表示",
       "hideOptions": {
@@ -20642,7 +20682,15 @@
       "deepLink": {
         "copied": "リンクをコピーしました",
         "copyFailed": "コピーに失敗しました。手動でコピーしてください",
-        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります"
+        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります",
+        "pluginNotFound": "プラグイン「{{plugin}}」がインストールされていません。プラグインページからインストールしてください",
+        "pluginAmbiguous": "同名のプラグイン「{{plugin}}」が複数あります。プラグインページから使用するインスタンスを選択してください",
+        "pluginUnavailable": "プラグイン「{{name}}」は現在利用できません。プラグインページで状態を確認してください",
+        "pluginNeedsSetup": "プラグイン「{{name}}」の設定が完了していません。プラグインページで設定を完了してください",
+        "replaceDraftTitle": "現在の新規タスク下書きを置き換えますか？",
+        "replaceDraftDescription": "新規タスクの入力欄に未送信の下書きがあります。外部リンクからの質問で置き換えますか？",
+        "replaceDraftConfirm": "下書きを置き換える",
+        "replaceDraftCancel": "元の下書きを残す"
       },
       "railUnreadHint": "返信待ちの新着メッセージ",
       "railNav": {
@@ -23903,6 +23951,64 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "コラボレーションモード",
+      "single": "単独",
+      "team": "チーム",
+      "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
+    },
+    "teamProgress": {
+      "title": "チーム作成の進行状況",
+      "summary": "{{total}} 人中 {{created}} 人を作成しました",
+      "initialInstructionNotSent": "最初のタスクは送信されませんでした",
+      "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
+      "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
+      "retry": "再試行",
+      "retryFailed": "作成できなかったメンバーを再試行",
+      "reconcile": "メンバー一覧を確認",
+      "edit": "チームを編集",
+      "background": "バックグラウンドで続行",
+      "done": "完了",
+      "softLimitExceeded": "チームの人数が推奨上限を超えています。",
+      "rosterUnavailable": "メンバー一覧を確認できませんでした。",
+      "noCandidates": "同名のメンバーは見つかりませんでした。",
+      "status": {
+        "pending": "待機中",
+        "creating": "作成中",
+        "created": "作成済み",
+        "not-created": "未作成",
+        "uncertain": "確認待ち",
+        "not-started": "未開始"
+      },
+      "reason": {
+        "owner-changed": "アカウントが切り替わりました。",
+        "team-changed": "アクティブなチームが変更されました。",
+        "device-unavailable": "コンピューターへのアクセス権が変更されました。",
+        "stopped": "作成を停止しました。",
+        "state-unavailable": "アクティブなチームまたは空き枠を確認できませんでした。",
+        "capacity": "メンバー数の上限に達しました。",
+        "first-member-failed": "最初のメンバーは作成されませんでした。",
+        "first-member-uncertain": "最初のメンバーの結果を確認できません。"
+      }
+    },
+    "teamChatCard": {
+      "creating": "チームを作成中",
+      "finished": "チームの準備が完了",
+      "partial": "チームの一部が準備完了",
+      "incomplete": "チームの作成が未完了",
+      "count": "{{ready}} / {{total}} 人が準備完了",
+      "readyWaiting": "準備完了 · 待機中",
+      "readyWorking": "準備完了 · 作業を開始",
+      "readyQueued": "準備完了 · 最初のタスクは順番待ち",
+      "failed": "作成できませんでした：{{reason}}",
+      "unconfirmed": "未確認：{{reason}}",
+      "notStarted": "未開始：{{reason}}",
+      "branchUnavailable": "ブランチを利用できません",
+      "companionModel": "仲間のモデル",
+      "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
+      "viewProgress": "進捗を表示",
+      "retryFailed": "作成できなかったメンバーを再試行"
+    },
     "teamView": {
       "templates": "共通テンプレート",
       "developmentReview": "開発とレビュー",
@@ -23924,6 +24030,7 @@
       "startsImmediately": "すぐに開始",
       "companionUnavailable": "仲間は利用できません",
       "invalidMember": "マークされたメンバーの設定を確認してください。",
+      "permissionConflict": "同じチームのほかのメンバーの権限設定が、このメンバーの権限に影響することがあります。このメンバーの権限を選択してください。",
       "limitsUnavailable": "チームの上限を取得できません。",
       "hardLimit": "チームの上限（{{count}} 人）に達しました。",
       "lead": "Lead · {{name}}",
@@ -24224,6 +24331,7 @@
     "toast": {
       "failed": "レビューを開始できませんでした",
       "remoteUnsupported": "このバージョンではローカルタスクのみレビューできます",
+      "acceptanceUnconfirmed": "レビューが開始されたか確認できません。この画面で再試行すると、同じレビューの状態を確認できます。",
       "agentDeviceUnsupported": "Agent を別のパソコンで実行しているタスクは、まだレビューできません"
     },
     "externalArtifactConfirm": {
@@ -26815,6 +26923,8 @@
     "refresh": "利用枠を更新"
   },
   "subscriptionAccounts": {
+    "readingUsage": "残りの割り当てを取得中…",
+    "usageTimedOut": "残りの割り当ての取得がタイムアウトしました",
     "refreshUsage": "残りの利用枠を更新",
     "managementUnavailable": "このウィンドウではサブスクリプションアカウントを管理できません。",
     "pluginLoginTimeout": "ログインがタイムアウトしました。もう一度ログインしてください。",
@@ -26997,7 +27107,9 @@
     "invalid": "この Cindy ファイルは無効か破損しています。ファイルを再取得してください",
     "failed": "ファイルをインポートできませんでした。再試行してください",
     "themeInstalled": "テーマを追加しました。外観設定で選択してください",
-    "refreshFailed": "テーマはインストールされましたが、一覧を更新できませんでした。外観設定で更新してください"
+    "refreshFailed": "テーマはインストールされましたが、一覧を更新できませんでした。外観設定で更新してください",
+    "installInCindy": "Cindy にインストール",
+    "packageReadyHint": "Cindy のプラグインまたはテーマパッケージです。このままインストールできます"
   },
   "modelGroups": {
     "title": "スマートルーティング",

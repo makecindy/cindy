@@ -98,6 +98,7 @@ export interface OrcaWorkerProviderSnapshot {
   modelDetailsByModel?: Readonly<Record<string, Pick<CatalogModel,
     'description' | 'contextWindow' | 'efforts' | 'defaultEffort' | 'effortsUnknown' | 'supportsFastMode'
     | 'supportsUltrafastMode' | 'supportsToolCalls' | 'cost' | 'currency' | 'costDiscount' | 'displayPricing'
+    | 'membershipSource'
   >>>;
   registryIdentityByModel?: Readonly<Record<string, string>>;
   fastModels?: readonly string[];

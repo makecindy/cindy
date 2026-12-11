@@ -366,6 +366,20 @@ export class RemoteDesktopViewerMedia {
         attempt.answered = true;
         send({ type: "answer", sdp: answer.sdp });
       } catch (error) {
+        const lockScreenServiceRequired =
+          /DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED/.test(String(error));
+        if (lockScreenServiceRequired) {
+          if (!valid()) return true;
+          this.retireAttempt();
+          this.deps.send({
+            type: "fallback",
+            retry: false,
+            capturePending: false,
+            epoch: lease,
+            attemptId: id,
+          });
+          throw error;
+        }
         const permanent =
           /DESKTOP_(AUDIO_UNAVAILABLE|SCREEN_PERMISSION_REQUIRED|DISABLED|STOPPED|LEASE_EXPIRED)/.test(
             String(error),

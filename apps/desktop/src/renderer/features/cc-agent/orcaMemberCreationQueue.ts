@@ -7,6 +7,7 @@ import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import {
+  isOrcaCreationTeamEnded,
   readOrcaActiveTeamCreationState,
   readOrcaCreationRoster,
   type OrcaActiveTeamCreationState,
@@ -427,6 +428,12 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     return active;
   }
 
+  function canRetryMember(progress: OrcaQueuedMemberProgress['progress'], index: number) {
+    return progress.status === 'not-created'
+      || (progress.status === 'not-started' && progress.reason === 'device-unavailable'
+        && blockedBeforeWriteByRevocation.has(index) && !hasRevokedMemberDevice(index));
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -437,13 +444,25 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       if (snapshot.status !== 'idle') return active ?? Promise.resolve(snapshot);
       return run();
     },
+    canEditFailedEnable() {
+      if (!input.enableFirst || snapshot.status !== 'finished' || stopReason || !isDataOwnerGenerationCurrent(owner)) return false;
+      const [first, ...rest] = snapshot.members;
+      if (first?.progress.status === 'not-created') {
+        return rest.every(({ progress }) => progress.status === 'not-started');
+      }
+      return snapshot.members.length > 0 && snapshot.members.every(({ progress }) =>
+        progress.status === 'not-started' && (progress.reason === 'capacity' || progress.reason === 'state-unavailable'));
+    },
+    canRetry(id: string) {
+      return snapshot.status === 'finished' && stopReason === null && isDataOwnerGenerationCurrent(owner)
+        && (!leadDeviceId || !revokedDevicesStore.has(leadDeviceId))
+        && snapshot.members.some((member, index) => member.id === id && canRetryMember(member.progress, index));
+    },
     retry(selectedIds?: readonly string[]) {
       if (active || snapshot.status !== 'finished' || !canSend()) return active ?? Promise.resolve(snapshot);
       const isRetryable = ({ id, progress }: OrcaQueuedMemberProgress, index: number) =>
         (!selectedIds || selectedIds.includes(id))
-        && (progress.status === 'not-created'
-          || (progress.status === 'not-started' && progress.reason === 'device-unavailable'
-            && blockedBeforeWriteByRevocation.has(index) && !hasRevokedMemberDevice(index)));
+        && canRetryMember(progress, index);
       if (!snapshot.members.some(isRetryable)) return Promise.resolve(snapshot);
       return run(() => {
         const retryFirst = input.enableFirst && isRetryable(snapshot.members[0], 0);
@@ -460,5 +479,11 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     },
     stop,
     reconcileUncertain,
+    async confirmTeamEnded(expectedDeviceId: string | null) {
+      const first = snapshot.members[0]?.progress;
+      if (!isDataOwnerGenerationCurrent(owner) || !teamId || first?.status !== 'created'
+        || snapshot.leadSessionId !== first.leadSessionId) return false;
+      return isOrcaCreationTeamEnded(first.leadSessionId, first.workerSessionId, teamId, expectedDeviceId);
+    },
   };
 }

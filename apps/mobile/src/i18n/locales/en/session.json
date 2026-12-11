@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR or GitLab MR URL",
     "moveUp": "Move up",
-    "strip": "PRs linked to this session"
+    "strip": "PRs linked to this session",
+    "capsule": {
+      "short": {
+        "failed": "Checks failed",
+        "conflict": "Has conflicts",
+        "pending": "Checks running",
+        "passed": "Checks passed",
+        "open": "Open",
+        "draft": "Draft",
+        "unavailable": "Status unavailable",
+        "merged": "Merged",
+        "closed": "Closed"
+      },
+      "pendingProgress": "Checks {{completed}}/{{total}}",
+      "all": {
+        "failed": "All checks failed",
+        "conflict": "All have conflicts",
+        "pending": "Checks running",
+        "passed": "All checks passed",
+        "open": "All open",
+        "draft": "All drafts",
+        "unavailable": "Status not loaded yet",
+        "merged": "All merged",
+        "closed": "All closed"
+      },
+      "count": {
+        "failed": "{{count}} failing",
+        "conflict": "{{count}} with conflicts",
+        "pending": "{{count}} checking",
+        "passed": "{{count}} passed",
+        "open": "{{count}} open",
+        "draft": "{{count}} drafts",
+        "unavailable": "{{count}} unavailable",
+        "merged": "{{count}} merged",
+        "closed": "{{count}} closed"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PRs, {{summary}}",
+      "expandHint": "Expands PR cards",
+      "collapse": "Collapse PR cards"
+    }
   },
   "paneResize": {
     "label": "Column width",
@@ -661,6 +701,8 @@
       "taskCost": "Session cost",
       "actualCost": "Actual cost",
       "estimatedValue": "Estimated value",
+      "partialEstimate": "Some usage has no estimate",
+      "estimateUnavailable": "No estimate",
       "tokenUnit": "tokens",
       "totalTokens": "Total tokens",
       "seeDetails": "View breakdown",
@@ -763,6 +805,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} returned an error (HTTP {{status}}). This reply did not complete.",
     "modelAccessDenied": "Your current model provider account does not have access to this model. Switch models or verify access with the provider.",
     "modelAccessDeniedWithProvider": "Your {{provider}} account does not have access to this model. Switch models or verify model access.",
+    "requestBudgetExceeded": "This request exceeds the available budget. Shorten the request or choose a model with more budget and try again.",
     "providerQuotaExhausted": "Insufficient quota or balance on your model provider account. Check your provider account.",
     "providerQuotaExhaustedWithProvider": "Your {{provider}} account has insufficient quota or balance. Check your account.",
     "usageLimitReachedWithProvider": "Your {{provider}} account has reached its usage limit"
@@ -785,6 +828,7 @@
     "legacyPlanRecovery": "This computer cannot restore saved messages in Plan mode. Turn off Plan mode or update Cindy on the computer, then retry.",
     "creationRecoveryRequired": "Retry creating this session before deleting its first message. That message keeps the recovery details for your later messages.",
     "confirmationRequired": "This computer cannot confirm whether the message was received. Check its history or update Cindy before retrying.",
+    "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
     "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
     "taskInactive": "This session cannot receive messages right now.",
     "inputNotSupported": "This computer does not support sending this type of message to the session.",

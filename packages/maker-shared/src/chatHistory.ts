@@ -38,22 +38,6 @@ export interface ChatHistoryChange {
 export interface ChatHistoryBatch { cursor: string; changes: ChatHistoryChange[]; hasMore?: boolean }
 type Api = <T>(route: string) => Promise<T>;
 const isCursor = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
-export function mainChatReadAdvanced(reads: readonly ChatHistoryRead[] | undefined, changes: readonly unknown[],
-  isLocalRead?: (sequence: bigint) => boolean): boolean {
-  if (!reads) return false;
-  const previous = reads.find(read => read.thread_key === 'main')?.read_seq ?? '0';
-  if (!isCursor(previous)) return false;
-  return changes.some(change => {
-    if (!change || typeof change !== 'object') return false;
-    const read = change as Record<string, unknown>;
-    const key = read.threadKey ?? read.thread_key;
-    const root = read.threadRootId ?? read.thread_root_id;
-    const sequence = read.readSeq ?? read.read_seq;
-    return (key === undefined || key === 'main') && root == null
-      && (key === 'main' || read.threadRootId === null || read.thread_root_id === null)
-      && isCursor(sequence) && BigInt(sequence) > BigInt(previous) && !isLocalRead?.(BigInt(sequence));
-  });
-}
 
 const MAIN_PAGE_VERSION = 1;
 

@@ -272,7 +272,7 @@ import type {
   LocalThemeWriteResult,
 } from '../shared/local-themes';
 import type { LocalThemeImportResult } from '../shared/theme-import/types';
-import type { CindyFileOpenResult } from '../shared/cindyFile';
+import type { CindyFileOpenRequest, CindyFileOpenResult, PendingCindyFileInstall } from '../shared/cindyFile';
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, isLocalePreference, type LocalePreference, type SupportedLocale } from '../shared/locale';
 import type { RawReleaseNotes } from '../shared/releaseNotesContent';
 import {
@@ -1202,6 +1202,8 @@ ipcRenderer.on(
 const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
 const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
+let reviewActionSequence = 0;
+const reviewActions = new Map<string, Promise<string | null>>();
 const remoteReads = createRemoteReadBridge(ipcRenderer);
 let authStartupHints: DesktopAuthStartupHints | null | undefined;
 function readAuthStartupHints(): DesktopAuthStartupHints | null {
@@ -1467,7 +1469,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send(STARTUP_GATE_STALL_CHANNEL, snapshot),
 
   cindyFiles: {
-    open: (filePath: string): Promise<CindyFileOpenResult> => ipcRenderer.invoke('cindy-files:open', filePath),
+    open: (request: CindyFileOpenRequest): Promise<CindyFileOpenResult> => ipcRenderer.invoke('cindy-files:open', request),
   },
 
   localThemes: {
@@ -1697,7 +1699,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       disabled: boolean,
     ): Promise<{ disabled: string[] }> =>
       ipcRenderer.invoke('ghosts:workdir-prefs:set', workdir, id, disabled),
-    takePendingInstall: (): Promise<{ filePath: string | null }> =>
+    peekPendingInstall: (): Promise<PendingCindyFileInstall | null> =>
       ipcRenderer.invoke('ghosts:take-pending-install'),
     onChanged: fanOutGhostsChanged,
     onWorkdirPrefsChanged: fanOutGhostWorkdirPrefsChanged,
@@ -4480,6 +4482,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
+        | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
         | { type: 'shared-task-join'; invitation: string; server: string }
         | { type: 'provider-share-join'; link: string }
@@ -4505,6 +4508,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         pluginId?: unknown;
         snapshotId?: unknown;
         ghostId?: unknown;
+        plugin?: unknown;
+        namespace?: unknown;
+        prompt?: unknown;
         code?: unknown;
         invitation?: unknown;
         token?: unknown;
@@ -4544,6 +4550,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
         callback({ type: 'gift-card', code: p.code });
       } else if (p.type === 'installed-plugin' && (p.ghostId === undefined || (typeof p.ghostId === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(p.ghostId)))) {
         callback({ type: 'installed-plugin', ...(typeof p.ghostId === 'string' ? { ghostId: p.ghostId } : {}) });
+      } else if (p.type === 'ask') {
+        const hasPlugin = p.plugin !== undefined;
+        const pluginValid = !hasPlugin || (typeof p.plugin === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(p.plugin));
+        const namespaceValid = p.namespace === undefined || (hasPlugin && (p.namespace === null || (typeof p.namespace === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,126}[a-z0-9])?$/.test(p.namespace))));
+        const hasPrompt = p.prompt !== undefined;
+        const promptValid = !hasPrompt || (typeof p.prompt === 'string' && p.prompt.length > 0 && p.prompt.length <= 2000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt) && p.prompt.trim() === p.prompt);
+        if (pluginValid && namespaceValid && promptValid && (hasPlugin || hasPrompt)) {
+          callback({
+            type: 'ask',
+            ...(typeof p.plugin === 'string' ? { plugin: p.plugin } : {}),
+            ...(p.namespace !== undefined ? { namespace: p.namespace as string | null } : {}),
+            ...(typeof p.prompt === 'string' ? { prompt: p.prompt } : {}),
+          });
+        }
       } else if (p.type === 'chat-message' && typeof p.groupId === 'string' && typeof p.messageId === 'string'
         && [p.groupId, p.messageId, ...(p.threadRootId === undefined ? [] : [p.threadRootId])].every(value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value))) {
         callback({ type: 'chat-message', groupId: p.groupId, messageId: p.messageId,
@@ -4627,6 +4647,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }
     | { type: 'installed-plugin'; ghostId?: string }
+    | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
     | { type: 'gift-card'; code: string }
     | { type: 'shared-task-join'; invitation: string; server: string }
     | { type: 'provider-share-join'; link: string }
@@ -5419,7 +5440,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       unresponsiveDeviceIds: string[];
       untrustedTransportDeviceIds?: string[];
     }> => ipcRenderer.invoke('device-link:get-state'),
-    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean }> =>
+    confirmMemberSettings: (id: string): Promise<{ pending: boolean }> => ipcRenderer.invoke('device-link:set-enabled', 'confirm-published', id),
+    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }> =>
       ipcRenderer.invoke('device-link:set-enabled', enabled),
     setRemoteTerminalEnabled: (enabled: boolean): Promise<{ remoteTerminalEnabled: boolean }> =>
       ipcRenderer.invoke('device-link:set-remote-terminal-enabled', enabled),
@@ -5502,9 +5524,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     unsubscribe: (deviceId: string, topics: string[]): Promise<{ ok: true }> =>
       ipcRenderer.invoke('device-link:topic-unsubscribe', { deviceId, topics }),
     disconnectAll: (): Promise<{ ok: true }> => ipcRenderer.invoke('device-link:disconnect-all'),
-    revoke: (deviceId: string): Promise<{ ok: true }> =>
+    revoke: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:revoke', { deviceId }),
-    restore: (deviceId: string): Promise<{ ok: true }> =>
+    restore: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:restore', { deviceId }),
     onPresenceChanged: fanOutDeviceLinkPresenceChanged,
     onStatusChanged: fanOutDeviceLinkStatusChanged,
@@ -7176,6 +7198,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       dataOwnerId: string | null;
       ownerGeneration: number;
       providers: import('@cindy/model-providers').ProviderView[];
+      byokReadUnavailable?: boolean;
       providerOrder: string[];
       disabledProviders?: Record<string, boolean>;
       hiddenProviders?: Record<string, boolean>;
@@ -7618,7 +7641,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       doctorReport?: import('../shared/cindyMakeDoctor').MakeDoctorReport;
     }> => ipcRenderer.invoke('maker:execute-desktop-command', name, ctx),
 
+    captureReviewAction: (sourceId: string, dataOwnerId: string, generation: number) => {
+      const id = crypto.randomUUID();
+      if (reviewActions.size >= 128) reviewActions.delete(reviewActions.keys().next().value!);
+      reviewActions.set(id, ipcRenderer.invoke('maker:review:start', { capture: true, clientActionId: id, sequence: ++reviewActionSequence, sourceId, dataOwnerId, generation }).catch(() => null));
+      return id;
+    },
     startReview: (input: {
+      reviewActionId?: string;
       sourceSessionId: string;
       focus?: string;
       attachments?: Array<{
@@ -7634,7 +7664,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         base64?: string;
       }>;
     }): Promise<{ ok: true; runId: string; reviewerSessionId: string }> =>
-      ipcRenderer.invoke('maker:review:start', input),
+      process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+        ? Promise.resolve(input.reviewActionId && reviewActions.get(input.reviewActionId)).then(ticket => {
+            if (!ticket) throw new Error('[PRECONDITION_FAILED] Review action expired');
+            return ipcRenderer.invoke('maker:review:start', { ticket, request: input });
+          })
+        : ipcRenderer.invoke('maker:review:start', input),
     listAgentCommands: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { sessionId?: string; allowManagedPiPackagePreview?: boolean } = {},

@@ -168,6 +168,7 @@ export interface ProbeSharedTaskOptions {
   isRestarting?: () => boolean;
   onRecovered?: (wake: () => void) => () => void;
   restartingOfflineBudgetMs?: number;
+  retryOfflineWithoutRestart?: boolean;
   deadlineAt?: number;
   shouldRetryError?: (error: unknown, reason: SharedTaskRecoveryReason) => boolean;
 }
@@ -218,7 +219,8 @@ export async function probeSharedTask<T>(
       signal?.throwIfAborted();
       assertCurrent();
       const reason = sharedTaskFailureReason(error);
-      const offlineBudgetMs = reason === 'offline' && options?.isRestarting?.() === true
+      const offlineBudgetMs = reason === 'offline'
+        && (options?.retryOfflineWithoutRestart === true || options?.isRestarting?.() === true)
         ? (options.restartingOfflineBudgetMs ?? 120_000)
         : 0;
       const effectiveDeadline = reason === 'offline'

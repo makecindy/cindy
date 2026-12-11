@@ -32,9 +32,12 @@ export function BotGroupListRow({ row, online, last = false, statusOverride, tra
   const preview = display.preview ? parseMobileMarkdownInlines(resolveRemoteText(display.preview, i18n.language))
     .map((inline) => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim() : '';
   const summary = preview || t(!row.host.deviceId && display.preview === undefined ? 'groupChat.server.previewUnavailable' : 'groupChat.list.noMessages');
-  const activity = display.teammateActivity?.phase === 'running' ? undefined : display.teammateActivity;
+  const activity = display.teammateActivity?.phase === 'needs-interaction'
+    ? display.teammateActivity
+    : undefined;
   const baseStatus = resolveTeammateStatus({ online, unread, activities: [activity] });
   const status = statusOverride ?? baseStatus;
+  const avatarStatus: TeammateStatus = status === 'unread' && unreadCount !== undefined ? 'idle' : status;
   const members = botGroupMemberLinks(row.item, i18n.language).map((member) =>
     identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)));
   const timestamp = display.timestamp;
@@ -42,13 +45,13 @@ export function BotGroupListRow({ row, online, last = false, statusOverride, tra
   const offline = online ? '' : t('devices.resources.hostOffline');
   return <CompanionListRow
     testID={`botGroups.item.${row.host.deviceId}.${row.item.ref.id}`}
-    accessibilityLabel={[title, isExternal ? t('groupChat.externalBadge') : '', unread ? t('devices.companions.unread') : '', status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', offline, summary]
+    accessibilityLabel={[title, isExternal ? t('groupChat.externalBadge') : '', unread ? t('devices.companions.unread') : '', mentioned ? t('groupChat.thread.mentioned') : '', status !== 'idle' ? t(`devices.companions.avatarStatus.${status}`) : '', offline, summary]
       .filter(Boolean).join(', ')}
     avatar={<View>
       <View style={offline ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
       <BotGroupDuoAvatar deviceId={row.host.deviceId} members={members} online={online} picture={{ name: title, url: botGroupPictureFromAvatar(display.avatar) }} />
       </View>
-      <TeammateStatusDot status={status} />
+      <TeammateStatusDot status={avatarStatus} group mentioned={Boolean(mentioned) && unreadCount === undefined} />
     </View>}
     title={title}
     titleBadge={isExternal ? <BotGroupExternalBadge /> : undefined}

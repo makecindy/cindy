@@ -803,10 +803,7 @@
     "title": "답변 실패",
     "one": "{{name}} 답변 실패",
     "oneAnonymous": "답변 실패 1건",
-    "many_one": "답변 실패 {{count}}건",
-    "many_other": "답변 실패 {{count}}건",
-    "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
-    "dismissAll": "모두 지우기"
+    "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다"
   },
   "topicCard": {
     "replyTopic": "토픽에 답글",

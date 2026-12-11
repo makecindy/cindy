@@ -38,6 +38,7 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
   'maker:agent:status',
   'maker:model-context-limit:get',
   'git-context:pr-refs:list',
+  'git-context:pr-refs:list-all',
   'git-context:pr-status',
   'git-context:mr-status',
   'maker:remote-resources:manifest',
