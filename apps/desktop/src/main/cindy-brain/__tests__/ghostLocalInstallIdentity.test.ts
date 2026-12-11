@@ -33,7 +33,7 @@ const installAndDock = createDesktopGhostPackageInstaller({
 const createCallbacks = createGhostProductionCallbacks<{
   install: (event: unknown, file: string, options: unknown) => Promise<{ ghost: InstalledGhost }>;
 }>({
-  variables: ['installLocalFile'],
+  variables: ['packageInspection', 'installLocalFile'],
   callbacks: { install: ['ipcMain.handle', 'ghosts:install'] },
 });
 

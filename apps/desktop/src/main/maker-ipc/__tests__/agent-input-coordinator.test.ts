@@ -1,4 +1,4 @@
-import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
 import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-receipts.js';
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
@@ -74,7 +74,7 @@ import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResu
 import { ProviderGroupMemberBlockedError, ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate } from '../productTurnFailureOwner.js';
@@ -1295,8 +1295,13 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       await flush();
       expect(resume).toHaveBeenCalledOnce();
       expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({
+        type: 'user',
+        content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`,
+      });
       expect(h.sendToAgent.mock.calls[0]?.[3]?.persistUserMessage).toMatchObject({
         clientId: 'manual-click', content: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        agentFacingWireContent: { type: 'user', content: CONTINUE_AFTER_APP_EXIT_PROMPT },
         origin: { kind: 'scheduler', runId: 'original-run' },
       });
       expect(h.coordinator.getProjection(sid)).toMatchObject({
@@ -8037,6 +8042,60 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['q-image']);
     expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-image' });
   });
+
+  it.each(['claude-code', 'codex'] as const)(
+    'preserves queue-head recovery for MODEL_IMAGE_INPUT_UNSUPPORTED on %s send and steer',
+    async (agentKind) => {
+      const h = createHarness();
+      h.setAgentKind(agentKind);
+      const sid = `model-image-capability-${agentKind}`;
+      const imageItem = makeItem('q-image', 'describe the screenshot');
+      h.sendToAgent.mockRejectedValueOnce(
+        Object.assign(new Error('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled'), {
+          code: 'MODEL_IMAGE_INPUT_UNSUPPORTED',
+        }),
+      );
+
+      h.coordinator.enqueue(sid, imageItem);
+      await flush();
+
+      let projection = latestProjection(h.projections);
+      expect(projection.error).toBe('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled');
+      expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['q-image']);
+      expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-image' });
+
+      await h.coordinator.retryLastError(sid);
+      await flush();
+
+      projection = latestProjection(h.projections);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(projection.pendingQueue).toEqual([]);
+      expect(projection.error).toBeNull();
+      expect(projection.recovery).toBeNull();
+
+      const steerItem = makeItem('q-steer-image', 'steer with screenshot');
+      h.steerToAgent.mockRejectedValueOnce(
+        new Error('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled'),
+      );
+      h.coordinator.enqueue(sid, steerItem);
+      await flush();
+
+      await expect(h.coordinator.steer(sid, steerItem, { removeFromQueue: true })).resolves.toBe(
+        false,
+      );
+      await flush();
+
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'original turn failed');
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+
+      projection = latestProjection(h.projections);
+      expect(projection.error).toBe('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled');
+      expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['q-steer-image']);
+      expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-steer-image' });
+    },
+  );
 
   it('retries a queue-head recovery when an external live reservation clears without a terminal event', async () => {
     vi.useFakeTimers();
@@ -15436,9 +15495,9 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
   });
 
   it.each([
-    ['app-exit continuation', CONTINUE_AFTER_APP_EXIT_PROMPT],
-    ['error continuation', CONTINUE_AFTER_ERROR_PROMPT],
-  ])('dispatches %s before an existing restored queue', async (_label, prompt) => {
+    ['app-exit continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`],
+    ['error continuation', CONTINUE_AFTER_ERROR_PROMPT, CONTINUE_AFTER_ERROR_PROMPT],
+  ])('dispatches %s before an existing restored queue', async (_label, prompt, agentText) => {
     const h = createHarness();
     const sid = `snapshot-restore-priority-${_label}`;
     h.setLoadQueueSnapshot(async () => [
@@ -15458,8 +15517,39 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
     const projection = latestProjection(h.projections);
     expect(projection.queuePaused).toBe(false);
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
-    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: prompt });
+    expect(h.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: agentText });
+    expect(h.sendToAgent.mock.calls[0]?.[3].persistUserMessage?.content).toBe(prompt);
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual(['r-1', 'r-2']);
+  });
+
+  it.each([undefined, 'remote-execution-device'])('adds guidance only to the outgoing app-exit retry for device %s', async agentDeviceId => {
+    const h = createHarness();
+    const sid = 'app-exit-guidance-retry';
+    const item = makeItem('q-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' });
+    if (agentDeviceId) item.createOpts.agentDeviceId = agentDeviceId;
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'dispatch rejected'));
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, item);
+    await flush();
+
+    expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([
+      { clientId: item.clientId, text: CONTINUE_AFTER_APP_EXIT_PROMPT },
+    ]);
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    for (const [, message, createOpts, { persistUserMessage }] of h.sendToAgent.mock.calls) {
+      expect(createOpts?.agentDeviceId).toBe(agentDeviceId);
+      expect(message).toEqual({
+        type: 'user',
+        content: `${CONTINUE_AFTER_APP_EXIT_PROMPT}\n\n---\n${INTERRUPTED_TOOL_RESULT_GUIDANCE}`,
+      });
+      expect(persistUserMessage?.content).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+      expect(persistUserMessage?.agentFacingWireContent).toEqual({ type: 'user', content: CONTINUE_AFTER_APP_EXIT_PROMPT });
+    }
+    expect(item.text).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+    expect(item.chatMessage.content).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
   });
 
   it('projects a continuation as in-flight after it leaves the queue until the turn settles', async () => {
@@ -17077,6 +17167,51 @@ describe('Bot subscription startup admission', () => {
     }]);
     expect(h.coordinator.getProjection(h.sid).unsentInputs).toEqual(before.unsentInputs);
     expect(h.networkRecovery).not.toHaveBeenCalled();
+  });
+
+  it('blocks retry only for the input whose BYOK plugin binding was removed', async () => {
+    const bindingRemoved = new AgentStartupStoppedError(new AcpConnectionClosedError({
+      reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked', byokBindingRemoved: true,
+    }));
+    const h = startupHarness(false, false, false, false, { failure: bindingRemoved, byokRelay: true, failingSources: 0 });
+    h.bootstrap.mockRejectedValueOnce(bindingRemoved).mockRejectedValueOnce(revokedStartup());
+    const removedRoute = { model: h.item.createOpts.model, providerId: 'removed-provider' };
+    h.item.createOpts.providerId = removedRoute.providerId;
+    h.coordinator.refreshQueuedRoute(h.sid, removedRoute);
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    await flush();
+
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+      errorReason: ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
+      unsentInputs: [{ item: { clientId: h.item.clientId, text: h.item.text }, retryBlockedByByokBinding: true }],
+    });
+
+    h.coordinator.enqueue(h.sid, makeItem('ordinary', 'not sent either', { createOpts: { ...h.item.createOpts } }));
+    await flush();
+    await h.sendToAgent.mock.results[1].value;
+    await flush();
+    const [removed, ordinary] = h.coordinator.getProjection(h.sid).unsentInputs!;
+    expect(removed).toMatchObject({ retryBlockedByByokBinding: true });
+    expect(ordinary).toMatchObject({ item: { clientId: 'ordinary' } });
+    expect(ordinary).not.toHaveProperty('retryBlockedByByokBinding');
+    await expect(h.coordinator.mutateUnsentInput(h.sid, {
+      clientId: ordinary!.item.clientId, generation: ordinary!.generation, action: 'delete',
+    })).resolves.toMatchObject({ inputDeliveryCancelled: true, unsentInputs: [removed] });
+
+    const nextRoute = { model: 'other-model', providerId: 'other-provider' };
+    h.coordinator.refreshQueuedRoute(h.sid, nextRoute);
+    expect(h.coordinator.getProjection(h.sid).unsentInputs![0]).not.toHaveProperty('retryBlockedByByokBinding');
+    await h.coordinator.mutateUnsentInput(h.sid, {
+      clientId: removed!.item.clientId, generation: removed!.generation, action: 'retry',
+    });
+    await flush();
+    await h.sendToAgent.mock.results[2].value;
+    await flush();
+    expect(h.bootstrap).toHaveBeenLastCalledWith(expect.objectContaining({ id: h.sid, ...nextRoute }));
+    expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: h.item.text }), expect.anything());
+    expect(h.coordinator.getProjection(h.sid).unsentInputs ?? []).toEqual([]);
   });
 
   it('rechecks the BYOK relay grant on manual retry and only sends once it is restored', async () => {

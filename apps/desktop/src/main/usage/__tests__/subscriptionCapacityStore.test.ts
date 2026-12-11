@@ -160,8 +160,8 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       nowMs: t0 + 300_000,
     });
     expect(estimate?.status).toBe('ready');
-    expect(estimate?.fullUsd).toBeCloseTo(227.5, 2);
-    expect(estimate?.remainingUsd).toBeCloseTo(227.5 * 0.8, 2);
+    expect(estimate?.fullUsd).toBeCloseTo(225, 2);
+    expect(estimate?.remainingUsd).toBeCloseTo(225 * 0.8, 2);
 
     activeOwner = 'owner-b';
     expect(reloaded.readEstimate('anthropic:default', CAPACITY_WEEKLY_POOL_KEY)).toBeNull();

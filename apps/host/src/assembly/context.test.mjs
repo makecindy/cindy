@@ -102,7 +102,7 @@ test('a valid lease for another directory grants no assembly write access', t =>
 function capturedServices() {
   return {
     runtime: { state: 'ready', owner: 'first' },
-    hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} },
+    applySessionModelPreference() {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} },
     hostLog: { warn() {} }, generatedImages: {}, interactionBroker: {}, inputQueue: {},
     profileHolds: {}, ownerBoundary: {}, taskWriteAdmission: {},
     hostGoal: {}, piSubagentControl: {}, hostProfile: {}, messageTurn: {},
@@ -144,6 +144,7 @@ test('domain wiring preserves captured services and reads replaceable runtimes a
   assert.equal(ctx.goal, services.hostGoal);
   assert.equal(ctx.sessionStop, services.hostSessionStop.ipc);
   assert.equal(sources.auxiliaryModels, services.hostAuxiliaryModels.ipc);
+  assert.equal(ctx.applySessionModelPreference, services.applySessionModelPreference);
   assert.equal(sources.learn.inputQueue, services.inputQueue);
   const lease = { profile: '/profile', assertCurrent() {} };
   assert.equal(hostAssemblySources({ ...capturedServices(), admission: lease }).admission, lease);

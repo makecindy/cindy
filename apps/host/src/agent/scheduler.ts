@@ -89,7 +89,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   broadcastSessionPatched: ConstructorParameters<typeof DrizzleScheduleStorage>[1];
   publish(event: SchedulerEvent): void;
   logger: SchedulerHostStartDeps['logger'];
-  quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner'>;
+  quietArchive: Omit<Parameters<typeof createHostQuietRunArchive>[0], 'assertOwner' | 'hasInflightScheduledRun'>;
   schedulerQueue(): NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['schedulerQueue']>;
   modelGroupStart: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['modelGroupStart']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
@@ -158,6 +158,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   };
   let isRunSilenced = (_runId: string): boolean => false;
   let isRunQuietFailure = (_runId: string): boolean => false;
+  let hasInflightRunForSession = (_sessionId: string, _excludeRunId?: string): boolean => false;
   class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const { terminalErrorText } = createTurnRetryNotices(
@@ -491,6 +492,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           ...ports.quietArchive,
           assertOwner,
           isProfileHeld: () => Boolean(ports.profileHold()),
+          hasInflightScheduledRun: (id, excludeRunId) => hasInflightRunForSession(id, excludeRunId),
           afterDeleteUnused: async id => {
             await releaseCancelledScheduledWorktree(id).catch(error => {
               ports.logger.warn?.('[scheduler-host] release unused scheduled worktree failed (non-fatal)', {
@@ -573,6 +575,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   });
   isRunSilenced = runId => host.getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false;
   isRunQuietFailure = runId => host.getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false;
+  hasInflightRunForSession = (sessionId, excludeRunId) =>
+    host.getSchedulerIfInitialized()?.hasInflightRunForSession(sessionId, excludeRunId) ?? false;
 
   function getScheduler() {
     const scheduler = host.getScheduler();
@@ -781,6 +785,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     },
     beginStop() { stopping = true; },
     maintenanceActiveCount: () => host.getSchedulerIfInitialized()?.listInflightRunIds().length ?? null,
+    hasInflightRunForSession: (sessionId: string, excludeRunId?: string) =>
+      hasInflightRunForSession(sessionId, excludeRunId),
     hasRunningRuns(): Promise<boolean> {
       return readUpdateRelaunchScheduleBusy(host.getScheduleStorageIfInitialized());
     },

@@ -292,6 +292,18 @@ export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked
 export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
   'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
 
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON = 'acp-byok-plugin-binding-removed';
+export const ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE =
+  'Your administrator disabled this plugin engine for the model. Choose another model to continue.';
+
+export function byokModelRelayErrorReason(bindingRemoved?: boolean) {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON : ACP_BYOK_MODEL_RELAY_REVOKED_REASON;
+}
+
+export function byokModelRelayErrorMessage(bindingRemoved?: boolean): string {
+  return bindingRemoved ? ACP_BYOK_PLUGIN_BINDING_REMOVED_MESSAGE : ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE;
+}
+
 export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
   'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
 
@@ -592,6 +604,7 @@ export function canOfferCodexHistoryRecovery(input: {
 const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
   'PLUGIN_ENGINE_POOL_UNAVAILABLE',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
+  'PLUGIN_ENGINE_RESUME_TIMEOUT',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'SUBSCRIPTION_ACCOUNT_LIMITED',
   'SUBSCRIPTION_POOL_MODEL_LIMITED',

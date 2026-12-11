@@ -6,7 +6,7 @@ export function nativeAutoReviewContinuationConfig(
   userAgent: string | undefined,
   effectiveConfig: Record<string, unknown>,
 ): Record<string, unknown> {
-  const version = /\/(0\.145\.0|0\.153\.4|0\.156\.0|0\.159\.2|0\.166\.0|0\.167\.2|0\.174\.0|0\.175\.0)(?:[ )]|$)/.exec(userAgent ?? "")?.[1];
+  const version = /\/(0\.145\.0|0\.153\.4|0\.156\.0|0\.159\.2|0\.166\.0|0\.167\.2|0\.174\.0|0\.175\.0|0\.177\.1)(?:[ )]|$)/.exec(userAgent ?? "")?.[1];
   if (!version) return {};
   const policy = version === "0.145.0" ? defaultPolicy : currentPolicy;
   const autoReview = effectiveConfig.auto_review;

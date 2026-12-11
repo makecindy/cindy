@@ -4,7 +4,7 @@ import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
 import { confirmInWindow } from '../mainConfirmation.js';
-import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
+import { readArchiveStatusForTask } from './taskArchiveStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { resolveDefaultInstallSubject } from '../plugin-market/defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
@@ -26,7 +26,7 @@ import { importPickedFiles } from './pickedFiles.js';
 import { readBoundedHandleRange } from '../utils/readBoundedFile.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
-import { ghostPermissionItems } from '../../shared/ghost.js';
+import { ghostPermissionItems, isByokAcpBridgeManifest } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
 import { configurePluginSettings } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
@@ -166,7 +166,6 @@ import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginO
 import { createCompanionWatchHub, handlePluginCompanionRequest, type CompanionWatchHub, type PluginCompanionAdapter } from './pluginCompanionSlot.js';
 import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, hasPluginHostToolGroupApproval, pluginCapabilityApproval, PluginTaskApprovalGate, type PluginTaskCapability } from './taskCapability.js';
 import {
-  readTaskArchiveButton,
   registerGhostCardRemoteProvider,
   persistGhostCardWithRemoteChange,
   findGhostForRemotePluginIdentity,
@@ -353,7 +352,7 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
   return { granted, state: granted ? 'enabled' as const : declined ? 'declined' as const : 'pending' as const };
 }
 
-import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi, storedGhostHarnessAvailability } from '@cindy/plugin-protocol';
 import { buildGhostRecommendationSnapshot } from './ghostRecommendationSnapshot.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import {
@@ -438,6 +437,7 @@ import {
   bindForgePackStagingTempDir,
   invalidateForgePackTicketsForOwner,
 } from './forgePackStaging.js';
+import { inspectLocalPluginInstall, inspectLocalPluginUpdate } from './localPluginPackageCore.js';
 import { withGhostInstallLock } from './ghostInstallLock.js';
 import {
   createPluginLogicalIdentity,
@@ -469,7 +469,8 @@ import {
 import { projectInstalledOperationAttribution } from '../../shared/pluginMarket.js';
 import { LEGACY_SIMULATOR_ID, validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 import { isValidGhostSourceStateArchiveId, type GhostInstallReceipt } from './ghostInstallReceipt.js';
-import { allocateArchiveInstanceKey, selectMarketPluginIdForInstance } from './pluginInstanceRegistry.js';
+import { sourceArchiveOptions, inspectMarketCommit } from './pluginSourceReplacementCore.js';
+import { selectMarketPluginIdForInstance } from './pluginInstanceRegistry.js';
 import {
   createNamespaceMigrationHost,
   type NamespaceMigrationHost,
@@ -537,6 +538,7 @@ import {
   configurePluginHarnessRegistry,
   getPluginHarnessRegistry,
   hasRunningPluginEngineTurn,
+  hasPublishedNativePluginRoute,
   onPluginEngineTurnActivity,
   PLUGIN_USAGE_TIMEOUT,
   PLUGIN_USAGE_WORKER_FAILURE,
@@ -834,7 +836,6 @@ import { PluginInvocations, type InvocationSource, type PluginInvocationObserver
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { collectEnabledPluginUsageSample, pluginUsageIdentity } from '../plugin-usage/identity.js';
 import {
-  ghostManifestDigest,
   PluginMarketLedger,
   type PluginMarketInstallationRecord,
 } from '../plugin-market/ledger.js';
@@ -921,7 +922,8 @@ import { readProviderOrder } from '../maker-host/provider-order-store.js';
 import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
 import { GHOST_FEATURE_MODELS_PUBLIC_PRICES } from '@cindy/plugin-protocol';
 import { GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, type GithubPluginReleaseInstallResult } from '../../shared/githubPluginRelease.js';
-import { checkGithubPluginRelease, downloadGithubPluginRelease, findGithubPluginInstall, installCheckedGithubPluginRelease, parseGithubPluginReleaseSource } from './githubPluginRelease.js';
+import { installGithubPluginRelease } from './githubPluginInstallCore.js';
+import { checkGithubPluginRelease, downloadGithubPluginRelease, installCheckedGithubPluginRelease } from './githubPluginRelease.js';
 import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
 import { guardedOutboundFetch, outboundFetch, createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
 import { setGhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
@@ -983,7 +985,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
-import { readByokCredential, readByokInferenceBase } from '../model-access/byokCredentials.js';
+import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, matchesByokBindingId, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
 import { videoConnectionRevision } from '../cindy-media/customVideoProtocol.js';
@@ -1026,8 +1028,6 @@ import * as localDbSchema from '../localDb/schema.js';
 import { eq } from 'drizzle-orm';
 import { requireAppCapability } from '../appCapabilities.js';
 import {
-  acknowledgeRecoveredLegacyGhosts,
-  getLegacyGhostRecoveryStatus,
   hasLegacyOwnerNamespaceClaim,
   listLegacyOwnerProjectionRoots,
   listLegacyGhostPluginSources,
@@ -1039,6 +1039,8 @@ import {
   LEGACY_GHOST_RECOVERY_STATUS_CHANNEL,
   createLegacyGhostRecoveryIpcHandlers,
 } from './legacyGhostRecoveryIpc.js';
+import { restoreBuiltinPlugin, provisionManagedBuiltin, withBuiltinChange } from './restoreBuiltinPluginCore.js';
+import { readPluginRecoveryStatus, settleRecoveredPlugins } from './legacyPluginRecoveryCore.js';
 import type { LegacyGhostRecoveryStatus } from '../../shared/legacyGhostRecovery.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import type { ComposerSnapshotDelivery } from '../mcp-apps/composerSnapshotCore.js';
@@ -1259,43 +1261,8 @@ function currentLegacyGhostMigrationSession(): {
 }
 
 function getLegacyGhostRecoveryStatusForActiveSession(): LegacyGhostRecoveryStatus {
-  const ownerId = getActiveAppSession().dataOwnerId;
-  const excludedBuiltinIds =
-    ownerId === null
-      ? new Set<string>()
-      : new Set(
-          listLegacyGhostTombstoneRoots(ownerId, app.getPath('userData')).flatMap((root) => {
-            try {
-              return readBuiltinTombstones(root);
-            } catch (err) {
-              log.warn(
-                'legacy builtin tombstone root unreadable during recovery status; treated as empty',
-                {
-                  root,
-                  error: err instanceof Error ? err.message : String(err),
-                },
-              );
-              return [] as string[];
-            }
-          }),
-        );
-  const reservedBuiltinCommands = new Set(
-    listEligibleBuiltinCommands(
-      builtinSeedRootDirs(),
-      currentProvisionIdentity(),
-      excludedBuiltinIds,
-      log,
-    ),
-  );
-  return getLegacyGhostRecoveryStatus(
-    currentLegacyGhostMigrationSession(),
-    undefined,
-    isAppSessionBoundaryPending(),
-    {
-      reservedCommands: reservedBuiltinCommands,
-      rejectReservedIds: app.isPackaged,
-    },
-  );
+  return readPluginRecoveryStatus(currentLegacyGhostMigrationSession(), app.getPath('userData'),
+    isAppSessionBoundaryPending(), builtinSeedRootDirs(), currentProvisionIdentity(), app.isPackaged, log, false);
 }
 
 async function retryLegacyGhostRecoveryForActiveSession(): Promise<LegacyGhostRecoveryStatus> {
@@ -1438,21 +1405,7 @@ async function retryLegacyGhostRecoveryForActiveSession(): Promise<LegacyGhostRe
       const recoveredLegacyIds = [...(result.recoveredIds ?? [])];
       if (recoveredLegacyIds.length > 0) {
         try {
-          const expectedApprovalProjectionSha256ById =
-            result.recoveredApprovalProjectionSha256ById ?? {};
-          const backfill = await getGhostManager().backfillRecoveredLegacyGhosts(
-            recoveredLegacyIds,
-            {
-              includePending: true,
-              expectedApprovalProjectionSha256ById,
-            },
-          );
-          const pending = new Set(backfill.pending ?? []);
-          const failed = new Set(backfill.failed);
-          await acknowledgeRecoveredLegacyGhosts(
-            expectedOwner.dataOwnerId,
-            recoveredLegacyIds.filter((id) => !pending.has(id) && !failed.has(id)),
-          );
+          await settleRecoveredPlugins(expectedOwner.dataOwnerId, result, getGhostManager());
         } catch (err) {
           log.warn('recovered legacy ghost backfill pass failed', {
             error: err instanceof Error ? err.message : String(err),
@@ -1514,8 +1467,25 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
       0,
     );
     const suggest = getGhostOauthReauthSuggest(runtimeManifest, storeId);
+    const record = typeof ghost.namespace === 'string' && ghost.namespace !== 'local'
+      ? getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace }) : null;
+    const directory = readByokPluginDirectory();
+    const managedBy = record?.byokManaged && record.installed && record.sha256 === ghost.installedPackageSha256
+      ? directory.providers.filter(p => p.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
+        && p.pluginEngine.ghostId === record.ghostId).map(p => p.name) : undefined;
+    const byokBindingRequired = ghost.approval.state === 'approved' && !ghost.approvedByokModelRelay?.length
+      && isByokAcpBridgeManifest(runtimeManifest)
+      && record?.source === 'market' && record.scope === 'organization' && record.installed && !record.byokManaged
+      && record.sha256 === ghost.installedPackageSha256 && directory.live && directory.authoritative
+      && directory.organizationId === record.organizationId && !hasUnidentifiedByokPluginBinding(directory.providers)
+      && boundByokModelsForRecord(record, directory) === undefined
+      && !hasPublishedNativePluginRoute(ghost, storedGhostHarnessAvailability(
+        publishedHarnessesStore().read(storeId), runtimeManifest.harnesses?.map(harness => harness.id) ?? [],
+      ));
     return {
       ...ghost,
+      ...(managedBy ? { byokManagedBy: managedBy } : {}),
+      ...(byokBindingRequired ? { byokBindingRequired: true as const } : {}),
       ...(expiredAccountCount > 0 ? { oauthAuthorizationExpired: { expiredAccountCount } } : {}),
       ...(suggest
         ? {
@@ -2150,29 +2120,13 @@ async function reconcileBuiltinGhostsLocked(
   manager: GhostManager,
   mutation: GhostExclusiveMutation,
 ): Promise<boolean> {
-  const instanceKeyFor = (relId: string): string =>
-    manager.readInstanceForContent(relId)?.instanceKey ?? pluginInstallStoragePart(relId);
-  const held = new Map<string, { release: () => void; stopped: Promise<void> }>();
-  const restart = new Set<string>();
-  const beforeChange = (relId: string) => {
-    const key = instanceKeyFor(relId);
-    const previous = held.get(key);
-    if (previous) return previous.stopped;
-    const release = pluginRetirement.holdAdmission(key);
-    const stopped = pluginRetirement.retire(key, 'plugin-update').then(() => stopPluginAppInstance(key));
-    held.set(key, { release, stopped });
-    restart.add(key);
-    return stopped;
-  };
-  try {
-    return await applyBuiltinGhostReconcile(reason, dataOwnerId, manager, mutation, instanceKeyFor, beforeChange, restart);
-  } finally {
-    for (const { release } of held.values()) release();
-    for (const id of restart) {
-      const ghost = manager.findInstalledInstance(id);
-      if (ghost?.enabled && ghost.approval.state === 'approved' && pluginRetirement.admit(id) === null) spawnIfResident(ghost);
-    }
-  }
+  return withBuiltinChange(manager, {
+    hold: key => pluginRetirement.holdAdmission(key),
+    stop: key => pluginRetirement.retire(key, 'plugin-update').then(() => stopPluginAppInstance(key)),
+    resume(ghost) {
+      if (pluginRetirement.admit(installedGhostStoragePart(ghost)) === null) spawnIfResident(ghost);
+    },
+  }, (key, beforeChange, restart) => applyBuiltinGhostReconcile(reason, dataOwnerId, manager, mutation, key, beforeChange, restart));
 }
 
 async function applyBuiltinGhostReconcile(
@@ -2191,33 +2145,10 @@ async function applyBuiltinGhostReconcile(
   let tipShown = false;
   let outcome: Awaited<ReturnType<typeof provisionBuiltinGhosts>>;
   try {
-    outcome = await provisionBuiltinGhosts({
+    outcome = await provisionManagedBuiltin(mutation, {
       seedRootDirs: builtinSeedRootDirs(),
       repoRootDir: brainRootDir(),
       identity: currentProvisionIdentity(),
-      beforeRemove: async (_id, installedRelId) => {
-        await beforeChange(installedRelId);
-        const instanceKey = instanceKeyFor(installedRelId);
-        getGhostRuntime().stop(instanceKey);
-        getGhostNodeRuntimeBroker().stop(instanceKey);
-        getGhostAgentSlot().clearGhost(instanceKey);
-        getGhostErrandSlot().clearGhost(instanceKey);
-        const removal = await mutation.uninstall(installedRelId, {
-          notify: false,
-          recordBuiltinTombstone: false,
-        });
-        if ('rejection' in removal) {
-          throw new Error(`builtin ghost uninstall failed: ${removal.rejection.reason}`);
-        }
-      },
-      beforeReplace: async (id, installedRelId) => {
-        await beforeChange(installedRelId);
-        if (!(await mutation.removeInstallApproval(installedRelId))) {
-          throw new Error(`builtin ghost approval revoke failed: ${id}`);
-        }
-      },
-      publishSeed: (id, seedDir, options) =>
-        mutation.publishTrustedBundledSeed(id, seedDir, options),
       storeInstall: (id, installedDir, seedDir) => builtinSeedStoreInstall(id, installedDir, {
         rootDir: brainRootDir(), manager, ledger: getPluginMarketLedger(), seedDir,
       }),
@@ -2226,6 +2157,12 @@ async function applyBuiltinGhostReconcile(
         broadcastGhostProvisioning(true);
       },
       log,
+    }, beforeChange, rel => {
+      const instanceKey = instanceKeyFor(rel);
+      getGhostRuntime().stop(instanceKey);
+      getGhostNodeRuntimeBroker().stop(instanceKey);
+      getGhostAgentSlot().clearGhost(instanceKey);
+      getGhostErrandSlot().clearGhost(instanceKey);
     });
   } finally {
     if (tipShown) broadcastGhostProvisioning(false);
@@ -2373,8 +2310,16 @@ export function getGhostManager(): GhostManager {
       isTrustedBundledId: trustedBundledIds.isTrusted,
       prepareTrustedBundledIds: trustedBundledIds.createScanMatcher,
       wasBuiltinSeeded: (id) => readBuiltinSeededIds(brainRootDir()).includes(id),
-      isTokenBrokerAuthorized: (manifest) =>
-        isGhostTokenBrokerAuthorized(manifest.id, 'install'),
+      isTokenBrokerAuthorized: (manifest) => {
+        const brokerSlugs = [...new Set(
+          (manifest.network?.secrets ?? [])
+            .map((secret) => secret.oauth?.tokenBroker)
+            .filter((slug): slug is string => slug !== undefined),
+        )];
+        return brokerSlugs.length > 0
+          ? brokerSlugs.every((slug) => isGhostTokenBrokerAuthorized(manifest.id, 'install', undefined, slug))
+          : isGhostTokenBrokerAuthorized(manifest.id, 'install');
+      },
       classifyPendingNamespace: (ghostId, marketSyncCompleted) =>
         getNamespaceMigrationHost().classifyPendingNamespaceForGhost(ghostId, marketSyncCompleted === true),
       captureLegacyFirstPartyEligibility: (ghostId, approvedPackageSha256) => {
@@ -4319,6 +4264,15 @@ const pluginDownloads = new PluginDownloadSlot({
     return root;
   },
   scope: activeOwnerScopeKey, send: sendToGhostLogic, download: createDownloader(),
+  confirmationUnavailableMessage: () => t('settings.ghosts.downloadConsent.unavailable'),
+  confirm: ({ ghost, hostname, filename, bytes, text }, signal) => {
+    return ensureGhostConfirmDialogBridge().requestOutcome({
+      ghostId: installedGhostStoragePart(ghost), ghostName: ghost.manifest.name, iconDataUrl: ghost.iconDataUrl,
+      title: t('settings.ghosts.downloadConsent.title'), body: '',
+      download: { hostname, filename, bytes: bytes ?? null, note: text?.body },
+      confirmText: text?.confirmText ?? t('settings.ghosts.downloadConsent.download'), cancelText: null, danger: false,
+    }, undefined, signal);
+  },
 });
 let networkSlotSingleton: GhostNetworkSlot | null = null;
 let notifySlotSingleton: GhostNotifySlot | null = null;
@@ -4596,14 +4550,29 @@ export function readByokModelRelayOrganization(ghostId: string): string | null {
   return loaded.kind === 'ready' ? byokModelRelayOrganization(loaded.facts) : null;
 }
 
+export function readBoundByokModels(ghostId: string): Record<string, string[]> | undefined {
+  const directory = readByokPluginDirectory();
+  const result = loadGhostFirstPartyFactsForGhost(ghostId, 'runtime');
+  if (result.kind !== 'ready' || result.facts.marketRecord?.source !== 'market') return undefined;
+  const record = getPluginMarketLedger().installationForAuthorization(pluginMarketAuthorizationTargetFor(ghostId));
+  if (!record || !record.installed || record.scope !== 'organization'
+    || record.source !== 'market' || record.ghostId !== result.facts.ghostId || record.namespace !== result.facts.namespace
+    || record.sha256 !== result.facts.marketRecord.approvedPackageSha256) return undefined;
+  if (!directory.organizationId || record.organizationId !== directory.organizationId
+    || byokModelRelayOrganization(result.facts) !== directory.organizationId) return record.byokManaged || record.byokBindingProviderIds?.length ? {} : undefined;
+  return boundByokModelsForRecord(record, directory);
+}
+
 function isGhostTokenBrokerAuthorized(
   ghostId: string,
   purpose: GhostFirstPartyFactsPurpose,
   overrides?: GhostFirstPartyFactsOverrides,
+  brokerSlug?: string,
 ): boolean {
   return authorizeGhostTokenBroker(
     ghostId,
     loadGhostFirstPartyFactsForGhost(ghostId, purpose, overrides),
+    brokerSlug,
   );
 }
 
@@ -7007,7 +6976,8 @@ function getGhostOauthAccountManager(): GhostOauthAccountManager {
         return currentDecl !== undefined && isDeepStrictEqual(currentDecl, decl);
       },
       withMutationLock: withActiveOwnerGhostOauthMutationLock,
-      isTokenBrokerAuthorized: (ghostId) => isGhostTokenBrokerAuthorized(ghostId, 'runtime'),
+      isTokenBrokerAuthorized: (ghostId, brokerSlug) =>
+        isGhostTokenBrokerAuthorized(ghostId, 'runtime', undefined, brokerSlug),
       fetchAvatarHop: (url, init) => guardedOutboundFetch(url, { ...init, credentials: 'omit' }, () => {}),
     });
   }
@@ -7179,7 +7149,10 @@ export async function executeGhostSetupAction(args: {
         message: '授权声明已变更，请重新尝试',
       };
     }
-    if (decl.tokenBroker !== undefined && !isGhostTokenBrokerAuthorized(storeId, 'runtime')) {
+    if (
+      decl.tokenBroker !== undefined &&
+      !isGhostTokenBrokerAuthorized(storeId, 'runtime', undefined, decl.tokenBroker)
+    ) {
       return {
         ok: false,
         errorCode: 'AUTH_FAILED',
@@ -7329,6 +7302,16 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
   if (!networkSlotSingleton) {
     networkSlotSingleton = new GhostNetworkSlot({
       captureRequestGuard: captureGhostNetworkRequestGuard,
+      onDeferredNetworkAccess: ghost => {
+        if (typeof ghost.namespace !== 'string' || ghost.namespace === 'local') return;
+        const record = getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
+        const directory = readByokPluginDirectory();
+        if (!record?.installed || !record.byokManaged || record.sha256 !== ghost.installedPackageSha256 ||
+          !directory.live || !directory.authoritative || directory.organizationId !== record.organizationId) return;
+        setByokPluginInstallState(directory.providers.filter(provider => !provider.invalidPluginEngine &&
+          provider.pluginEngine?.ghostId === record.ghostId && matchesByokBindingId(record, provider.pluginEngine.pluginId)),
+        'confirmation-required');
+      },
       getCallSignal: (id, callId) => getGhostPipeDispatcher().getPendingCallSignal(id, callId) ?? undefined,
       resolveWebSocketAgent: createOutboundHttpAgent,
       createTransferProgress: createGhostFileTransferProgress,
@@ -8236,11 +8219,13 @@ function rejectUnauthorizedTokenBroker(
   manifest: GhostManifest,
   overrides?: GhostFirstPartyFactsOverrides,
 ): void {
-  const brokered = (manifest.network?.secrets ?? []).some(
-    (s) => s.oauth?.tokenBroker !== undefined,
-  );
-  if (!brokered) return;
-  if (isGhostTokenBrokerAuthorized(manifest.id, 'install', overrides)) return;
+  const brokerSlugs = [...new Set(
+    (manifest.network?.secrets ?? [])
+      .map((s) => s.oauth?.tokenBroker)
+      .filter((slug): slug is string => slug !== undefined),
+  )];
+  if (brokerSlugs.length === 0) return;
+  if (brokerSlugs.every((slug) => isGhostTokenBrokerAuthorized(manifest.id, 'install', overrides, slug))) return;
   const authorizationError = ghostTokenBrokerInstallError();
   throwIpcError(
     authorizationError.code,
@@ -8310,10 +8295,6 @@ type InspectedGhostPackage = Exclude<
   Awaited<ReturnType<GhostManager['inspect']>>,
   { rejection: InstallRejection }
 >;
-
-function ghostSourceStateArchiveId(_ghost: InstalledGhost): string {
-  return allocateArchiveInstanceKey();
-}
 
 function readLocalGhostUpdateSource(
   manager: GhostManager,
@@ -8472,7 +8453,7 @@ async function updateLocalGhostPackageLocked(
     }
     getGhostAgentSlot().clearGhost(instanceId);
     getGhostErrandSlot().clearGhost(instanceId);
-    const archiveUpdateOption = sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(previousGhost) } : {};
+    const archiveUpdateOption = sourceArchiveOptions(sourceChanged);
     let result: Awaited<ReturnType<typeof manager.update>>;
     let packagePlaced = false;
     try {
@@ -8874,18 +8855,7 @@ async function installOrUpdateMarketGhostPackageLocked(
     if (registryError) throwIpcError('PRECONDITION_FAILED', registryError);
     const inspected = await manager.inspect(cindyFilePath, expected.pendingMarketRecord?.source === 'market' ? 'stored-release' : undefined);
     if ('rejection' in inspected) throwInstallError(inspected.rejection);
-    const commitEvidence: MarketGhostPackageCommitEvidence = {
-      rawManifestSha256: inspected.rawManifestSha256,
-      legacyManifestDigest: ghostManifestDigest(inspected.releasedLegacyDigestFormat),
-      canonicalManifest: inspected.canonicalManifest,
-    };
-    rejectReservedPublisherSlug(inspected.canonicalManifest.id);
-    if (
-      inspected.canonicalManifest.id !== expected.ghostId ||
-      inspected.canonicalManifest.version !== expected.version
-    ) {
-      throwIpcError('GHOST_FILE_INVALID', '下载包清单与市场 Release 不一致');
-    }
+    const commitEvidence = inspectMarketCommit(inspected, expected);
     const trustOverride: GhostHostTrustOverride | undefined =
       expected.officialCindyGithub === true && expected.ghostId === 'cindy-github' &&
       expected.namespace == null
@@ -9014,7 +8984,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       resumeAfterUpdate(installed);
       throw error;
     }
-    const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};
+    const archiveUpdateOption = sourceArchiveOptions(expected.sourceChanged);
     let result: Awaited<ReturnType<typeof manager.update>>;
     let packagePlaced = false;
     try {
@@ -9216,7 +9186,7 @@ async function uninstallGhostAndCleanupLocked(
         runtime.stop(storagePart);
         await pluginRetirement.retire(storagePart);
         await stopPluginAppInstance(storagePart);
-        await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
+        await getGhostNodeRuntimeBroker().stopAndWait(storagePart, undefined, undefined, options?.onNodeStopSettledLate);
         getGhostAgentSlot().clearGhost(storagePart);
         getGhostErrandSlot().clearGhost(storagePart);
         getGhostSubscriptionGateway().dropGhost(storagePart);
@@ -9399,6 +9369,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
         return () => { releaseAdmission?.(); releaseSync(); };
       },
       stop: async storagePart => {
+        pluginDownloads.revokeConfirmations(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);
@@ -9519,7 +9490,7 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
     rejectUnauthorizedTokenBroker(inspected.canonicalManifest, updateSource?.authorizationOverrides ?? { namespace: LOCAL_PLUGIN_NAMESPACE });
     const token = existing ? ghostInstallApprovalToken(existing.approval) : undefined;
     const consent = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file', trust: inspected.trust.level,
-      force: updateSource?.sourceChanged,
+      force: Boolean(existing),
       target: ghostInstallTargetContext(manager.list(), inspected.manifest.id, LOCAL_PLUGIN_NAMESPACE, existing, updateSource?.sourceChanged === true) },
       existing, inspected.manifest, inspected.packageSha256);
     assertCurrent();
@@ -9536,21 +9507,13 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
 
 async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
-  const current = () => isDataOwnerBroadcastScopeCurrent(scope);
-  if (getDeviceLinkInvokeContext()?.sharedTask || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
-  const rows = await listTaskArchiveCards(sessionId);
-  const keys = new Set<string>();
-  for (const { html } of rows) {
-    const button = readTaskArchiveButton(html);
-    if (button?.auto && !readGhostCardSupersededBy(html)) keys.add(button.key);
-  }
-  if (!current() || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
-  if (!keys.size) return { status: 'disabled', optedOut: true };
-  const humanRevision = await readTaskArchiveHumanRevision(sessionId);
-  const git = await loadGitContextIpc();
-  if (humanRevision === undefined || !current()) return { status: 'disabled' };
-  const snapshot = await git.readOptedInTaskArchiveStatus(sessionId, keys);
-  return current() && !bindingStore.findByTarget(sessionId) && snapshot.status !== 'disabled' ? { ...snapshot, humanRevision } : { status: 'disabled' };
+  return readArchiveStatusForTask(sessionId, {
+    eligible: () => isDataOwnerBroadcastScopeCurrent(scope) && !getDeviceLinkInvokeContext()?.sharedTask &&
+      !bindingStore.findByTarget(sessionId),
+    cards: listTaskArchiveCards,
+    revision: readTaskArchiveHumanRevision,
+    status: async (id, keys) => (await loadGitContextIpc()).readOptedInTaskArchiveStatus(id, keys),
+  });
 }
 
 const loadGitContextIpc = () => import('../git-context/ipc.js');
@@ -9968,7 +9931,13 @@ export function registerGhostIpc(
       ghostId, method, readBodyText, isCurrent,
       declared: () => (ghost ? ghost.manifest.harnesses : null),
       store: publishedHarnessesStore(),
-      onChanged: () => reconcilePluginHarnesses(),
+      onChanged: (previous, current) => {
+        reconcilePluginHarnesses();
+        if (ghost && isByokAcpBridgeManifest(ghost.manifest)
+          && hasPublishedNativePluginRoute(ghost, previous) !== hasPublishedNativePluginRoute(ghost, current)) {
+          republishGhostRoster({ projectionOnly: true });
+        }
+      },
     });
   });
   setGhostEngineSettingsHandler(({ ghostId, method, readBodyText, isCurrent }) => {
@@ -9993,6 +9962,7 @@ export function registerGhostIpc(
   configurePluginHarnessRegistry({
     listGhosts: availableGhosts,
     canRelayByokModels: (ghostId) => readByokModelRelayOrganization(ghostId) !== null,
+    boundByokModels: readBoundByokModels,
     isAvailable: isGhostAvailableForActiveSession,
     readAvailability: (ghostId) => publishedHarnessesStore().read(ghostId),
     uiLocale: () => currentGhostAppContext().context.uiLocale,
@@ -10134,7 +10104,8 @@ export function registerGhostIpc(
       networkHosts: runtimeManifest.network?.hosts,
       manager: getGhostOauthAccountManager(),
       ghostId,
-      isTokenBrokerAuthorized: (id) => isGhostTokenBrokerAuthorized(id, 'runtime'),
+      isTokenBrokerAuthorized: (id, brokerSlug) =>
+        isGhostTokenBrokerAuthorized(id, 'runtime', undefined, brokerSlug),
       withMutationLock: withActiveOwnerGhostOauthMutationLock,
       onChanged: (secretKey) => {
         getGhostSetupChangeBus().emit(ghostId, { source: 'oauth', ref: secretKey });
@@ -11304,6 +11275,18 @@ export function registerGhostIpc(
     }
   });
 
+  const packageInspection = (owner: ActiveAppSession) => ({
+    manager,
+    reject: throwInstallError,
+    assertOwner() {
+      if (!ghostOwnerScope.isStable(owner)) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
+    },
+    validateManifest(manifest: GhostManifest) {
+      rejectReservedGhostId(manifest.id);
+      rejectBrokerWithoutDeclaredRedirectPort(manifest);
+    },
+  });
+
   const installLocalFile = async (
     sender: Parameters<typeof createWindowGhostInstallConsentPrompt>[0],
     mutationOwner: ActiveAppSession,
@@ -11327,19 +11310,7 @@ export function registerGhostIpc(
     ) {
       throwIpcError('INVALID_PARAMS', 'expectedPackageSha256 must come from ghosts:inspect');
     }
-    const probe = await manager.inspect(lizFilePath);
-    if ('rejection' in probe) throwInstallError(probe.rejection);
-    if (probe.packageSha256 !== expectedPackageSha256) {
-      throwIpcError('GHOST_FILE_INVALID', '插件文件在检查后发生了变化，请重新选择');
-    }
-    if (releaseTarget) {
-      const repository = getGhostGithubReleaseRepository(probe.manifest);
-      if (probe.manifest.id !== releaseTarget.pluginId || probe.manifest.version !== releaseTarget.version ||
-          (probe.manifest.githubRelease !== undefined && repository !== releaseTarget.repository)) {
-        throwIpcError('GHOST_FILE_INVALID', 'Plugin ID, version or declared repository does not match the GitHub release');
-      }
-      if (!ghostOwnerScope.isStable(mutationOwner)) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
-    }
+    const probe = await inspectLocalPluginInstall(packageInspection(mutationOwner), lizFilePath, expectedPackageSha256, releaseTarget);
     rejectReservedGhostId(probe.manifest.id);
     rejectBrokerWithoutDeclaredRedirectPort(probe.manifest);
     rejectUnauthorizedTokenBroker(probe.manifest, { namespace: LOCAL_PLUGIN_NAMESPACE });
@@ -11392,43 +11363,18 @@ export function registerGhostIpc(
     assertTrustedAppRendererEvent(event);
     const owner = captureGhostMutationOwner();
     if (action === 'sign-in') return openGithubSignIn();
-    const source = action === 'install' ? parseGithubPluginReleaseSource(url) : undefined;
-    if (!source || typeof requestId !== 'string' || !/^install:[a-f0-9-]{36}$/.test(requestId)) return { status: 'invalid' };
-    const token = await readLocalGithubToken();
-    if (!ghostOwnerScope.isStable(owner)) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
-    const check = await findGithubPluginInstall(outboundFetch as typeof fetch, token, source);
-    if (check.status !== 'available') return { status: check.status };
-    if (!ghostOwnerScope.isStable(owner)) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
-    const release = check.release;
-    const ownerStamp = getGhostOwnerPushStamp();
-    let instanceId: string | undefined;
-    const result = await installCheckedGithubPluginRelease({
-      check,
-      expectedAssetId: release.assetId,
-      pending: githubReleaseInstalls,
-      updateKey: activeOwnerScopeKey(),
-      tempRoot: app.getPath('temp'),
-      isCurrentOwner: () => ghostOwnerScope.isStable(owner),
-      download: (file, _asset, callbacks) => downloadGithubPluginRelease(
-        outboundFetch as typeof fetch, check.authenticated ? token : null, source.repository,
-        release, file, callbacks,
-      ),
-      install: async file => {
-        const { ghost } = await installLocalFile(event.sender, owner, file, {
-          enable: true, expectedPackageSha256: release.sha256,
-        }, { pluginId: release.pluginId, version: release.version, repository: source.repository });
-        instanceId = installedGhostStoragePart(ghost);
-        return ghost.manifest.version;
-      },
-      emit(progress) {
-        if (!event.sender.isDestroyed() && ghostOwnerScope.isStable(owner)) {
-          sendGhostContentsPush(event.sender, GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, { instanceId: requestId, progress }, ownerStamp);
-        }
+    return installGithubPluginRelease(action, url, requestId, {
+      fetch: outboundFetch as typeof fetch, readToken: readLocalGithubToken,
+      current: () => ghostOwnerScope.isStable(owner), ownerKey: activeOwnerScopeKey,
+      tempRoot: () => app.getPath('temp'), pending: githubReleaseInstalls,
+      install: (file, options, target) => installLocalFile(event.sender, owner, file, options, target),
+      captureProgress() {
+        const stamp = getGhostOwnerPushStamp();
+        return (id, progress) => {
+          if (!event.sender.isDestroyed()) sendGhostContentsPush(event.sender, GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, { instanceId: id, progress }, stamp);
+        };
       },
     });
-    return result.status === 'updated' && instanceId
-      ? { status: 'installed', instanceId, version: result.version }
-      : { status: 'unavailable' };
   });
 
   const updateLocalFile = async (
@@ -11446,6 +11392,7 @@ export function registerGhostIpc(
           expectedPackageSha256?: unknown;
           expectedInstalledApproval?: unknown;
           expectedInstalledInstanceId?: unknown;
+          alwaysConfirm?: unknown;
         }
       | undefined;
     const expectedPackageSha256 = updateOptions?.expectedPackageSha256;
@@ -11463,31 +11410,8 @@ export function registerGhostIpc(
     if (typeof expectedInstalledInstanceId !== 'string') {
       throwIpcError('INVALID_PARAMS', 'expectedInstalledInstanceId must come from ghosts:list');
     }
-    const inspected = await manager.inspect(lizFilePath);
-    if ('rejection' in inspected) throwInstallError(inspected.rejection);
-    if (inspected.packageSha256 !== expectedPackageSha256) {
-      throwIpcError('GHOST_FILE_INVALID', '插件文件在检查后发生了变化，请重新选择');
-    }
-    if (releaseTarget && (inspected.manifest.id !== releaseTarget.pluginId ||
-        inspected.manifest.version !== releaseTarget.version ||
-        getGhostGithubReleaseRepository(inspected.manifest) !== releaseTarget.repository)) {
-      throwIpcError('GHOST_FILE_INVALID', 'Plugin ID, version or repository does not match the GitHub release');
-    }
-    if (!ghostOwnerScope.isStable(mutationOwner)) throwIpcError('PRECONDITION_FAILED', 'Plugin owner changed');
-    rejectReservedGhostId(inspected.manifest.id);
-    rejectBrokerWithoutDeclaredRedirectPort(inspected.manifest);
-    const existingForUpdate = findInstalledGhostForLocalUpdate(
-      manager.list(), inspected.manifest.id, expectedInstalledInstanceId, expectedInstalledApproval,
-    );
-    if (!existingForUpdate) throwIpcError('PRECONDITION_FAILED', '目标插件实例已变化，请刷新后重试');
-    if (releaseTarget && (existingForUpdate.namespace !== LOCAL_PLUGIN_NAMESPACE ||
-        getGhostGithubReleaseRepository(existingForUpdate.manifest) !== releaseTarget.repository ||
-        compareAppUpdateVersions(releaseTarget.version, existingForUpdate.manifest.version) !== 'newer')) {
-      throwIpcError('PRECONDITION_FAILED', 'The installed plugin or its update source changed');
-    }
-    if (isOrganizationPluginNamespace(existingForUpdate.namespace)) {
-      throwIpcError('PRECONDITION_FAILED', '本地文件不能更新企业插件实例，请安装 local 开发副本');
-    }
+    const { inspected, existingForUpdate } = await inspectLocalPluginUpdate(packageInspection(mutationOwner), lizFilePath,
+      expectedPackageSha256, expectedInstalledApproval, expectedInstalledInstanceId, releaseTarget);
     const previousReceipt = releaseTarget && existingForUpdate.approval.state === 'approved'
       ? manager.readApprovedInstallReceipt(expectedInstalledInstanceId, existingForUpdate.approval.revision)
       : null;
@@ -11504,7 +11428,7 @@ export function registerGhostIpc(
         initiator: 'user',
         origin: 'local-file',
         trust: inspected.trust.level,
-        force: updateSource.sourceChanged,
+        force: updateSource.sourceChanged || updateOptions?.alwaysConfirm === true,
         target: ghostInstallTargetContext(manager.list(), inspected.manifest.id, existingForUpdate.namespace ?? null, existingForUpdate, updateSource.sourceChanged),
       },
       existingForUpdate,
@@ -11645,7 +11569,7 @@ export function registerGhostIpc(
     rejectBrokerWithoutDeclaredRedirectPort(result.manifest);
     rejectUnauthorizedTokenBroker(result.canonicalManifest, target
       ? readLocalGhostUpdateSource(manager, target, result).authorizationOverrides
-      : undefined);
+      : { namespace: 'local' });
     return {
       manifest: result.manifest,
       trust: result.trust,
@@ -11696,11 +11620,13 @@ export function registerGhostIpc(
           manager.list(), exportedGhost.manifest.id, exportedInstanceId, exportedApproval,
         );
         if (!current || current.dir !== exportedGhost.dir) return false;
-        const brokered = (probe.manifest.network?.secrets ?? []).some(
-          (s) => s.oauth?.tokenBroker !== undefined,
-        );
-        if (brokered && (current.approval.state !== 'approved' ||
-            !isGhostTokenBrokerAuthorized(exportedInstanceId, 'runtime'))) {
+        const brokerSlugs = [...new Set(
+          (probe.manifest.network?.secrets ?? [])
+            .map((s) => s.oauth?.tokenBroker)
+            .filter((slug): slug is string => slug !== undefined),
+        )];
+        if (brokerSlugs.length > 0 && (current.approval.state !== 'approved' ||
+            !brokerSlugs.every((slug) => isGhostTokenBrokerAuthorized(exportedInstanceId, 'runtime', undefined, slug)))) {
           return false;
         }
         if (probe.manifest.command === undefined) return true;
@@ -11751,26 +11677,23 @@ export function registerGhostIpc(
 
   ipcMain.handle('ghosts:restore-builtin', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
-    if (typeof id !== 'string' || id.trim().length === 0) {
-      throwIpcError('INVALID_PARAMS', 'id must be a non-empty string');
-    }
-    requireGhostAvailableForActiveSession(id);
-    if (!listBuiltinSeedIds(builtinSeedRootDirs()).includes(id)) {
-      throwIpcError('NOT_FOUND', `意识 ${id} 不是内置种子`);
-    }
-    const expectedOwner = captureGhostMutationOwner();
-    const releaseMutation = beginGhostMutation(expectedOwner);
-    try {
-      clearBuiltinTombstone(brainRootDir(), id, log);
-      void scheduleBuiltinReconcile('restore');
-      await builtinReconcileChain;
-      if (!isSameAppSession(expectedOwner, getActiveAppSession())) {
-        throw new Error('账号已切换，已取消本次 Plugin 操作');
-      }
-      return { ok: true };
-    } finally {
-      releaseMutation();
-    }
+    return restoreBuiltinPlugin(id, {
+      assertAvailable: requireGhostAvailableForActiveSession,
+      seedRoots: builtinSeedRootDirs,
+      installationRoot: brainRootDir,
+      log,
+      begin() {
+        const owner = captureGhostMutationOwner();
+        const release = beginGhostMutation(owner);
+        return { release, assertCurrent() {
+          if (!isSameAppSession(owner, getActiveAppSession())) throw new Error('账号已切换，已取消本次 Plugin 操作');
+        } };
+      },
+      async reconcile() {
+        void scheduleBuiltinReconcile('restore');
+        await builtinReconcileChain;
+      },
+    });
   });
 
   ipcMain.handle('ghosts:request-ui-approval', async (event, id: unknown) => {
@@ -12321,6 +12244,7 @@ function broadcastGhostProvisioning(active: boolean): void {
 }
 
 export function republishGhostRoster(opts?: { projectionOnly?: boolean }): void {
+  if (opts?.projectionOnly && !managerSingleton) return;
   broadcastGhostsChanged(getGhostManager().list(), false, opts);
 }
 
