@@ -431,7 +431,7 @@ describe('team favorites', () => {
     removeDeveloper();
     expect(screen.getByText('orca.teamView.favorites.customized')).not.toBeNull();
     expect(within(nav).queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })));
+    await act(async () => fireEvent.click(within(nav).getByRole('button', { name: 'orca.teamView.favorites.saveNew' })));
     const [favorite] = listOrcaTeamFavorites(ownerId);
     expect(favorite.members).toMatchObject([{ role: 'reviewer' }]);
     expect(favorite.members[0]).not.toHaveProperty('initialTask');

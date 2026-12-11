@@ -1433,7 +1433,7 @@ export function BranchWorktreeChip({
       onFocus={sync.visible ? sync.onHover : undefined}
       className={cn(
         'relative inline-flex min-w-0 items-center border transition-colors',
-        worktreeField ? 'w-full justify-between rounded-lg' : 'rounded-full',
+        worktreeField ? 'w-full max-w-full overflow-hidden rounded-lg' : 'rounded-full',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--create-agent-focus-ring)]',
         compact
           ? cn(
@@ -1467,7 +1467,7 @@ export function BranchWorktreeChip({
           />
           <span
             data-testid="create-agent-branch-name"
-            className="min-w-0 truncate"
+            className={cn('min-w-0 truncate', worktreeField && 'flex-1 text-left')}
             title={fieldValue ?? undefined}
           >
             {fieldValue}
@@ -1550,7 +1550,8 @@ export function BranchWorktreeChip({
   );
 
   const branchTipped = (
-    <Tip text={capsuleTooltipText} disabled={branchMenuOpen}>
+    <Tip text={worktreeField ? fieldValue : capsuleTooltipText} disabled={branchMenuOpen}
+      contentClassName={worktreeField ? 'whitespace-normal [overflow-wrap:anywhere]' : undefined}>
       {branchTrigger}
     </Tip>
   );
@@ -2095,7 +2096,7 @@ export function BranchWorktreeChip({
     <div
       data-testid="create-agent-branch-worktree"
       style={WINDOW_NO_DRAG_STYLE}
-      className="inline-flex items-center"
+      className={cn('items-center', worktreeField ? 'flex w-full min-w-0 max-w-full' : 'inline-flex')}
     >
       {branchArea}
     </div>

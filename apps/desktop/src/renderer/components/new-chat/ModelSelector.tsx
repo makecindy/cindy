@@ -5399,6 +5399,9 @@ export function ModelSelector({
     followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
     modelDescription,
   ].filter(Boolean).join('\n');
+  const fieldModelLabel = fieldEngine ? `${fieldEngine.label} · ${modelLabelContent}` : modelLabelContent;
+  const fieldNativeTitle = effortField && !draftModelWarning && !triggerNativeTitle.includes(fieldModelLabel)
+    ? [fieldModelLabel, triggerNativeTitle].filter(Boolean).join('\n') : triggerNativeTitle;
   const useShortcutTip = Boolean(shortcut && morphEnabled);
 
   const triggerButton = (
@@ -5417,14 +5420,14 @@ export function ModelSelector({
       onClick={morphEnabled ? () => handleOpenChange(!openRef.current) : undefined}
       aria-expanded={open && !disabled}
       aria-haspopup="listbox"
-      title={useShortcutTip ? undefined : triggerNativeTitle}
+      title={useShortcutTip ? undefined : fieldNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
         !splitPillChromeActive && 'relative',
         isFieldTrigger
           ? cn(
               'w-full border border-[var(--border-default)] bg-[var(--settings-input-bg)] px-3',
-              effortField ? 'rounded-lg' : 'rounded-full',
+              effortField ? 'overflow-hidden rounded-lg' : 'rounded-full',
               'h-9',
               'hover:bg-[var(--surface-hover-soft)]',
               (error || ariaInvalid === true) &&
@@ -5799,7 +5802,7 @@ export function ModelSelector({
             )}
             style={budgetGradientStyle}
           >
-            {fieldEngine ? `${fieldEngine.label} · ${modelLabelContent}` : modelLabelContent}
+            {fieldModelLabel}
           </span>
           {followBadge}
           {showTriggerTailContent && !splitEffortTrigger && !fieldEngine && engineMarkNode}
@@ -6071,7 +6074,7 @@ export function ModelSelector({
   const effortFieldLabel = t('newChat.modelSelector.effortLabel');
   return (
     <div className="flex w-full min-w-0 flex-wrap items-end gap-1.5">
-      <div className="grid min-w-0 flex-[1_1_200px] gap-1.5">
+      <div className="grid min-w-0 max-w-full flex-[1_1_200px] grid-cols-[minmax(0,1fr)] gap-1.5">
         <span className="text-12 text-[var(--text-secondary)]">{ariaContext ?? t('newChat.modelSelector.modelLabel')}</span>
         {modelField}
       </div>

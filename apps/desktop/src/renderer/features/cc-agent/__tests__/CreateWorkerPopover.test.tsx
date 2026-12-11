@@ -509,6 +509,7 @@ describe('CreateWorkerPopover', () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     render(<OrcaTeamEnableDialog
+      viewId="team-add-keyboard"
       leadSessionId="lead"
       leadName="Task"
       leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
@@ -910,7 +911,7 @@ describe('CreateWorkerPopover', () => {
       if (capabilitiesArrivedWhileClosed) {
         expect(screen.queryByRole('button', { name: 'Saved review' })).toBeNull();
         const add = await screen.findByRole('button', { name: 'orca.teamView.addMember' });
-        fireEvent.click(add);
+        await waitFor(() => expect(add.getAttribute('aria-expanded')).toBe('true'));
         fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
       } else {
         const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentTest' });
@@ -1529,14 +1530,13 @@ describe('CreateWorkerPopover', () => {
       const start = await screen.findByRole('button', { name: 'orca.teamView.start' });
       await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
       if (testsMemberProjects) {
-        const settings = screen.getByRole('button', { name: /orca\.createWorker\.moreSettings/ });
-        if (settings.getAttribute('aria-expanded') === 'false') await user.click(settings);
-        await user.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+        const project = screen.getByRole('button', { name: 'orca.workerProject.label' });
+        await user.click(project);
         if (firstSelectsDialogue) {
           await user.click(await screen.findByRole('button', { name: 'newChat.folderPicker.dialogue' }));
         } else {
           await user.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
-          await screen.findByRole('button', { name: 'repo-a' });
+          await waitFor(() => expect(within(screen.getByRole('button', { name: 'orca.workerProject.label' })).getByText('repo-a')).toBeTruthy());
         }
         await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
       }
@@ -1545,9 +1545,8 @@ describe('CreateWorkerPopover', () => {
       }
       if (explicitReviewerDirectory) {
         await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
-        const settings = screen.getByRole('button', { name: /orca\.createWorker\.moreSettings/ });
-        if (settings.getAttribute('aria-expanded') === 'false') await user.click(settings);
-        await user.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+        const project = screen.getByRole('button', { name: 'orca.workerProject.label' });
+        await user.click(project);
         await user.click(await screen.findByRole('button', { name: 'Source project B' }));
         await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
       }

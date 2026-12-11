@@ -43,6 +43,7 @@ const models = [
   { id: 'fixture-model', name: 'Fixture Model', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
   { id: 'fixture-fast', name: 'Fixture Fast', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
   { id: 'fixture-buddy', name: 'Fixture Buddy', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
+  { id: 'fixture-long', name: 'Fixture Model With An Unusually Long Name For A Narrow Settings Panel', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
 ];
 const modelById = new Map(models.map((model) => [model.id, model]));
 const provider = {
@@ -165,6 +166,7 @@ function Fixture({ scenario }: { scenario: string }) {
         values: {
           ...workerTeamMemberDraft({ kind: 'worker', ...seed }, restoreMember),
           ...(scenario === 'invalid' && index === 1 ? { model: 'missing-model' } : {}),
+          ...(scenario === 'selected' && index === 0 ? { model: 'fixture-long' } : {}),
         },
       })),
       pinnedDevices: [],
@@ -412,7 +414,10 @@ void mountPage({
       },
     },
     getNewMakerWorktreeBranchPreference: async () => null,
-    worktreeListBranches: async () => ({ branches: ['main', 'feature/team'] }),
+    worktreeListBranches: async () => ({ branches: [
+      'main',
+      _ctx.case === 'selected' ? 'feature/team-settings-with-a-long-worktree-source-and-no-word-breaks' : 'feature/team',
+    ] }),
     showOpenDirectoryDialog: async () => ({ canceled: false, path: _ctx.case === 'favorites-local' ? favoriteDirectory : '/projects/design-system' }),
   }),
   render: (ctx) => {

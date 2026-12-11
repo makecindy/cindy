@@ -494,58 +494,57 @@ export function WorkerTeamView({
 
     return (
       <div key={id} className="group relative min-w-0">
-      <button
-        type="button"
-        data-team-action
-        aria-pressed={selectedId === id}
-        aria-label={card.name || t('orca.teamView.invalidMember')}
-        aria-describedby={card.valid && !card.error ? undefined : `${card.member.id}-error`}
-        className={cn(
-          'grid w-full min-w-0 gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-          selectedId === id
-            ? 'border-[var(--focus-ring)] ring-1 ring-[var(--focus-ring)]'
-            : 'border-[var(--border-default)] hover:bg-[var(--surface-hover)]',
-        )}
-        title={values.initialTask || undefined}
-        onClick={() => selectMember(id)}
-      >
-        <span className="flex min-w-0 items-center gap-1.5 text-13 font-medium">
-          <TeamMemberAvatar companion={card.companion} />
-          <span title={card.name} className="min-w-0 flex-1 truncate">{card.name}</span>
-          {status && <span className="shrink-0 text-11">{status}</span>}
-          {(!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
-        </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-          {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
-            <VendorIcon vendor={vendor} size={13} colorClassName="text-[var(--text-secondary)]" />
-          )}
-          <span title={model} className="truncate">{model}</span>
-        </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-          {branch ? <GitBranch size={13} className="shrink-0" aria-hidden /> : <Folder size={13} className="shrink-0" aria-hidden />}
-          <span title={branch || directory || project} className={cn('truncate', branch && 'font-mono')}>{project}</span>
-        </span>
-      </button>
-      {card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
-      {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
-        : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{memberIssue(card)}</span>}
-      {(draftMemoryScope || count > 1 || card.favoriteIssues.length > 0) && (
-        <Button
+        <button
           type="button"
-          size="sm"
-          variant="secondary"
-          tone="quiet"
-          className="pointer-events-none absolute right-1 top-1 h-8 w-8 px-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
-          aria-label={t('orca.teamView.removeMember', { name: card.name })}
-          onClick={() => removeMember(card.member.id)}
+          data-team-action
+          aria-pressed={selectedId === id}
+          aria-label={card.name || t('orca.teamView.invalidMember')}
+          aria-describedby={card.valid && !card.error ? undefined : `${card.member.id}-error`}
+          className={cn(
+            'grid w-full min-w-0 gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            selectedId === id
+              ? 'border-[var(--focus-ring)] ring-1 ring-[var(--focus-ring)]'
+              : 'border-[var(--border-default)] hover:bg-[var(--surface-hover)]',
+          )}
+          title={values.initialTask || undefined}
+          onClick={() => selectMember(id)}
         >
-          <X size={13} aria-hidden />
-        </Button>
-      )}
+          <span className="flex min-w-0 items-center gap-1.5 text-13 font-medium">
+            <TeamMemberAvatar companion={card.companion} />
+            <span title={card.name} className="min-w-0 flex-1 truncate">{card.name}</span>
+            {status && <span className="shrink-0 text-11">{status}</span>}
+            {(!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+          </span>
+          <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+            {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
+              <VendorIcon vendor={vendor} size={13} colorClassName="text-[var(--text-secondary)]" />
+            )}
+            <span title={model} className="truncate">{model}</span>
+          </span>
+          <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+            {branch ? <GitBranch size={13} className="shrink-0" aria-hidden /> : <Folder size={13} className="shrink-0" aria-hidden />}
+            <span title={branch || directory || project} className={cn('truncate', branch && 'font-mono')}>{project}</span>
+          </span>
+        </button>
+        {card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
+        {card.error ? <p id={`${card.member.id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
+          : !card.valid && <span id={`${card.member.id}-error`} className="sr-only">{memberIssue(card)}</span>}
+        {(draftMemoryScope || count > 1 || card.favoriteIssues.length > 0) && (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            tone="quiet"
+            className="pointer-events-none absolute right-1 top-1 h-8 w-8 px-0 opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
+            aria-label={t('orca.teamView.removeMember', { name: card.name })}
+            onClick={() => removeMember(card.member.id)}
+          >
+            <X size={13} aria-hidden />
+          </Button>
+        )}
       </div>
     );
   };
-
 
   const renderDevice = (device: WorkerTeamDevice | null) => {
     const deviceId = device?.deviceId ?? null;
@@ -795,14 +794,6 @@ export function WorkerTeamView({
                         <span className="ml-auto shrink-0 rounded-full border border-[var(--border-default)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
                           {selected.member.values.selectedBotKey ? t('orca.teamView.companionBadge') : t('orca.createWorker.plainWorker')}
                         </span>
-                        {(draftMemoryScope || count > 1 || selected.favoriteIssues.length > 0) && <Button
-                          size="sm"
-                          variant="secondary"
-                          tone="quiet"
-                          className="w-7 px-0"
-                          aria-label={t('orca.teamView.removeMember', { name: selected.name })}
-                          onClick={() => removeMember(selected.member.id)}
-                        ><X size={14} aria-hidden /></Button>}
                       </div>
                       <p className="mb-4 truncate text-12 text-[var(--text-secondary)]" title={selectedDeviceName}>
                         {selectedDeviceName} · {selectedDeviceStatus}
@@ -980,7 +971,8 @@ function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose }: TeamR
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" className="inline-flex min-w-0 items-center gap-1 text-14 font-medium" aria-label={t('orca.teamView.changeRole', { name })}>
+        <button type="button" className="inline-flex min-w-0 items-center gap-1 text-14 font-medium"
+          title={name} aria-label={t('orca.teamView.changeRole', { name })}>
           <span className="truncate">{name}</span><ChevronDown size={14} className="shrink-0" aria-hidden />
         </button>
       </PopoverTrigger>

@@ -120,7 +120,13 @@ export default {
 
       const autoName = await role('reviewer');
       const savedName = 'Release review';
-      await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.saveNew'), exact: true }).click();
+      const saveNew = nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.saveNew'), exact: true });
+      await page.mouse.move(0, 0);
+      assert.equal(await saveNew.evaluate(button => getComputedStyle(button).borderTopStyle), 'dashed');
+      assert.equal(await saveNew.evaluate(button => getComputedStyle(button, '::before').backgroundColor), 'rgba(0, 0, 0, 0)');
+      assert.equal(await saveNew.locator('svg.lucide-star').count(), 1);
+      assert.equal(await saveNew.locator('svg.lucide-plus').count(), 1);
+      await saveNew.click();
       await nav.getByRole('button', { name: autoName, exact: true }).hover();
       await nav.getByRole('button', { name: await ui.t('orca.teamView.favorites.renameNamed', { name: autoName }), exact: true }).click();
       const nameInput = page.getByRole('textbox', { name: await ui.t('orca.teamView.favorites.name') });
@@ -259,12 +265,28 @@ export default {
       assert.equal(await task.inputValue(), '');
       await project.waitFor();
       await worktree.click();
-      const branchOption = page.getByRole('option', { name: await ui.t('orca.workerProject.worktreeFrom', { ref: 'feature/team' }), exact: true });
+      const longRef = 'feature/team-settings-with-a-long-worktree-source-and-no-word-breaks';
+      const branchLabel = await ui.t('orca.workerProject.worktreeFrom', { ref: longRef });
+      const branchOption = page.getByRole('option', { name: branchLabel, exact: true });
       await branchOption.click();
       await branchOption.waitFor({ state: 'hidden' });
       const worktreeHint = settings.getByText(await ui.t('orca.workerProject.worktreeFromHint'), { exact: true });
       await worktreeHint.waitFor();
-      assert.match(await worktree.innerText(), /feature\/team/);
+      const branchText = worktree.getByText(branchLabel, { exact: true });
+      assert.equal(await branchText.getAttribute('title'), branchLabel);
+      const longModel = modelTrigger.getByText(/Fixture Model With An Unusually Long Name/);
+      assert.match(await modelTrigger.getAttribute('title'), /Fixture Model With An Unusually Long Name For A Narrow Settings Panel/);
+      for (const label of [branchText, longModel]) {
+        assert.equal(await label.evaluate(element =>
+          getComputedStyle(element).textOverflow === 'ellipsis' && element.scrollWidth > element.clientWidth), true);
+      }
+      assert.deepEqual(await settings.evaluate(panel => {
+        const boundary = panel.getBoundingClientRect();
+        return Array.from(panel.querySelectorAll('button[aria-haspopup], button[role="combobox"]')).flatMap(button => {
+          const { left, right, width } = button.getBoundingClientRect();
+          return width && (left < boundary.left - 1 || right > boundary.right + 1) ? [button.getAttribute('aria-label')] : [];
+        });
+      }), []);
       await worktree.click();
       await page.getByRole('button', { name: await ui.t('orca.workerProject.worktreeDirect'), exact: true }).click();
       await worktreeHint.waitFor({ state: 'hidden' });

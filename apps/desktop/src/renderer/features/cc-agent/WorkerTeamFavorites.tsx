@@ -453,12 +453,13 @@ export function TeamFavoriteRows({
       <h2 className="px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.favorites.title')}</h2>
       {!available ? <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p> : (
         <>
-          <Button type="button" size="sm" variant="secondary"
+          <Button type="button" size="sm" variant="secondary" tone="quiet"
             aria-label={t('orca.teamView.favorites.saveNew')}
             disabled={saveCurrentDisabled}
-            className="mb-1 w-full justify-between rounded-lg border-dashed border-[var(--border-default)] px-2 [--button-face-bg:transparent] [--button-face-border:transparent]"
+            className="mb-1 w-full min-w-0 justify-start rounded-lg border border-dashed border-[var(--border-default)] px-2"
             onClick={onSaveCurrent}>
-            {t('orca.teamView.favorites.new')}
+            <Star size={13} aria-hidden />
+            <span className="min-w-0 flex-1 truncate text-left">{t('orca.teamView.favorites.new')}</span>
             <Plus size={13} aria-hidden />
           </Button>
           {listReady && !entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}

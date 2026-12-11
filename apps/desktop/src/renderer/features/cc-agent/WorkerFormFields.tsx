@@ -611,6 +611,7 @@ export function ExecutionDeviceField({
                   : 'border-[var(--border-default)] focus:border-[var(--text-secondary)]',
               )}
               aria-label={t('orca.createWorker.remoteDirLabel', { device: selected.name })}
+              title={dir || undefined}
               disabled={!canReadDevice(selected.deviceId)}
               aria-invalid={dirInvalid}
               onClick={() => onPickDirectory()}
@@ -718,6 +719,7 @@ function ExecutionProjectPicker({
           type="button"
           aria-label={t('orca.workerProject.label')}
           aria-invalid={dirInvalid}
+          title={label}
           className={cn(
             'flex min-h-8 max-w-full items-center gap-2 rounded-full border px-3 text-13 text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
             dirInvalid ? 'border-[var(--error-fg)]' : 'border-[var(--border-default)]',
