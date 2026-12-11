@@ -2,6 +2,7 @@ import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
 import { aggregateTeammateStatus, mergeTeammateTaskStatus } from '@cindy/maker-shared/teammate-status';
+import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
@@ -556,12 +557,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   );
   const [iconTasksState, setIconTasksState] = useState<{ ownerId: string | null; expanded: boolean }>({
     ownerId: dataOwnerId,
-    expanded: true,
+    expanded: false,
   });
-  const iconTasksExpanded = iconTasksState.ownerId === dataOwnerId ? iconTasksState.expanded : true;
+  const iconTasksExpanded = iconTasksState.ownerId === dataOwnerId ? iconTasksState.expanded : false;
   const setIconTasksExpanded = (updater: boolean | ((prev: boolean) => boolean)) => {
     setIconTasksState((prev) => {
-      const current = prev.ownerId === dataOwnerId ? prev.expanded : true;
+      const current = prev.ownerId === dataOwnerId ? prev.expanded : false;
       const next = typeof updater === 'function' ? updater(current) : updater;
       return { ownerId: dataOwnerId, expanded: next };
     });
@@ -737,10 +738,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         });
       }
     }
-    entries.sort((a, b) => b.item.activityAt - a.item.activityAt);
+    entries.sort((a, b) => comparePartnerActiveTasks(
+      { status: a.item.status, unreadDone: a.item.unreadDone, activityAtMs: a.item.activityAt },
+      { status: b.item.status, unreadDone: b.item.unreadDone, activityAtMs: b.item.activityAt },
+    ));
     return entries;
   };
-  const isNestedExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? true;
+  const isNestedExpanded = (rowKey: string) => nestedExpandOverrides[rowKey] ?? false;
   const hasActiveNestedTask = (rowKey: string, selected: boolean): boolean => {
     if (!selected || !activeGlanceTaskId || !isNestedExpanded(rowKey)) return false;
     const summary = nestedTasksByPartner.get(rowKey);
@@ -1351,11 +1355,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind === 'group' ? 'group' : 'bot');
               const mentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
               const taskHints: string[] = [];
-              if (nestedSummary && nestedSummary.inboxCount > 0) {
-                taskHints.push(`${t('ccAgent.sidebar.inbox.inbox')} ${nestedSummary.inboxCount}`);
-              }
+              const activeTaskCount = nestedSummary?.sidebarTasks.length ?? 0;
               if (nestedSummary && nestedSummary.workingCount > 0) {
-                taskHints.push(`${t('ccAgent.sidebar.inbox.working')} ${nestedSummary.workingCount}`);
+                taskHints.push(t('bots.workspace.summaryInProgress', { count: nestedSummary.workingCount }));
+              } else if (activeTaskCount > 0) {
+                taskHints.push(t('bots.workspace.nestedCount', { count: activeTaskCount }));
               }
               const label = [name, ...(taskHints.length > 0 ? taskHints : status === 'idle' ? [] : [t(`bots.avatarStatus.${status}`)]),
                 ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
