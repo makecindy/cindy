@@ -790,7 +790,10 @@ describe('CreateWorkerPopover', () => {
     expect(getCapabilities).not.toHaveBeenCalled();
   });
 
-  it.each(['same Lead', 'different Lead', 'account changed', 'generation changed', 'creation succeeded', 'cleared a different draft'])(
+  it.each([
+    'same Lead', 'different Lead', 'account changed', 'generation changed', 'creation succeeded',
+    'cleared a different draft', 'edited after reopening',
+  ])(
     'restores only the matching draft after closing the collaboration dialog (%s)', async (scenario) => {
       vi.stubEnv('DEV', true);
       const owner = 'favorite-reopen-owner';
@@ -855,10 +858,24 @@ describe('CreateWorkerPopover', () => {
       const template = screen.getByRole('button', { name: 'orca.teamView.developmentTest' }) as HTMLButtonElement;
       await waitFor(() => expect(template.disabled).toBe(false));
       fireEvent.click(template);
+      const editedAfterReopening = scenario === 'edited after reopening';
+      if (editedAfterReopening) {
+        const tester = screen.getByRole('button', { name: 'orca.createWorker.templates.tester.name' });
+        fireEvent.click(within(tester.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+      }
       fireEvent.click(developer());
       fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
         target: { value: 'Keep this unsent task' },
       });
+      if (editedAfterReopening) {
+        close();
+        open();
+        fireEvent.click(developer());
+        expect(screen.getByDisplayValue('Keep this unsent task')).toBeTruthy();
+        fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+          target: { value: 'Keep the new text too' },
+        });
+      }
       const saved = await screen.findByRole('button', { name: 'Saved review' }) as HTMLButtonElement;
       await waitFor(() => expect(saved.disabled).toBe(false));
       await act(async () => fireEvent.click(saved));
@@ -886,7 +903,7 @@ describe('CreateWorkerPopover', () => {
       close();
       expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
 
-      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft') {
+      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft' && !editedAfterReopening) {
         if (scenario === 'different Lead') view.rerender(<Harness lead="other" />);
         else act(() => setDataOwnerGeneration(scenario === 'account changed' ? 'other-owner' : owner));
         open();
@@ -905,7 +922,7 @@ describe('CreateWorkerPopover', () => {
       fireEvent.click(parked);
       fireEvent.click(developer());
       expect((screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }) as HTMLTextAreaElement).value)
-        .toBe('Keep this unsent task');
+        .toBe(editedAfterReopening ? 'Keep the new text too' : 'Keep this unsent task');
       expect(screen.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('true');
       if (scenario === 'same Lead') {
         const canvas = within(screen.getByTestId('worker-team-canvas'));

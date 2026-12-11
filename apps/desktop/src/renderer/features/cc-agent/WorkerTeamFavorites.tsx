@@ -111,7 +111,7 @@ export function useWorkerTeamFavorites({
     && (scratch?.editing === true || signature !== baseline.signature);
 
   useEffect(() => {
-    if (!scope) return;
+    if (!scope || baseline?.scope !== scope) return;
     if (changed) {
       setScratch((previous) => previous && (!previous.editing || previous.members === members)
         ? previous : { members, editing: true });
@@ -120,7 +120,7 @@ export function useWorkerTeamFavorites({
         ? matched || matchesSelection ? undefined : { ...previous, editing: false }
         : previous);
     }
-  }, [scope, changed, members, matched, matchesSelection, setScratch]);
+  }, [scope, baseline?.scope, changed, members, matched, matchesSelection, setScratch]);
 
   const isDraftCurrent = () => draftScope !== null && latest.current.open
     && latest.current.draftScope === draftScope && isDataOwnerGenerationCurrent(owner);
