@@ -340,6 +340,33 @@ describe('native Codex account credentials', () => {
     expect(result.rollbackCredentials?.()).toBe(true);
     expect(codexAccountState('account-a').authenticated).toBe(false);
   });
+  it('keeps a later login of the same account with identical credentials', async () => {
+    const stale = await loginCodexAccount('account-a', () => true);
+    const latest = await loginCodexAccount('account-a', () => true);
+    expect(latest).toMatchObject({ ok: true, identityChanged: false });
+    const home = codexAccountHome('account-a');
+    const published = ['auth.json', 'account.json', 'config.toml']
+      .map(file => fs.readFileSync(path.join(home, file), 'utf8'));
+    expect(stale.rollbackCredentials?.()).toBe(false);
+    expect(['auth.json', 'account.json', 'config.toml']
+      .map(file => fs.readFileSync(path.join(home, file), 'utf8'))).toEqual(published);
+    expect(published[0]).toBe(state.raw);
+    expect(codexAccountState('account-a')).toMatchObject({
+      authenticated: true,
+      identity: 'person-a@example.test',
+    });
+    expect(latest.rollbackCredentials?.()).toBe(true);
+    expect(stale.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(state.raw);
+  });
+  it('keeps an invalidation recorded after the login was published', async () => {
+    const result = await loginCodexAccount('account-a', () => true);
+    const marker = path.join(codexAccountHome('account-a'), 'invalidated');
+    fs.writeFileSync(marker, 'refresh_token_revoked');
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('refresh_token_revoked');
+    expect(fs.readFileSync(path.join(codexAccountHome('account-a'), 'auth.json'), 'utf8')).toBe(state.raw);
+  });
   it.each([false, true])('resynchronizes rollback quota reads only for the original owner (owner changed: %s)', async (ownerChanged) => {
     await loginCodexAccount('account-a', () => true);
     state.raw = credential('person-b');

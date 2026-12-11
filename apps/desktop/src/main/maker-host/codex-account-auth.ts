@@ -17,6 +17,16 @@ import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
 import { legacyCodexAccountHome } from './codex-account-path.js';
 
+function publishedFileIdentity(file: string): string | null {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 export function createCodexAccountAuth(ports: {
   getUserDataDir(): string;
   getCodexBinary(): string | null;
@@ -259,10 +269,21 @@ async function loginCodexAccount(
         throw error;
       }
     });
+    const published = new Map<string, string | null>();
+    const restorable = new Set<string>();
+    const publish = (file: string, write: (target: string) => void) => {
+      const target = path.join(home, file);
+      write(target);
+      published.set(file, publishedFileIdentity(target));
+      if (before[files.indexOf(file)] !== null || published.get(file) !== null) restorable.add(file);
+    };
     const rollbackCredentials = () => {
       try {
-        if (fs.readFileSync(path.join(home, 'auth.json'), 'utf8') !== raw) return false;
+        for (const [file, identity] of published) {
+          if (publishedFileIdentity(path.join(home, file)) !== identity) return false;
+        }
         files.forEach((file, index) => {
+          if (!restorable.has(file)) return;
           const previous = before[index];
           if (previous === null) fs.rmSync(path.join(home, file), { force: true });
           else fs.writeFileSync(path.join(home, file), previous, { mode: 0o600 });
@@ -276,14 +297,14 @@ async function loginCodexAccount(
         return false;
       }
     };
-    if (identityChanged) fs.rmSync(path.join(home, 'models_cache.json'), { force: true });
-    fs.writeFileSync(path.join(home, 'account.json'), JSON.stringify(identity), { mode: 0o600 });
-    fs.writeFileSync(path.join(home, 'config.toml'), 'cli_auth_credentials_store = "file"\n', {
+    if (identityChanged) publish('models_cache.json', target => fs.rmSync(target, { force: true }));
+    publish('account.json', target => fs.writeFileSync(target, JSON.stringify(identity), { mode: 0o600 }));
+    publish('config.toml', target => fs.writeFileSync(target, 'cli_auth_credentials_store = "file"\n', {
       mode: 0o600,
-    });
-    fs.renameSync(path.join(staging, 'auth.json'), path.join(home, 'auth.json'));
-    fs.rmSync(path.join(home, 'disconnected'), { force: true });
-    fs.rmSync(path.join(home, 'invalidated'), { force: true });
+    }));
+    publish('auth.json', target => fs.renameSync(path.join(staging, 'auth.json'), target));
+    publish('disconnected', target => fs.rmSync(target, { force: true }));
+    publish('invalidated', target => fs.rmSync(target, { force: true }));
     broadcastCodexAccountAuthReady(providerId);
     accountAuthReadySent = true;
     return { ok: true, firstLogin: previous === null, previousIdentity: previous?.label, identityChanged, rollbackCredentials };
