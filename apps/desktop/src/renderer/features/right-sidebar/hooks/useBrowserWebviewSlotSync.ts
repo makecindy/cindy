@@ -7,6 +7,21 @@ import {
 
 const CLIPPING_OVERFLOW = new Set(['hidden', 'clip', 'scroll', 'auto']);
 const TRANSITION_TRACKING_MAX_MS = 600;
+const NON_LAYOUT_TRANSITION_PROPERTIES = new Set([
+  'color',
+  'background-color',
+  'border-color',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'outline-color',
+  'fill',
+  'stroke',
+  'opacity',
+  'box-shadow',
+  'text-decoration-color',
+]);
 
 function measureSlotGeometry(slot: HTMLElement): BrowserWebviewSlotGeometry | null {
   if (!slot.isConnected) return null;
@@ -79,7 +94,7 @@ export function useBrowserWebviewSlotSync(
 
     let disposed = false;
     let rafId = 0;
-    let trackingUntil = 0;
+    const activeTransitions = new Map<EventTarget, Map<string, number>>();
 
     const syncNow = () => {
       if (disposed) return;
@@ -92,11 +107,21 @@ export function useBrowserWebviewSlotSync(
       browserWebviewPool.projectToSlot(tabId, slot, geometry);
     };
 
+    const pruneExpiredTransitions = (now: number): boolean => {
+      for (const [target, props] of activeTransitions) {
+        for (const [prop, deadline] of props) {
+          if (deadline <= now) props.delete(prop);
+        }
+        if (props.size === 0) activeTransitions.delete(target);
+      }
+      return activeTransitions.size > 0;
+    };
+
     const tick = () => {
       rafId = 0;
       if (disposed) return;
       syncNow();
-      if (trackingUntil > performance.now()) {
+      if (pruneExpiredTransitions(performance.now())) {
         rafId = requestAnimationFrame(tick);
       }
     };
@@ -106,13 +131,28 @@ export function useBrowserWebviewSlotSync(
       rafId = requestAnimationFrame(tick);
     };
 
-    const startTransitionTracking = () => {
-      trackingUntil = performance.now() + TRANSITION_TRACKING_MAX_MS;
+    const startTransitionTracking = (event: Event) => {
+      const target = event.target;
+      if (!target) return;
+      const propertyName = (event as TransitionEvent).propertyName || '*';
+      if (NON_LAYOUT_TRANSITION_PROPERTIES.has(propertyName)) return;
+      let props = activeTransitions.get(target);
+      if (!props) {
+        props = new Map();
+        activeTransitions.set(target, props);
+      }
+      props.set(propertyName, performance.now() + TRANSITION_TRACKING_MAX_MS);
       scheduleSync();
     };
 
-    const stopTransitionTracking = () => {
-      trackingUntil = 0;
+    const stopTransitionTracking = (event: Event) => {
+      const target = event.target;
+      if (!target) return;
+      const props = activeTransitions.get(target);
+      if (!props) return;
+      const propertyName = (event as TransitionEvent).propertyName || '*';
+      props.delete(propertyName);
+      if (props.size === 0) activeTransitions.delete(target);
       syncNow();
     };
 
@@ -140,7 +180,7 @@ export function useBrowserWebviewSlotSync(
 
     return () => {
       disposed = true;
-      trackingUntil = 0;
+      activeTransitions.clear();
       if (rafId !== 0) cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();

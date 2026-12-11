@@ -299,42 +299,7 @@ try {
   process.exitCode = 1;
 } finally {
   if (host) {
-    const crossOriginChildPath = `/child-${randomUUID()}/`;
-const crossOriginChildHtml = `<!doctype html><meta charset=utf-8><style>html,body{margin:0;width:100%;height:100%;background:#1e293b;overflow:hidden;user-select:none}</style><script>
-const state={down:0,dragMove:0,up:0,click:0,pressed:false,frames:0,fps:0};
-let lastFpsAt=performance.now();
-function tick(now){state.frames++;if(now-lastFpsAt>=1000){state.fps=state.frames;state.frames=0;lastFpsAt=now;publish();}requestAnimationFrame(tick);}
-function publish(){window.parent.postMessage({type:'child-state',state:{down:state.down,dragMove:state.dragMove,up:state.up,click:state.click,fps:state.fps}},'*');}
-window.addEventListener('mousedown',()=>{state.pressed=true;state.down++;publish();});
-window.addEventListener('mousemove',()=>{if(state.pressed){state.dragMove++;publish();}});
-window.addEventListener('mouseup',()=>{state.pressed=false;state.up++;publish();});
-window.addEventListener('click',()=>{state.click++;publish();});
-window.addEventListener('message',e=>{if(e.data?.type==='reset'){state.down=0;state.dragMove=0;state.up=0;state.click=0;state.pressed=false;publish();}});
-requestAnimationFrame(tick);
-publish();
-</script>`;
-const makeCrossOriginParentHtml = childUrl => `<!doctype html><meta charset=utf-8><title>Cross-origin drag fixture</title>
-<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0f172a}iframe{position:fixed;left:40px;top:40px;width:400px;height:300px;border:0}</style>
-<iframe src=${json(childUrl)}></iframe>
-<script>
-window.crossProbe={child:{down:0,dragMove:0,up:0,click:0,fps:0},parentLeak:0,ready:false};
-window.addEventListener('mousedown',()=>{window.crossProbe.parentLeak++;},true);
-window.addEventListener('click',()=>{window.crossProbe.parentLeak++;},true);
-window.addEventListener('message',e=>{if(e.data?.type==='child-state'){window.crossProbe.child=e.data.state;window.crossProbe.ready=true;}});
-window.resetTest=()=>{window.crossProbe.parentLeak=0;window.crossProbe.child={down:0,dragMove:0,up:0,click:0,fps:window.crossProbe.child.fps};document.querySelector('iframe').contentWindow.postMessage({type:'reset'},'*');};
-</script>`;
-
-async function dispatchCrossOriginGesture(guestClient) {
-  await guestClient.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 100, y: 100, button: 'left', clickCount: 1 });
-  for (let step = 1; step <= 10; step += 1) {
-    await guestClient.call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 100 + step * 12, y: 100 + step * 6, button: 'left', buttons: 1 });
-  }
-  await guestClient.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 220, y: 160, button: 'left', clickCount: 1 });
-  await guestClient.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: 100, y: 100, button: 'left', clickCount: 1 });
-  await guestClient.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 100, y: 100, button: 'left', clickCount: 1 });
-}
-
-try {
+    try {
       await inHost(`if(p) {p.slot?.remove(); for(const id of p.own) {p.pool.release(id); await p.bridge.releaseRsbBrowserTab(id);} delete window[${json(key)}];}`);
       report.cleanedUp = true;
     } catch { report.cleanedUp = false; process.exitCode = 1; }

@@ -90,6 +90,13 @@ class BrowserWebviewPoolImpl {
     style.zIndex = '-1';
     style.pointerEvents = 'none';
     style.clipPath = 'none';
+    entry.wrapper.inert = true;
+    entry.wrapper.setAttribute('inert', '');
+    entry.webview.setAttribute('tabindex', '-1');
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && entry.wrapper.contains(active)) {
+      active.blur();
+    }
     entry.wrapper.dataset.poolPresentation = 'parked';
     entry.wrapper.setAttribute('aria-hidden', 'true');
   }
@@ -162,6 +169,9 @@ class BrowserWebviewPoolImpl {
     style.zIndex = '1';
     style.removeProperty('pointer-events');
     style.clipPath = clipPath;
+    entry.wrapper.inert = false;
+    entry.wrapper.removeAttribute('inert');
+    entry.webview.removeAttribute('tabindex');
     entry.wrapper.dataset.poolPresentation = 'visible';
     entry.wrapper.removeAttribute('aria-hidden');
   }

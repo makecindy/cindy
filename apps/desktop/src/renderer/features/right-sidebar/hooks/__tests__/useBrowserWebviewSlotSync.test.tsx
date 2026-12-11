@@ -167,4 +167,64 @@ describe('useBrowserWebviewSlotSync', () => {
     expect(entry.wrapper.style.height).toBe('600px');
     vi.unstubAllGlobals();
   });
+
+  it('keeps tracking a sidebar layout transition when an unrelated transition ends', () => {
+    const entry = browserWebviewPool.acquire('tab-transition');
+    const queuedFrames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    let currentLeft = 500;
+    const view = render(
+      <SlotHarness
+        tabId="tab-transition"
+        wrapper={entry.wrapper}
+        visible
+        slotRect={makeRect(currentLeft, 90, 500, 600)}
+      />,
+    );
+    const slot = view.getByTestId('slot');
+    vi.spyOn(slot, 'getBoundingClientRect').mockImplementation(() =>
+      makeRect(currentLeft, 90, 500, 600),
+    );
+
+    const sidebar = document.createElement('aside');
+    const unrelatedButton = document.createElement('button');
+    document.body.append(sidebar, unrelatedButton);
+    try {
+      const startWidth = Object.assign(new Event('transitionrun', { bubbles: true }), {
+        propertyName: 'width',
+      });
+      const endUnrelated = Object.assign(new Event('transitionend', { bubbles: true }), {
+        propertyName: 'width',
+      });
+      const endSidebar = Object.assign(new Event('transitionend', { bubbles: true }), {
+        propertyName: 'width',
+      });
+
+      sidebar.dispatchEvent(startWidth);
+      expect(queuedFrames.length).toBe(1);
+
+      unrelatedButton.dispatchEvent(endUnrelated);
+      currentLeft = 420;
+      queuedFrames.shift()!(16);
+      expect(entry.wrapper.style.left).toBe('420px');
+      expect(queuedFrames.length).toBe(1);
+
+      currentLeft = 360;
+      queuedFrames.shift()!(32);
+      expect(entry.wrapper.style.left).toBe('360px');
+
+      sidebar.dispatchEvent(endSidebar);
+      queuedFrames.shift()!(48);
+      expect(queuedFrames.length).toBe(0);
+    } finally {
+      sidebar.remove();
+      unrelatedButton.remove();
+      vi.unstubAllGlobals();
+    }
+  });
 });

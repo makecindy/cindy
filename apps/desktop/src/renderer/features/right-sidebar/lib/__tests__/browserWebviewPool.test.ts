@@ -313,5 +313,32 @@ describe('browserWebviewPool', () => {
     expect(entry.wrapper.style.zIndex).toBe('-1');
     expect(entry.wrapper.style.pointerEvents).toBe('none');
     expect(entry.wrapper.getAttribute('aria-hidden')).toBe('true');
+    expect(entry.wrapper.hasAttribute('inert')).toBe(true);
+    expect(entry.webview.getAttribute('tabindex')).toBe('-1');
+  });
+
+  it('blurs a focused webview and marks it inert when parked, then restores focusability when projected', () => {
+    const entry = browserWebviewPool.acquire('tab-focus');
+    const slot = document.createElement('div');
+    expect(entry.wrapper.hasAttribute('inert')).toBe(true);
+    expect(entry.webview.getAttribute('tabindex')).toBe('-1');
+
+    browserWebviewPool.projectToSlot('tab-focus', slot, {
+      left: 20,
+      top: 40,
+      width: 500,
+      height: 600,
+    });
+    expect(entry.wrapper.hasAttribute('inert')).toBe(false);
+    expect(entry.webview.getAttribute('tabindex')).toBeNull();
+
+    entry.webview.tabIndex = 0;
+    entry.webview.focus();
+    expect(document.activeElement).toBe(entry.webview);
+
+    browserWebviewPool.park('tab-focus', slot);
+    expect(document.activeElement).not.toBe(entry.webview);
+    expect(entry.wrapper.hasAttribute('inert')).toBe(true);
+    expect(entry.webview.getAttribute('tabindex')).toBe('-1');
   });
 });
