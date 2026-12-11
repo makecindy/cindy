@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -140,34 +138,35 @@ describe('skillhub/snapshot', () => {
       const file = path.join(root, 'SKILL.md');
       expect(readPublishFile(root, file).toString('utf-8')).toBe('publish me');
       const publishOpen = openSync.mock.calls.find(([target]) => target === file);
-      const flags = Number(publishOpen?.[1]);
-      const nonBlocking = fs.constants.O_NONBLOCK ?? 0;
-      expect(flags & nonBlocking).toBe(nonBlocking);
-      expect(flags & fs.constants.O_RDONLY).toBe(fs.constants.O_RDONLY);
+      expect(publishOpen?.[1]).toBe(fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     } finally {
       openSync.mockRestore();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a FIFO swapped in after lstat without blocking the Host thread', async () => {
+  it('rejects and closes a non-regular publish descriptor without reading it', async () => {
+    const { readPublishFile } = await import('../snapshot');
     const dir = makeTmpDir();
-    const root = fs.realpathSync.native(dir);
-    writeFile(root, 'SKILL.md', 'skill');
-    const fifo = path.join(root, 'swapped.md');
-    execFileSync('mkfifo', [fifo]);
-    const regularEntry = fs.lstatSync(path.join(root, 'SKILL.md'), { bigint: true });
-    const lstatSync = vi.spyOn(fs, 'lstatSync').mockImplementationOnce((() => regularEntry) as unknown as typeof fs.lstatSync);
-    const lateWriter = spawn(process.execPath, ['-e', `setTimeout(() => require('node:fs').openSync(${JSON.stringify(fifo)}, 'w'), 1500)`], { stdio: 'ignore' });
+    const originalFstatSync = fs.fstatSync;
+    const fstatSync = vi.spyOn(fs, 'fstatSync');
+    const readSync = vi.spyOn(fs, 'readSync');
+    const closeSync = vi.spyOn(fs, 'closeSync');
     try {
-      await once(lateWriter, 'spawn');
-      const { readPublishFile } = await import('../snapshot');
-      const startedAt = Date.now();
-      expect(() => readPublishFile(root, fifo)).toThrow('Skill file changed');
-      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      writeFile(dir, 'SKILL.md', 'skill');
+      const root = fs.realpathSync.native(dir);
+      const file = path.join(root, 'SKILL.md');
+      readSync.mockClear();
+      closeSync.mockClear();
+      fstatSync.mockImplementationOnce(fd => Object.assign(originalFstatSync(fd, { bigint: true }), { isFile: () => false }));
+      expect(() => readPublishFile(root, file)).toThrow('Skill file changed');
+      expect(fstatSync).toHaveBeenCalledOnce();
+      expect(readSync).not.toHaveBeenCalled();
+      expect(closeSync).toHaveBeenCalledExactlyOnceWith(fstatSync.mock.calls[0][0]);
     } finally {
-      lateWriter.kill('SIGKILL');
-      lstatSync.mockRestore();
+      fstatSync.mockRestore();
+      readSync.mockRestore();
+      closeSync.mockRestore();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

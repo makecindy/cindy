@@ -1423,6 +1423,7 @@ export class DeviceLinkClient {
     const timer = setTimeout(() => this.expireSameAccountDirectGrace(deviceId), DIRECT_PATH_SIGNALING_GRACE_MS);
     (timer as { unref?: () => void }).unref?.();
     this.sameAccountDirectGrace.set(deviceId, { wallUntil, monotonicUntil, timer, peerOffline });
+    this.emitPeerPathChanged({ deviceId, path: 'direct' });
     return true;
   }
 

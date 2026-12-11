@@ -180,6 +180,7 @@ describe('ensureOnlineForRequest', () => {
     const fake = fakeConnection();
     const state = settledState(ensureOnlineForRequest(fake.client, 'desktop'));
     await vi.advanceTimersByTimeAsync(1_000);
+    fake.changePath('desktop', false);
     fake.changePath('other-desktop', false);
     await vi.advanceTimersByTimeAsync(0);
     expect(state.done).toBe(false);
