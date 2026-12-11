@@ -3690,7 +3690,10 @@
           "pendingInputMonitoring": "Shortcut saved — it takes effect after you grant the shortcut listener permission"
         },
         "waylandPortalUnavailable": "This Wayland desktop doesn’t provide the GlobalShortcuts portal, so global voice shortcuts aren’t available. Choose an X11 (Xorg) desktop at login, or use the in-app voice input button instead.",
-        "waylandPortalAvailable": "Hold to speak via the system GlobalShortcuts portal. On Wayland, recognized text is copied to your clipboard — press Ctrl+V to paste."
+        "waylandPortalAvailable": "Hold to speak via the system GlobalShortcuts portal. On Wayland, recognized text is copied to your clipboard — press Ctrl+V to paste.",
+        "waylandPortalAppIdRequired": "The desktop couldn’t identify Cindy, so global voice shortcuts can’t be registered via GlobalShortcuts. Launch the installed Cindy app from your application menu, or use the in-app voice input button instead.",
+        "waylandPortalBound": "Bound",
+        "waylandPortalHyprlandHint": "Registered with Hyprland. Bind a key to {{shortcutId}} in your Hyprland config, e.g. {{legacyBind}} or in Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "Granted",
@@ -18291,7 +18294,8 @@
       "transcriptKept": "Recognized text kept",
       "permissionRequired": "Permission required",
       "error": "Voice input failed",
-      "copiedToClipboard": "Copied to clipboard"
+      "copiedToClipboard": "Copied to clipboard",
+      "clipboardUnconfirmed": "Copy manually"
     },
     "hint": "Press the shortcut again to input",
     "placeholder": "Start speaking…",
@@ -18303,7 +18307,8 @@
       "permission": "Accessibility permission is required to enter voice input into the current app. Grant permission, then try again.",
       "appNotAllowed": "{{app}} isn’t allowed to control this app, so the text wasn’t entered. Add this app for {{app}} in System & App Protection Override, or copy the text and paste it yourself.",
       "failed": "Automatic input failed. Copy the transcript and enter it manually.",
-      "copiedToClipboard": "Press Ctrl+V to paste into the current app."
+      "copiedToClipboard": "Press Ctrl+V to paste into the current app.",
+      "clipboardUnconfirmed": "Could not confirm that the system clipboard was updated. Click Copy to copy the text manually."
     },
     "permissionPrompts": {
       "microphone": {

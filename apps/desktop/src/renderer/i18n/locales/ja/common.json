@@ -3652,7 +3652,10 @@
           "pendingInputMonitoring": "ショートカットを保存しました。ショートカット監視を許可すると有効になります"
         },
         "waylandPortalUnavailable": "この Wayland デスクトップは GlobalShortcuts ポータルを提供していないため、グローバル音声ショートカットを利用できません。ログイン時に X11 (Xorg) デスクトップを選択するか、アプリ内の音声入力ボタンを使用してください。",
-        "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。"
+        "waylandPortalAvailable": "システムの GlobalShortcuts ポータル経由で長押しして話します。Wayland では認識されたテキストがクリップボードにコピーされます。Ctrl+V で貼り付けてください。",
+        "waylandPortalAppIdRequired": "システムが Cindy を識別できなかったため、GlobalShortcuts でグローバル音声ショートカットを登録できません。アプリケーションメニューからインストール版の Cindy を起動するか、アプリ内の音声入力ボタンを使用してください。",
+        "waylandPortalBound": "バインド済み",
+        "waylandPortalHyprlandHint": "Hyprland に登録済みです。Hyprland の設定でキーを {{shortcutId}} に割り当ててください。例：{{legacyBind}}、または Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "許可済み",
@@ -18196,7 +18199,8 @@
       "transcriptKept": "認識したテキストは保持しています",
       "permissionRequired": "権限が必要です",
       "error": "音声入力に失敗しました",
-      "copiedToClipboard": "クリップボードにコピーしました"
+      "copiedToClipboard": "クリップボードにコピーしました",
+      "clipboardUnconfirmed": "手動でコピーしてください"
     },
     "hint": "もう一度ショートカットで入力",
     "placeholder": "話し始めてください…",
@@ -18208,7 +18212,8 @@
       "permission": "現在のアプリへ音声入力するにはアクセシビリティ権限が必要です。権限を許可してから再試行してください。",
       "appNotAllowed": "{{app}} はこのアプリの制御を許可されていないため、自動入力できませんでした。「System & App Protection Override」で {{app}} にこのアプリを追加するか、テキストをコピーして手動で貼り付けてください。",
       "failed": "自動入力に失敗しました。認識テキストをコピーして手動で入力してください。",
-      "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。"
+      "copiedToClipboard": "Ctrl+V を押して現在のアプリに貼り付けてください。",
+      "clipboardUnconfirmed": "システムのクリップボードが更新されたか確認できませんでした。コピーをクリックして手動でコピーしてください。"
     },
     "permissionPrompts": {
       "microphone": {

@@ -1,21 +1,28 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({
-  app: { isPackaged: false, getAppPath: () => '/app' },
+  app: { isPackaged: false, getAppPath: () => '/app', getPath: () => '/app/Cindy' },
 }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
 }));
 
 import {
+  DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER,
+  resolveWaylandVoicePreferredTrigger,
   voiceShortcutToXdgPreferredTrigger,
 } from '../../../shared/waylandGlobalShortcuts.js';
 import {
   buildWaylandHelperEnv,
+  isHyprlandWaylandSession,
   isWaylandGlobalShortcutsEnvironment,
+  resolveLinuxPortalAppId,
   WaylandGlobalShortcutsService,
 } from '../WaylandGlobalShortcutsService.js';
 
@@ -47,7 +54,8 @@ function createFakeChild() {
 }
 
 describe('WaylandGlobalShortcutsService', () => {
-  it('converts VoiceInputShortcut to XDG preferred_trigger format', () => {
+  it('converts VoiceInputShortcut to XDG preferred_trigger format and replaces default/Alt+Space with CTRL+ALT+space', () => {
+    expect(DEFAULT_WAYLAND_VOICE_PREFERRED_TRIGGER).toBe('CTRL+ALT+space');
     expect(
       voiceShortcutToXdgPreferredTrigger({
         trigger: 'keyboard',
@@ -72,6 +80,137 @@ describe('WaylandGlobalShortcutsService', () => {
         modifiers: { ctrl: false, alt: true, shift: false, meta: false, fn: false },
       }),
     ).toBeNull();
+
+    expect(resolveWaylandVoicePreferredTrigger(null)).toBe('CTRL+ALT+space');
+    expect(resolveWaylandVoicePreferredTrigger(undefined)).toBe('CTRL+ALT+space');
+    expect(
+      resolveWaylandVoicePreferredTrigger({
+        trigger: 'keyboard',
+        code: 'Space',
+        key: ' ',
+        modifiers: { ctrl: false, alt: true, shift: false, meta: false, fn: false },
+      }),
+    ).toBe('CTRL+ALT+space');
+    expect(
+      resolveWaylandVoicePreferredTrigger({
+        trigger: 'keyboard',
+        code: 'Space',
+        key: ' ',
+        modifiers: { ctrl: true, alt: false, shift: true, meta: false, fn: false },
+      }),
+    ).toBe('CTRL+SHIFT+space');
+    expect(
+      resolveWaylandVoicePreferredTrigger({
+        trigger: 'keyboard',
+        code: 'Space',
+        key: ' ',
+        modifiers: { ctrl: false, alt: true, shift: true, meta: false, fn: false },
+      }),
+    ).toBe('ALT+SHIFT+space');
+    expect(
+      resolveWaylandVoicePreferredTrigger({
+        trigger: 'modifier',
+        code: 'AltRight',
+        key: 'Alt',
+        modifiers: { ctrl: false, alt: true, shift: false, meta: false, fn: false },
+      }),
+    ).toBe('CTRL+ALT+space');
+  });
+
+  it('resolves Linux portal app_id consistently with deb, user install, and unpackaged builds', () => {
+    const debResolve = (links: Record<string, string>) => (target: string) => {
+      if (target in links) return links[target]!;
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    };
+
+    expect(
+      resolveLinuxPortalAppId({
+        isPackaged: true,
+        exePath: '/usr/lib/cindy/Cindy',
+        home: '/home/alice',
+        uid: 1000,
+        region: 'global',
+        resolveRealpath: debResolve({
+          '/usr/lib/cindy/Cindy': '/usr/lib/cindy/Cindy',
+          '/usr/bin/cindy': '/usr/lib/cindy/Cindy',
+        }),
+      }),
+    ).toBe('cindy');
+
+    expect(
+      resolveLinuxPortalAppId({
+        isPackaged: true,
+        exePath: '/usr/lib/cindydev/CindyDev',
+        home: '/home/alice',
+        uid: 1000,
+        region: 'dev',
+        resolveRealpath: debResolve({
+          '/usr/lib/cindydev/CindyDev': '/usr/lib/cindydev/CindyDev',
+          '/usr/bin/cindydev': '/usr/lib/cindydev/CindyDev',
+        }),
+      }),
+    ).toBe('cindydev');
+
+    expect(resolveLinuxPortalAppId({ isPackaged: false, region: 'global' })).toBe('cindy');
+    expect(resolveLinuxPortalAppId({ isPackaged: false, region: 'cn' })).toBe('cindy');
+    expect(resolveLinuxPortalAppId({ isPackaged: false, region: 'dev' })).toBe('cindydev');
+
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-portal-appid-'));
+    try {
+      const prefix = path.join(tmpHome, '.local', 'opt', 'cindy');
+      const releaseDir = path.join(prefix, 'releases', '0.1.174');
+      fs.mkdirSync(releaseDir, { recursive: true });
+      const exePath = path.join(releaseDir, 'Cindy');
+      fs.writeFileSync(exePath, '');
+      fs.writeFileSync(path.join(prefix, '.cindy-user-install'), 'cindy-user-install-v1:global\n');
+      fs.symlinkSync('releases/0.1.174', path.join(prefix, 'current'));
+      const uid = process.getuid ? process.getuid() : 0;
+      const resolved = resolveLinuxPortalAppId({
+        isPackaged: true,
+        exePath,
+        home: tmpHome,
+        uid,
+        region: 'global',
+      });
+      expect(resolved).toMatch(/^com\.xd\.cindy\.user\.h[0-9a-f]{16}$/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+
+  it('detects Hyprland Wayland sessions accurately', () => {
+    expect(
+      isHyprlandWaylandSession('linux', {
+        WAYLAND_DISPLAY: 'wayland-1',
+        XDG_CURRENT_DESKTOP: 'Hyprland',
+      }),
+    ).toBe(true);
+    expect(
+      isHyprlandWaylandSession('linux', {
+        WAYLAND_DISPLAY: 'wayland-1',
+        XDG_CURRENT_DESKTOP: 'wlroots:Hyprland',
+      }),
+    ).toBe(true);
+    expect(
+      isHyprlandWaylandSession('linux', {
+        WAYLAND_DISPLAY: 'wayland-1',
+        XDG_CURRENT_DESKTOP: 'KDE',
+        HYPRLAND_INSTANCE_SIGNATURE: 'stale-sig',
+      }),
+    ).toBe(false);
+    expect(
+      isHyprlandWaylandSession('linux', {
+        WAYLAND_DISPLAY: 'wayland-1',
+        HYPRLAND_INSTANCE_SIGNATURE: 'live-sig',
+      }),
+    ).toBe(true);
+    expect(
+      isHyprlandWaylandSession('linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'x11',
+        XDG_CURRENT_DESKTOP: 'Hyprland',
+      }),
+    ).toBe(false);
   });
 
   it('does not spawn helper outside Linux Wayland', async () => {
@@ -85,6 +224,7 @@ describe('WaylandGlobalShortcutsService', () => {
       isWayland: false,
       portalAvailable: false,
       triggers: {},
+      boundShortcuts: {},
     });
     await expect(x11Service.start()).resolves.toBe(false);
     expect(spawnProcess).not.toHaveBeenCalled();
@@ -95,16 +235,27 @@ describe('WaylandGlobalShortcutsService', () => {
     const spawnProcess = vi.fn(() => fake.child);
     const service = new WaylandGlobalShortcutsService({
       platform: 'linux',
-      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
+      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'GNOME' },
       resolveHelperScriptPath: () => '/app/native/linux-wayland-shortcuts/global-shortcuts-portal.py',
+      resolveAppId: () => 'cindy',
       spawnProcess,
     });
 
-    const startPromise = service.start();
+    const startPromise = service.start({
+      id: 'voice-input',
+      description: 'Voice Input',
+      preferredTrigger: 'CTRL+ALT+space',
+    });
     expect(spawnProcess).toHaveBeenCalledWith('/usr/bin/python3', [
       '-I',
       '-B',
       '/app/native/linux-wayland-shortcuts/global-shortcuts-portal.py',
+      '--app-id',
+      'cindy',
+      '--startup-description',
+      'Voice Input',
+      '--startup-preferred-trigger',
+      'CTRL+ALT+space',
     ]);
     fake.stdout.write(
       JSON.stringify({ type: 'status', available: false, reason: 'portal-unavailable' }) + '\n',
@@ -114,23 +265,118 @@ describe('WaylandGlobalShortcutsService', () => {
       isWayland: true,
       portalAvailable: false,
       triggers: {},
+      boundShortcuts: {},
+      unavailableReason: 'portal-unavailable',
+      isHyprland: false,
+      appId: 'cindy',
     });
     const cfg = await service.configureShortcuts([
-      { id: 'voice-input', description: 'Voice', preferredTrigger: 'ALT+space' },
+      { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
     ]);
     expect(cfg).toEqual({
       ok: false,
-      status: { isWayland: true, portalAvailable: false, triggers: {} },
+      status: {
+        isWayland: true,
+        portalAvailable: false,
+        triggers: {},
+        boundShortcuts: {},
+        unavailableReason: 'portal-unavailable',
+        isHyprland: false,
+        appId: 'cindy',
+      },
     });
     expect(spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves unavailableReason=app-id-required even after the helper exits with code 0', async () => {
+    const fake = createFakeChild();
+    const spawnProcess = vi.fn(() => fake.child);
+    const service = new WaylandGlobalShortcutsService({
+      platform: 'linux',
+      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'KDE' },
+      resolveHelperScriptPath: () => '/opt/portal.py',
+      resolveAppId: () => 'cindy',
+      spawnProcess,
+    });
+
+    const startPromise = service.start();
+    fake.stdout.write(
+      JSON.stringify({ type: 'status', available: false, reason: 'app-id-required' }) + '\n',
+    );
+    fake.raw.exitCode = 0;
+    fake.raw.emit('exit', 0, null);
+    await expect(startPromise).resolves.toBe(false);
+    expect(service.getStatus()).toEqual({
+      isWayland: true,
+      portalAvailable: false,
+      triggers: {},
+      boundShortcuts: {},
+      unavailableReason: 'app-id-required',
+      isHyprland: false,
+      appId: 'cindy',
+    });
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes --auto-bind-empty on Hyprland and marks boundShortcuts when triggerDescription is empty', async () => {
+    const fake = createFakeChild();
+    const spawnProcess = vi.fn(() => fake.child);
+    const service = new WaylandGlobalShortcutsService({
+      platform: 'linux',
+      env: {
+        WAYLAND_DISPLAY: 'wayland-1',
+        XDG_SESSION_TYPE: 'wayland',
+        XDG_CURRENT_DESKTOP: 'Hyprland',
+      },
+      resolveHelperScriptPath: () => '/opt/portal.py',
+      resolveAppId: () => 'cindy',
+      spawnProcess,
+    });
+
+    const startPromise = service.start({
+      id: 'voice-input',
+      description: 'Voice Input',
+      preferredTrigger: 'CTRL+ALT+space',
+    });
+    expect(spawnProcess).toHaveBeenCalledWith('/usr/bin/python3', [
+      '-I',
+      '-B',
+      '/opt/portal.py',
+      '--app-id',
+      'cindy',
+      '--startup-description',
+      'Voice Input',
+      '--startup-preferred-trigger',
+      'CTRL+ALT+space',
+      '--auto-bind-empty',
+    ]);
+
+    fake.stdout.write(
+      JSON.stringify({
+        type: 'ready',
+        available: true,
+        version: 1,
+        shortcuts: [{ id: 'voice-input', description: 'Voice Input', triggerDescription: '' }],
+      }) + '\n',
+    );
+    await expect(startPromise).resolves.toBe(true);
+    expect(service.getStatus()).toEqual({
+      isWayland: true,
+      portalAvailable: true,
+      triggers: {},
+      boundShortcuts: { 'voice-input': true },
+      isHyprland: true,
+      appId: 'cindy',
+    });
   });
 
   it('binds voice-input, dispatches Activated/Deactivated, ignores non-allowlisted IDs, updates on ShortcutsChanged, and closes cleanly', async () => {
     const fake = createFakeChild();
     const service = new WaylandGlobalShortcutsService({
       platform: 'linux',
-      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
+      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'KDE' },
       resolveHelperScriptPath: () => '/opt/portal.py',
+      resolveAppId: () => 'cindy',
       spawnProcess: () => fake.child,
     });
 
@@ -159,7 +405,7 @@ describe('WaylandGlobalShortcutsService', () => {
           {
             id: 'voice-input',
             description: 'Voice',
-            triggerDescription: 'Alt+Space',
+            triggerDescription: 'Ctrl+Alt+Space',
           },
         ],
       }) + '\n',
@@ -168,18 +414,21 @@ describe('WaylandGlobalShortcutsService', () => {
     expect(service.getStatus()).toEqual({
       isWayland: true,
       portalAvailable: true,
-      triggers: { 'voice-input': 'Alt+Space' },
+      triggers: { 'voice-input': 'Ctrl+Alt+Space' },
+      boundShortcuts: { 'voice-input': true },
+      isHyprland: false,
+      appId: 'cindy',
     });
 
     const bindPromise = service.configureShortcuts([
-      { id: 'voice-input', description: 'Voice', preferredTrigger: 'ALT+space' },
+      { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
     ]);
     await Promise.resolve();
     const req = JSON.parse(fake.written[0]);
     expect(req).toMatchObject({
       op: 'bind',
       shortcuts: [
-        { id: 'voice-input', description: 'Voice', preferredTrigger: 'ALT+space' },
+        { id: 'voice-input', description: 'Voice', preferredTrigger: 'CTRL+ALT+space' },
       ],
     });
     fake.stdout.write(
@@ -187,7 +436,7 @@ describe('WaylandGlobalShortcutsService', () => {
         id: req.id,
         ok: true,
         shortcuts: [
-          { id: 'voice-input', description: 'Voice', triggerDescription: 'Alt+Space' },
+          { id: 'voice-input', description: 'Voice', triggerDescription: 'Ctrl+Alt+Space' },
         ],
       }) + '\n',
     );
@@ -197,8 +446,11 @@ describe('WaylandGlobalShortcutsService', () => {
         isWayland: true,
         portalAvailable: true,
         triggers: {
-          'voice-input': 'Alt+Space',
+          'voice-input': 'Ctrl+Alt+Space',
         },
+        boundShortcuts: { 'voice-input': true },
+        isHyprland: false,
+        appId: 'cindy',
       },
     });
 
@@ -231,11 +483,12 @@ describe('WaylandGlobalShortcutsService', () => {
         platform: 'linux',
         env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
         resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
         spawnProcess,
       });
 
       const startPromise = service.start();
-      await vi.advanceTimersByTimeAsync(10_500);
+      await vi.advanceTimersByTimeAsync(15_500);
       await expect(startPromise).resolves.toBe(false);
       expect(fake.raw.kill).toHaveBeenCalledWith('SIGTERM');
 
@@ -244,7 +497,15 @@ describe('WaylandGlobalShortcutsService', () => {
         service.configureShortcuts([{ id: 'voice-input', description: 'Voice' }]),
       ).resolves.toEqual({
         ok: false,
-        status: { isWayland: true, portalAvailable: false, triggers: {} },
+        status: {
+          isWayland: true,
+          portalAvailable: false,
+          triggers: {},
+          boundShortcuts: {},
+          unavailableReason: 'portal-unavailable',
+          isHyprland: false,
+          appId: 'cindy',
+        },
       });
       expect(spawnProcess).toHaveBeenCalledTimes(1);
     } finally {
@@ -260,6 +521,7 @@ describe('WaylandGlobalShortcutsService', () => {
         platform: 'linux',
         env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
         resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
         spawnProcess: () => clean.child,
       });
       void cleanService.start();
@@ -279,6 +541,7 @@ describe('WaylandGlobalShortcutsService', () => {
         platform: 'linux',
         env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
         resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
         spawnProcess: () => hung.child,
       });
       void hungService.start();
@@ -295,57 +558,89 @@ describe('WaylandGlobalShortcutsService', () => {
     }
   });
 
-  it('interrupts active hold state on portal disconnect/restart and allows bounded recovery only after prior availability', async () => {
-    const first = createFakeChild();
-    const second = createFakeChild();
-    const spawnProcess = vi
-      .fn<() => ChildProcessWithoutNullStreams>()
-      .mockReturnValueOnce(first.child)
-      .mockReturnValueOnce(second.child);
-    const service = new WaylandGlobalShortcutsService({
-      platform: 'linux',
-      env: { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' },
-      resolveHelperScriptPath: () => '/opt/portal.py',
-      spawnProcess,
-    });
-    const onActivated = vi.fn();
-    const onDeactivated = vi.fn();
-    const onInterrupted = vi.fn();
-    service.registerShortcutHandler('voice-input', { onActivated, onDeactivated, onInterrupted });
+  it('interrupts active hold state on portal disconnect/restart and reconnects with the same startup flags', async () => {
+    vi.useFakeTimers();
+    try {
+      const first = createFakeChild();
+      const second = createFakeChild();
+      const spawnProcess = vi
+        .fn<(command: string, args: string[]) => ChildProcessWithoutNullStreams>()
+        .mockReturnValueOnce(first.child)
+        .mockReturnValueOnce(second.child);
+      const service = new WaylandGlobalShortcutsService({
+        platform: 'linux',
+        env: {
+          WAYLAND_DISPLAY: 'wayland-0',
+          XDG_SESSION_TYPE: 'wayland',
+          XDG_CURRENT_DESKTOP: 'Hyprland',
+        },
+        resolveHelperScriptPath: () => '/opt/portal.py',
+        resolveAppId: () => 'cindy',
+        spawnProcess,
+      });
+      const onActivated = vi.fn();
+      const onDeactivated = vi.fn();
+      const onInterrupted = vi.fn();
+      service.registerShortcutHandler('voice-input', { onActivated, onDeactivated, onInterrupted });
 
-    const p1 = service.start();
-    first.stdout.write(JSON.stringify({ type: 'ready', available: true, version: 2, shortcuts: [] }) + '\n');
-    await expect(p1).resolves.toBe(true);
+      const p1 = service.start({
+        id: 'voice-input',
+        description: 'Voice Input',
+        preferredTrigger: 'CTRL+ALT+space',
+      });
+      first.stdout.write(
+        JSON.stringify({
+          type: 'ready',
+          available: true,
+          version: 1,
+          shortcuts: [{ id: 'voice-input', description: 'Voice Input', triggerDescription: '' }],
+        }) + '\n',
+      );
+      await expect(p1).resolves.toBe(true);
 
-    first.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 100 }) + '\n');
-    expect(onActivated).toHaveBeenCalledTimes(1);
+      first.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 100 }) + '\n');
+      expect(onActivated).toHaveBeenCalledTimes(1);
 
-    first.stdout.write(
-      JSON.stringify({ type: 'status', available: false, reason: 'portal-restarted' }) + '\n',
-    );
-    first.raw.exitCode = 0;
-    first.raw.emit('exit', 0, null);
+      first.stdout.write(
+        JSON.stringify({ type: 'status', available: false, reason: 'portal-restarted' }) + '\n',
+      );
+      first.raw.exitCode = 0;
+      first.raw.emit('exit', 0, null);
 
-    expect(onInterrupted).toHaveBeenCalledTimes(1);
-    expect(onInterrupted).toHaveBeenCalledWith('portal-restarted');
-    expect(service.getStatus()).toEqual({
-      isWayland: true,
-      portalAvailable: false,
-      triggers: {},
-    });
+      expect(onInterrupted).toHaveBeenCalledTimes(1);
+      expect(onInterrupted).toHaveBeenCalledWith('portal-restarted');
+      expect(service.getStatus()).toEqual({
+        isWayland: true,
+        portalAvailable: false,
+        triggers: {},
+        boundShortcuts: {},
+        unavailableReason: 'portal-unavailable',
+        isHyprland: true,
+        appId: 'cindy',
+      });
 
-    const p2 = service.start();
-    second.stdout.write(
-      JSON.stringify({
-        type: 'ready',
-        available: true,
-        version: 2,
-        shortcuts: [{ id: 'voice-input', description: 'Voice', triggerDescription: 'Alt+Space' }],
-      }) + '\n',
-    );
-    await expect(p2).resolves.toBe(true);
-    expect(spawnProcess).toHaveBeenCalledTimes(2);
-    expect(service.getStatus().triggers).toEqual({ 'voice-input': 'Alt+Space' });
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(spawnProcess).toHaveBeenCalledTimes(2);
+      expect(spawnProcess.mock.calls[1]).toEqual(spawnProcess.mock.calls[0]);
+      second.stdout.write(
+        JSON.stringify({
+          type: 'ready',
+          available: true,
+          version: 1,
+          shortcuts: [{ id: 'voice-input', description: 'Voice Input', triggerDescription: '' }],
+        }) + '\n',
+      );
+      expect(service.getStatus()).toEqual({
+        isWayland: true,
+        portalAvailable: true,
+        triggers: {},
+        boundShortcuts: { 'voice-input': true },
+        isHyprland: true,
+        appId: 'cindy',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('normalizes Wayland session detection with XDG_CURRENT_DESKTOP and allowlists helper env', () => {

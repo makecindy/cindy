@@ -3652,7 +3652,10 @@
           "pendingInputMonitoring": "快捷键已保存，授权监听权限后生效"
         },
         "waylandPortalUnavailable": "当前 Wayland 桌面未提供系统全局快捷键接口（GlobalShortcuts），无法注册全局语音快捷键。可在登录时切换为 X11（Xorg），或改用应用内的语音输入按钮。",
-        "waylandPortalAvailable": "通过系统全局快捷键接口（GlobalShortcuts）按住说话。在 Wayland 下，识别结果会复制到剪贴板，请按 Ctrl+V 粘贴。"
+        "waylandPortalAvailable": "通过系统全局快捷键接口（GlobalShortcuts）按住说话。在 Wayland 下，识别结果会复制到剪贴板，请按 Ctrl+V 粘贴。",
+        "waylandPortalAppIdRequired": "系统未能识别 Cindy，无法通过 GlobalShortcuts 注册全局语音快捷键。请从桌面应用菜单启动安装版 Cindy，或改用应用内的语音输入按钮。",
+        "waylandPortalBound": "已绑定",
+        "waylandPortalHyprlandHint": "已向 Hyprland 注册全局快捷键，请在 Hyprland 配置中把按键绑到 {{shortcutId}}。示例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授权",
@@ -18196,7 +18199,8 @@
       "transcriptKept": "已保留识别出的文字",
       "permissionRequired": "需要授权",
       "error": "语音输入失败",
-      "copiedToClipboard": "已复制到剪贴板"
+      "copiedToClipboard": "已复制到剪贴板",
+      "clipboardUnconfirmed": "请手动复制"
     },
     "hint": "再次按快捷键输入",
     "placeholder": "开始说话…",
@@ -18208,7 +18212,8 @@
       "permission": "需要开启辅助功能权限，才能自动把语音输入到当前应用。授权后可再次尝试。",
       "appNotAllowed": "{{app}} 未获准控制当前 App，没能自动输入。可在「System & App Protection Override」里为 {{app}} 添加这个 App，或复制文本后手动粘贴。",
       "failed": "未能自动输入。你可以复制文本后手动输入。",
-      "copiedToClipboard": "请按 Ctrl+V 粘贴到当前应用。"
+      "copiedToClipboard": "请按 Ctrl+V 粘贴到当前应用。",
+      "clipboardUnconfirmed": "未能确认系统剪贴板是否已更新。请点击复制按钮手动复制后粘贴。"
     },
     "permissionPrompts": {
       "microphone": {

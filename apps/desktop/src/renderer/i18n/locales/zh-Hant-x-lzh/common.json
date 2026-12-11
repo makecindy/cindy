@@ -3652,7 +3652,10 @@
           "pendingInputMonitoring": "快捷鍵已存，授監聽權柄後生效"
         },
         "waylandPortalUnavailable": "當前 Wayland 桌面未具系統全域快捷鍵介面（GlobalShortcuts），未能註全域語音快捷鍵。可於登入時易為 X11（Xorg），或改用應用內之語音輸入鈕。",
-        "waylandPortalAvailable": "借系統全域快捷鍵介面（GlobalShortcuts）按住而言。於 Wayland 下，所識之文將錄於剪貼簿，請按 Ctrl+V 貼上。"
+        "waylandPortalAvailable": "借系統全域快捷鍵介面（GlobalShortcuts）按住而言。於 Wayland 下，所識之文將錄於剪貼簿，請按 Ctrl+V 貼上。",
+        "waylandPortalAppIdRequired": "系統未能識 Cindy，未能借 GlobalShortcuts 註全域語音快捷鍵。請自桌面應用選單啟安裝版 Cindy，或改用應用內之語音輸入鈕。",
+        "waylandPortalBound": "已繫",
+        "waylandPortalHyprlandHint": "已於 Hyprland 登全域快捷鍵，請於 Hyprland 配置中繫鍵於 {{shortcutId}}。例：{{legacyBind}}；Hyprland 0.56 Lua：{{luaBind}}。"
       },
       "permissions": {
         "granted": "已授",
@@ -18196,7 +18199,8 @@
       "transcriptKept": "所識之文已存",
       "permissionRequired": "需授權",
       "error": "聲入未成",
-      "copiedToClipboard": "已錄於剪貼簿"
+      "copiedToClipboard": "已錄於剪貼簿",
+      "clipboardUnconfirmed": "請手自錄之"
     },
     "hint": "再按快捷鍵以輸入",
     "placeholder": "洗耳恭聽…",
@@ -18208,7 +18212,8 @@
       "permission": "須開輔助使用權柄，方能將聲文自動輸入此應用。授權後可再試。",
       "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「System & App Protection Override」為 {{app}} 添此應用，或複製文字後手動貼上。",
       "failed": "未能自動輸入。君可錄其文，再手自輸入。",
-      "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。"
+      "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。",
+      "clipboardUnconfirmed": "未能確知系統剪貼簿是否已新。請點複製鈕手自錄而貼之。"
     },
     "permissionPrompts": {
       "microphone": {

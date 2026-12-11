@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import secrets
 import signal
 import sys
@@ -10,6 +11,7 @@ import sys
 PORTAL_BUS_NAME = "org.freedesktop.portal.Desktop"
 PORTAL_OBJECT_PATH = "/org/freedesktop/portal/desktop"
 PORTAL_IFACE = "org.freedesktop.portal.GlobalShortcuts"
+REGISTRY_IFACE = "org.freedesktop.host.portal.Registry"
 REQUEST_IFACE = "org.freedesktop.portal.Request"
 SESSION_IFACE = "org.freedesktop.portal.Session"
 DBUS_BUS_NAME = "org.freedesktop.DBus"
@@ -18,11 +20,15 @@ DBUS_IFACE = "org.freedesktop.DBus"
 DBUS_PROPS_IFACE = "org.freedesktop.DBus.Properties"
 
 ALLOWED_SHORTCUT_IDS = frozenset(("voice-input",))
+APP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+DEFAULT_STARTUP_DESCRIPTION = "Voice Input"
+DEFAULT_STARTUP_TRIGGER = "CTRL+ALT+space"
 MAX_LINE_BYTES = 65536
 MAX_DESCRIPTION_CHARS = 160
 MAX_TRIGGER_CHARS = 128
 MAX_SHORTCUTS_PER_REQUEST = 8
 REQUEST_TIMEOUT_MS = 120_000
+STARTUP_REQUEST_TIMEOUT_MS = 5_000
 
 
 def sanitize_bus_sender(unique_name):
@@ -39,6 +45,79 @@ def make_request_path(unique_name, handle_token):
     if not sender or not handle_token:
         return None
     return f"/org/freedesktop/portal/desktop/request/{sender}/{handle_token}"
+
+
+def validate_app_id(value):
+    if not isinstance(value, str) or not APP_ID_RE.fullmatch(value):
+        return None
+    if ".." in value or value.endswith(".desktop"):
+        return None
+    return value
+
+
+def is_app_id_required_error(error):
+    text = str(error or "")
+    lower = text.lower()
+    return (
+        "org.freedesktop.portal.error.notallowed" in lower
+        and ("app id" in lower or "app_id" in lower or "application id" in lower)
+    ) or "an app id is required" in lower
+
+
+def resolve_unix_signal_adder(GLib, GLibUnix=None):
+    if GLibUnix is not None and hasattr(GLibUnix, "signal_add"):
+        return GLibUnix.signal_add
+    if hasattr(GLib, "unix_signal_add"):
+        return GLib.unix_signal_add
+    return None
+
+
+def parse_cli_args(argv):
+    if len(argv) == 1 and argv[0] == "--self-test":
+        return {"self_test": True}
+    app_id = None
+    auto_bind_empty = False
+    startup_description = DEFAULT_STARTUP_DESCRIPTION
+    startup_preferred_trigger = DEFAULT_STARTUP_TRIGGER
+    idx = 0
+    while idx < len(argv):
+        flag = argv[idx]
+        if flag == "--app-id":
+            if idx + 1 >= len(argv):
+                return None
+            validated = validate_app_id(argv[idx + 1])
+            if validated is None:
+                return None
+            app_id = validated
+            idx += 2
+        elif flag == "--auto-bind-empty":
+            auto_bind_empty = True
+            idx += 1
+        elif flag == "--startup-description":
+            if idx + 1 >= len(argv):
+                return None
+            raw_desc = argv[idx + 1]
+            if not isinstance(raw_desc, str) or not raw_desc.strip():
+                return None
+            startup_description = raw_desc.strip()[:MAX_DESCRIPTION_CHARS]
+            idx += 2
+        elif flag == "--startup-preferred-trigger":
+            if idx + 1 >= len(argv):
+                return None
+            raw_trigger = argv[idx + 1]
+            if not isinstance(raw_trigger, str) or not raw_trigger.strip():
+                return None
+            startup_preferred_trigger = raw_trigger.strip()[:MAX_TRIGGER_CHARS]
+            idx += 2
+        else:
+            return None
+    return {
+        "self_test": False,
+        "app_id": app_id,
+        "auto_bind_empty": auto_bind_empty,
+        "startup_description": startup_description,
+        "startup_preferred_trigger": startup_preferred_trigger,
+    }
 
 
 def validate_shortcut_spec(item):
@@ -149,9 +228,23 @@ def emit(payload):
 
 
 class GlobalShortcutsClient:
-    def __init__(self, Gio, GLib):
+    def __init__(
+        self,
+        Gio,
+        GLib,
+        GLibUnix=None,
+        app_id=None,
+        auto_bind_empty=False,
+        startup_description=DEFAULT_STARTUP_DESCRIPTION,
+        startup_preferred_trigger=DEFAULT_STARTUP_TRIGGER,
+    ):
         self.Gio = Gio
         self.GLib = GLib
+        self.GLibUnix = GLibUnix
+        self.app_id = app_id
+        self.auto_bind_empty = bool(auto_bind_empty)
+        self.startup_description = startup_description
+        self.startup_preferred_trigger = startup_preferred_trigger
         self.bus = None
         self.loop = GLib.MainLoop()
         self.version = 0
@@ -187,6 +280,22 @@ class GlobalShortcutsClient:
             timeout_ms,
             None,
         )
+
+    def _register_host_app_id(self):
+        if not self.app_id or self.bus is None:
+            return
+        try:
+            self._call_sync(
+                PORTAL_BUS_NAME,
+                PORTAL_OBJECT_PATH,
+                REGISTRY_IFACE,
+                "Register",
+                self.GLib.Variant("(sa{sv})", (self.app_id, {})),
+                None,
+                timeout_ms=4000,
+            )
+        except Exception:
+            pass
 
     def _cancel_active_request(self, send_close):
         req = self.active_request
@@ -301,8 +410,31 @@ class GlobalShortcutsClient:
                     self.Gio.DBusSignalFlags.NONE,
                     on_response,
                 )
-        except Exception:
-            finish(2, {})
+        except Exception as exc:
+            err_results = {}
+            if is_app_id_required_error(exc):
+                err_results["reason"] = "app-id-required"
+            finish(2, err_results)
+
+    def _call_bind_shortcuts(self, specs, on_done, timeout_ms=REQUEST_TIMEOUT_MS):
+        def build_bind(token):
+            entries = []
+            for spec in specs:
+                props = {"description": self.GLib.Variant("s", spec["description"])}
+                if spec.get("preferredTrigger"):
+                    props["preferred_trigger"] = self.GLib.Variant("s", spec["preferredTrigger"])
+                entries.append((spec["id"], props))
+            return self.GLib.Variant(
+                "(oa(sa{sv})sa{sv})",
+                (
+                    self.session_handle,
+                    entries,
+                    "",
+                    {"handle_token": self.GLib.Variant("s", token)},
+                ),
+            )
+
+        self._portal_request_async("BindShortcuts", build_bind, on_done, timeout_ms=timeout_ms)
 
     def _record_shortcuts(self, shortcuts):
         self.current_shortcuts = shortcuts
@@ -445,13 +577,23 @@ class GlobalShortcutsClient:
                     self._close_session_handle(handle)
                 return
             if code != 0 or not isinstance(handle, str) or not handle:
-                on_done(False)
+                reason = (
+                    results.get("reason")
+                    if isinstance(results, dict) and isinstance(results.get("reason"), str)
+                    else "session-failed"
+                )
+                on_done(False, reason)
                 return
             self.session_handle = handle
             self._subscribe_session_closed()
-            on_done(True)
+            on_done(True, None)
 
-        self._portal_request_async("CreateSession", build_create, after_recreate, timeout_ms=10_000)
+        self._portal_request_async(
+            "CreateSession",
+            build_create,
+            after_recreate,
+            timeout_ms=STARTUP_REQUEST_TIMEOUT_MS,
+        )
 
     def _execute_bind(self, req_id, specs, retried=False):
         requested_ids = {spec["id"] for spec in specs}
@@ -484,23 +626,6 @@ class GlobalShortcutsClient:
                     self._pump_queue()
                     return
 
-        def build_bind(token):
-            entries = []
-            for spec in specs:
-                props = {"description": self.GLib.Variant("s", spec["description"])}
-                if spec["preferredTrigger"]:
-                    props["preferred_trigger"] = self.GLib.Variant("s", spec["preferredTrigger"])
-                entries.append((spec["id"], props))
-            return self.GLib.Variant(
-                "(oa(sa{sv})sa{sv})",
-                (
-                    self.session_handle,
-                    entries,
-                    "",
-                    {"handle_token": self.GLib.Variant("s", token)},
-                ),
-            )
-
         def done_bind(code, results):
             if self.closed:
                 self.in_flight = False
@@ -525,14 +650,15 @@ class GlobalShortcutsClient:
                 self._pump_queue()
                 return
             if self.version < 2 and self.bind_attempted_in_session and not retried:
-                def after_recreate(recreated):
+                def after_recreate(recreated, fail_reason):
                     if self.closed:
                         self.in_flight = False
                         return
                     if not recreated:
                         self.in_flight = False
                         emit({"id": req_id, "ok": False, "code": code})
-                        self._pump_queue()
+                        emit({"type": "status", "available": False, "reason": fail_reason or "session-failed"})
+                        self.shutdown(close_session=False)
                         return
                     self._execute_bind(req_id, specs, retried=True)
 
@@ -543,7 +669,7 @@ class GlobalShortcutsClient:
             emit({"id": req_id, "ok": False, "code": code})
             self._pump_queue()
 
-        self._portal_request_async("BindShortcuts", build_bind, done_bind)
+        self._call_bind_shortcuts(specs, done_bind)
 
     def _pump_queue(self):
         if self.closed or self.in_flight or not self.queue:
@@ -670,10 +796,11 @@ class GlobalShortcutsClient:
             self.loop.quit()
 
     def _install_signal_handlers(self):
-        if hasattr(self.GLib, "unix_signal_add"):
+        adder = resolve_unix_signal_adder(self.GLib, self.GLibUnix)
+        if adder is not None:
             for signum in (signal.SIGTERM, signal.SIGINT):
                 try:
-                    sig_id = self.GLib.unix_signal_add(
+                    sig_id = adder(
                         self.GLib.PRIORITY_HIGH,
                         signum,
                         self._on_unix_signal,
@@ -722,6 +849,25 @@ class GlobalShortcutsClient:
         except Exception:
             return False
 
+    def _emit_ready_and_watch_stdin(self, shortcuts):
+        if self.closed:
+            return
+        self._record_shortcuts(shortcuts)
+        emit(
+            {
+                "type": "ready",
+                "available": True,
+                "version": self.version,
+                "shortcuts": shortcuts,
+            }
+        )
+        os.set_blocking(sys.stdin.fileno(), False)
+        self.stdin_watch_id = self.GLib.io_add_watch(
+            sys.stdin.fileno(),
+            self.GLib.IO_IN | self.GLib.IO_HUP | self.GLib.IO_ERR,
+            self._on_stdin_readable,
+        )
+
     def run(self):
         self._install_signal_handlers()
 
@@ -734,6 +880,8 @@ class GlobalShortcutsClient:
         if not self._is_portal_present_or_activatable():
             emit({"type": "status", "available": False, "reason": "portal-unavailable"})
             return 0
+
+        self._register_host_app_id()
 
         try:
             version_variant = self._call_sync(
@@ -797,25 +945,46 @@ class GlobalShortcutsClient:
         def after_list(list_code, list_results):
             if self.closed:
                 return
-            shortcuts = (
+            listed_shortcuts = (
                 normalize_portal_shortcuts(list_results.get("shortcuts", []))
                 if list_code == 0
                 else []
             )
-            self._record_shortcuts(shortcuts)
-            emit(
-                {
-                    "type": "ready",
-                    "available": True,
-                    "version": self.version,
-                    "shortcuts": shortcuts,
-                }
+            listed_voice = next(
+                (item for item in listed_shortcuts if item["id"] == "voice-input"),
+                None,
             )
-            os.set_blocking(sys.stdin.fileno(), False)
-            self.stdin_watch_id = self.GLib.io_add_watch(
-                sys.stdin.fileno(),
-                self.GLib.IO_IN | self.GLib.IO_HUP | self.GLib.IO_ERR,
-                self._on_stdin_readable,
+            if listed_voice is None and not self.auto_bind_empty:
+                self._emit_ready_and_watch_stdin([])
+                return
+
+            auto_desc = (
+                listed_voice["description"].strip()
+                if listed_voice and listed_voice.get("description", "").strip()
+                else self.startup_description
+            )
+            auto_spec = {
+                "id": "voice-input",
+                "description": auto_desc,
+                "preferredTrigger": self.startup_preferred_trigger,
+            }
+
+            def after_startup_bind(bind_code, bind_results):
+                if self.closed:
+                    return
+                if bind_code == 0:
+                    self.bind_attempted_in_session = True
+                    bound_shortcuts = normalize_portal_shortcuts(
+                        bind_results.get("shortcuts", [])
+                    )
+                    self._emit_ready_and_watch_stdin(bound_shortcuts)
+                    return
+                self._emit_ready_and_watch_stdin([])
+
+            self._call_bind_shortcuts(
+                [auto_spec],
+                after_startup_bind,
+                timeout_ms=STARTUP_REQUEST_TIMEOUT_MS,
             )
 
         def after_create(code, results):
@@ -825,7 +994,12 @@ class GlobalShortcutsClient:
                     self._close_session_handle(handle)
                 return
             if code != 0 or not isinstance(handle, str) or not handle:
-                emit({"type": "status", "available": False, "reason": "session-failed"})
+                reason = (
+                    results.get("reason")
+                    if isinstance(results, dict) and isinstance(results.get("reason"), str)
+                    else "session-failed"
+                )
+                emit({"type": "status", "available": False, "reason": reason})
                 self.shutdown()
                 return
             self.session_handle = handle
@@ -838,9 +1012,19 @@ class GlobalShortcutsClient:
                     (self.session_handle, {"handle_token": self.GLib.Variant("s", token)}),
                 )
 
-            self._portal_request_async("ListShortcuts", build_initial_list, after_list, timeout_ms=10_000)
+            self._portal_request_async(
+                "ListShortcuts",
+                build_initial_list,
+                after_list,
+                timeout_ms=STARTUP_REQUEST_TIMEOUT_MS,
+            )
 
-        self._portal_request_async("CreateSession", build_create, after_create, timeout_ms=10_000)
+        self._portal_request_async(
+            "CreateSession",
+            build_create,
+            after_create,
+            timeout_ms=STARTUP_REQUEST_TIMEOUT_MS,
+        )
         if not self.closed:
             self.loop.run()
         return 0
@@ -852,6 +1036,54 @@ def run_self_test():
     assert sanitize_bus_sender(":1.42/bad") is None
     assert make_request_path(":1.42", "cindy_req_1") == "/org/freedesktop/portal/desktop/request/1_42/cindy_req_1"
 
+    assert validate_app_id("cindy") == "cindy"
+    assert validate_app_id("cindydev") == "cindydev"
+    assert validate_app_id("com.xd.cindy.user.h0123456789abcdef") == "com.xd.cindy.user.h0123456789abcdef"
+    for bad_id in ("", "cindy.desktop", "../cindy", "-cindy", "a/b", "a b", "a..b", "a" * 129):
+        assert validate_app_id(bad_id) is None, bad_id
+
+    parsed_cli = parse_cli_args(
+        [
+            "--app-id",
+            "cindy",
+            "--auto-bind-empty",
+            "--startup-description",
+            "Voice Input",
+            "--startup-preferred-trigger",
+            "CTRL+ALT+space",
+        ]
+    )
+    assert parsed_cli == {
+        "self_test": False,
+        "app_id": "cindy",
+        "auto_bind_empty": True,
+        "startup_description": "Voice Input",
+        "startup_preferred_trigger": "CTRL+ALT+space",
+    }, parsed_cli
+    assert parse_cli_args(["--app-id", "cindy.desktop"]) is None
+    assert parse_cli_args(["--unknown"]) is None
+
+    assert is_app_id_required_error("GDBus.Error:org.freedesktop.portal.Error.NotAllowed: An app id is required")
+    assert not is_app_id_required_error("GDBus.Error:org.freedesktop.portal.Error.NotAllowed: Permission denied")
+    assert not is_app_id_required_error("GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: missing")
+
+    class FakeGLibUnix:
+        def signal_add(self):
+            pass
+
+    class FakeGLib:
+        def unix_signal_add(self):
+            pass
+
+    class EmptyObj:
+        pass
+
+    fake_glib_unix = FakeGLibUnix()
+    fake_glib = FakeGLib()
+    assert resolve_unix_signal_adder(fake_glib, fake_glib_unix) == fake_glib_unix.signal_add
+    assert resolve_unix_signal_adder(fake_glib, EmptyObj()) == fake_glib.unix_signal_add
+    assert resolve_unix_signal_adder(EmptyObj(), EmptyObj()) is None
+
     good = parse_request_line(
         json.dumps(
             {
@@ -861,7 +1093,7 @@ def run_self_test():
                     {
                         "id": "voice-input",
                         "description": "Hold to speak",
-                        "preferredTrigger": "ALT+space",
+                        "preferredTrigger": "CTRL+ALT+space",
                     },
                 ],
             }
@@ -880,11 +1112,11 @@ def run_self_test():
         [
             ("region-screenshot", {"description": "Screenshot", "trigger_description": "Alt+Shift+A"}),
             ("other-app-key", {"description": "Other", "trigger_description": "Ctrl+Q"}),
-            ("voice-input", {"description": "Voice", "trigger_description": "Alt+Space"}),
+            ("voice-input", {"description": "Voice", "trigger_description": "Ctrl+Alt+Space"}),
         ]
     )
     assert normalized == [
-        {"id": "voice-input", "description": "Voice", "triggerDescription": "Alt+Space"},
+        {"id": "voice-input", "description": "Voice", "triggerDescription": "Ctrl+Alt+Space"},
     ]
 
     sess = "/org/freedesktop/portal/desktop/session/1_42/cindy_gs_abc"
@@ -907,10 +1139,11 @@ def run_self_test():
 
 
 def main():
-    if len(sys.argv) == 2 and sys.argv[1] == "--self-test":
-        return run_self_test()
-    if len(sys.argv) != 1:
+    cli = parse_cli_args(sys.argv[1:])
+    if cli is None:
         return 2
+    if cli["self_test"]:
+        return run_self_test()
     try:
         import gi
 
@@ -920,7 +1153,23 @@ def main():
     except Exception:
         emit({"type": "status", "available": False, "reason": "gi-unavailable"})
         return 0
-    return GlobalShortcutsClient(Gio, GLib).run()
+    GLibUnix = None
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix as _GLibUnix
+
+        GLibUnix = _GLibUnix
+    except Exception:
+        GLibUnix = None
+    return GlobalShortcutsClient(
+        Gio,
+        GLib,
+        GLibUnix=GLibUnix,
+        app_id=cli["app_id"],
+        auto_bind_empty=cli["auto_bind_empty"],
+        startup_description=cli["startup_description"],
+        startup_preferred_trigger=cli["startup_preferred_trigger"],
+    ).run()
 
 
 if __name__ == "__main__":

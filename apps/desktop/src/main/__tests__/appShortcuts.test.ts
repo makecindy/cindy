@@ -1,16 +1,56 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const shortcutBroadcast = vi.hoisted(() => vi.fn());
+const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>());
+const waylandConfigureShortcuts = vi.hoisted(() =>
+  vi.fn(async () => ({
+    ok: true,
+    status: { isWayland: true, portalAvailable: true, triggers: {}, boundShortcuts: {} },
+  })),
+);
+const voiceShortcutState = vi.hoisted(() => ({
+  shortcut: null as {
+    trigger: 'keyboard' | 'modifier';
+    code: string;
+    key: string;
+    modifiers: { ctrl: boolean; alt: boolean; shift: boolean; meta: boolean; fn: boolean };
+  } | null,
+}));
 vi.mock('electron', () => ({
-  app: { getPath: () => '' },
+  app: { getPath: () => '', isPackaged: false, getAppPath: () => '/app' },
   BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: shortcutBroadcast } }] },
-  ipcMain: {},
+  ipcMain: {
+    on: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, handler);
+    }),
+    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      ipcHandlers.set(channel, handler);
+    }),
+  },
+}));
+vi.mock('../security/trustedAppRenderer.js', () => ({
+  assertTrustedAppRendererEvent: vi.fn(),
+}));
+vi.mock('../i18n.desktop.js', () => ({
+  t: (key: string) => key,
+}));
+vi.mock('../voice-input/VoiceInputDataStore.js', () => ({
+  voiceInputDataStore: {
+    getSnapshot: () => ({ settings: { shortcut: voiceShortcutState.shortcut } }),
+  },
+}));
+vi.mock('../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js', () => ({
+  waylandGlobalShortcutsService: {
+    subscribeStatus: vi.fn(() => () => {}),
+    getStatus: vi.fn(() => ({ isWayland: true, portalAvailable: true, triggers: {}, boundShortcuts: {} })),
+    configureShortcuts: waylandConfigureShortcuts,
+  },
 }));
 vi.mock('../app-shortcuts/AppShortcutStore.js', () => ({
   APP_SHORTCUTS_FILE_NAME: 'unused.json',
   AppShortcutStore: class { getOverrides() { return {}; } },
 }));
-import { setGlobalShortcutRegistrationFailures } from '../app-shortcuts';
+import { registerAppShortcutIpc, setGlobalShortcutRegistrationFailures } from '../app-shortcuts';
 
 import {
   APP_SHORTCUT_DEFINITIONS,
@@ -605,5 +645,52 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
     expect(isAppShortcutModifierCode('MetaLeft')).toBe(true);
     expect(isAppShortcutModifierCode('ShiftRight')).toBe(true);
     expect(isAppShortcutModifierCode('KeyK')).toBe(false);
+  });
+
+  it('uses CTRL+ALT+space for Wayland configure IPC when shortcut is unset or Alt+Space and keeps custom bindings', async () => {
+    registerAppShortcutIpc();
+    const handler = ipcHandlers.get('app-shortcuts:configure-wayland-global');
+    expect(handler).toBeDefined();
+
+    waylandConfigureShortcuts.mockClear();
+    voiceShortcutState.shortcut = null;
+    await handler?.({});
+    expect(waylandConfigureShortcuts).toHaveBeenLastCalledWith([
+      {
+        id: 'voice-input',
+        description: 'settings.voiceInput.title',
+        preferredTrigger: 'CTRL+ALT+space',
+      },
+    ]);
+
+    voiceShortcutState.shortcut = {
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { ctrl: false, alt: true, shift: false, meta: false, fn: false },
+    };
+    await handler?.({});
+    expect(waylandConfigureShortcuts).toHaveBeenLastCalledWith([
+      {
+        id: 'voice-input',
+        description: 'settings.voiceInput.title',
+        preferredTrigger: 'CTRL+ALT+space',
+      },
+    ]);
+
+    voiceShortcutState.shortcut = {
+      trigger: 'keyboard',
+      code: 'Space',
+      key: ' ',
+      modifiers: { ctrl: true, alt: false, shift: true, meta: false, fn: false },
+    };
+    await handler?.({});
+    expect(waylandConfigureShortcuts).toHaveBeenLastCalledWith([
+      {
+        id: 'voice-input',
+        description: 'settings.voiceInput.title',
+        preferredTrigger: 'CTRL+SHIFT+space',
+      },
+    ]);
   });
 });

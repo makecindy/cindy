@@ -3738,7 +3738,10 @@
           "pendingInputMonitoring": "Atajo guardado: se aplicará cuando concedas el permiso de escucha de atajos"
         },
         "waylandPortalUnavailable": "Este escritorio Wayland no proporciona el portal GlobalShortcuts, por lo que los atajos globales de voz no están disponibles. Elige un escritorio X11 (Xorg) al iniciar sesión o usa el botón de entrada de voz de la aplicación.",
-        "waylandPortalAvailable": "Mantén pulsado para hablar mediante el portal GlobalShortcuts del sistema. En Wayland, el texto reconocido se copia al portapapeles; pulsa Ctrl+V para pegar."
+        "waylandPortalAvailable": "Mantén pulsado para hablar mediante el portal GlobalShortcuts del sistema. En Wayland, el texto reconocido se copia al portapapeles; pulsa Ctrl+V para pegar.",
+        "waylandPortalAppIdRequired": "El sistema no pudo identificar a Cindy, por lo que no se pueden registrar atajos globales de voz con GlobalShortcuts. Inicia la versión instalada de Cindy desde el menú de aplicaciones o usa el botón de entrada de voz de la aplicación.",
+        "waylandPortalBound": "Vinculado",
+        "waylandPortalHyprlandHint": "Registrado en Hyprland. Vincula una tecla a {{shortcutId}} en tu configuración de Hyprland, p. ej. {{legacyBind}} o en Lua de Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Concedido",
@@ -18466,7 +18469,8 @@
       "transcriptKept": "Se conservó el texto reconocido",
       "permissionRequired": "Se requiere permiso",
       "error": "Falló la entrada de voz",
-      "copiedToClipboard": "Copiado al portapapeles"
+      "copiedToClipboard": "Copiado al portapapeles",
+      "clipboardUnconfirmed": "Copiar manualmente"
     },
     "hint": "Vuelve a presionar el atajo para insertar el texto",
     "placeholder": "Empieza a hablar…",
@@ -18478,7 +18482,8 @@
       "permission": "Se requiere permiso de accesibilidad para insertar la entrada de voz en la aplicación actual. Concede el permiso y vuelve a intentarlo.",
       "appNotAllowed": "{{app}} no tiene permiso para controlar esta app, así que no se insertó el texto. Añade esta app para {{app}} en «System & App Protection Override», o copia el texto y pégalo tú.",
       "failed": "Falló la inserción automática. Copia la transcripción e introdúcela manualmente.",
-      "copiedToClipboard": "Pulsa Ctrl+V para pegar en la aplicación actual."
+      "copiedToClipboard": "Pulsa Ctrl+V para pegar en la aplicación actual.",
+      "clipboardUnconfirmed": "No se pudo confirmar que se actualizara el portapapeles del sistema. Haz clic en Copiar para copiar el texto manualmente."
     },
     "permissionPrompts": {
       "microphone": {

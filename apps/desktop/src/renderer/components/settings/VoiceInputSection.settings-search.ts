@@ -266,8 +266,11 @@ export const voiceInputSettings = defineSettings({
       const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
       if (supported) return undefined;
       if (waylandGlobalShortcuts?.isWayland) {
-        return waylandGlobalShortcuts.portalAvailable
-          ? 'settings.voiceInput.shortcut.waylandPortalAvailable'
+        if (waylandGlobalShortcuts.portalAvailable) {
+          return 'settings.voiceInput.shortcut.waylandPortalAvailable';
+        }
+        return waylandGlobalShortcuts.unavailableReason === 'app-id-required'
+          ? 'settings.voiceInput.shortcut.waylandPortalAppIdRequired'
           : 'settings.voiceInput.shortcut.waylandPortalUnavailable';
       }
       return 'settings.voiceInput.shortcut.linuxUnsupported';

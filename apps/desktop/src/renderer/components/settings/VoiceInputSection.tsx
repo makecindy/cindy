@@ -1061,6 +1061,16 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     window.electronAPI.platform === 'linux' &&
     waylandGlobalShortcuts.isWayland;
   const waylandPortalAvailable = isLinuxWaylandShortcut && waylandGlobalShortcuts.portalAvailable;
+  const waylandVoiceTrigger = waylandGlobalShortcuts.triggers['voice-input'];
+  const waylandVoiceBound =
+    Boolean(waylandVoiceTrigger) ||
+    waylandGlobalShortcuts.boundShortcuts?.['voice-input'] === true;
+  const waylandVoicePortalShortcutId = `${waylandGlobalShortcuts.appId || 'cindy'}:voice-input`;
+  const showWaylandHyprlandBindHint =
+    waylandPortalAvailable &&
+    waylandGlobalShortcuts.isHyprland === true &&
+    waylandVoiceBound &&
+    !waylandVoiceTrigger;
   const [configuringWaylandShortcut, setConfiguringWaylandShortcut] = useState(false);
   const handleConfigureWaylandShortcuts = useCallback(async () => {
     const configure = window.electronAPI.appShortcuts?.configureWaylandGlobalShortcuts;
@@ -2597,9 +2607,26 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                 </>
               )
               : waylandPortalAvailable
-                ? t('settings.voiceInput.shortcut.waylandPortalAvailable')
+                ? (
+                  <>
+                    {t('settings.voiceInput.shortcut.waylandPortalAvailable')}
+                    {showWaylandHyprlandBindHint ? (
+                      <span className="mt-1 block">
+                        {t('settings.voiceInput.shortcut.waylandPortalHyprlandHint', {
+                          shortcutId: waylandVoicePortalShortcutId,
+                          legacyBind: `bind = CTRL ALT, SPACE, global, ${waylandVoicePortalShortcutId}`,
+                          luaBind: `hl.bind("CTRL + ALT + SPACE", hl.dsp.global("${waylandVoicePortalShortcutId}"))`,
+                        })}
+                      </span>
+                    ) : null}
+                  </>
+                )
                 : isLinuxWaylandShortcut
-                  ? t('settings.voiceInput.shortcut.waylandPortalUnavailable')
+                  ? t(
+                    waylandGlobalShortcuts.unavailableReason === 'app-id-required'
+                      ? 'settings.voiceInput.shortcut.waylandPortalAppIdRequired'
+                      : 'settings.voiceInput.shortcut.waylandPortalUnavailable',
+                  )
                   : t('settings.voiceInput.shortcut.linuxUnsupported')
           }
           trailing={supportsGlobalShortcutSetting ? (
@@ -2645,12 +2672,15 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
               <span
                 className={cn(
                   'inline-flex min-w-[72px] items-center justify-center rounded-[4px] border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] px-2 py-1 text-12 font-medium',
-                  waylandGlobalShortcuts.triggers['voice-input']
+                  waylandVoiceBound
                     ? 'text-[var(--text-secondary)]'
                     : 'text-[var(--text-tertiary)]',
                 )}
               >
-                {waylandGlobalShortcuts.triggers['voice-input'] || t('settings.voiceInput.shortcut.none')}
+                {waylandVoiceTrigger ||
+                  (waylandVoiceBound
+                    ? t('settings.voiceInput.shortcut.waylandPortalBound')
+                    : t('settings.voiceInput.shortcut.none'))}
               </span>
               <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
                 variant="secondary"

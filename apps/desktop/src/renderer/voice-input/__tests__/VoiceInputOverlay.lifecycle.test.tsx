@@ -38,20 +38,21 @@ function draft(runId: string, text: string): VoiceInputRendererEvent {
   } };
 }
 
-function mount() {
+function mount(options?: { platform?: string; supportsGlobalShortcut?: boolean }) {
   let command!: (value: { type: 'start' | 'submit' | 'cancel' }) => void;
   let receive!: (value: VoiceInputRendererEvent) => void;
   const engines: Array<{ stop: ReturnType<typeof vi.fn>; drainBufferedAudio: ReturnType<typeof vi.fn> }> = [];
-  mocks.capture.mockImplementation(async (options) => {
+  mocks.capture.mockImplementation(async (captureOptions) => {
     const engine = { stop: vi.fn().mockResolvedValue(undefined), drainBufferedAudio: vi.fn().mockResolvedValue(undefined) };
     engines.push(engine);
-    options.setEngine(engine);
-    options.onCaptureReady?.();
-    options.onSoundDetected();
+    captureOptions.setEngine(engine);
+    captureOptions.onCaptureReady?.();
+    captureOptions.onSoundDetected();
     return { ok: true, drainPendingChunks: vi.fn() };
   });
   let run = 0;
   const api = {
+    supportsGlobalShortcut: options?.supportsGlobalShortcut ?? true,
     onGlobalOverlayCommand: vi.fn((listener) => { command = listener; return () => {}; }),
     onEvent: vi.fn((listener) => { receive = listener; return () => {}; }),
     onDictionaryLearningEvidence: vi.fn(() => () => {}),
@@ -66,7 +67,7 @@ function mount() {
     recordOverlayHistory: vi.fn().mockResolvedValue(null),
     updateOverlayHistory: vi.fn().mockResolvedValue(undefined),
   };
-  vi.stubGlobal('electronAPI', { platform: 'darwin', voiceInput: api });
+  vi.stubGlobal('electronAPI', { platform: options?.platform ?? 'darwin', voiceInput: api });
   const view = render(<VoiceInputOverlay />);
   return { ...view, api, engines, command: (type: 'start' | 'submit' | 'cancel') => command({ type }), receive: (event: VoiceInputRendererEvent) => receive(event) };
 }
@@ -242,5 +243,46 @@ describe('cached global overlay cancellation (#6656 / discussion_r4526952168)', 
       await vi.advanceTimersByTimeAsync(5000);
     });
     expect(h.api.closeGlobalOverlay).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps Linux Wayland overlay open before paste so Electron fallback has focus, and leaves text with Copy button when clipboard is unconfirmed', async () => {
+    const callOrder: string[] = [];
+    const h = mount({ platform: 'linux', supportsGlobalShortcut: false });
+    h.api.closeGlobalOverlay.mockImplementation(async (opts?: unknown) => {
+      callOrder.push(`close:${JSON.stringify(opts ?? null)}`);
+      return { ok: true };
+    });
+    h.api.pasteIntoFocusedTarget.mockImplementation(async () => {
+      callOrder.push('paste');
+      return {
+        ok: false,
+        errorCode: 'clipboardUnconfirmed',
+        error: 'Could not confirm clipboard copy.',
+      };
+    });
+    await act(async () => h.command('start'));
+    await act(async () => {
+      h.receive(draft('run-1', 'hello gnome'));
+    });
+    await act(async () => {
+      h.command('submit');
+      h.receive({ type: 'state', runId: 'run-1', state: 'done' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(callOrder).toEqual(['paste']);
+    expect(h.getByText('voiceInputOverlay.status.clipboardUnconfirmed')).toBeTruthy();
+    expect(h.getByText('voiceInputOverlay.pasteErrors.clipboardUnconfirmed')).toBeTruthy();
+    expect(h.queryByText('voiceInputOverlay.status.copiedToClipboard')).toBeNull();
+    expect(h.getByText('hello gnome')).toBeTruthy();
+    expect(h.getByText('voiceInputOverlay.copy')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(callOrder).toEqual(['paste']);
   });
 });

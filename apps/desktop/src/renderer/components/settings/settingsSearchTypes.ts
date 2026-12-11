@@ -12,7 +12,11 @@ export interface SettingsSearchContext extends ImBotIdentity {
   voiceInput?: { serviceMode: 'cindy' | 'byok'; asrProvider: string };
   voiceRefinementEnabled?: boolean;
   voiceGlobalShortcutSupported?: boolean;
-  waylandGlobalShortcuts?: { isWayland: boolean; portalAvailable: boolean };
+  waylandGlobalShortcuts?: {
+    isWayland: boolean;
+    portalAvailable: boolean;
+    unavailableReason?: 'app-id-required' | 'portal-unavailable';
+  };
   speakerFilter?: { supported: boolean; enrolled: boolean };
   agentIsland?: {
     supported: boolean; enabled: boolean; soundEnabled?: boolean; liveActivitySupported?: boolean; liveActivity?: boolean;

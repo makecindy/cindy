@@ -9,7 +9,7 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { t } from '../i18n.desktop.js';
 import type { AppShortcutId, AppShortcutOverrides } from '../../shared/appShortcuts.js';
 import {
-  voiceShortcutToXdgPreferredTrigger,
+  resolveWaylandVoicePreferredTrigger,
   type WaylandGlobalShortcutsConfigureResult,
 } from '../../shared/waylandGlobalShortcuts.js';
 import {
@@ -106,7 +106,7 @@ export function registerAppShortcutIpc(): void {
         {
           id: 'voice-input',
           description: t('settings.voiceInput.title'),
-          preferredTrigger: voiceShortcutToXdgPreferredTrigger(voiceShortcut) ?? 'ALT+space',
+          preferredTrigger: resolveWaylandVoicePreferredTrigger(voiceShortcut),
         },
       ];
       return waylandGlobalShortcutsService.configureShortcuts(specs);

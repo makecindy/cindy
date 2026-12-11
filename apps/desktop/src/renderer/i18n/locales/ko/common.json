@@ -3652,7 +3652,10 @@
           "pendingInputMonitoring": "단축키를 저장했습니다. 단축키 감지 권한을 허용하면 적용됩니다"
         },
         "waylandPortalUnavailable": "이 Wayland 데스크톱은 GlobalShortcuts 포털을 제공하지 않아 전역 음성 단축키를 사용할 수 없습니다. 로그인 시 X11 (Xorg) 데스크톱을 선택하거나 앱 내 음성 입력 버튼을 사용하세요.",
-        "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요."
+        "waylandPortalAvailable": "시스템 GlobalShortcuts 포털을 통해 길게 눌러 말할 수 있습니다. Wayland에서는 인식된 텍스트가 클립보드에 복사되므로 Ctrl+V로 붙여넣으세요.",
+        "waylandPortalAppIdRequired": "시스템이 Cindy를 식별하지 못해 GlobalShortcuts로 전역 음성 단축키를 등록할 수 없습니다. 앱 메뉴에서 설치된 Cindy를 실행하거나 앱 내 음성 입력 버튼을 사용하세요.",
+        "waylandPortalBound": "바인딩됨",
+        "waylandPortalHyprlandHint": "Hyprland에 등록되었습니다. Hyprland 설정에서 키를 {{shortcutId}}에 바인딩하세요. 예: {{legacyBind}} 또는 Hyprland 0.56 Lua: {{luaBind}}."
       },
       "permissions": {
         "granted": "허용됨",
@@ -18196,7 +18199,8 @@
       "transcriptKept": "인식된 텍스트는 유지됨",
       "permissionRequired": "권한 필요",
       "error": "음성 입력 실패",
-      "copiedToClipboard": "클립보드에 복사됨"
+      "copiedToClipboard": "클립보드에 복사됨",
+      "clipboardUnconfirmed": "직접 복사 필요"
     },
     "hint": "단축키를 다시 눌러 입력",
     "placeholder": "말씀해 주세요…",
@@ -18208,7 +18212,8 @@
       "permission": "현재 앱에 음성 입력을 자동으로 넣으려면 손쉬운 사용 권한이 필요합니다. 권한을 허용한 뒤 다시 시도하세요.",
       "appNotAllowed": "{{app}}이(가) 현재 앱을 제어하도록 허용되지 않아 자동 입력하지 못했습니다. System & App Protection Override에서 {{app}}에 이 앱을 추가하거나, 텍스트를 복사해 직접 붙여넣으세요.",
       "failed": "자동 입력에 실패했습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요.",
-      "copiedToClipboard": "현재 앱에 붙여넣으려면 Ctrl+V를 누르세요."
+      "copiedToClipboard": "현재 앱에 붙여넣으려면 Ctrl+V를 누르세요.",
+      "clipboardUnconfirmed": "시스템 클립보드가 업데이트되었는지 확인할 수 없습니다. 복사를 클릭해 텍스트를 직접 복사하세요."
     },
     "permissionPrompts": {
       "microphone": {

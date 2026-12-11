@@ -3687,7 +3687,10 @@
           "pendingInputMonitoring": "Pintasan tersimpan — berlaku setelah izin pendengar pintasan diberikan"
         },
         "waylandPortalUnavailable": "Desktop Wayland ini tidak menyediakan portal GlobalShortcuts, sehingga pintasan input suara global tidak tersedia. Pilih desktop X11 (Xorg) saat masuk, atau pakai tombol input suara di dalam aplikasi.",
-        "waylandPortalAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Wayland, teks hasil pengenalan disalin ke papan klip — tekan Ctrl+V untuk menempel."
+        "waylandPortalAvailable": "Tahan untuk bicara melalui portal GlobalShortcuts sistem. Di Wayland, teks hasil pengenalan disalin ke papan klip — tekan Ctrl+V untuk menempel.",
+        "waylandPortalAppIdRequired": "Sistem tidak dapat mengenali Cindy, sehingga pintasan input suara global tidak dapat didaftarkan lewat GlobalShortcuts. Buka Cindy versi terpasang dari menu aplikasi, atau pakai tombol input suara di dalam aplikasi.",
+        "waylandPortalBound": "Terikat",
+        "waylandPortalHyprlandHint": "Terdaftar di Hyprland. Ikat tombol ke {{shortcutId}} di konfigurasi Hyprland Anda, misalnya {{legacyBind}} atau di Lua Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Diizinkan",
@@ -18275,7 +18278,8 @@
       "transcriptKept": "Teks hasil pengenalan disimpan",
       "permissionRequired": "Perlu izin",
       "error": "Input suara gagal",
-      "copiedToClipboard": "Disalin ke papan klip"
+      "copiedToClipboard": "Disalin ke papan klip",
+      "clipboardUnconfirmed": "Salin manual"
     },
     "hint": "Tekan pintasan lagi untuk input",
     "placeholder": "Mulai bicara…",
@@ -18287,7 +18291,8 @@
       "permission": "Izin Aksesibilitas diperlukan agar input suara bisa masuk ke aplikasi ini. Setelah diizinkan, coba lagi.",
       "appNotAllowed": "{{app}} tidak diizinkan mengendalikan aplikasi ini, jadi teksnya tidak dimasukkan. Tambahkan aplikasi ini untuk {{app}} di Penggantian Perlindungan Sistem & Aplikasi, atau salin teksnya dan tempel sendiri.",
       "failed": "Input otomatis gagal. Salin teksnya lalu masukkan secara manual.",
-      "copiedToClipboard": "Tekan Ctrl+V untuk menempel ke aplikasi saat ini."
+      "copiedToClipboard": "Tekan Ctrl+V untuk menempel ke aplikasi saat ini.",
+      "clipboardUnconfirmed": "Tidak bisa dipastikan apakah papan klip sistem telah diperbarui. Klik Salin untuk menyalin teks secara manual."
     },
     "permissionPrompts": {
       "microphone": {

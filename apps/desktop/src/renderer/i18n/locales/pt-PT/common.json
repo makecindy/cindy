@@ -3738,7 +3738,10 @@
           "pendingInputMonitoring": "Atalho guardado — ficará ativo depois de conceder a permissão de escuta de atalhos"
         },
         "waylandPortalUnavailable": "Este ambiente Wayland não disponibiliza o portal GlobalShortcuts, pelo que os atalhos globais de voz não estão disponíveis. Escolha o ambiente X11 (Xorg) ao iniciar sessão ou utilize o botão de entrada de voz na aplicação.",
-        "waylandPortalAvailable": "Mantenha premido para falar através do portal GlobalShortcuts do sistema. No Wayland, o texto reconhecido é copiado para a área de transferência — prima Ctrl+V para colar."
+        "waylandPortalAvailable": "Mantenha premido para falar através do portal GlobalShortcuts do sistema. No Wayland, o texto reconhecido é copiado para a área de transferência — prima Ctrl+V para colar.",
+        "waylandPortalAppIdRequired": "O sistema não conseguiu identificar o Cindy, pelo que não é possível registar atalhos globais de voz através do GlobalShortcuts. Inicie a versão instalada do Cindy a partir do menu de aplicações ou utilize o botão de entrada de voz na aplicação.",
+        "waylandPortalBound": "Associado",
+        "waylandPortalHyprlandHint": "Registado no Hyprland. Associe uma tecla a {{shortcutId}} na configuração do Hyprland, por exemplo {{legacyBind}} ou em Lua do Hyprland 0.56: {{luaBind}}."
       },
       "permissions": {
         "granted": "Concedida",
@@ -18466,7 +18469,8 @@
       "transcriptKept": "Texto reconhecido mantido",
       "permissionRequired": "Permissão necessária",
       "error": "Falha na introdução por voz",
-      "copiedToClipboard": "Copiado para a área de transferência"
+      "copiedToClipboard": "Copiado para a área de transferência",
+      "clipboardUnconfirmed": "Copiar manualmente"
     },
     "hint": "Prima novamente o atalho para introduzir",
     "placeholder": "Comece a falar…",
@@ -18478,7 +18482,8 @@
       "permission": "É necessária permissão de acessibilidade para introduzir texto por voz na aplicação atual. Conceda a permissão e tente novamente.",
       "appNotAllowed": "{{app}} não tem permissão para controlar esta aplicação, pelo que o texto não foi introduzido. Adicione esta aplicação para {{app}} em «System & App Protection Override» ou copie o texto e cole-o manualmente.",
       "failed": "A introdução automática falhou. Copie a transcrição e introduza-a manualmente.",
-      "copiedToClipboard": "Prima Ctrl+V para colar na aplicação atual."
+      "copiedToClipboard": "Prima Ctrl+V para colar na aplicação atual.",
+      "clipboardUnconfirmed": "Não foi possível confirmar se a área de transferência do sistema foi atualizada. Clique em Copiar para copiar o texto manualmente."
     },
     "permissionPrompts": {
       "microphone": {

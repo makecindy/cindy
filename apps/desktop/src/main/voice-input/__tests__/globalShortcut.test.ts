@@ -154,6 +154,14 @@ const mocks = vi.hoisted(() => {
   const clipboardAvailableFormats = vi.fn(() => (clipboardState.text ? ['text/plain'] : []));
   const waylandPortalStart = vi.fn(async () => true);
   const waylandPortalStop = vi.fn();
+  const waylandClipboardWriteAndVerify = vi.fn<
+    (text: string) => Promise<import('../waylandClipboard.js').WaylandClipboardWriteResult>
+  >(async () => ({
+    ok: true,
+    verified: true,
+    backend: 'data-control',
+  }));
+  const waylandClipboardStopWriter = vi.fn();
   const waylandPortalHandlers: {
     onActivated?: (timestamp: number) => void;
     onDeactivated?: (timestamp: number) => void;
@@ -201,6 +209,8 @@ const mocks = vi.hoisted(() => {
     clipboardAvailableFormats,
     waylandPortalStart,
     waylandPortalStop,
+    waylandClipboardWriteAndVerify,
+    waylandClipboardStopWriter,
     waylandPortalRegister,
     waylandPortalHandlers,
     hyprlandCaptureTarget,
@@ -272,6 +282,12 @@ vi.mock('../linuxHyprlandTextInsertion.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../waylandClipboard.js', () => ({
+  waylandVoiceClipboard: {
+    writeAndVerifyText: mocks.waylandClipboardWriteAndVerify,
+    stopWriter: mocks.waylandClipboardStopWriter,
+  },
+}));
 vi.mock('electron', () => ({
   app: {
     focus: vi.fn(),
@@ -2544,6 +2560,13 @@ describe('voice input global shortcut registration', () => {
         );
 
         expect(mocks.waylandPortalStart).toHaveBeenCalledOnce();
+        expect(mocks.waylandPortalStart).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'voice-input',
+            description: expect.any(String),
+            preferredTrigger: 'CTRL+ALT+space',
+          }),
+        );
         expect(mocks.waylandPortalRegister).toHaveBeenCalledWith(
           'voice-input',
           expect.objectContaining({
@@ -2586,26 +2609,53 @@ describe('voice input global shortcut registration', () => {
       }
     });
 
-    it('copies recognized text to clipboard on generic Linux Wayland without clearing it and reports copiedToClipboard', async () => {
+    it('copies recognized text via system Wayland clipboard and distinguishes verified, unverified, and mismatched readback', async () => {
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
       vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
       setPlatform('linux');
-      mocks.clipboardState.text = 'previous clipboard';
-      mocks.clipboardWriteText.mockClear();
+      mocks.clipboardState.text = '你好 Wayland';
       mocks.clipboardClear.mockClear();
+      mocks.waylandClipboardWriteAndVerify.mockReset();
       try {
         const { registerGlobalVoiceInputIpc } = await import('../global.js');
         registerGlobalVoiceInputIpc(mocks.ipcDeps);
-
         const pasteHandler = mocks.handlers.get('voice-input:global-paste');
-        const result = await pasteHandler?.({}, { text: '你好 Wayland' });
-        expect(result).toMatchObject({
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        const verifiedResult = await pasteHandler?.({}, { text: '你好 Wayland' });
+        expect(verifiedResult).toMatchObject({
           ok: false,
           errorCode: 'copiedToClipboard',
         });
-        expect(mocks.clipboardWriteText).toHaveBeenCalledWith('你好 Wayland', 'clipboard');
-        expect(mocks.clipboardState.text).toBe('你好 Wayland');
+        expect(mocks.waylandClipboardWriteAndVerify).toHaveBeenLastCalledWith('你好 Wayland');
         expect(mocks.clipboardClear).not.toHaveBeenCalled();
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: false,
+          verified: false,
+          reason: 'system_readback_mismatch',
+        });
+        const mismatchResult = await pasteHandler?.({}, { text: '你好 Wayland' });
+        expect(mismatchResult).toMatchObject({
+          ok: false,
+          errorCode: 'failed',
+        });
+
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: false,
+          backend: 'electron',
+          reason: 'no_system_verifier',
+        });
+        const unconfirmedResult = await pasteHandler?.({}, { text: '你好 GNOME' });
+        expect(unconfirmedResult).toMatchObject({
+          ok: false,
+          errorCode: 'clipboardUnconfirmed',
+        });
       } finally {
         vi.unstubAllEnvs();
       }
