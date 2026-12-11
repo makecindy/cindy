@@ -6,6 +6,17 @@
     "updateRequired": "請安裝新版應用程式以使用 Agent-Net。",
     "notConfigured": "目前中繼尚未提供 Agent-Net，請更新中繼或加入 V2 中繼。",
     "failed": "無法修改 Agent-Net 設定，請檢查中繼連線後重試。",
+    "failedAt": "未能修改 Agent-Net 設定：{{step}}失敗。",
+    "approvalRequired": "伺服器拒絕了此手機的身分：重新登記需要核准（DEVICE_REENROLLMENT_REQUIRES_APPROVAL）。",
+    "identityRevoked": "伺服器已撤銷此手機的 Agent-Net 身分（DEVICE_REVOKED）。",
+    "steps": {
+      "availability": "檢查 Agent-Net 可用性",
+      "identity": "準備本機身分",
+      "directory": "準備簽章裝置名冊",
+      "directoryCache": "讀取已儲存的裝置名冊",
+      "rejoin": "重新加入 Agent-Net",
+      "preferences": "儲存設定"
+    },
     "removedOff": "這台手機已從帳號中移除，Agent-Net 已自動關閉。重新開啟即可重新加入。",
     "refused": "Agent-Net 拒絕了這台手機，現在先不用 Agent-Net 連線。重新加入後會再連 Agent-Net。",
     "rejoin": "重新加入 Agent-Net",

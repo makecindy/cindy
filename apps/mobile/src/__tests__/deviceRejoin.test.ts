@@ -12,6 +12,8 @@ import {
   MobileDeviceRejoinError,
   canRejoinRemovedMobileDevice,
   mobileAgentNetEnableFailureKey,
+  mobileAgentNetRejoinFailureKey,
+  mobileAgentNetFailureDiagnostic,
   prepareMobileAgentNetEnable,
   registerMobileDeviceRejoin,
   rejoinMobileDeviceForAgentNet,
@@ -25,6 +27,22 @@ import {
 import { i18n } from '@/i18n';
 
 afterEach(() => { alert.mockReset(); setActiveSelfHostedRelay(null); });
+
+// #15704: neither a raw server code nor an uppercase message is safe diagnostic data.
+it.each([
+  { error: Object.assign(new Error('private request'), { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL', status: 403 }),
+    key: 'relay.agentNet.approvalRequired', diagnostic: { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL', status: 403 } },
+  { error: Object.assign(new Error('private certificate'), { code: 'DEVICE_REVOKED', status: 401 }),
+    key: 'relay.agentNet.identityRevoked', diagnostic: { code: 'DEVICE_REVOKED', status: 401 } },
+  { error: Object.assign(new Error('PRIVATE_UPPERCASE_CREDENTIAL'), { code: 'PRIVATE_DEVICE_ID', status: 403 }),
+    key: null, diagnostic: { code: 'FAILED', status: 403 } },
+  { error: Object.assign(new Error('private token'), { status: Infinity }), key: null, diagnostic: { code: 'FAILED' } },
+  { error: null, key: null, diagnostic: { code: 'FAILED' } },
+])('projects only bounded diagnostic fields and known refusal messages: $diagnostic', ({ error, key, diagnostic }) => {
+  expect(mobileAgentNetFailureDiagnostic(error)).toEqual(diagnostic);
+  expect(mobileAgentNetEnableFailureKey(error)).toBe(key ?? 'relay.agentNet.failed');
+  expect(mobileAgentNetRejoinFailureKey(error)).toBe(key ?? 'relay.agentNet.rejoinFailed');
+});
 
 const revocationKept = () => Object.assign(new Error('DEVICE_REENROLLMENT_REQUIRES_APPROVAL'),
   { status: 403, code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' });

@@ -152,15 +152,25 @@ export async function retryMobileAgentNetAfterRefusal(): Promise<MobileDeviceRej
     mobileDebugLog('info', 'device-link', 'agent-net rejoin after refusal', { agentNet: result.agentNet });
     return result;
   } catch (error) {
-    const code = error instanceof MobileDeviceRejoinError ? error.code
-      : error instanceof ApiError ? 'HTTP_' + error.status : error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'FAILED';
-    mobileDebugLog('warn', 'device-link', 'agent-net rejoin after refusal failed', { code });
+    mobileDebugLog('warn', 'device-link', 'agent-net rejoin after refusal failed', mobileAgentNetFailureDiagnostic(error));
     throw error;
   }
 }
 
 export function mobileAgentNetRejoinFailureKey(error: unknown): string {
+  if (keepsRevocation(error)) return 'relay.agentNet.approvalRequired';
+  if (isMobileAgentNetRevocation(error)) return 'relay.agentNet.identityRevoked';
   return error instanceof MobileDeviceRejoinError ? REJOIN_MESSAGES[error.code] : 'relay.agentNet.rejoinFailed';
+}
+
+/** Fixed codes only: even an uppercase exception message/code can contain a credential or device ID. */
+export function mobileAgentNetFailureDiagnostic(error: unknown): { code: string; status?: number } {
+  const value = error as { code?: unknown; status?: unknown } | null;
+  const code = keepsRevocation(error) ? 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
+    : isMobileAgentNetRevocation(error) ? 'DEVICE_REVOKED'
+    : error instanceof MobileDeviceRejoinError ? error.code : 'FAILED';
+  const status = value?.status;
+  return { code, ...(typeof status === 'number' && Number.isInteger(status) && status >= 0 && status <= 599 ? { status } : {}) };
 }
 
 export interface MobileAgentNetEnablePorts<Identity> {
@@ -193,6 +203,8 @@ export async function prepareMobileAgentNetEnable<Identity>(ports: MobileAgentNe
 }
 
 export function mobileAgentNetEnableFailureKey(error: unknown): string {
+  if (keepsRevocation(error)) return 'relay.agentNet.approvalRequired';
+  if (isMobileAgentNetRevocation(error)) return 'relay.agentNet.identityRevoked';
   return error instanceof MobileDeviceRejoinError ? REJOIN_MESSAGES[error.code] : 'relay.agentNet.failed';
 }
 

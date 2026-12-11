@@ -6,6 +6,17 @@
     "updateRequired": "Agent-Net を使うには最新のアプリをインストールしてください。",
     "notConfigured": "このリレーはまだ Agent-Net に対応していません。更新するか V2 リレーに参加してください。",
     "failed": "Agent-Net の設定を変更できませんでした。リレーの接続を確認して再試行してください。",
+    "failedAt": "Agent-Net の設定を変更できませんでした：{{step}}に失敗しました。",
+    "approvalRequired": "サーバーがこの端末の認証情報を拒否しました。再登録には承認が必要です（DEVICE_REENROLLMENT_REQUIRES_APPROVAL）。",
+    "identityRevoked": "サーバーがこの端末の Agent-Net 認証情報を失効させました（DEVICE_REVOKED）。",
+    "steps": {
+      "availability": "Agent-Net の利用可否の確認",
+      "identity": "この端末の認証情報の準備",
+      "directory": "署名付き端末一覧の準備",
+      "directoryCache": "保存済み端末一覧の読み込み",
+      "rejoin": "Agent-Net への再参加",
+      "preferences": "設定の保存"
+    },
     "removedOff": "このスマートフォンはアカウントから削除されたため、Agent-Net をオフにしました。もう一度オンにすると再参加します。",
     "refused": "Agent-Net がこのスマートフォンを拒否したため、当面は Agent-Net を使わずに接続します。再参加すると Agent-Net で接続し直します。",
     "rejoin": "Agent-Net に再参加",

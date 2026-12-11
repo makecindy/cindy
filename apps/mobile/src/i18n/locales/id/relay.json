@@ -6,6 +6,17 @@
     "updateRequired": "Pasang aplikasi versi terbaru untuk memakai Agent-Net.",
     "notConfigured": "Relay ini belum menyediakan Agent-Net. Perbarui relay atau gabung ke relay V2.",
     "failed": "Pengaturan Agent-Net tidak bisa diubah. Periksa koneksi relay lalu coba lagi.",
+    "failedAt": "Tidak dapat mengubah pengaturan Agent-Net: {{step}} gagal.",
+    "approvalRequired": "Server menolak identitas ponsel ini: pendaftaran ulang memerlukan persetujuan (DEVICE_REENROLLMENT_REQUIRES_APPROVAL).",
+    "identityRevoked": "Server telah mencabut identitas Agent-Net ponsel ini (DEVICE_REVOKED).",
+    "steps": {
+      "availability": "pemeriksaan ketersediaan Agent-Net",
+      "identity": "penyiapan identitas ponsel ini",
+      "directory": "penyiapan direktori perangkat bertanda tangan",
+      "directoryCache": "pembacaan direktori tersimpan",
+      "rejoin": "bergabung kembali ke Agent-Net",
+      "preferences": "penyimpanan pengaturan"
+    },
     "removedOff": "Ponsel ini dihapus dari akunmu, jadi Agent-Net dimatikan. Aktifkan lagi untuk bergabung kembali.",
     "refused": "Agent-Net menolak ponsel ini, jadi untuk sementara terhubung tanpa Agent-Net. Gabung lagi untuk terhubung lewat Agent-Net.",
     "rejoin": "Gabung lagi ke Agent-Net",
