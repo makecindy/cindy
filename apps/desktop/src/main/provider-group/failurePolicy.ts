@@ -9,7 +9,7 @@ import {
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
-import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import { isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
@@ -252,7 +252,7 @@ export function decideProviderGroupFailure(
   }
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
-  if (reason === REQUEST_BUDGET_EXCEEDED_REASON || isBillingDepletionError(signals)) return switchTo('usage-limit', null);
+  if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
   if (reason === 'acp-auth-required') return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);

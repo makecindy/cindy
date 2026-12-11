@@ -330,6 +330,10 @@ export function isBillingDepletionError(data: unknown): boolean {
   return BILLING_DEPLETION_PATTERN.test(text);
 }
 
+export function isProviderSpendLimitError(data: unknown): boolean {
+  return asRecord(data)?.reason === REQUEST_BUDGET_EXCEEDED_REASON || isBillingDepletionError(data);
+}
+
 export function extractUsageLimitRecoveryHint(
   data: unknown,
   nowMs = Date.now(),
