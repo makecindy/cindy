@@ -361,6 +361,11 @@ function selectAccountCapacityPair(
   return { primaryEstimate, shortEstimate };
 }
 
+function quotaWindowCapacityGroupKey(window: QuotaPoolWindow | null): string | null {
+  const groupName = window?.label ? parsePluginQuotaWindowLabel(window.label).groupName : null;
+  return groupName ? capacityGroupPoolKey(groupName) : null;
+}
+
 export function extractAccountQuotaState(
   input: Pick<QuotaPoolMemberInput, 'family' | 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model'>,
   nowMs: number,
@@ -844,6 +849,7 @@ export function computeWeightedQuotaPool(
       family: input.usage?.claude ? 'claude' : input.usage?.codex ? 'codex' : input.family,
       plan: input.plan,
       quotaGroupKey: state.quotaGroupKey,
+      planGroupKey: quotaWindowCapacityGroupKey(state.mainWindow),
       primaryWindowMinutes: state.mainWindow?.windowMinutes ?? null,
       estimate: state.primaryEstimate,
       shortEstimate: state.shortEstimate,

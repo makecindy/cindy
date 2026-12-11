@@ -65,6 +65,17 @@ import { nativeComposerAvailable } from '@/session/ComposerNativeInput';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { FailedScheduleNotice } from '@/session/FailedScheduleNotice';
 import { shouldShowFailedScheduleNotice, type FailedScheduleRunSnapshot } from '@cindy/maker-shared/schedule-model';
+import {
+  armSafetyRefusalAutoRetry,
+  clearStagedSafetyRefusalInEpisode,
+  disarmSafetyRefusalAutoRetry,
+  effectiveSafetyRefusalModelId,
+  hasSwitchedSafetyRefusalModel,
+  noteSafetyRefusalModelSwitchedInEpisode,
+  safetyRefusalRefusedCanonicalModel,
+  syncSafetyRefusalEpisode,
+  type SafetyRefusalEpisodeState,
+} from '@cindy/maker-shared/safety-refusal-ui-state';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { CompanionThreadRoot } from '@/session/CompanionThreads';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
@@ -712,6 +723,7 @@ import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
   getSentMessageImagePreview,
   pruneSentMessageImagePreviews,
@@ -7195,7 +7207,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {
-            await mobileDurableOutbox.add(record);
+            if (handoff && pendingSources.length > 0) {
+              const saved = record;
+              await mobileDurableOutbox.add(saved, () => handoff.release(true, {
+                adopt: (localId) => {
+                  const slot = item.slotByLocalId[localId];
+                  if (slot === undefined) return null;
+                  return {
+                    key: outboxUploadAdoptionKey(saved, slot),
+                    prefix: outboxUploadAdoptionPrefix(saved),
+                  };
+                },
+              }));
+            } else {
+              await mobileDurableOutbox.add(record);
+            }
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
@@ -7206,7 +7232,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
-          handoff?.release(true);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
@@ -8967,102 +8992,78 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     && isProviderSafetyRefusalError(tailBannerState.rawError ?? '', tailBannerState.reason ?? undefined),
   );
   const isSafetyRefusalShowing = isLiveSafetyRefusal || isTailSafetyRefusal;
-  const activeSafetyRefusalKey = isLiveSafetyRefusal
-    ? `live:${inputProjection.tailRecovery?.id ?? inputProjection.error}`
-    : isTailSafetyRefusal && tailBannerState?.kind === 'error-tail'
-      ? `tail:${tailBannerState.clientId}`
-      : null;
-  const [safetyRefusalSwitchedModel, setSafetyRefusalSwitchedModel] = useState<{
-    sessionId: string;
-    errorKey: string;
-    model: string;
-    source?: 'staged-model-group';
-    selectionKey?: string;
-  } | null>(null);
-  const sessionPersistedSafetyCanonicalModel = canonicalSafetyModelId(currentSession?.model ?? null);
-  const effectiveSafetyModelId =
-    (safetyRefusalSwitchedModel?.sessionId === sessionId
-      && safetyRefusalSwitchedModel.errorKey === activeSafetyRefusalKey
-      ? safetyRefusalSwitchedModel.model
-      : null)
-    ?? pluginEngineSwitchIntent?.model
-    ?? agentSwitchIntent?.model
-    ?? currentSession?.model
-    ?? null;
-  const currentSafetyCanonicalModel = canonicalSafetyModelId(effectiveSafetyModelId);
-  const currentSafetyCanonicalModelRef = useRef<string | null>(currentSafetyCanonicalModel);
-  currentSafetyCanonicalModelRef.current = currentSafetyCanonicalModel;
-  const activeSafetyRefusalKeyRef = useRef<string | null>(activeSafetyRefusalKey);
-  activeSafetyRefusalKeyRef.current = activeSafetyRefusalKey;
-  const [refusedModelSnapshot, setRefusedModelSnapshot] = useState<{
-    sessionId: string;
-    errorKey: string;
-    canonicalModel: string | null;
-  } | null>(null);
-  useEffect(() => {
-    if (!sessionId || !activeSafetyRefusalKey) {
-      setRefusedModelSnapshot(null);
-      setSafetyRefusalSwitchedModel(null);
-      return;
-    }
-    setRefusedModelSnapshot((prev) => {
-      if (prev && prev.sessionId === sessionId && prev.errorKey === activeSafetyRefusalKey) {
-        return prev.canonicalModel === null && sessionPersistedSafetyCanonicalModel !== null
-          ? { ...prev, canonicalModel: sessionPersistedSafetyCanonicalModel }
-          : prev;
-      }
-      return { sessionId, errorKey: activeSafetyRefusalKey, canonicalModel: sessionPersistedSafetyCanonicalModel };
-    });
-  }, [sessionId, activeSafetyRefusalKey, sessionPersistedSafetyCanonicalModel]);
-  const refusedCanonicalModel =
-    refusedModelSnapshot
-    && refusedModelSnapshot.sessionId === sessionId
-    && refusedModelSnapshot.errorKey === activeSafetyRefusalKey
-      ? refusedModelSnapshot.canonicalModel
-      : sessionPersistedSafetyCanonicalModel;
-  const refusedCanonicalModelRef = useRef<string | null>(refusedCanonicalModel);
-  refusedCanonicalModelRef.current = refusedCanonicalModel;
-  const modelSwitchedSinceRefusal = Boolean(
-    activeSafetyRefusalKey
-    && refusedModelSnapshot
-    && refusedModelSnapshot.sessionId === sessionId
-    && refusedModelSnapshot.errorKey === activeSafetyRefusalKey
-    && refusedModelSnapshot.canonicalModel
-    && currentSafetyCanonicalModel
-    && currentSafetyCanonicalModel !== refusedModelSnapshot.canonicalModel,
+  const safetyRefusalPersistedMessageId =
+    isTailSafetyRefusal && tailBannerState?.kind === 'error-tail' ? tailBannerState.clientId : null;
+  const [safetyRefusalEpisode, setSafetyRefusalEpisode] = useState<SafetyRefusalEpisodeState | null>(null);
+  const safetyRefusalEpisodeRef = useRef<SafetyRefusalEpisodeState | null>(null);
+  const updateSafetyRefusalEpisode = useCallback(
+    (updater: (prev: SafetyRefusalEpisodeState | null) => SafetyRefusalEpisodeState | null) => {
+      const next = updater(safetyRefusalEpisodeRef.current);
+      if (next === safetyRefusalEpisodeRef.current) return next;
+      safetyRefusalEpisodeRef.current = next;
+      setSafetyRefusalEpisode(next);
+      return next;
+    },
+    [],
   );
+  const sessionPersistedSafetyCanonicalModel = canonicalSafetyModelId(currentSession?.model ?? null);
+  const fallbackEffectiveSafetyModelId =
+    pluginEngineSwitchIntent?.model ?? agentSwitchIntent?.model ?? currentSession?.model ?? null;
+  const effectiveSafetyModelId = effectiveSafetyRefusalModelId(
+    safetyRefusalEpisode,
+    sessionId,
+    isSafetyRefusalShowing,
+    safetyRefusalPersistedMessageId,
+    fallbackEffectiveSafetyModelId,
+  );
+  const currentSafetyCanonicalModel = canonicalSafetyModelId(effectiveSafetyModelId);
+  const refusedCanonicalModel = safetyRefusalRefusedCanonicalModel(
+    safetyRefusalEpisode,
+    sessionId,
+    isSafetyRefusalShowing,
+    safetyRefusalPersistedMessageId,
+    sessionPersistedSafetyCanonicalModel,
+  );
+  const modelSwitchedSinceRefusal = hasSwitchedSafetyRefusalModel(
+    safetyRefusalEpisode,
+    sessionId,
+    isSafetyRefusalShowing,
+    safetyRefusalPersistedMessageId,
+    currentSafetyCanonicalModel,
+  );
+  const isSafetyRefusalShowingRef = useRef(isSafetyRefusalShowing);
+  isSafetyRefusalShowingRef.current = isSafetyRefusalShowing;
+  const isLiveSafetyRefusalRef = useRef(isLiveSafetyRefusal);
+  isLiveSafetyRefusalRef.current = isLiveSafetyRefusal;
+  const isTailSafetyRefusalRef = useRef(isTailSafetyRefusal);
+  isTailSafetyRefusalRef.current = isTailSafetyRefusal;
+  const safetyRefusalPersistedMessageIdRef = useRef<string | null>(safetyRefusalPersistedMessageId);
+  safetyRefusalPersistedMessageIdRef.current = safetyRefusalPersistedMessageId;
+  const sessionPersistedSafetyCanonicalModelRef = useRef<string | null>(sessionPersistedSafetyCanonicalModel);
+  sessionPersistedSafetyCanonicalModelRef.current = sessionPersistedSafetyCanonicalModel;
+  const fallbackEffectiveSafetyModelIdRef = useRef<string | null>(fallbackEffectiveSafetyModelId);
+  fallbackEffectiveSafetyModelIdRef.current = fallbackEffectiveSafetyModelId;
   const noteSafetyRefusalModelSwitched = useCallback(
     (modelId: string, options?: { source?: 'staged-model-group'; selectionKey?: string }) => {
-      const key = activeSafetyRefusalKeyRef.current;
-      if (!sessionId || !key || !modelId.trim()) return;
-      setSafetyRefusalSwitchedModel({
-        sessionId,
-        errorKey: key,
-        model: modelId,
-        ...(options?.source ? { source: options.source } : {}),
-        ...(options?.selectionKey ? { selectionKey: options.selectionKey } : {}),
-      });
+      updateSafetyRefusalEpisode((prev) =>
+        noteSafetyRefusalModelSwitchedInEpisode(prev, {
+          sessionId,
+          isActive: isSafetyRefusalShowingRef.current,
+          persistedMessageId: safetyRefusalPersistedMessageIdRef.current,
+          fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
+          modelId,
+          ...(options?.source ? { source: options.source } : {}),
+          ...(options?.selectionKey ? { selectionKey: options.selectionKey } : {}),
+        }),
+      );
     },
-    [sessionId],
+    [sessionId, updateSafetyRefusalEpisode],
   );
   const clearStagedSafetyRefusalModelSwitch = useCallback(() => {
-    if (!sessionId) return;
-    setSafetyRefusalSwitchedModel((prev) =>
-      prev && prev.sessionId === sessionId && prev.source === 'staged-model-group'
-        ? null
-        : prev,
-    );
-  }, [sessionId]);
+    updateSafetyRefusalEpisode((prev) => clearStagedSafetyRefusalInEpisode(prev, sessionId));
+  }, [sessionId, updateSafetyRefusalEpisode]);
   const safetySwitchInFlightCountRef = useRef(0);
   const [safetySwitchSettledSeq, setSafetySwitchSettledSeq] = useState(0);
-  const pendingSafetySwitchRetryRef = useRef<{
-    sessionId: string;
-    errorKey: string;
-    source: 'queue' | 'tail';
-    refusedCanonicalModel: string | null;
-    capturedRecoveryClientId: string | null;
-    capturedTailRecoveryId?: string;
-  } | null>(null);
 
   const runControlAction = useCallback(async (
     action: () => Promise<void | boolean>,
@@ -10453,7 +10454,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [rawSessionModelGroupSwitchOffer, isSafetyRefusalShowing, currentSafetyCanonicalModel, refusedCanonicalModel]);
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
-    pendingSafetySwitchRetryRef.current = null;
+    updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
     const capturedRecoveryClientId = readCurrentRecoveryClientId();
     const capturedTailRecoveryId = inputProjection.tailRecovery?.id;
     const applied = offer.agentKind === 'acp'
@@ -10485,142 +10486,134 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ...(!offer.agentDeviceId && offer.accountId ? { accountId: offer.accountId } : {}),
       },
     }).catch(() => undefined);
-    if (source === 'tail') {
+    if (source === 'tail' || (isTailSafetyRefusalRef.current && !isLiveSafetyRefusalRef.current)) {
       await continueTailBanner();
     } else if (inputProjection.errorRetryText) {
-      retryQueueErrorWithRecovery(capturedRecoveryClientId, capturedTailRecoveryId);
+      retryQueueErrorWithRecovery(
+        capturedRecoveryClientId ?? readCurrentRecoveryClientId(),
+        capturedTailRecoveryId ?? inputProjection.tailRecovery?.id,
+      );
     } else if (canContinueError) {
       continueQueueError();
     }
-  }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
+  }, [currentSession, canConfigureSessionModel, controlBusy, updateSafetyRefusalEpisode, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
     continueTailBanner, inputProjection.errorRetryText, inputProjection.tailRecovery?.id, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
+  const stagedSafetySelectionKey = activeSessionModelGroupBinding?.pendingSwitch
+    ? `${activeSessionModelGroupBinding.selection.type}:${activeSessionModelGroupBinding.selection.id}`
+    : null;
   const triggerPendingSafetySwitchRetry = useCallback((): boolean => {
-    const pending = pendingSafetySwitchRetryRef.current;
-    if (!pending || !sessionId || pending.sessionId !== sessionId) return false;
-    if (pending.errorKey !== activeSafetyRefusalKeyRef.current) {
-      pendingSafetySwitchRetryRef.current = null;
+    const episode = safetyRefusalEpisodeRef.current;
+    if (!episode || !sessionId || episode.sessionId !== sessionId || !episode.pendingAutoRetry) {
+      return false;
+    }
+    if (!isSafetyRefusalShowingRef.current) {
+      updateSafetyRefusalEpisode(() => null);
       return false;
     }
     if (controlBusy || safetySwitchInFlightCountRef.current > 0) return false;
-    if (pending.refusedCanonicalModel === null && refusedCanonicalModelRef.current !== null) {
-      pending.refusedCanonicalModel = refusedCanonicalModelRef.current;
-    }
-    const latestModel = currentSafetyCanonicalModelRef.current;
-    const switchedToDifferentModel = Boolean(
-      pending.refusedCanonicalModel && latestModel && latestModel !== pending.refusedCanonicalModel,
+    const activePersistedId = safetyRefusalPersistedMessageIdRef.current;
+    const latestModelId = effectiveSafetyRefusalModelId(
+      episode,
+      sessionId,
+      true,
+      activePersistedId,
+      fallbackEffectiveSafetyModelIdRef.current,
     );
-    if (!switchedToDifferentModel) return false;
-    pendingSafetySwitchRetryRef.current = null;
+    const latestCanonical = canonicalSafetyModelId(latestModelId);
+    if (!hasSwitchedSafetyRefusalModel(episode, sessionId, true, activePersistedId, latestCanonical)) {
+      return false;
+    }
+    const pending = episode.pendingAutoRetry;
+    updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
     setModelSheetOpen(false);
-    if (pending.source === 'tail') {
+    if (isLiveSafetyRefusalRef.current) {
+      if (inputProjection.errorRetryText) {
+        retryQueueErrorWithRecovery(
+          pending.capturedRecoveryClientId ?? readCurrentRecoveryClientId(),
+          pending.capturedTailRecoveryId ?? inputProjection.tailRecovery?.id,
+        );
+      } else if (canContinueError) {
+        continueQueueError();
+      }
+    } else if (isTailSafetyRefusalRef.current) {
       void continueTailBanner();
-    } else if (inputProjection.errorRetryText) {
-      retryQueueErrorWithRecovery(pending.capturedRecoveryClientId, pending.capturedTailRecoveryId);
-    } else if (canContinueError) {
-      continueQueueError();
     }
     return true;
   }, [
     sessionId,
     controlBusy,
+    updateSafetyRefusalEpisode,
     continueTailBanner,
     inputProjection.errorRetryText,
+    inputProjection.tailRecovery?.id,
+    readCurrentRecoveryClientId,
     retryQueueErrorWithRecovery,
     canContinueError,
     continueQueueError,
   ]);
-  const prevModelSheetOpenForSafetyRef = useRef(modelSheetOpen);
   useEffect(() => {
-    if (!activeSafetyRefusalKey) {
-      pendingSafetySwitchRetryRef.current = null;
-      prevModelSheetOpenForSafetyRef.current = modelSheetOpen;
-      return;
-    }
-    if (triggerPendingSafetySwitchRetry()) {
-      prevModelSheetOpenForSafetyRef.current = modelSheetOpen;
-      return;
-    }
-    const wasOpen = prevModelSheetOpenForSafetyRef.current;
-    prevModelSheetOpenForSafetyRef.current = modelSheetOpen;
-    if (wasOpen && !modelSheetOpen && !controlBusy && safetySwitchInFlightCountRef.current === 0) {
-      pendingSafetySwitchRetryRef.current = null;
+    updateSafetyRefusalEpisode((prev) =>
+      syncSafetyRefusalEpisode(prev, {
+        sessionId,
+        isActive: isSafetyRefusalShowing,
+        persistedMessageId: safetyRefusalPersistedMessageId,
+        persistedCanonicalModel: sessionPersistedSafetyCanonicalModel,
+        stagedSelectionKey: stagedSafetySelectionKey,
+        isBusyOrRunning:
+          controlBusy ||
+          safetySwitchInFlightCountRef.current > 0 ||
+          isSessionStreaming ||
+          tailContinuationInFlight,
+      }),
+    );
+  }, [
+    sessionId,
+    isSafetyRefusalShowing,
+    safetyRefusalPersistedMessageId,
+    sessionPersistedSafetyCanonicalModel,
+    stagedSafetySelectionKey,
+    controlBusy,
+    isSessionStreaming,
+    tailContinuationInFlight,
+    safetySwitchSettledSeq,
+    updateSafetyRefusalEpisode,
+  ]);
+  useEffect(() => {
+    if (!isSafetyRefusalShowing) return;
+    if (triggerPendingSafetySwitchRetry()) return;
+    if (!modelSheetOpen && !controlBusy && safetySwitchInFlightCountRef.current === 0) {
+      updateSafetyRefusalEpisode(disarmSafetyRefusalAutoRetry);
     }
   }, [
-    activeSafetyRefusalKey,
+    isSafetyRefusalShowing,
+    safetyRefusalEpisode,
     currentSafetyCanonicalModel,
     refusedCanonicalModel,
     controlBusy,
     modelSheetOpen,
     safetySwitchSettledSeq,
     triggerPendingSafetySwitchRetry,
-  ]);
-  const stagedSafetySelectionKey = activeSessionModelGroupBinding?.pendingSwitch
-    ? `${activeSessionModelGroupBinding.selection.type}:${activeSessionModelGroupBinding.selection.id}`
-    : null;
-  const sawStagedSafetyBindingRef = useRef<{ sessionId: string; errorKey: string; selectionKey: string } | null>(null);
-  useEffect(() => {
-    if (
-      !sessionId ||
-      !activeSafetyRefusalKey ||
-      safetyRefusalSwitchedModel?.source !== 'staged-model-group' ||
-      !safetyRefusalSwitchedModel.selectionKey ||
-      safetyRefusalSwitchedModel.sessionId !== sessionId ||
-      safetyRefusalSwitchedModel.errorKey !== activeSafetyRefusalKey
-    ) {
-      sawStagedSafetyBindingRef.current = null;
-      return;
-    }
-    const expectedSelectionKey = safetyRefusalSwitchedModel.selectionKey;
-    if (stagedSafetySelectionKey === expectedSelectionKey) {
-      sawStagedSafetyBindingRef.current = {
-        sessionId,
-        errorKey: activeSafetyRefusalKey,
-        selectionKey: expectedSelectionKey,
-      };
-      return;
-    }
-    const latched = sawStagedSafetyBindingRef.current;
-    if (
-      latched?.sessionId === sessionId &&
-      latched.errorKey === activeSafetyRefusalKey &&
-      latched.selectionKey === expectedSelectionKey &&
-      !controlBusy &&
-      safetySwitchInFlightCountRef.current === 0 &&
-      !isSessionStreaming &&
-      !tailContinuationInFlight &&
-      !pendingSafetySwitchRetryRef.current
-    ) {
-      sawStagedSafetyBindingRef.current = null;
-      clearStagedSafetyRefusalModelSwitch();
-    }
-  }, [
-    sessionId,
-    activeSafetyRefusalKey,
-    safetyRefusalSwitchedModel,
-    stagedSafetySelectionKey,
-    controlBusy,
-    isSessionStreaming,
-    tailContinuationInFlight,
-    safetySwitchSettledSeq,
-    clearStagedSafetyRefusalModelSwitch,
+    updateSafetyRefusalEpisode,
   ]);
   const openSafetySwitchModelPicker = useCallback((source: 'queue' | 'tail') => {
-    if (!sessionId || !activeSafetyRefusalKey || !canConfigureSessionModel) return;
-    pendingSafetySwitchRetryRef.current = {
-      sessionId,
-      errorKey: activeSafetyRefusalKey,
-      source,
-      refusedCanonicalModel,
-      capturedRecoveryClientId: source === 'queue' ? readCurrentRecoveryClientId() : null,
-      capturedTailRecoveryId: source === 'queue' ? inputProjection.tailRecovery?.id : undefined,
-    };
+    if (!sessionId || !isSafetyRefusalShowing || !canConfigureSessionModel) return;
+    updateSafetyRefusalEpisode((prev) =>
+      armSafetyRefusalAutoRetry(prev, {
+        sessionId,
+        isActive: true,
+        persistedMessageId: safetyRefusalPersistedMessageIdRef.current,
+        fallbackRefusedCanonicalModel: sessionPersistedSafetyCanonicalModelRef.current,
+        capturedRecoveryClientId: source === 'queue' ? readCurrentRecoveryClientId() : null,
+        capturedTailRecoveryId: source === 'queue' ? inputProjection.tailRecovery?.id : undefined,
+      }),
+    );
     setModelSheetAgentKind(agentSwitchIntent?.targetAgentKind ?? sessionAgentKind);
     setModelSheetOpen(true);
   }, [
     sessionId,
-    activeSafetyRefusalKey,
+    isSafetyRefusalShowing,
     canConfigureSessionModel,
-    refusedCanonicalModel,
+    updateSafetyRefusalEpisode,
     readCurrentRecoveryClientId,
     inputProjection.tailRecovery?.id,
     agentSwitchIntent?.targetAgentKind,

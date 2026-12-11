@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
 import fr from '@/i18n/locales/fr/common.json';
@@ -62,6 +63,31 @@ it.each(['context-overflow', 'context_length_exceeded', undefined])('guides a re
     <ErrorMessageCard message={message} reason={reason} />
   </I18nextProvider>);
   expect(screen.getByText(/本次请求超过了模型的上下文上限。可以新建任务/)).toBeTruthy();
+});
+
+it.each([false, true])('only offers model selection for a confirmed binding removal on the %s history surface', async (past) => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const choose = vi.fn();
+  const retry = vi.fn();
+  const banner = (reason: string) => <I18nextProvider i18n={i18n}>
+    {past ? <ErrorTailErrorBanner errorText={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} errorReason={reason}
+      onContinue={retry} onDismiss={vi.fn()} onReselectFailedModel={choose} />
+      : <ErrorBanner error={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} errorReason={reason}
+          retryText="original" onRetry={retry} onReselectFailedModel={choose} />}
+  </I18nextProvider>;
+  const { rerender } = render(banner(ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON));
+  expect(screen.getByText(zhCN.chat.errorBanner.byokPluginBindingRemoved)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.retry })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel }));
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+
+  rerender(banner(ACP_BYOK_MODEL_RELAY_REVOKED_REASON));
+  expect(screen.getByText(zhCN.chat.errorBanner.byokModelRelayRevoked)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: zhCN.chat.errorBanner.retry }));
+  expect(retry).toHaveBeenCalledOnce();
 });
 
 it('offers model selection until the refused window is reselected', async () => {

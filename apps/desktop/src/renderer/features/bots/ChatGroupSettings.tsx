@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowUpRight, Camera, ChevronDown, Folder, Reply, SlidersHorizontal } from 'lucide-react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { ArrowUpRight, Camera, Check, ChevronDown, Folder, Reply, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -32,6 +33,7 @@ import { withoutShadowedBots } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupSidebarAvatar } from './BotGroupAvatars';
+import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 import { chatErrorKey } from './chatError';
 import { refreshBotGroups } from './botGroupStore';
 import { unpinBotGroup } from './teammatesSectionPrefs';
@@ -90,12 +92,24 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
   const owner = membership.owner && !dissolved;
   const manager = membership.manager && !dissolved;
   const canLeave = membership.canLeave && !dissolved;
+  const transferCandidates = dissolved ? [] : membership.transferCandidates;
+  const mustTransferToLeave = membership.mustTransferToLeave && !dissolved;
+  const mustDissolveToLeave = membership.mustDissolveToLeave && !dissolved;
   const rawPage = searchParams.get(BOT_GROUP_SETTINGS_PAGE_PARAM);
   const page = resolveChatGroupSettingsPage(group, rawPage);
   const pageKey = page ? (page.kind === 'companion' ? `companion:${page.member.actorId}` : page.kind) : 'home';
   const [tab, setTab] = useState<'settings' | 'members'>('settings');
+  const [transferLeaveOpen, setTransferLeaveOpen] = useState(false);
+  const [transferTargetId, setTransferTargetId] = useState('');
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    if (!transferLeaveOpen) return;
+    if (!mustTransferToLeave) { setTransferLeaveOpen(false); return; }
+    if (!transferCandidates.some(candidate => candidate.actorId === transferTargetId)) {
+      setTransferTargetId(transferCandidates[0]?.actorId ?? '');
+    }
+  }, [transferLeaveOpen, mustTransferToLeave, transferCandidates, transferTargetId]);
   const [botSettingsMap, setBotSettingsMap] = useState<Record<string, GroupBotSettingsEntry>>({});
   useEffect(() => {
     const readAll = window.electronAPI.maker?.groupBotSettingsList;
@@ -107,7 +121,6 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
       })
       .catch(() => {});
   }, [group.id, pageKey]);
-  const soleOwner = me?.role === 'owner' && group.members.length === 1;
   const groupValues = { name: group.name, topic: group.topic ?? '', description: group.description ?? '',
     replyMode: group.replyMode, speakingMode: group.speakingMode, expectedRevision: group.revision! };
   const [draft, setDraft] = useState<(typeof groupValues & { saved?: boolean }) | null>(null);
@@ -178,8 +191,15 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     try {
       const result = await api().manage({ groupId: group.id, action });
       if (!isDataOwnerGenerationCurrent(owner)) return false;
-      if (result.ok && action.type === 'archive' && action.archived && !unpinBotGroup(owner.dataOwnerId, group.id)) {
-        toast.error(t('bots.list.pinFailed'));
+      if (result.ok && (
+        (action.type === 'archive' && action.archived)
+        || action.type === 'dissolve'
+        || action.type === 'hide'
+        || (action.type === 'member' && action.action === 'leave' && action.actorId === me?.actorId)
+      )) {
+        if (!unpinBotGroup(owner.dataOwnerId, group.id) && action.type === 'archive') {
+          toast.error(t('bots.list.pinFailed'));
+        }
       }
       if (!mounted.current) return false;
       if (!result.ok) { setError(t(chatErrorKey(result.errorCode))); if (result.errorCode === 'REVISION_CONFLICT' && action.type !== 'hide') refreshBotGroups(); return false; }
@@ -419,13 +439,11 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
         </SettingsCard>
         {projectNotice && <div className="mt-2"><SettingsNotice>{projectNotice}</SettingsNotice></div>}
       </SettingsSection>
-      <SettingsSection caption={owner && group.supportsDissolve !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
+      <SettingsSection>
         <SettingsCard>
           <SettingsRow title={t(key(group.archived ? 'unarchive' : 'archive'))} hint={t(key(group.archived ? 'unarchiveRowHint' : 'archiveRowHint'))} disabled={busy}
             onClick={() => void confirmed({ type: 'archive', archived: !group.archived, expectedRevision: group.revision! }, t(key(group.archived ? 'unarchive' : 'archive')),
               t(key(group.archived ? 'unarchiveHint' : 'archiveHint')), false, t(key(group.archived ? 'unarchive' : 'archive')))} />
-          {owner && <SettingsRow danger title={t('bots.groupChat.lifecycle.dissolve')} hint={t(key('dissolveRowHint'))} disabled={busy || group.supportsDissolve !== true}
-            onClick={() => void confirmed({ type: 'dissolve', expectedRevision: group.revision! }, t('bots.groupChat.lifecycle.dissolve'), t('bots.groupChat.lifecycle.dissolveNote'))} />}
         </SettingsCard>
       </SettingsSection>
       <p className={cn('-mt-3', SETTINGS_HINT)}>{t(key('manageCaption'))}</p>
@@ -522,7 +540,6 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
           : <>
             {dissolved && <SettingsNotice>{t('bots.groupChat.lifecycle.dissolved')}</SettingsNotice>}
             {group.archived && !dissolved && <SettingsNotice>{t(key('archived'))}</SettingsNotice>}
-            {soleOwner && !group.archived && !dissolved && <SettingsNotice>{t(key('soleOwnerHint'))}</SettingsNotice>}
             <About topic={shown.topic} description={shown.description} canEdit={manager} onEdit={() => go('edit')} />
             {!dissolved && me?.actorId && <SettingsSection title={t(key('me'))}>
               <SettingsCard>
@@ -578,17 +595,30 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             </SettingsSection>}
             {manager && <SettingsCard>
               <SettingsRow media lead={<SettingsRowIcon><SlidersHorizontal size={16} aria-hidden /></SettingsRowIcon>} title={t(key('manage'))}
-                hint={t(key(owner ? 'manageHintOwner' : 'manageHintAdmin'))} chevron onClick={() => go('manage')} />
+                hint={t(key('manageHintAdmin'))} chevron onClick={() => go('manage')} />
             </SettingsCard>}
-            <SettingsSection caption={group.supportsListRemoval !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
-              <SettingsCard>
-                <SettingsRow title={t('bots.groupChat.lifecycle.hide')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
-                  onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hide'), t('bots.groupChat.lifecycle.hideNote'), true)} />
-                {canLeave && <SettingsRow danger title={t('bots.groupChat.lifecycle.leave')} hint={t(key(ownBots.length ? 'leaveRowHint' : 'leaveRowHintAlone'))} disabled={busy}
-                  onClick={() => void confirmed({ type: 'member', actorId: me!.actorId!, action: 'leave' }, t('bots.groupChat.lifecycle.leave'), t(key('leaveHint')), true)} />}
-                {owner && !canLeave && !soleOwner && <SettingsRow danger disabled title={t('bots.groupChat.lifecycle.leave')} hint={t(key('leaveBlocked'))} />}
-              </SettingsCard>
-            </SettingsSection>
+            {!dissolved && (canLeave || mustTransferToLeave || mustDissolveToLeave || owner) && (
+              <SettingsSection caption={owner && group.supportsDissolve !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
+                <SettingsCard>
+                  {canLeave && <SettingsRow danger title={t('bots.groupChat.lifecycle.leave')} hint={t(key(ownBots.length ? 'leaveRowHint' : 'leaveRowHintAlone'))} disabled={busy}
+                    onClick={() => void confirmed({ type: 'member', actorId: me!.actorId!, action: 'leave' }, t('bots.groupChat.lifecycle.leave'), t(key('leaveHint')), true, t('bots.groupChat.lifecycle.leave'))} />}
+                  {mustTransferToLeave && <SettingsRow danger title={t('bots.groupChat.lifecycle.leave')} hint={t(key('transferLeaveRowHint'))} disabled={busy}
+                    onClick={() => { setTransferTargetId(transferCandidates[0]?.actorId ?? ''); setTransferLeaveOpen(true); }} />}
+                  {mustDissolveToLeave && <SettingsRow danger title={t('bots.groupChat.lifecycle.leaveAndDissolve')} hint={t(key('leaveAndDissolveHint'))} disabled={busy || group.supportsDissolve !== true}
+                    onClick={() => void confirmed({ type: 'dissolve', expectedRevision: group.revision! }, t('bots.groupChat.lifecycle.leaveAndDissolve'), t('bots.groupChat.lifecycle.leaveAndDissolveNote'), true, t('bots.groupChat.lifecycle.leaveAndDissolve'))} />}
+                  {owner && !mustDissolveToLeave && <SettingsRow danger title={t('bots.groupChat.lifecycle.dissolve')} hint={t(key('dissolveRowHint'))} disabled={busy || group.supportsDissolve !== true}
+                    onClick={() => void confirmed({ type: 'dissolve', expectedRevision: group.revision! }, t('bots.groupChat.lifecycle.dissolve'), t('bots.groupChat.lifecycle.dissolveNote'), true, t('bots.groupChat.lifecycle.dissolve'))} />}
+                </SettingsCard>
+              </SettingsSection>
+            )}
+            {(dissolved || group.archived) && (
+              <SettingsSection caption={group.supportsListRemoval !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
+                <SettingsCard>
+                  <SettingsRow title={t('bots.groupChat.lifecycle.hide')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
+                    onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hide'), t('bots.groupChat.lifecycle.hideNote'), true, t('bots.groupChat.lifecycle.hide'))} />
+                </SettingsCard>
+              </SettingsSection>
+            )}
           </>}
       </div>
     </>;
@@ -604,7 +634,99 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
     {footer && <div className="flex shrink-0 justify-end gap-2 border-t border-[var(--border-default)] px-5 py-3">{footer}</div>}
     <ProfileEditDialog key={group.id} open={editingProfile} onOpenChange={profileOpenChange} avatarEditor={avatarEditor} />
     <ProfileEditDialog key={`${group.id}:picture`} open={editingPicture} onOpenChange={pictureOpenChange} avatarEditor={pictureEditor} />
+    {transferLeaveOpen && mustTransferToLeave && (
+      <TransferLeaveDialog
+        candidates={transferCandidates}
+        selectedId={transferTargetId || transferCandidates[0]?.actorId || ''}
+        busy={busy}
+        onSelect={setTransferTargetId}
+        onClose={() => { if (!busy) setTransferLeaveOpen(false); }}
+        onConfirm={actorId => {
+          void mutate({ type: 'member', actorId: me!.actorId!, action: 'leave', transferToActorId: actorId }, true).then(ok => {
+            if (ok && mounted.current) setTransferLeaveOpen(false);
+          });
+        }}
+      />
+    )}
   </div>;
+}
+
+function TransferLeaveDialog({ candidates, selectedId, busy, onSelect, onClose, onConfirm }: {
+  candidates: readonly BotGroupMemberView[];
+  selectedId: string;
+  busy: boolean;
+  onSelect: (actorId: string) => void;
+  onClose: () => void;
+  onConfirm: (actorId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const activeId = candidates.some(candidate => candidate.actorId === selectedId) ? selectedId : (candidates[0]?.actorId ?? '');
+  return (
+    <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content
+          data-testid="chat-group-transfer-leave-dialog"
+          onPointerDownOutside={event => event.preventDefault()}
+          onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}
+          className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(440px,calc(100vw-32px))] flex-col gap-4 p-5 outline-none"
+        >
+          <div className="flex flex-col gap-1.5">
+            <Dialog.Title className="text-18 font-medium leading-[1.3] text-[var(--confirm-title)]">
+              {t(key('transferLeaveTitle'))}
+            </Dialog.Title>
+            <Dialog.Description className="text-13 leading-[1.54] text-[var(--confirm-desc)]">
+              {t(key('transferLeaveDescription'))}
+            </Dialog.Description>
+          </div>
+          <div className="flex min-h-0 flex-col gap-2">
+            <p className="text-12 font-medium text-[var(--text-secondary)]">{t(key('transferLeaveLabel'))}</p>
+            <div role="radiogroup" aria-label={t(key('transferLeaveLabel'))} className="max-h-[260px] overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+              {candidates.map((member, index) => {
+                const actorId = member.actorId!;
+                const name = botGroupMemberDisplayName(member);
+                const selected = actorId === activeId;
+                const roleLabel = t(key(member.role ?? 'member'));
+                return (
+                  <button
+                    key={actorId}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={busy}
+                    data-testid={`chat-group-transfer-candidate-${actorId}`}
+                    onClick={() => onSelect(actorId)}
+                    className={cn(
+                      'flex min-h-12 w-full items-center gap-3 px-3.5 py-2.5 text-left outline-none transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover-soft)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:opacity-60',
+                      index > 0 && 'border-t border-[var(--border-default)]',
+                      selected && 'bg-[var(--surface-chip-alt)]',
+                    )}
+                  >
+                    <BotAvatar bot={member} size="sm" className="h-8 w-8 shrink-0" />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-13 font-medium leading-[1.38] text-[var(--text-primary)]">{name}</span>
+                      <span className="truncate text-12 leading-[1.33] text-[var(--text-secondary)]">{roleLabel}</span>
+                    </span>
+                    {selected && <Check size={16} aria-hidden className="shrink-0 text-[var(--text-primary)]" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="secondary" size="md" disabled={busy} onClick={onClose}>
+              {t('bots.cancel')}
+            </Button>
+            <Button tone="danger-solid" size="md" loading={busy} disabled={busy || !activeId}
+              data-testid="chat-group-transfer-leave-confirm"
+              onClick={() => { if (activeId) onConfirm(activeId); }}>
+              {t(key('transferLeaveConfirm'))}
+            </Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 
 function Hero({ group, name, me, invite, onEditPicture }: { group: BotGroupSummary; name: string; me?: BotGroupMemberView; invite: boolean; onEditPicture?: () => void }) {

@@ -255,6 +255,17 @@ export function useAccountsRoute(providerId: string | null | undefined): ModelGr
   return useMemo(() => (providerId ? accountsRouteOf(config, providerId) : null), [config, providerId]);
 }
 
+function subscribeModelGroups(listener: () => void): () => void {
+  listeners.add(listener);
+  const offOwner = subscribeDataOwnerGeneration(listener);
+  return () => {
+    listeners.delete(listener);
+    offOwner();
+  };
+}
+
+const subscribeNoModelGroups = () => () => undefined;
+
 export function useModelGroups(
   enabled = true,
   options: { includeHidden?: boolean } = {},
@@ -265,14 +276,7 @@ export function useModelGroups(
     getDataOwnerGeneration,
   );
   const config = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      const offOwner = subscribeDataOwnerGeneration(listener);
-      return () => {
-        listeners.delete(listener);
-        offOwner();
-      };
-    },
+    enabled ? subscribeModelGroups : subscribeNoModelGroups,
     options.includeHidden ? currentConfig : currentVisible,
     () => MODEL_GROUPS_DEFAULTS,
   );

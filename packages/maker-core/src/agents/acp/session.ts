@@ -20,8 +20,8 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
-  ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE,
-  ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
+  byokModelRelayErrorMessage,
+  byokModelRelayErrorReason,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
@@ -657,6 +657,7 @@ interface ActiveTurn {
   token: number;
   permissionTurnId: string | null;
   contextSelection: string;
+  contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>;
   settled: boolean;
   cancelTimer: ReturnType<typeof setTimeout> | null;
   gate: TurnGate | null;
@@ -2152,6 +2153,7 @@ export class AcpSession {
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
+    turn.contextSnapshot = undefined;
     this.translator.beginPrompt();
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
@@ -2203,7 +2205,10 @@ export class AcpSession {
         }
         const denialSummary = !turn.cancelTimer && !this.closing && (stopReason === 'end_turn' || stopReason === 'cancelled')
           ? turn.pendingAutoDenial : undefined;
-        this.finishTurn(turn.token, { stopReason, denialSummary });
+        const contextSnapshot = asRecord(result).stopReason === 'end_turn' && !turn.cancelTimer && !this.closing
+          && this.contextSelectionPending === 0 && turn.contextSelection === this.reportedSelection
+          ? turn.contextSnapshot : undefined;
+        this.finishTurn(turn.token, { stopReason, denialSummary, contextSnapshot });
       },
       (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
     );
@@ -2282,10 +2287,15 @@ export class AcpSession {
     this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
-    if (publishFinalStatus) {
+    const snapshot = 'stopReason' in outcome ? outcome.contextSnapshot : undefined;
+    const correctLiveReading = snapshot && (snapshot.contextTokens !== this.usage.contextTokens
+      || snapshot.contextWindow !== this.usage.contextWindow || snapshot.contextTokens === 0);
+    if (snapshot) this.usage = { ...this.usage, ...snapshot };
+    if (publishFinalStatus || correctLiveReading) {
       const finalStatus: AgentEvent = {
         type: 'status',
-        data: { status: 'running', ...this.generationTiming.statusData(this.usage, finishNow), isRunning: true },
+        data: { status: 'running', ...this.generationTiming.statusData(this.usage, finishNow), isRunning: true,
+          ...(snapshot && { contextSnapshotAuthoritative: true }) },
       };
       this.autoReviewAgentText.observe(finalStatus);
       this.queue.push(finalStatus);
@@ -2510,6 +2520,9 @@ export class AcpSession {
     const selectionStable = this.contextSelectionPending === 0
       && (!this.turn || this.turn.contextSelection === this.reportedSelection);
     if (selectionStable) {
+      if (this.turn && !this.turn.compaction && !replay && window !== undefined && Number.isSafeInteger(used)) {
+        this.turn.contextSnapshot = { contextTokens: used, contextWindow: window };
+      }
       if (window !== undefined && this.observeContextWindow && !this.ended) {
         const modelId = this.model;
         if (modelId) {
@@ -3533,6 +3546,7 @@ export class AcpSession {
   private refreshCapabilities(): void {
     const selection = this.contextSelection();
     if (selection !== this.reportedSelection) {
+      if (this.turn) this.turn.contextSnapshot = undefined;
       this.reportedSelection = selection;
       this.reportedContextWindow = undefined;
       this.autoCompactBaseline = 0;
@@ -3596,7 +3610,7 @@ export class AcpSession {
 
   private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
     if (info.hostStopReason === 'byok-model-relay-revoked') {
-      return { error: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON };
+      return { error: byokModelRelayErrorMessage(info.byokBindingRemoved), reason: byokModelRelayErrorReason(info.byokBindingRemoved) };
     }
     return {
       error: info.hostStopReason === 'plugin-update'
@@ -3623,7 +3637,7 @@ export class AcpSession {
     }
     if (relayRevoked && (!turn || turn.compaction)) {
       this.queue.push({ type: 'error', turnScope: 'background', data: {
-        message: ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON, isTerminal: true,
+        message: byokModelRelayErrorMessage(info.byokBindingRemoved), reason: byokModelRelayErrorReason(info.byokBindingRemoved), isTerminal: true,
       } });
     }
     this.clearBackgroundSegmentClose();

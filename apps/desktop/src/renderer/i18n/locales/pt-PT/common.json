@@ -4276,6 +4276,7 @@
     "providers": {
       "imagesOnly": "Apenas imagens",
       "tasksInUse": {
+        "nextTurnTarget": "Próximo turno → {{target}}",
         "count": {
           "running_many": "{{count}} em execução",
           "running_one": "{{count}} em execução",
@@ -7604,6 +7605,7 @@
         "description": "Ligue o Slack, o Telegram, o Feishu / Lark e outros canais ao mesmo Cindy. As mensagens são encaminhadas para este dispositivo e partilham a sua lista de projetos e o executor de tarefas; o modelo e as permissões de cada projeto são partilhados por todos os canais, e cada canal mantém a sua própria ligação de conta.",
         "slackDescription": "Associe espaços de trabalho do Slack e atribua tarefas ao Cindy a partir do Slack.",
         "slackDisabledHint": "Ative o interruptor para iniciar a autorização do Slack; após a associação, pode enviar tarefas a partir do Slack.",
+        "slackPluginHint": "Para pesquisar, ler ou enviar mensagens do Slack em vários computadores sem assumir o Bot, instale o plugin independente do Slack em Plugins.",
         "slackBoundHint": "Associação concluída. Desativar o interruptor desassocia este dispositivo; voltar a ativá-lo exige nova autorização.",
         "lifecycleAnnouncement": {
           "label": "Notificações online/offline",
@@ -10495,6 +10497,8 @@
         "libraryPersist": "Pode usar uma biblioteca persistente (ficheiros grandes e bases de dados)",
         "libraryPersistDetail": "Recebe uma área de armazenamento gerida por Cindy para o seu trabalho (telas, imagens, bases de dados), sem a quota normal de dados dos plugins. Todas as operações de ficheiros e bases de dados são executadas pelo anfitrião; o plugin só usa caminhos relativos dentro da sua própria biblioteca e não pode tocar nos seus outros ficheiros. Pode também pedir a Cindy para mostrar um ficheiro da biblioteca no Finder ou no Explorer, ou abrir a caixa de diálogo Guardar como do sistema para que escolha o destino de uma cópia; cancelar Guardar como não copia nada. Pode também escrever uma imagem bitmap PNG na área de transferência do sistema sem caixa de diálogo de confirmação; isto substitui o conteúdo atual da área de transferência. Desinstalar o plugin não elimina estes dados; a eliminação exige uma confirmação separada nas definições de Cindy.",
         "networkHost": "Acede ao destino de rede {{host}}",
+        "downloadHost": "Transferir de {{host}}",
+        "downloadHostApproval": "A Cindy pedirá autorização antes de transferir.",
         "networkHosts": "Destinos de rede",
         "networkSecret": "Precisa de uma credencial sua: «{{name}}»",
         "networkSecretGhostInputDetail": "Recolhida pela interface de definições do próprio plugin — a página do plugin vê o valor no momento da introdução. Em seguida, é entregue ao anfitrião num único passo para armazenamento encriptado; depois de guardada, o plugin nunca a pode voltar a ler, e o anfitrião injeta-a apenas nos domínios que declara.",
@@ -10964,6 +10968,16 @@
         "incomplete": "Há campos obrigatórios por preencher",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "O plugin “{{name}}” pede-lhe que preencha este formulário"
+      },
+      "downloadConsent": {
+        "unavailable": "Não foi possível abrir a confirmação da transferência. Abra uma janela do Cindy e tente novamente.",
+        "title": "Permitir esta transferência?",
+        "host": "Origem: {{host}}",
+        "filename": "Ficheiro: {{filename}}",
+        "size": "Tamanho: {{size}}",
+        "unknown": "Desconhecido",
+        "pluginNote": "Nota do plugin: {{note}}",
+        "download": "Transferir"
       },
       "confirm": {
         "dialogTitle": "O plugin “{{name}}” precisa da sua confirmação"
@@ -14960,7 +14974,14 @@
           "topicPostPermissionManagers": "Apenas proprietário e administradores",
           "topicPostPermissionAllHint": "Todos os membros do grupo podem criar novos tópicos.",
           "topicPostPermissionManagersHint": "Apenas o proprietário e os administradores podem criar novos tópicos; os restantes membros podem responder nos tópicos existentes.",
-          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação."
+          "replyModeTopicAllNote": "No modo de tópicos, as respostas automáticas sem @menção aplicam-se apenas a novos tópicos; dentro do tópico continua a ser necessária @menção ou citação.",
+          "leaveAndDissolveHint": "Não existem outros membros; dissolve e remove da sua lista",
+          "transferLeaveTitle": "Transferir propriedade e sair",
+          "transferLeaveDescription": "Escolha um novo responsável pelo grupo antes de sair. Os seus amigos também irão sair deste grupo.",
+          "transferLeaveLabel": "Novo responsável do grupo",
+          "transferLeaveConfirm": "Transferir e sair",
+          "transferLeaveRowHint": "Escolher novo responsável e sair num só passo",
+          "hideQuiet": "Apenas ocultar da minha lista"
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -14988,7 +15009,7 @@
       },
       "lifecycle": {
         "dissolve": "Dissolver grupo",
-        "dissolveNote": "Esta ação não pode ser anulada. O envio de mensagens será interrompido para todos, o trabalho em curso será interrompido e os convites irão expirar. Os membros mantêm o acesso ao histórico que já podem ler.",
+        "dissolveNote": "Esta ação não pode ser anulada. As mensagens e o trabalho em curso serão interrompidos para todos, os convites irão expirar e o grupo será removido da sua lista. O histórico continua disponível nos grupos ocultos ou na pesquisa.",
         "hide": "Remover da minha lista",
         "hiddenGroups": "Conversas de grupo ocultas",
         "hiddenGroupsEmpty": "Sem conversas de grupo ocultas",
@@ -15001,7 +15022,9 @@
         "unavailable": "O servidor ou computador atual ainda não suporta esta ação.",
         "dissolved": "Este grupo foi dissolvido. Ainda pode ler o histórico disponível.",
         "failed": "Não foi possível concluir esta ação. Tente novamente.",
-        "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair."
+        "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
+        "leaveAndDissolve": "Sair e dissolver grupo",
+        "leaveAndDissolveNote": "Não existem outros membros neste grupo. Ao sair, o grupo será dissolvido e removido da sua lista. O histórico continua disponível nos grupos ocultos ou na pesquisa."
       },
       "memberCount_many": "{{count}} membros",
       "externalBadge": "Externo",
@@ -18179,6 +18202,18 @@
       "switchToQueue": "Colocar em fila por predefinição"
     },
     "pluginEngines": {
+      "byokManaged": "Gerido pelo fornecedor BYOK {{name}}",
+      "byokManagedInstallation": "Instalado pela sua organização",
+      "byokPermissionsBlocked": "Indisponível: este plugin pede permissões adicionais.",
+      "byokEnterpriseManaged": "Gerido pela empresa",
+      "byokBindingRequired": "Esta conta não tem uma associação BYOK disponível. Peça ao administrador da empresa para verificar a associação ao fornecedor e o seu acesso aos modelos.",
+      "byokInstalling": "A instalar",
+      "byokInstallFailed": "Falha na instalação",
+      "byokUnsupported": "Não suportado neste dispositivo",
+      "byokBindingUnconfirmed": "Não foi possível confirmar a associação ao fornecedor. Tente novamente mais tarde.",
+      "byokConfirmationRequired": "A instalação requer aprovação",
+      "byokReviewInstall": "Rever e instalar",
+      "byokRetryInstall": "Tentar instalar novamente",
       "group": "Motores de plugins",
       "genericName": "Motor de plugin",
       "defaultModel": "Modelo predefinido",
@@ -18786,6 +18821,8 @@
       "sharedTurnStopped": "A mensagem não foi enviada. O computador que executa o Agent interrompeu-a antes do envio.",
       "acpPluginUpdateInterrupted": "O plugin do motor foi parado para uma atualização, interrompendo esta resposta. Podes continuar nesta tarefa depois de reiniciar.",
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
+      "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
+      "chooseAnotherModel": "Escolher outro modelo",
       "replyFailed": "Não foi possível concluir a resposta",
       "queuedSendRecovery": "A tua mensagem não foi enviada. Seleciona «Tentar novamente» para a enviar sem alterações. Se enviares uma nova mensagem, esta substitui a anterior.",
       "retryTitle": "Reenviar a última mensagem",

@@ -107,6 +107,7 @@ vi.mock('react-i18next', async () => {
           'This authorization does not include newly added permissions. Reconnect to enable them.',
       };
       return key.startsWith('settings.ghosts.perm.hostUi.') || key === 'settings.ghosts.detail.toolCount' ||
+        key === 'settings.ghosts.page.origin.organization' || key.startsWith('newChat.pluginEngines.byok') ||
         key.startsWith('settings.ghosts.detail.infoPackageSize') ? localized.t(key, options) :
         labels[key] ?? (options?.value !== undefined ? `${options.value} ${key}` : key);
     },
@@ -202,6 +203,32 @@ beforeEach(() => {
 
     },
   });
+});
+
+it('shows enterprise management instead of team sharing in the installed detail header', () => {
+  const { container } = render(<GhostPluginDetailView ghost={null}
+    detail={{ ...detail, origin: 'organization', byokManagedBy: ['Acme AI'] }} panelStatus={null}
+    onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+  const header = within(container.querySelector<HTMLElement>('[data-v5-detail-header]')!);
+  expect(header.getByText('Enterprise managed')).toBeTruthy();
+  expect(header.queryByText('Team shared')).toBeNull();
+  expect(screen.getByText('Managed by BYOK provider Acme AI')).toBeTruthy();
+});
+
+it('explains the current account’s missing BYOK access without claiming the administrator has not bound the plugin', () => {
+  const heading = 'This account has no available BYOK binding. Ask your enterprise administrator to check the provider binding and your model access.';
+  const element = (patch: Partial<GhostPluginDetail>) => <GhostPluginDetailView ghost={null}
+    detail={{ ...detail, ...patch }} panelStatus={null}
+    onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+    onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />;
+  const view = render(element({ byokBindingRequired: true }));
+  expect(screen.getByText(heading)).toBeTruthy();
+  view.rerender(element({}));
+  expect(screen.queryByText(heading)).toBeNull();
+  view.rerender(element({ byokManagedBy: ['Acme AI'], byokBindingRequired: true }));
+  expect(screen.queryByText(heading)).toBeNull();
+  expect(screen.getByText('Managed by BYOK provider Acme AI')).toBeTruthy();
 });
 
 describe('detail content defaults', () => {

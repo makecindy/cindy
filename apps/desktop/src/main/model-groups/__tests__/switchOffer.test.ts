@@ -603,10 +603,14 @@ function bindPendingRoute(
   route: { agentKind: 'codex'; providerId: string; model: string; agentDeviceId?: string },
 ) {
   const handlers = createModelGroupHandlers({
+    runtime: () => { throw new Error('Unexpected runtime lookup'); },
+    readSessionTarget: async () => null,
+    readTaskAccount: () => undefined,
+    routeNotePorts: {} as never,
     isDeviceLink: () => false,
     deviceLinkOrigin: () => undefined,
     markPendingModelGroupPick: registry.markModelGroupPick,
-  } as Parameters<typeof createModelGroupHandlers>[0]);
+  });
   handlers.bindSession({ sessionId, selection: { type: 'route', id: 'r1' }, route }, () => {});
 }
 
@@ -626,6 +630,7 @@ describe('model group session bindings', () => {
     expect(unbindModelGroupSession(sessionId)).toBe(false);
     const cancelDeferredRouteChoice = vi.fn(async (_sessionId: string) => false).mockResolvedValueOnce(true);
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => { throw new Error('Unbind does not use the route runtime'); },
       isDeviceLink: () => false,
       deviceLinkOrigin: () => undefined,
@@ -660,9 +665,12 @@ describe('model group session bindings', () => {
       remoteInvocable, scope: () => 'owner', now: () => NOW,
     });
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
+      readSessionTarget: async () => null,
+      routeNotePorts: {} as never,
       isDeviceLink: () => true, deviceLinkOrigin: () => 'owner',
-      runtime: () => ({ resolver }),
-    } as Parameters<typeof createModelGroupHandlers>[0]);
+      runtime: () => ({ resolver } as ReturnType<Parameters<typeof createModelGroupHandlers>[0]['runtime']>),
+    });
     const resolve = (dryRun: boolean, remoteInvocableOnly?: true) =>
       handlers.resolve({ selection: { type: 'route', id: 'r' }, dryRun, ...(remoteInvocableOnly ? { remoteInvocableOnly } : {}) });
     expect(await resolve(true)).toMatchObject({ outcome: 'routed', route: closed });
@@ -699,6 +707,7 @@ describe('model group session bindings', () => {
       rememberRemoteSelection: true,
     });
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', runtime: () => ({ resolver }),
       readSessionTarget: async () => currentRow,
       readPendingSessionTarget: (id: string) => projectPendingModelGroupTarget(first.get(id)),
@@ -725,6 +734,7 @@ describe('model group session bindings', () => {
     const projection = async () => {
       const saved = await store.read(sessionId);
       return projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
       binding: readModelGroupSessionBinding(sessionId), config: config(), current: currentRow,
       pending: projectPendingModelGroupTarget(reloaded.get(sessionId)),
@@ -848,6 +858,7 @@ describe('model group session bindings', () => {
     expect(markModelGroupSessionTaskEffort('s2', 'xhigh')).toBe(true);
     expect(readModelGroupSessionBinding('s2')).toMatchObject({ pickedKey: CURRENT, taskEffort: true, taskEffortLevel: 'xhigh' });
     expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       binding: readModelGroupSessionBinding('s2'),
       config: { routes: [route('order')] },
       current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
@@ -857,6 +868,7 @@ describe('model group session bindings', () => {
       taskEffortLevel: 'xhigh',
     });
     expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       binding: null,
       deferredRoute: { type: 'route', id: 'r1' },
       deferredEffort: 'max',
@@ -892,6 +904,7 @@ describe('model group session bindings', () => {
     bindModelGroupSession('s1', { type: 'route', id: 'r1' }, CURRENT, 5);
     const stored = readModelGroupSessionBinding('s1');
     expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       binding: stored,
       config: { routes: [route('order')] },
       current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
@@ -901,6 +914,7 @@ describe('model group session bindings', () => {
       autoSwitch: true,
     });
     expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       binding: stored,
       config: { routes: [route('order')] },
       current: { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' },
@@ -913,6 +927,25 @@ describe('model group session bindings', () => {
     expect(isModelGroupSessionDetached('s1')).toBe(false);
   });
 
+  it('projects the current local account for a managed automatic route, falling back to the recorded account', () => {
+    const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
+    const selected = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const binding = {
+      selection: { type: 'route' as const, id: selected.id },
+      pickedKey: modelGroupCandidateKey({ ...current, accountId: 'recorded' }),
+      at: 5,
+    };
+    const params = { current, binding, config: { routes: [selected] } };
+    const readTaskAccount = vi.fn(() => 'active');
+    expect(projectModelGroupSessionBinding({ ...params, readTaskAccount: () => undefined })?.currentAccountId).toBe('recorded');
+    expect(projectModelGroupSessionBinding({ ...params, readTaskAccount })?.currentAccountId).toBe('active');
+    expect(readTaskAccount).toHaveBeenCalledExactlyOnceWith('acct-a');
+    expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
+      ...params, current: { ...current, providerId: 'outside' }, pending: current,
+    })?.currentAccountId).toBeUndefined();
+  });
+
   it('uses pending switch target to project managed state across ACP and smart-route transitions', () => {
     bindModelGroupSession('s-pending', { type: 'route', id: 'r1' }, CURRENT, 10);
     const stored = readModelGroupSessionBinding('s-pending');
@@ -921,6 +954,7 @@ describe('model group session bindings', () => {
     const codexMember = { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
 
     expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       binding: stored,
       config,
       current: acpTarget,
@@ -933,6 +967,7 @@ describe('model group session bindings', () => {
     });
 
     expect(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       binding: stored,
       config,
       current: codexMember,
@@ -1039,6 +1074,7 @@ describe('model group session bindings', () => {
     });
     if (routed) bindPendingRoute(pendingSwitches, sessionId, current);
     expect(Boolean(projectModelGroupSessionBinding({
+      readTaskAccount: () => undefined,
       binding: readModelGroupSessionBinding(sessionId),
       config: { routes: [route('order')] },
       current,
@@ -1774,6 +1810,7 @@ describe('model group session bindings', () => {
     modelGroupStore.writeModelGroupsConfig({ routes: [] });
 
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => ({ resolver: { resolve }, refreshAutoModelGroupRoutes }) as never,
       isDeviceLink: () => false,
       deviceLinkOrigin: () => undefined,
@@ -1806,6 +1843,7 @@ describe('model group session bindings', () => {
       { status: 'archived', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' };
     const saveDeferredRouteChoice = vi.fn(async () => {});
     const handlers = createModelGroupHandlers({
+      readTaskAccount: () => undefined,
       runtime: () => ({ refreshAutoModelGroupRoutes: vi.fn(async () => {}) }) as never,
       isDeviceLink: () => false,
       deviceLinkOrigin: () => undefined,

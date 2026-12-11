@@ -1,36 +1,48 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  armSafetyRefusalAutoRetry,
+  clearStagedSafetyRefusalInEpisode,
+  disarmSafetyRefusalAutoRetry,
+  effectiveSafetyRefusalModelId,
+  hasSwitchedSafetyRefusalModel,
+  noteSafetyRefusalModelSwitchedInEpisode,
+  syncSafetyRefusalEpisode,
+  type SafetyRefusalEpisodeState,
+} from '@cindy/maker-shared/safety-refusal-ui-state';
 import { callbacksFromSessionModule } from './loadSidebarCallback';
 
 const sessionCallback = callbacksFromSessionModule('CCAgentSessionView.tsx');
 
-type SafetySwitchState = {
-  sessionId: string;
-  errorKey: string;
-  model: string;
-  source?: 'staged-model-group';
-  selectionKey?: string;
-} | null;
-
-describe('CCAgentSessionView staged model-group safety refusal detach', () => {
+describe('CCAgentSessionView safety refusal episode callbacks', () => {
   it('clears staged safety-refusal model state when detaching a deferred Smart Routing route, without clearing manual switches', async () => {
-    let safetyState: SafetySwitchState = null;
-    const setSafetyRefusalSwitchedModel = (
-      next: SafetySwitchState | ((prev: SafetySwitchState) => SafetySwitchState),
-    ) => {
-      safetyState = typeof next === 'function' ? next(safetyState) : next;
+    const safetyRefusalEpisodeRef: { current: SafetyRefusalEpisodeState | null } = {
+      current: {
+        sessionId: 's1',
+        persistedMessageId: null,
+        refusedCanonicalModel: 'gpt-5.4',
+        switchedModel: null,
+        pendingAutoRetry: null,
+      },
     };
-    const activeSafetyRefusalKeyRef = { current: 'live:err-1' };
+    const updateSafetyRefusalEpisode = (
+      updater: (prev: SafetyRefusalEpisodeState | null) => SafetyRefusalEpisodeState | null,
+    ) => {
+      const next = updater(safetyRefusalEpisodeRef.current);
+      safetyRefusalEpisodeRef.current = next;
+      return next;
+    };
     const noteSafetyRefusalModelSwitched = sessionCallback('noteSafetyRefusalModelSwitched', {
       sessionId: 's1',
-      activeSafetyRefusalKeyRef,
-      setSafetyRefusalSwitchedModel,
+      updateSafetyRefusalEpisode,
+      noteSafetyRefusalModelSwitchedInEpisode,
+      isSafetyRefusalOfferRef: { current: true },
+      safetyRefusalPersistedMessageIdRef: { current: null },
+      sessionPersistedSafetyCanonicalModelRef: { current: 'gpt-5.4' },
     });
     const clearStagedSafetyRefusalModelSwitch = sessionCallback('clearStagedSafetyRefusalModelSwitch', {
       sessionId: 's1',
-      setSafetyRefusalSwitchedModel,
+      updateSafetyRefusalEpisode,
+      clearStagedSafetyRefusalInEpisode,
     });
 
     const setDetachedBindingKey = vi.fn();
@@ -75,9 +87,7 @@ describe('CCAgentSessionView staged model-group safety refusal detach', () => {
     });
 
     expect(await switchTaskByModelGroup({ type: 'route', id: 'expert' })).toBe(true);
-    expect(safetyState).toEqual({
-      sessionId: 's1',
-      errorKey: 'live:err-1',
+    expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-opus-4-6',
       source: 'staged-model-group',
       selectionKey: 'route:expert',
@@ -99,96 +109,116 @@ describe('CCAgentSessionView staged model-group safety refusal detach', () => {
     });
 
     expect(detachTaskModelGroup()).toBe(true);
-    expect(safetyState).toBeNull();
+    expect(safetyRefusalEpisodeRef.current?.switchedModel).toBeNull();
     expect(setDetachedBindingKey).toHaveBeenCalledWith('s1\u0000route:expert');
     await Promise.resolve();
     expect(unbindModelGroupSession).toHaveBeenCalledWith('s1');
 
     noteSafetyRefusalModelSwitched('claude-sonnet-4-6');
-    expect(safetyState).toEqual({
-      sessionId: 's1',
-      errorKey: 'live:err-1',
+    expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-sonnet-4-6',
     });
     expect(detachTaskModelGroup()).toBe(true);
-    expect(safetyState).toEqual({
-      sessionId: 's1',
-      errorKey: 'live:err-1',
+    expect(safetyRefusalEpisodeRef.current?.switchedModel).toEqual({
       model: 'claude-sonnet-4-6',
     });
   });
 
-  it('clears a staged safety-refusal route on external pendingSwitch loss only after latching and only when idle', () => {
-    const file = readFileSync(resolve('src/renderer/features/cc-agent/CCAgentSessionView.tsx'), 'utf8').replace(/\r\n/g, '\n');
-    const anchor = file.indexOf('const sawStagedSafetyBindingRef =');
-    const effectStart = file.indexOf('useEffect(() => {', anchor);
-    const effectEnd = file.indexOf('clearStagedSafetyRefusalModelSwitch,\n  ]);', effectStart);
-    expect(anchor).toBeGreaterThan(-1);
-    expect(effectStart).toBeGreaterThan(anchor);
-    expect(effectEnd).toBeGreaterThan(effectStart);
-    const bodyStart = file.indexOf('() => {', effectStart);
-    const bodyEnd = file.lastIndexOf('}, [', effectEnd);
-    const fnJs = ts.transpileModule(
-      `const runEffect = ${file.slice(bodyStart, bodyEnd + 1)}; return runEffect;`,
-      { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
-    ).outputText;
-
-    let safetyState: SafetySwitchState = {
-      sessionId: 's1',
-      errorKey: 'live:err-1',
-      model: 'claude-opus-4-6',
-      source: 'staged-model-group',
-      selectionKey: 'route:expert',
-    };
-    const clearStagedSafetyRefusalModelSwitch = vi.fn(() => {
-      safetyState = null;
-    });
-    const sawStagedSafetyBindingRef = { current: null as { sessionId: string; errorKey: string; selectionKey: string } | null };
-    const run = (opts: {
-      stagedSafetySelectionKey: string | null;
-      taskModelGroupSwitchBusy?: boolean;
-      isStreaming?: boolean;
-      isRunning?: boolean;
-      sendDispatch?: boolean;
-      pendingRetry?: boolean;
-    }) => {
-      const bindings = {
+  it('auto-retries on tail card when a live safety refusal settles to tail after model switch', () => {
+    const safetyRefusalEpisodeRef: { current: SafetyRefusalEpisodeState | null } = {
+      current: syncSafetyRefusalEpisode(null, {
         sessionId: 's1',
-        activeSafetyRefusalKey: 'live:err-1',
-        safetyRefusalSwitchedModel: safetyState,
-        stagedSafetySelectionKey: opts.stagedSafetySelectionKey,
-        sawStagedSafetyBindingRef,
-        taskModelGroupSwitchBusy: opts.taskModelGroupSwitchBusy ?? false,
-        isStreaming: opts.isStreaming ?? false,
-        agentStatus: { isRunning: opts.isRunning ?? false },
-        hasPendingAgentSendDispatch: () => opts.sendDispatch ?? false,
-        pendingSafetySwitchRetryRef: { current: opts.pendingRetry ? { sessionId: 's1' } : null },
-        clearStagedSafetyRefusalModelSwitch,
-      };
-      new Function(...Object.keys(bindings), fnJs)(...Object.values(bindings))();
+        isActive: true,
+        persistedMessageId: null,
+        persistedCanonicalModel: 'gpt-5.4',
+        stagedSelectionKey: null,
+        isBusyOrRunning: false,
+      }),
     };
+    const updateSafetyRefusalEpisode = (
+      updater: (prev: SafetyRefusalEpisodeState | null) => SafetyRefusalEpisodeState | null,
+    ) => {
+      const next = updater(safetyRefusalEpisodeRef.current);
+      safetyRefusalEpisodeRef.current = next;
+      return next;
+    };
+    const isSafetyRefusalOfferRef = { current: true };
+    const isLiveSafetyRefusalErrorRef = { current: true };
+    const isTailSafetyRefusalActiveRef = { current: false };
+    const safetyRefusalPersistedMessageIdRef: { current: string | null } = { current: null };
+    const sessionPersistedSafetyCanonicalModelRef: { current: string | null } = { current: 'gpt-5.4' };
+    const fallbackEffectiveSafetyModelIdRef: { current: string | null } = { current: 'gpt-5.4' };
 
-    run({ stagedSafetySelectionKey: null });
-    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
-
-    run({ stagedSafetySelectionKey: 'route:expert' });
-    expect(sawStagedSafetyBindingRef.current).toEqual({
+    const openModelPicker = vi.fn();
+    const handleLiveSwitchModelAndRetry = sessionCallback('handleLiveSwitchModelAndRetry', {
       sessionId: 's1',
-      errorKey: 'live:err-1',
-      selectionKey: 'route:expert',
+      isSafetyRefusalOffer: true,
+      canSwitchModelForSafetyRefusal: true,
+      updateSafetyRefusalEpisode,
+      armSafetyRefusalAutoRetry,
+      safetyRefusalPersistedMessageIdRef,
+      sessionPersistedSafetyCanonicalModelRef,
+      getCurrentRecoveryClientId: () => 'user-1',
+      sharedTaskRecovery: { openModelPicker },
+    });
+    const noteSafetyRefusalModelSwitched = sessionCallback('noteSafetyRefusalModelSwitched', {
+      sessionId: 's1',
+      updateSafetyRefusalEpisode,
+      noteSafetyRefusalModelSwitchedInEpisode,
+      isSafetyRefusalOfferRef,
+      safetyRefusalPersistedMessageIdRef,
+      sessionPersistedSafetyCanonicalModelRef,
+    });
+    const handleRetry = vi.fn();
+    const handleContinueAfterError = vi.fn();
+    const handleErrorTailContinue = vi.fn();
+    const triggerPendingSafetySwitchRetry = sessionCallback('triggerPendingSafetySwitchRetry', {
+      sessionId: 's1',
+      safetyRefusalEpisodeRef,
+      isSafetyRefusalOfferRef,
+      updateSafetyRefusalEpisode,
+      hasPendingAgentSwitchOperation: () => false,
+      safetyRefusalPersistedMessageIdRef,
+      effectiveSafetyRefusalModelId,
+      fallbackEffectiveSafetyModelIdRef,
+      usageModelSelection: (model: string) => ({ servingUsageId: model.toLowerCase() }),
+      hasSwitchedSafetyRefusalModel,
+      disarmSafetyRefusalAutoRetry,
+      isLiveSafetyRefusalErrorRef,
+      errorRetryText: null,
+      handleRetry,
+      getCurrentRecoveryClientId: () => null,
+      canContinueError: false,
+      handleContinueAfterError,
+      isTailSafetyRefusalActiveRef,
+      handleErrorTailContinue,
     });
 
-    run({ stagedSafetySelectionKey: null, pendingRetry: true });
-    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
+    handleLiveSwitchModelAndRetry();
+    expect(openModelPicker).toHaveBeenCalledTimes(1);
 
-    run({ stagedSafetySelectionKey: null, sendDispatch: true });
-    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
+    noteSafetyRefusalModelSwitched('claude-sonnet-4-6');
+    sessionPersistedSafetyCanonicalModelRef.current = 'claude-sonnet-4-6';
+    fallbackEffectiveSafetyModelIdRef.current = 'claude-sonnet-4-6';
+    safetyRefusalPersistedMessageIdRef.current = 'err-42';
+    isLiveSafetyRefusalErrorRef.current = false;
+    isTailSafetyRefusalActiveRef.current = true;
+    updateSafetyRefusalEpisode((prev) =>
+      syncSafetyRefusalEpisode(prev, {
+        sessionId: 's1',
+        isActive: true,
+        persistedMessageId: 'err-42',
+        persistedCanonicalModel: 'claude-sonnet-4-6',
+        stagedSelectionKey: null,
+        isBusyOrRunning: false,
+      }),
+    );
 
-    run({ stagedSafetySelectionKey: null, isStreaming: true });
-    expect(clearStagedSafetyRefusalModelSwitch).not.toHaveBeenCalled();
-
-    run({ stagedSafetySelectionKey: null });
-    expect(clearStagedSafetyRefusalModelSwitch).toHaveBeenCalledTimes(1);
-    expect(safetyState).toBeNull();
+    expect(triggerPendingSafetySwitchRetry()).toBe(true);
+    expect(handleRetry).not.toHaveBeenCalled();
+    expect(handleContinueAfterError).not.toHaveBeenCalled();
+    expect(handleErrorTailContinue).toHaveBeenCalledTimes(1);
+    expect(safetyRefusalEpisodeRef.current?.pendingAutoRetry).toBeNull();
+    expect(safetyRefusalEpisodeRef.current?.refusedCanonicalModel).toBe('gpt-5.4');
   });
 });
