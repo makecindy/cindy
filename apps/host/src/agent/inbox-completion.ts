@@ -8,7 +8,8 @@ import type { createScheduleOperations } from '../../../desktop/src/main/maker-i
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 
 export interface HostInboxCompletionPorts {
-  patch(sessionId: string, patch: { inboxHandled: string | null } | { status: 'archived' }, assertCommit: () => void): Promise<unknown>;
+  patch(sessionId: string, patch: { inboxHandled: string | null } | { status: 'archived' }, assertCommit: () => void,
+    onWriteDispatched: () => void): Promise<unknown>;
   waitForError(sessionId: string, clientId: string): Promise<void>;
 }
 
@@ -25,23 +26,18 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
     ok: false, errorCode, message, changed: [], failedSessionId: sessionId, remainingSessionIds: [],
   });
   const unknownOutcome = () => reject('REMOTE_RESULT_UNKNOWN', '目标电脑的账号或写入授权已变更，任务可能已完成；请先查询任务状态再决定是否重试。');
-  let mutationMayHaveRun = false;
+  let writeDispatched = false;
   const rejectCause = (cause: unknown) => {
     if (!isIpcError(cause)) return reject('INTERNAL', '无法完成目标任务。');
-    if (cause.code === 'OWNER_CHANGED' && mutationMayHaveRun) return unknownOutcome();
+    if (cause.code === 'OWNER_CHANGED' && writeDispatched) return unknownOutcome();
     return reject(cause.code, cause.message);
   };
   const assertCommit = () => {
     deps.assertAccess();
     if (snapshot !== getCurrentDbClientSnapshot()) throwIpcError('OWNER_CHANGED', 'Active account changed');
   };
-  const assertBeforeWrite = () => {
-    mutationMayHaveRun = false;
-    assertCommit();
-    mutationMayHaveRun = true;
-  };
   const patch = async (id: string, changes: Parameters<HostInboxCompletionPorts['patch']>[1]) => {
-    const row = await deps.patch(id, changes, assertBeforeWrite) as {
+    const row = await deps.patch(id, changes, assertCommit, () => { writeDispatched = true; }) as {
       id?: unknown; title?: unknown; workingDir?: unknown; inboxHandledAt?: unknown; status?: unknown;
     } | null;
     assertCommit();
@@ -85,7 +81,7 @@ export async function completeHostInboxSession(sessionId: string, deps: HostInbo
   try {
     assertCommit();
   } catch (cause) {
-    return mutationMayHaveRun ? unknownOutcome() : rejectCause(cause);
+    return writeDispatched ? unknownOutcome() : rejectCause(cause);
   }
   return error ? rejectCause(error.cause) : { ok: true, changed };
 }

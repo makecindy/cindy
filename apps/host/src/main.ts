@@ -4072,14 +4072,15 @@ const serverDeps = {
         forgetProvisionalSession(sessionId);
       },
     });
-    return (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task' }, assertRemote?: () => void) => {
+    return (sessionId: string, patch: Record<string, unknown>, options?: { deleteTarget?: 'side-chat' | 'task' },
+      assertRemote?: () => void, onWriteDispatched?: () => void) => {
       const owner = activeOwnerScopeKey();
       return run(sessionId, patch, options, () => {
         assertRemote?.();
         const held = inputQueue.profileHoldReason();
         if (held) throw holdError(held);
         if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throwIpcError('NOT_FOUND', 'Host account changed');
-      });
+      }, onWriteDispatched);
     };
   })(),
   setSessionModel: (sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown) =>
@@ -5714,7 +5715,7 @@ function startDeviceLink(): void {
     invoke: service, subscribe: eventHub.subscribe,
     schedules: hostScheduler.operations,
     inboxCompletion: {
-      patch: (id, patch, assertCommit) => serverDeps.updateSession(id, patch, undefined, assertCommit),
+      patch: (id, patch, assertCommit, onWriteDispatched) => serverDeps.updateSession(id, patch, undefined, assertCommit, onWriteDispatched),
       waitForError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
     },
     profileHoldGeneration: inputQueue.profileHoldGeneration,

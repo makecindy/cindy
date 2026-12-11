@@ -1405,6 +1405,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!result.ok && result.errorCode === 'OWNER_CHANGED') {
         throwIpcError('OWNER_CHANGED', 'Host account changed before inbox completion');
       }
+      if (!result.ok && result.errorCode === 'REMOTE_RESULT_UNKNOWN') {
+        throwIpcError('REMOTE_RESULT_UNKNOWN', 'Inbox completion result cannot be confirmed');
+      }
       return result;
     }
     for (const key of Object.keys(raw)) {

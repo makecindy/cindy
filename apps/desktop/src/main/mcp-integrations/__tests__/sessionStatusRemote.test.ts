@@ -267,6 +267,7 @@ describe('createRemoteSessionsCompleter', () => {
     ['an older target', { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] field not allowed in patch-meta: completeInbox' } }, 'REMOTE_UNSUPPORTED'],
     ['a target precondition failure', { ok: true, result: { ok: false, errorCode: 'PRECONDITION_FAILED', message: 'Inbox activity changed before completion', changed: [], failedSessionId: 'pinned' } }, 'PRECONDITION_FAILED'],
     ['a confirmed refusal before the write', { ok: false, error: { code: 'IPC_ERROR', message: '[OWNER_CHANGED] Host account changed before inbox completion' } }, 'OWNER_CHANGED'],
+    ['a sanitized unknown write outcome', { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_RESULT_UNKNOWN] Inbox completion result cannot be confirmed' } }, 'REMOTE_RESULT_UNKNOWN'],
     ['a discarded reply with no proof of refusal', { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Host account changed' } }, 'REMOTE_RESULT_UNKNOWN'],
     ['an invalid receipt', { ok: true, result: { id: 'pinned', status: 'archived' } }, 'REMOTE_RESULT_UNKNOWN'],
   ])('stops without falling back to archive on %s', async (_scenario, reply, errorCode) => {

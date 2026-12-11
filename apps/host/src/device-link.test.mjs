@@ -662,6 +662,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     assert.fail(`unexpected group route ${route}`);
   };
   let beforeInboxPatch = () => {};
+  let afterInboxAdmission = () => {};
   let afterInboxPatch = () => {};
   const updateInboxSession = createHostSessionUpdate({
     isBusyForArchive: () => false,
@@ -679,9 +680,12 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
     inboxCompletion: {
       waitForError: async () => {},
-      patch(id, patch, assertCommit) {
+      patch(id, patch, assertCommit, onWriteDispatched) {
         beforeInboxPatch();
-        return updateInboxSession(id, patch, undefined, assertCommit);
+        return updateInboxSession(id, patch, undefined, () => {
+          assertCommit();
+          afterInboxAdmission();
+        }, onWriteDispatched);
       },
     },
     readMachineStatus: () => assert.fail('Session status must not query machine status'),
@@ -1835,21 +1839,22 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         assert.equal(dismissed(), null);
       } finally { beforeInboxPatch = () => {}; }
     });
-    await t.test('distinguishes account changes before and after the write', async () => {
-      let endBoundary;
-      beforeInboxPatch = () => { endBoundary = beginAppSessionBoundary(); };
+    await t.test('refuses an account database swap after admission but before the write', async () => {
+      afterInboxAdmission = () => { setCurrentDbClient(db, 'test-headless-owner'); };
       try {
         const reply = await complete();
         assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[OWNER_CHANGED] Host account changed before inbox completion' } });
         assert.equal(handledAt(), 10);
         assert.equal(dismissed(), null);
-      } finally { endBoundary?.(); beforeInboxPatch = () => {}; }
+      } finally { afterInboxAdmission = () => {}; }
+    });
 
-      endBoundary = undefined;
+    await t.test('returns no task data when the account boundary opens after the write', async () => {
+      let endBoundary;
       afterInboxPatch = () => { endBoundary = beginAppSessionBoundary(); };
       try {
         const reply = await complete();
-        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Host account changed' } });
+        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_RESULT_UNKNOWN] Inbox completion result cannot be confirmed' } });
         assert.ok(handledAt() > 30);
         assert.equal(dismissed(), null);
       } finally { endBoundary?.(); afterInboxPatch = () => {}; }
