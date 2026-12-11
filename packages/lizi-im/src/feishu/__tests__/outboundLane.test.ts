@@ -474,6 +474,22 @@ describe('feishu outbound lane routing', () => {
       .toEqual(['om_q1', 'om_q2']);
   });
 
+  it('sends a result-only turn that started without a question to the group without taking a later question', async () => {
+    const scheduled = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    outbound.pushReplyAnchor('g/oc_g', 'om_q1');
+    await scheduled.finalize('scheduled result');
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { receive_id_type: 'chat_id' } }),
+    );
+
+    const answer = await start('g/oc_g', 'working', undefined, { resultOnly: true });
+    await answer.finalize('answer');
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: { message_id: 'om_q1' } }),
+    );
+  });
+
   it('delivers permission cards to the owner DM with the note prefixed', async () => {
     outbound.pushReplyAnchor('g/oc_g', 'om_t');
     await outbound.sendInteractive(

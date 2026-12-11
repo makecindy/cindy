@@ -506,10 +506,9 @@ export function rearmAnchorToTrigger(laneUserId: string, expectedOpenerId: strin
   return true;
 }
 
-export interface ReplyPin {
-  messageId: string;
-  replyInThread: boolean;
-}
+export type ReplyPin =
+  | { messageId: string; replyInThread: boolean }
+  | { chatId: string };
 
 type SendTarget =
   | { kind: 'open_id'; id: string }
@@ -549,7 +548,11 @@ function resolveSendTarget(userId: string, opts?: { advanceRound?: boolean; thre
     return replyTarget(opts.threadTs, true);
   }
   if (!lane) return { kind: 'open_id', id: userId };
-  if (opts?.replyTo) return replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread);
+  if (opts?.replyTo) {
+    return 'chatId' in opts.replyTo
+      ? { kind: 'chat_id', id: opts.replyTo.chatId }
+      : replyTarget(opts.replyTo.messageId, opts.replyTo.replyInThread);
+  }
 
   const state = S().laneAnchors.get(userId) ?? {
     queue: [],
@@ -587,7 +590,16 @@ export function advanceRoundAnchor(userId: string): ReplyPin | null {
     inThreadReply: false,
   };
   S().laneAnchors.set(userId, state);
-  if (state.queue.length === 0) return null;
+  if (state.queue.length === 0) {
+    if (lane.threadId) {
+      return state.held ? { messageId: state.held, replyInThread: state.inThreadReply } : null;
+    }
+    if (state.held && !state.quotedHeld) {
+      state.quotedHeld = true;
+      return { messageId: state.held, replyInThread: false };
+    }
+    return { chatId: lane.chatId };
+  }
   state.held = state.queue.shift() ?? null;
   delete state.heldOpenerTrigger;
   state.quotedHeld = state.held !== null && !lane.threadId;
