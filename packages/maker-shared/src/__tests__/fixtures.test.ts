@@ -162,4 +162,16 @@ describe('personal mention cross-client QA data', () => {
     expect(group.messages[0]).toMatchObject({ id: 'qa-single-at', authorName: 'Nana' });
     expect(mentions.map(entry => entry.messageId)).toEqual(['qa-single-at']);
   });
+
+  it('changes the unread target without moving or changing any geometry sample', () => {
+    const baseline = groupMentionQaFixture('qa-mention-geometry', 0);
+    expect(baseline.mentions).toEqual([]);
+    expect(baseline.group.messages).toHaveLength(18);
+    expect(baseline.group.messages[9].content.split('\n\n')).toHaveLength(32);
+    for (const stage of [1, 5, 10, 18]) {
+      const selected = groupMentionQaFixture('qa-mention-geometry', stage);
+      expect(selected.group.messages).toEqual(baseline.group.messages);
+      expect(selected.mentions.map(entry => entry.messageId)).toEqual([`qa-geometry-${stage}`]);
+    }
+  });
 });

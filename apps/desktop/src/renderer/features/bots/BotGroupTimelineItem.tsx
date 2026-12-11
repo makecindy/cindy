@@ -448,7 +448,7 @@ function Row({ message, highlighted, focusable, entering, block, children, first
         entering && 'animate-fade-in motion-reduce:animate-none',
       )}
     >
-      <div data-group-locate-highlight hidden aria-hidden className="pointer-events-none absolute inset-x-0 -z-10 rounded-lg bg-[var(--surface-hover)]" />
+      <div data-group-locate-highlight hidden aria-hidden className="pointer-events-none absolute inset-x-0 -z-10 rounded-lg bg-[var(--surface-elevated)] shadow-[shadow:var(--shadow-menu)]" />
       {children}
     </div>
   );

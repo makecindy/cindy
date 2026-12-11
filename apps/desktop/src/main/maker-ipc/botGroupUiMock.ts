@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import { z } from 'zod';
-import { GROUP_MENTION_QA_IDS, groupMentionQaFixture, type GroupMentionQaId } from '@cindy/maker-shared/fixtures';
+import { GROUP_MENTION_GEOMETRY_STAGES, GROUP_MENTION_QA_IDS, groupMentionQaFixture, type GroupMentionQaId } from '@cindy/maker-shared/fixtures';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { getActiveAppSession, LOCAL_DATA_OWNER_ID } from '../appSessionState.js';
 import { isUiMockDataEnabled } from '../localDb/uiMockSeed.js';
@@ -75,10 +75,10 @@ function detail(data: Input): BotGroupDetail {
   };
 }
 
-const mentionInput = z.object({ stage: z.number().int().min(0).max(3) });
+const mentionInput = z.object({ stage: z.number().int().min(0).max(3), geometry: z.number().int().min(0).max(GROUP_MENTION_GEOMETRY_STAGES).default(0) });
 function readMentionStage() {
   if (!canUseUiMock()) return undefined;
-  try { return mentionInput.parse(JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'ui-mock', 'group-mentions.json'), 'utf8'))).stage; }
+  try { return mentionInput.parse(JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'ui-mock', 'group-mentions.json'), 'utf8'))); }
   catch { return undefined; }
 }
 
@@ -93,7 +93,11 @@ function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupC
       if (file !== 'group-mentions.json') return;
       const stage = readMentionStage();
       if (stage === undefined) return;
-      if (stage === 0) readIds.clear();
+      if (stage.stage === 0) {
+        readIds.delete('qa-mention-room');
+        readIds.delete('qa-mention-single');
+      }
+      if (stage.geometry === 0) readIds.delete('qa-mention-geometry');
       for (const id of GROUP_MENTION_QA_IDS) deps.onChanged?.({ groupId: id, change: 'messages' }, deps.captureOwnerScope?.());
     });
     watcher.on('error', () => watcher.close());
@@ -101,7 +105,7 @@ function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupC
   }
   const get = (id: unknown) => {
     const stage = readMentionStage();
-    return stage === undefined || typeof id !== 'string' || !isMentionQaGroup(id) ? undefined : groupMentionQaFixture(id, stage);
+    return stage === undefined || typeof id !== 'string' || !isMentionQaGroup(id) ? undefined : groupMentionQaFixture(id, id === 'qa-mention-geometry' ? stage.geometry : stage.stage);
   };
   return {
     ...service,
@@ -127,7 +131,7 @@ function withPersonalMentionUiMock(service: BotGroupChatService, deps: BotGroupC
     get agentTools() { return service.agentTools; },
     listGroups: async () => {
       const stage = readMentionStage();
-      return stage === undefined ? service.listGroups() : { ok: true as const, groups: GROUP_MENTION_QA_IDS.map(id => groupMentionQaFixture(id, stage).group) };
+      return stage === undefined ? service.listGroups() : { ok: true as const, groups: GROUP_MENTION_QA_IDS.map(id => groupMentionQaFixture(id, id === 'qa-mention-geometry' ? stage.geometry : stage.stage).group) };
     },
     getGroup: async (id, options) => {
       const fixture = get(id);

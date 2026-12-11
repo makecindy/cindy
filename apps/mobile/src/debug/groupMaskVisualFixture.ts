@@ -1,6 +1,6 @@
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND,
   type ChatMaskState, type ChatMaskMention, type ChatMaskAction } from '@cindy/maker-shared/botGroupChat';
-import { GROUP_MENTION_QA_IDS, groupMentionQaFixture, type GroupMentionQaId } from '@cindy/maker-shared/fixtures';
+import { GROUP_MENTION_GEOMETRY_STAGES, GROUP_MENTION_QA_IDS, groupMentionQaFixture, type GroupMentionQaId } from '@cindy/maker-shared/fixtures';
 import type { RemoteResourceChangedPayload } from '@cindy/device-link';
 const human = { id: 'mask-human', name: 'Alex', avatarUrl: '🙂' };
 const companion = { id: 'mask-companion', name: 'Cindy', avatarUrl: 'cindy://avatar/preset/cindy' };
@@ -53,8 +53,8 @@ export function groupMaskVisualFixture(channel: string, raw: unknown): unknown {
 let mentionQaStage = 0, mentionQaRunning = false;
 const mentionQaReadIds = new Map<string, Set<string>>();
 const mentionQaListeners = new Set<(deviceId: string, payload: RemoteResourceChangedPayload) => void>();
-const manualQaIds = ['qa-mention-manual-room', 'qa-mention-manual-single'] as const;
-const manualQaStages = { room: 0, single: 0 };
+const manualQaIds = ['qa-mention-manual-room', 'qa-mention-manual-single', 'qa-mention-geometry'] as const;
+const manualQaStages = { room: 0, single: 0, geometry: 0 };
 let manualQaPolling = false;
 
 export function subscribeMentionQaChanges(listener: (deviceId: string, payload: RemoteResourceChangedPayload) => void) {
@@ -76,7 +76,7 @@ function publishMentionQaStage(stage: number) {
 export function applyManualMentionQaStages(value: unknown) {
   if (!value || typeof value !== 'object') return;
   const requested = value as Record<string, unknown>;
-  for (const [key, id, max] of [['room', manualQaIds[0], 2], ['single', manualQaIds[1], 1]] as const) {
+  for (const [key, id, max] of [['room', manualQaIds[0], 2], ['single', manualQaIds[1], 1], ['geometry', manualQaIds[2], GROUP_MENTION_GEOMETRY_STAGES]] as const) {
     const stage = requested[key];
     if (typeof stage !== 'number' || !Number.isInteger(stage) || stage < 0 || stage > max || stage === manualQaStages[key]) continue;
     if (stage < manualQaStages[key]) mentionQaReadIds.delete(id);
@@ -100,6 +100,9 @@ function pollManualMentionQaStages() {
 }
 
 function mentionQaFixture(id: string) {
+  if (id === manualQaIds[2]) {
+    return { ...groupMentionQaFixture(id, manualQaStages.geometry), stage: manualQaStages.geometry };
+  }
   if (id === manualQaIds[0]) {
     const { group, mentions } = groupMentionQaFixture('qa-mention-room', manualQaStages.room);
     const last = group.messages.at(-1)!;

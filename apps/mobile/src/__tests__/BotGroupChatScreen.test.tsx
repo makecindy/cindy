@@ -62,7 +62,7 @@ const h = vi.hoisted(() => ({
   cloudRows: null as any[] | null,
   uuid: 0,
   scroll: null as any,
-  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number },
+  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean },
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
   retainListCells: false,
@@ -123,7 +123,9 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
-  useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset } : state,
+  useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
+      positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)),
+      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : state,
     getNativeScrollRef: h.nativeMentionLayout ? () => ({
       measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
     }) : undefined,
@@ -133,9 +135,9 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
       return h.scrollTo({ y: offset, animated });
     }, scrollToItem: h.scrollToItem, }));
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
-    h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) ? [] : [el('div',
+    h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) && !props.alwaysRender?.indices?.includes(index) ? [] : [el('div',
       { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
-    [data, props.extraData, h.rowWindow, h.retainListCells ? null : renderItem, h.retainListCells ? null : props.keyExtractor]);
+    [data, props.extraData, h.rowWindow, props.alwaysRender?.indices?.join(','), h.retainListCells ? null : renderItem, h.retainListCells ? null : props.keyExtractor]);
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
 } }));
 vi.mock('react-native', () => {
@@ -148,7 +150,7 @@ vi.mock('react-native', () => {
           node.measureInWindow = (callback: any) => {
             const native = h.nativeMentionLayout;
             if (native && testID === 'botGroup.original.' + native.id) {
-              callback(0, native.viewportY + native.contentY - native.offset, 402, native.height);
+              callback(0, native.viewportY + native.contentY - native.offset, native.invalid ? 0 : 402, native.height);
             } else callback(0, 62, 402, 812);
           };
           node.measureLayout = (_cell: unknown, callback: any) => {
@@ -2721,15 +2723,26 @@ describe('group settings', () => {
     expect(receipts).toEqual([]);
   });
 
-  it.each([false, true])('waits for the actual original geometry when locating from the unread list, including a short group (native correction=%s)', async nativeCorrection => {
+  it.each([
+    ['ios singleton', 'ios', 'hint', 240, 60, 0, 0, false],
+    ['inside', 'android', 'list', 600, 60, 500, 500, false],
+    ['top clipped', 'android', 'hint', 470, 80, 500, 470, false],
+    ['bottom clipped', 'android', 'list', 850, 90, 500, 540, false],
+    ['offscreen above', 'android', 'list', 100, 80, 500, 100, true],
+    ['offscreen below', 'android', 'hint', 1200, 80, 500, 880, true],
+    ['oversized covering viewport', 'android', 'list', 400, 600, 500, 500, false],
+    ['oversized above', 'android', 'hint', 0, 450, 500, 50, true],
+    ['oversized below', 'android', 'list', 1000, 600, 500, 1000, true],
+  ] as const)('reveals the actual personal mention from either entrance with minimal scrolling: %s', async (
+    label, platform, entrance, contentY, height, initialOffset, expectedOffset, offscreen,
+  ) => {
     vi.useFakeTimers();
+    h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
-    const room = 'personal-mention-short';
-    const item = message('qa-single-original', 1, { authorKind: 'user', isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@我 唯一一条' });
-    if (nativeCorrection) {
-      h.platform.OS = 'android';
-      h.nativeMentionLayout = { id: item.id, contentY: 600, height: 60, viewportY: 100, viewportHeight: 400, offset: 0 };
-    }
+    const room = 'personal-mention-reveal-' + label;
+    const item = message('qa-single-original', 1, { authorKind: 'user', isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@我 原文' });
+    h.nativeMentionLayout = { id: item.id, contentY, height, viewportY: 100, viewportHeight: 400, offset: initialOffset, contentLength: label === 'ios singleton' ? 400 : 2400 };
+    if (offscreen) h.rowWindow = [1, 2];
     const mention = { messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content };
     const receipts: string[][] = [];
     h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
@@ -2738,37 +2751,81 @@ describe('group settings', () => {
     });
     const data = group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [item], hasMoreBefore: false, plans: [], openPlan: null });
     await render(data, 'ready', undefined, 'mac', room);
+    const contentLength = h.nativeMentionLayout.contentLength!;
+    const scroll = (offset: number) => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: offset }, contentSize: { height: contentLength }, layoutMeasurement: { height: 400 },
+    } });
+    const layout = () => {
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: contentY, height: height + 20 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height } } });
+    };
     await act(async () => {
       h.row.onFocus(); h.row.onChangeText('保留草稿');
       h.scroll.onLayout({ nativeEvent: { layout: { height: 400 } } });
+      scroll(initialOffset);
+      if (!offscreen) layout();
     });
-    const original = byId('botGroup.original.' + item.id) as any;
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(receipts).toEqual([]);
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
+    const alignItemsAtEnd = h.scroll.alignItemsAtEnd;
+    if (offscreen) expect(byId('botGroup.original.' + item.id)).toBeNull();
+    h.scrollTo.mockClear(); h.scrollToEnd.mockClear(); h.scrollToItem.mockClear();
+    if (entrance === 'list') {
+      await click('botGroup.mentionsButton');
+      await click('botGroup.mention.' + item.id);
+    } else await click('botGroup.mentions');
+    expect(receipts).toEqual([]);
+    expect(h.scroll.alignItemsAtEnd).toBe(alignItemsAtEnd);
+    if (offscreen) {
+      expect(byId('botGroup.original.' + item.id)).not.toBeNull();
+      await act(async () => layout());
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
+    expect(h.scrollTo.mock.calls).toEqual(initialOffset === expectedOffset ? [] : [[{ y: expectedOffset, animated: false }]]);
+    expect(h.scrollToItem).not.toHaveBeenCalled();
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
+    await act(async () => scroll(expectedOffset));
+    expect(receipts).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(receipts).toEqual([[item.id]]);
+    expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
+    expect(h.row.value).toBe('保留草稿');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(byId('botGroup.highlight.' + item.id)).toBeNull();
+    expect(h.nativeMentionLayout?.offset).toBe(expectedOffset);
+    expect(h.scrollTo.mock.calls).toEqual(initialOffset === expectedOffset ? [] : [[{ y: expectedOffset, animated: false }]]);
+    expect(h.scrollToEnd).not.toHaveBeenCalled();
+  });
+
+  it('does not acknowledge a selected original when native geometry is unavailable', async () => {
+    vi.useFakeTimers();
+    h.platform.OS = 'android';
+    h.chat.server = true; h.chat.verified = true;
+    const room = 'mention-reveal-unavailable';
+    const item = message('qa-unavailable-original', 1, { authorKind: 'user', isSelf: false, content: '@我 原文' });
+    h.nativeMentionLayout = { id: item.id, contentY: 100, height: 60, viewportY: 100, viewportHeight: 400, offset: 0, invalid: true };
+    const mention = { messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content };
+    const receipts: string[][] = [];
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => {
+      if (input?.readIds) receipts.push(input.readIds);
+      return { result: { mentions: [mention], hasMore: false } };
+    });
+    await render(group({ id: room, serverBacked: true, supportsPersonalMask: true, messages: [item] }), 'ready', undefined, 'mac', room);
     await act(async () => {
-      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 120, height: 80 } } });
-      original.nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+      h.row.onFocus(); h.row.onChangeText('保留草稿');
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 400 } } });
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 100, height: 80 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1000 }, layoutMeasurement: { height: 400 } } });
     });
     await click('botGroup.mentionsButton');
     await click('botGroup.mention.' + item.id);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(receipts).toEqual([]);
     expect(byId('botGroup.highlight.' + item.id)).toBeNull();
-    h.scrollTo.mockClear();
-    expect(h.scroll.alignItemsAtEnd).toBe(false);
-    await act(async () => h.scroll.onMetricsChange({ headerSize: 400, footerSize: 400 }));
-    await act(async () => {
-      h.scroll.onContentSizeChange(400, 1000);
-      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 120, height: 80 } } });
-      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
-    });
-    if (nativeCorrection) await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-    expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
-    const offset = h.scrollTo.mock.lastCall?.[0]?.y;
-    expect(offset).toBeGreaterThan(100);
-    if (nativeCorrection) expect(offset).toBe(430);
-    await act(async () => h.scroll.onScroll({ nativeEvent: {
-      contentOffset: { y: offset }, contentSize: { height: 1000 }, layoutMeasurement: { height: 400 },
-    } }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
-    expect(receipts).toEqual([[item.id]]);
+    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
     expect(h.row.value).toBe('保留草稿');
   });
 

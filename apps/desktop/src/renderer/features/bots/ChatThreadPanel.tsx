@@ -187,6 +187,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const shareScope = `bot-group:${group.id}:thread:${rootId}`;
   const mask = useGroupMask(group.id);
   const mentionHistory = useGroupMentionHistory(group.id);
+  const locatedFocus = useMemo(() => focus && (focus.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === focus.messageId && entry.threadRootId === rootId))
+    ? { ...focus, personalMention: true } : focus, [focus, mentionHistory?.unreadMentions, rootId]);
   const paneFocused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
   const topicMode = group.chatMode === 'topic';
@@ -194,8 +196,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const mentionPositionLocked = useRef(false);
+  useEffect(() => { mentionPositionLocked.current = false; }, [rootId]);
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
-  const { resumeFollow } = processScroll;
+  const resumeFollow = useCallback(() => {
+    mentionPositionLocked.current = false;
+    processScroll.resumeFollow();
+  }, [processScroll.resumeFollow]);
   const panelRef = useRef<HTMLElement>(null);
   const threadMentionPaneFocused = useGroupMentionPaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
@@ -619,7 +626,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const onLocated = useCallback((messageId: string, target: HTMLElement) => {
     stickToBottomRef.current = false;
     const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
-    if (!personalMention || !scrollRef.current || !locateGroupMessage(scrollRef.current, target)) flashThreadTarget(target);
+    mentionPositionLocked.current = Boolean(personalMention);
+    if (personalMention) {
+      if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target)) { mentionPositionLocked.current = false; return; }
+    } else flashThreadTarget(target);
     setMentionReading(true);
   }, [focus?.personalMention, mentionHistory, rootId]);
 
@@ -880,13 +890,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
           }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-4 pt-3"
           onClickCapture={processScroll.onClickCapture}
-          onWheel={event => { if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
-          onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onKeyDown(event)); }}
-          onPointerDown={processScroll.onPointerDown}
+          onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
+          onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}
+          onPointerDown={event => { mentionPositionLocked.current = false; processScroll.onPointerDown(event); }}
           onPointerUp={processScroll.onPointerUp}
           onPointerCancel={processScroll.onPointerUp}
           onScroll={event => navigateTimeline(() => {
-            stickToBottomRef.current = processScroll.onScroll(event);
+            const following = processScroll.onScroll(event);
+            stickToBottomRef.current = !mentionPositionLocked.current && following;
           })}>
           <div ref={contentRef} className="flex min-w-0 flex-col">
             <ThreadMessageWindow items={[
@@ -899,7 +910,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                     messageId: entry.value.id,
                     keepMounted: editingMessageId === entry.value.id,
                   }),
-            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={focus} onLocated={onLocated}
+            ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} focus={locatedFocus} onLocated={onLocated}
               renderItem={itemIndex => {
                 if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">
                   {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)}

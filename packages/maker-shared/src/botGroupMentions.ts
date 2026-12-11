@@ -467,6 +467,18 @@ export function hasReadableGroupMention(visibleHeight: number, messageHeight: nu
     && visibleHeight >= GROUP_MENTION_VISIBLE_FRACTION * Math.min(messageHeight, viewportHeight);
 }
 
+export function groupMentionRevealDelta(
+  original: { top: number; bottom: number },
+  viewport: { top: number; bottom: number },
+): number | null {
+  if (![original.top, original.bottom, viewport.top, viewport.bottom].every(Number.isFinite)
+    || original.bottom <= original.top || viewport.bottom <= viewport.top) return null;
+  const start = original.top - viewport.top;
+  const end = original.bottom - viewport.bottom;
+  const nearest = Math.max(Math.min(start, end), Math.min(0, Math.max(start, end)));
+  return Math.abs(nearest) <= 0.5 ? 0 : nearest;
+}
+
 const NO_DISMISSED_MENTIONS: ReadonlySet<string> = new Set();
 
 export function createGroupMentionDismissals(maxGroups = 200) {

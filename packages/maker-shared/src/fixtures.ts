@@ -606,7 +606,8 @@ function rawMessage(
   };
 }
 
-export const GROUP_MENTION_QA_IDS = ['qa-mention-room', 'qa-mention-single'] as const;
+export const GROUP_MENTION_GEOMETRY_STAGES = 18;
+export const GROUP_MENTION_QA_IDS = ['qa-mention-room', 'qa-mention-single', 'qa-mention-geometry'] as const;
 export type GroupMentionQaId = typeof GROUP_MENTION_QA_IDS[number];
 
 export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
@@ -626,7 +627,16 @@ export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
     });
     if (mentioned) mentions.unshift({ messageId, sequence: String(sequence), authorName: author, text });
   };
-  if (id === 'qa-mention-single') {
+  if (id === 'qa-mention-geometry') {
+    for (let index = 1; index <= GROUP_MENTION_GEOMETRY_STAGES; index++) {
+      const text = index === 10
+        ? Array.from({ length: 32 }, (_, line) => `超高原文 · 段落 ${line + 1}：这是合成消息，用来验证原文比可见区更高时不会来回移动。`).join('\n\n')
+        : '这是一条固定位置的合成消息，用来核对定位前后原文与可见区边缘。';
+      append(`qa-geometry-${index}`, index % 3 === 1 ? 'Lin' : 'Nana', `@Alex 定位样例 ${index}：${text}`, true);
+    }
+    const selected = mentions.find(entry => entry.messageId === `qa-geometry-${stage}`);
+    mentions.splice(0, mentions.length, ...(selected ? [selected] : []));
+  } else if (id === 'qa-mention-single') {
     append('qa-single-at', 'Nana', '@Alex 这条是群里的第一条与唯一一条消息。请确认周五的更新。', true);
   } else {
     append('qa-opening', 'Lin', '验收群 · 合成数据，不发送真实消息。');
@@ -641,7 +651,7 @@ export function groupMentionQaFixture(id: GroupMentionQaId, stage: number): {
     if (stage >= 3) append('qa-third-at', 'Lin', '@Alex 新的提及：上一批已收起后，只提醒这一条。', true);
   }
   const group: import('./botGroupChat').BotGroupRemoteChatData = {
-    id, name: id === 'qa-mention-single' ? '单条 @ 验收 · 合成群' : '设计交流 · @ 验收合成群',
+    id, name: id === 'qa-mention-geometry' ? '边缘定位 · @ 验收合成群' : id === 'qa-mention-single' ? '单条 @ 验收 · 合成群' : '设计交流 · @ 验收合成群',
     conversationKind: 'group', serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true,
     selfActorId: 'qa-self', replyMode: 'mentioned', speakingMode: 'auto', organizerBotId: null,
     projectDir: null, projectDirName: null, members: [

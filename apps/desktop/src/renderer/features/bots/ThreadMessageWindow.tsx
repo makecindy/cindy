@@ -18,14 +18,15 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
   scrollRef: RefObject<HTMLDivElement | null>;
   following: MutableRefObject<boolean>;
   sharing: boolean;
-  focus?: { messageId: string; nonce: number } | null;
+  focus?: { messageId: string; nonce: number; personalMention?: boolean } | null;
   onLocated: (messageId: string, target: HTMLElement) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [selecting, setSelecting] = useState(false);
   const [scrollMargin, setScrollMargin] = useState<number>();
   const virtualized = items.length > WINDOW_THRESHOLD;
-  const retained = useMemo(() => items.flatMap((item, index) => item.keepMounted ? [index] : []), [items]);
+  const retained = useMemo(() => items.flatMap((item, index) =>
+    item.keepMounted || (focus?.personalMention && item.messageId === focus.messageId) ? [index] : []), [items, focus]);
   const rangeExtractor = useCallback((range: Range) => sharing || selecting
     ? Array.from({ length: range.count }, (_, index) => index)
     : [...new Set([...defaultRangeExtractor(range), ...retained])].sort((a, b) => a - b), [sharing, selecting, retained]);
@@ -68,7 +69,7 @@ export function ThreadMessageWindow({ items, renderItem, scrollRef, following, s
     if (target) {
       located.current = focus.nonce;
       onLocated(focus.messageId, target);
-    } else if (virtualized) {
+    } else if (virtualized && !focus.personalMention) {
       virtualizer.scrollToIndex(focusIndex, { align: 'center' });
     }
   }, [focus, focusIndex, following, onLocated, virtualized, virtualizer, visible, scrollMargin]);

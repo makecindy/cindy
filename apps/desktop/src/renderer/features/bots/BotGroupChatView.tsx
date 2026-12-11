@@ -361,11 +361,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const itemsRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<MessageViewportApi>(null);
   const stickToBottomRef = useRef(true);
+  const mentionPositionLocked = useRef(false);
+  useEffect(() => { mentionPositionLocked.current = false; }, [groupId]);
   const unreadDividerRef = useRef<HTMLDivElement>(null);
   const entryScroll = useRef<{ settled: boolean; messageId?: string | null }>({ settled: false });
   const jumpingToBottomRef = useRef(false);
   const processScroll = useProcessDisclosureScroll(scrollRef, contentRef, stickToBottomRef, STICK_TO_BOTTOM_PX);
-  const { inspecting: inspectingProcessRef, resumeFollow: resumeBottomFollow } = processScroll;
+  const { inspecting: inspectingProcessRef, resumeFollow } = processScroll;
+  const resumeBottomFollow = useCallback(() => {
+    mentionPositionLocked.current = false;
+    resumeFollow();
+  }, [resumeFollow]);
   const [nearBottom, setNearBottom] = useState(true);
   const previousScrollTop = useRef(0);
   const jumpDown = useJumpToBottomVisibility();
@@ -383,6 +389,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     else element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
   };
   const interruptJumpToBottom = () => {
+    mentionPositionLocked.current = false;
     entryScroll.current.settled = true;
     jumpingToBottomRef.current = false;
     const element = scrollRef.current;
@@ -1718,8 +1725,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     stickToBottomRef.current = false;
     const personalMention = mentionJump.current === jumpTarget;
     mentionJump.current = null;
+    mentionPositionLocked.current = personalMention;
     if (personalMention) {
-      if (!locateGroupMessage(scroller, target)) return;
+      if (!locateGroupMessage(scroller, target)) { mentionPositionLocked.current = false; return; }
     } else {
       const targetRect = target.getBoundingClientRect();
       const scrollRect = scroller.getBoundingClientRect();
@@ -1727,8 +1735,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         + (targetRect.height - scroller.clientHeight) / 2;
       scroller.scrollTop = Math.max(0, Math.min(centeredTop, scroller.scrollHeight - scroller.clientHeight));
     }
-    viewportRef.current?.reconcileViewport(target.closest<HTMLElement>('[data-render-item-key]') ?? undefined);
-    target.focus({ preventScroll: true });
+    if (!personalMention) {
+      viewportRef.current?.reconcileViewport(target.closest<HTMLElement>('[data-render-item-key]') ?? undefined);
+      target.focus({ preventScroll: true });
+    }
     resumeMentionReading();
     setHighlightIsMention(personalMention);
     setHighlightId(jumpTarget);
@@ -2154,7 +2164,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX;
           if (separate && !page.failed && element.scrollHeight - element.scrollTop - element.clientHeight <= element.clientHeight) loadForward();
           if (atBottom) jumpingToBottomRef.current = false;
-          stickToBottomRef.current = !separate && (jumpingToBottomRef.current || following);
+          stickToBottomRef.current = !mentionPositionLocked.current && !separate && (jumpingToBottomRef.current || following);
           setNearBottom(atBottom);
           jumpDown.onScroll(element.scrollTop - previousScrollTop.current, atBottom);
           previousScrollTop.current = element.scrollTop;
