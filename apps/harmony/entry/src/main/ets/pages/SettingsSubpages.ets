@@ -15,6 +15,7 @@ import {
   DeletionChallenge,
   DiagnosticRow,
   GiftCardPreview,
+  GiftCardRedeemOutcome,
   OnlineHostItem,
   ProviderShareGroup,
   ProviderShareItem,
@@ -141,12 +142,14 @@ export struct GiftCardSheet {
   @State private code: string = '';
   @State private busy: boolean = false;
   @State private preview?: GiftCardPreview = undefined;
+  @State private outcome?: GiftCardRedeemOutcome = undefined;
   @State private failure: string = '';
 
   private async checkCode(): Promise<void> {
     if (!this.service || this.busy || !this.code.trim()) return;
     this.busy = true;
     this.failure = '';
+    this.outcome = undefined;
     try {
       this.preview = await this.service.previewGiftCard(this.code.trim());
     } catch (e) {
@@ -163,8 +166,15 @@ export struct GiftCardSheet {
     this.failure = '';
     try {
       const outcome = await this.service.redeemGiftCard(this.code.trim());
-      this.getUIContext().getPromptAction().showToast({ message: outcome.message || $r('app.string.gift_card_redeemed') });
-      this.close();
+      this.outcome = outcome;
+      if (outcome.state === 'PENDING') {
+        this.getUIContext().getPromptAction().showToast({ message: outcome.title || outcome.message });
+      } else {
+        this.getUIContext().getPromptAction().showToast({
+          message: outcome.title || outcome.message || $r('app.string.gift_card_redeemed'),
+        });
+        this.close();
+      }
     } catch (e) {
       this.failure = (e as Error).message || '';
     } finally {
@@ -178,9 +188,17 @@ export struct GiftCardSheet {
       Text($r('app.string.gift_card_hint')).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).width('100%')
       TextInput({ text: this.code, placeholder: $r('app.string.gift_card_placeholder') })
         .id('gift-card-input').fontSize(16 * this.uiScale).fontColor($r('app.color.ink')).backgroundColor($r('app.color.chip'))
-        .onChange((v: string) => { this.code = v; this.preview = undefined; })
+        .onChange((v: string) => { this.code = v; this.preview = undefined; this.outcome = undefined; })
       if (this.failure) {
         Text(this.failure).fontSize(13 * this.uiScale).fontColor($r('app.color.danger')).width('100%')
+      }
+      if (this.outcome && this.outcome.state === 'PENDING') {
+        Column({ space: 4 }) {
+          Text(this.outcome.title).fontSize(15 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).width('100%')
+          if (this.outcome.message) {
+            Text(this.outcome.message).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).width('100%')
+          }
+        }.width('100%').padding(12).backgroundColor($r('app.color.chip')).borderRadius(12)
       }
       if (this.preview) {
         Column({ space: 4 }) {
@@ -195,7 +213,7 @@ export struct GiftCardSheet {
       }
       Row({ space: 8 }) {
         PillAction({ label: $r('app.string.gift_card_preview'), available: !this.busy && !!this.code.trim(), onTap: () => this.checkCode() })
-        PillAction({ label: $r('app.string.gift_card_redeem'), prominent: true, available: !this.busy && !!this.code.trim(), onTap: () => this.redeem() }).id('gift-card-redeem')
+        PillAction({ label: $r('app.string.gift_card_redeem'), prominent: true, available: !this.busy && !!this.code.trim() && !this.outcome, onTap: () => this.redeem() }).id('gift-card-redeem')
       }.width('100%')
     }.width('100%').padding(16)
   }

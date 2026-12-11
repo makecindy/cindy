@@ -8,6 +8,7 @@ import {
   normalizeScheduleRuns,
   resolveRemoteText,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
+  REMOTE_RESOURCE_INVOKE_CHANNEL,
   createPluginManagementClient,
   marketItemMatchesPlugin,
   DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL,
@@ -218,7 +219,11 @@ class ManagementView {
   async listSessionImports(hostId) {
     try {
       const page = await this.peerOn(hostId, 'maker:remote-resources:list', [
-        { collectionId: 'session-import', client: { primitives: ['session-import', 'session-import-sources-v2'] }, limit: 100 },
+        {
+          collectionId: 'session-import',
+          client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-import', 'session-import-sources-v2'], locale: this.app.locale },
+          limit: 100,
+        },
       ]);
       const items = Array.isArray(page?.items)
         ? page.items.filter(i => i?.ref?.id).map(i => ({
@@ -238,8 +243,13 @@ class ManagementView {
   async importSessions(hostId, keys) {
     const clean = (Array.isArray(keys) ? keys : []).map(k => String(k || '').trim()).filter(Boolean);
     if (!clean.length) fail();
-    const res = await this.peerOn(hostId, 'maker:remote-resources:action', [
-      { collectionId: 'session-import', actionId: 'import', input: { keys: clean }, client: { primitives: ['session-import', 'session-import-sources-v2'] } },
+    const res = await this.peerOn(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
+      {
+        collectionId: 'session-import',
+        actionId: 'import',
+        input: { keys: clean },
+        client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-import', 'session-import-sources-v2'], locale: this.app.locale },
+      },
     ]);
     const effects = Array.isArray(res?.effects) ? res.effects : [];
     const open = effects.find(e => e?.kind === 'open-session' && e.sessionId);
@@ -557,9 +567,9 @@ class ManagementView {
   }
   async pluginReadme(pluginId) {
     if (!pluginId) fail();
-    const reply = await this.peer('maker:remote-resources:action', [
+    const reply = await this.peer(REMOTE_RESOURCE_INVOKE_CHANNEL, [
       {
-        client: { protocolVersion: 1, primitives: [], locale: this.app.locale },
+        client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [], locale: this.app.locale },
         collectionId: 'plugins',
         resourceRef: { collectionId: 'plugins', kind: 'plugin', id: pluginId },
         actionId: 'readme:get',
@@ -573,7 +583,7 @@ class ManagementView {
   }
   async runPluginAction(pluginId, actionId, values = {}) {
     if (!pluginId || !actionId) fail();
-    const res = await this.peer('maker:remote-resources:action', [
+    const res = await this.peer(REMOTE_RESOURCE_INVOKE_CHANNEL, [
       {
         client: this.descriptor,
         collectionId: 'plugins',

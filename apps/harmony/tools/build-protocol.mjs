@@ -37,6 +37,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
   const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
   const models = JSON.parse(readFileSync(resolve(directory, 'models.json'), 'utf8'));
+  const giftCard = JSON.parse(readFileSync(resolve(directory, 'giftCard.json'), 'utf8'));
   managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
@@ -72,6 +73,16 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
       collapse: message.renderer.collapse,
       expandMessage: message.renderer.expandMessage,
       collapseMessage: message.renderer.collapseMessage,
+    },
+    giftCard: {
+      title: giftCard.title,
+      from: giftCard.from,
+      doneTitle: giftCard.doneTitle,
+      doneDescriptionNoDate: giftCard.doneDescriptionNoDate,
+      doneDescriptionPurchased: giftCard.doneDescriptionPurchased,
+      pendingTitle: giftCard.pendingTitle,
+      pendingDescription: giftCard.pendingDescription,
+      pendingDescriptionPurchased: giftCard.pendingDescriptionPurchased,
     },
     today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
 }
@@ -248,7 +259,9 @@ const bundle = await build({
       export { isPayloadDesktopLocalMediaUrl } from './packages/maker-shared/src/payloadSummary.ts';
       export { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot } from './apps/mobile/src/session/mobileVoiceDictionarySnapshot.ts';
       export { DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
-      export { REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
+      export { REMOTE_RESOURCE_PROTOCOL_VERSION, REMOTE_RESOURCE_INVOKE_CHANNEL, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
+      export { projectGiftCardPreview, projectGiftCardRedemption, giftCardCodeFromInput, giftCardCodeRegion, giftCardFaceName } from './packages/maker-shared/src/giftCard.ts';
+      export { giftCardAmountLabel } from './packages/maker-shared/src/giftCardAmount.ts';
       export { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from './packages/maker-shared/src/htmlPreviewCsp.ts';
       export { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES } from './apps/mobile/src/session/htmlDirectorySnapshot.ts';
       export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';

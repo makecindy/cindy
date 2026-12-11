@@ -35,12 +35,19 @@ export interface GiftCardPreview {
   amountLabel: string;
   status: string;
   note: string;
+  senderName: string;
+  message: string;
+  destination: 'PROMOTIONAL' | 'PURCHASED';
 }
 
 export interface GiftCardRedeemOutcome {
   ok: boolean;
+  state: 'APPLIED' | 'PENDING';
   amountLabel: string;
+  title: string;
   message: string;
+  expiresAt: string;
+  destination: 'PROMOTIONAL' | 'PURCHASED';
 }
 
 export interface ProviderShareMember {

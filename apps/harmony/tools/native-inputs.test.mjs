@@ -196,6 +196,13 @@ test('retry an ambiguous PUT against one private object and release staging file
     await assert.rejects(pick([]),/lost reply/);
     const file=await pick([]);await pick([file]);
     assert.equal(presigns,1);assert.equal(attempts,2);assert.equal(closed,3);assert.equal(copies.size,0);
+    const bareTransfer = { cancelled: false };
+    const bareFile = await uploadFile(ctx, 'file://docs/retry.txt', async () => 'secret', bareTransfer, []);
+    assert.equal(bareFile.name, file.name);
+    assert.equal(bareFile.sha256, file.sha256);
+    assert.equal(bareFile.ossRef, file.ossRef);
+    assert.ok(bareTransfer.tickets instanceof Map);
+    assert.equal(presigns, 2);
 
     const id = 'aa000000-0000-4000-8000-000000000098', calls = [];
     const transfer = { tickets: new Map() };

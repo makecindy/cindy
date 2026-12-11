@@ -360,7 +360,7 @@ export class GuestTasks {
     if (!Array.isArray(uris) || !uris.length) return [];
     const uploaded = [];
     const files = [...existing];
-    const transfer = { cancelled: false };
+    const transfer = { cancelled: false, tickets: new Map() };
     for (const uri of uris.slice(0, remaining)) {
       if (this.active !== a) throw feedbackError('guest_closed');
       const item = await this.app.native.uploadFile(this.app.context, uri, () => this.app.token(), transfer, files);

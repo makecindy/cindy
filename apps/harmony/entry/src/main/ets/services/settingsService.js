@@ -1,9 +1,29 @@
 import { accountUrl, request } from './platform';
 import { openControllerLink } from './controllerLink';
 import { feedbackError } from './interfaceFeedback';
+import { managementText } from './homeManagement';
+import {
+  giftCardAmountLabel,
+  giftCardCodeFromInput,
+  giftCardCodeRegion,
+  giftCardFaceName,
+  projectGiftCardPreview,
+  projectGiftCardRedemption,
+} from './protocol.generated';
 
 const VOICE_DICT_MUTATE = 'device-link:voice:dictionary:mutate';
 const PROVIDER_GROUP_REMOTE = 'provider-group:remote';
+
+function giftCardCurrency(code) {
+  const region = giftCardCodeRegion(code);
+  if (region === 'cn') return 'CNY';
+  if (region === 'global') return 'USD';
+  return /\.cn(?:\/|$)/i.test(String(accountUrl || '')) ? 'CNY' : 'USD';
+}
+
+function formatGiftCardAmount(amount, code) {
+  return giftCardAmountLabel(amount, giftCardCurrency(code)) || amount;
+}
 
 function cleanAliases(raw) {
   if (!Array.isArray(raw)) return [];
@@ -137,26 +157,51 @@ export class SettingsService {
   async previewGiftCard(code) {
     const trimmed = String(code || '').trim();
     if (!trimmed) throw new Error('请输入兑换码');
+    const normalized = giftCardCodeFromInput(trimmed) || trimmed;
     const token = await this.app.token();
-    const raw = await request(accountUrl + '/api/gift-cards/preview', { code: trimmed }, token, 'POST');
+    const raw = await request(accountUrl + '/api/gift-cards/preview', { code: normalized }, token, 'POST');
+    const { card } = projectGiftCardPreview(raw);
+    const locale = this.app.locale || 'zh-CN';
+    const faceTitle = card.face ? giftCardFaceName(card.face.names, locale) : null;
+    const senderNote = card.senderName ? managementText(locale, 'giftCard.from', { sender: card.senderName }) : '';
+    const note = [senderNote, card.message || ''].filter(Boolean).join(' · ');
     return {
-      code: trimmed,
-      title: String(raw?.title || raw?.name || raw?.card?.title || 'Cindy 礼品卡'),
-      amountLabel: String(raw?.amountLabel || raw?.creditLabel || raw?.card?.amountLabel || raw?.amount || ''),
-      status: String(raw?.status || raw?.card?.status || 'ready'),
-      note: String(raw?.description || raw?.note || ''),
+      code: normalized,
+      title: faceTitle || managementText(locale, 'giftCard.title') || 'Cindy 礼品卡',
+      amountLabel: formatGiftCardAmount(card.amount, normalized),
+      status: card.status,
+      note,
+      senderName: card.senderName,
+      message: card.message || '',
+      destination: card.destination,
     };
   }
 
   async redeemGiftCard(code) {
     const trimmed = String(code || '').trim();
     if (!trimmed) throw new Error('请输入兑换码');
+    const normalized = giftCardCodeFromInput(trimmed) || trimmed;
     const token = await this.app.token();
-    const raw = await request(accountUrl + '/api/gift-cards/redeem', { code: trimmed }, token, 'POST');
+    const raw = await request(accountUrl + '/api/gift-cards/redeem', { code: normalized }, token, 'POST');
+    const { card, credit } = projectGiftCardRedemption(raw);
+    const locale = this.app.locale || 'zh-CN';
+    const amountLabel = formatGiftCardAmount(credit.amount, normalized);
+    const purchased = card.destination === 'PURCHASED';
+    const pending = credit.state === 'PENDING';
+    const title = pending
+      ? managementText(locale, 'giftCard.pendingTitle')
+      : managementText(locale, 'giftCard.doneTitle', { amount: amountLabel });
+    const message = pending
+      ? managementText(locale, purchased ? 'giftCard.pendingDescriptionPurchased' : 'giftCard.pendingDescription', { amount: amountLabel })
+      : managementText(locale, purchased ? 'giftCard.doneDescriptionPurchased' : 'giftCard.doneDescriptionNoDate');
     return {
       ok: true,
-      amountLabel: String(raw?.credit?.amountLabel || raw?.amountLabel || raw?.amount || ''),
-      message: String(raw?.message || ''),
+      state: credit.state,
+      amountLabel,
+      title,
+      message,
+      expiresAt: credit.expiresAt || '',
+      destination: card.destination,
     };
   }
 

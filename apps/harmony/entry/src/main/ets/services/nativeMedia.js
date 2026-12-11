@@ -210,6 +210,7 @@ export async function uploadFile(ctx, uri, token, transfer, existing, chatApi, d
     const cached = existing.find(f => f.name === name && f.sha256 === sha256);
     if (cached) return cached;
     const fingerprint = sha256 + '/' + name;
+    transfer.tickets ??= new Map();
     let target = transfer.tickets.get(fingerprint);
     if (!target || Date.parse(target.expiresAt) <= Date.now() + 15000) {
       const access = await token(); check();

@@ -3954,7 +3954,18 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   assert.ok(peerCalls.some(([, ch, a]) => ch === 'maker:approval:respond' && a[1] === 'req-1' && a[2].approved === true));
 
   const att = { id: 'att-1', name: 'spec.png', mimeType: 'image/png', size: 120 };
-  await app.guestTasks.send('Look at this', undefined, [att]);
+  let guestTransfer;
+  app.native = {
+    pickFile: async () => ['file://spec.png'],
+    uploadFile: async (_ctx, _uri, _tok, transfer) => {
+      guestTransfer = transfer;
+      return att;
+    },
+  };
+  const pickedAtts = await app.guestTasks.pickAttachments('image');
+  assert.equal(pickedAtts.length, 1);
+  assert.ok(guestTransfer?.tickets instanceof Map);
+  await app.guestTasks.send('Look at this', undefined, pickedAtts);
   const enq = peerCalls.find(([, ch]) => ch === 'maker:input:enqueue');
   assert.equal(enq[2][1].attachments.length, 1);
   assert.equal(enq[2][1].attachments[0].id, 'att-1');
@@ -3976,8 +3987,56 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
     saveSession: async () => {},
     request: async (url, body, _token, method) => {
       httpCalls.push([method || 'GET', url, body]);
-      if (url.endsWith('/api/gift-cards/preview')) return { title: 'Pro Credit', amountLabel: '$20', status: 'ready' };
-      if (url.endsWith('/api/gift-cards/redeem')) return { ok: true, amountLabel: '$20' };
+      if (url.endsWith('/api/gift-cards/preview')) {
+        return {
+          card: {
+            status: 'AVAILABLE',
+            amount: '20',
+            faceCode: 'cindy',
+            face: null,
+            senderName: 'Alice',
+            message: 'Enjoy Cindy',
+            destination: 'PROMOTIONAL',
+            claimDeadline: '2099-01-01T00:00:00Z',
+            validityDays: 30,
+            claimedAt: null,
+          },
+        };
+      }
+      if (url.endsWith('/api/gift-cards/redeem')) {
+        if (body?.code === 'G123456789ABCDEF') {
+          return {
+            card: {
+              status: 'CLAIMED_BY_YOU',
+              amount: '25',
+              faceCode: 'cindy',
+              face: null,
+              senderName: 'Bob',
+              message: null,
+              destination: 'PURCHASED',
+              claimDeadline: null,
+              validityDays: null,
+              claimedAt: '2026-12-11T00:00:00Z',
+            },
+            credit: { state: 'PENDING', amount: '25', expiresAt: null },
+          };
+        }
+        return {
+          card: {
+            status: 'CLAIMED_BY_YOU',
+            amount: '20',
+            faceCode: 'cindy',
+            face: null,
+            senderName: 'Alice',
+            message: 'Enjoy Cindy',
+            destination: 'PROMOTIONAL',
+            claimDeadline: '2099-01-01T00:00:00Z',
+            validityDays: 30,
+            claimedAt: '2026-12-11T00:00:00Z',
+          },
+          credit: { state: 'APPLIED', amount: '20', expiresAt: '2099-02-01T00:00:00Z' },
+        };
+      }
       if (url.endsWith('/api/auth/account/deletion')) return { available: true, verification: { maskedTarget: '138****0000' } };
       if (url.endsWith('/api/auth/account/deletion/challenge')) return { challengeId: 'ch-1', receiptToken: 'rc-1', maskedTarget: '138****0000' };
       if (url.endsWith('/api/auth/account/deletion/confirm')) return { status: 'deleted' };
@@ -4041,10 +4100,22 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
   await app.settings.updateProviderShareMember('mac-1', 'sh-1', 'mem-1', 'pause-member');
 
-  const preview = await app.settings.previewGiftCard('GIFT-123');
-  assert.equal(preview.amountLabel, '$20');
-  const redeemed = await app.settings.redeemGiftCard('GIFT-123');
+  const preview = await app.settings.previewGiftCard('C123-4567-89AB-CDEF');
+  assert.equal(preview.code, 'C123456789ABCDEF');
+  assert.equal(preview.amountLabel, '¥20');
+  assert.equal(preview.status, 'AVAILABLE');
+  assert.equal(preview.senderName, 'Alice');
+  assert.ok(preview.note.includes('Alice'));
+  const redeemed = await app.settings.redeemGiftCard('C123-4567-89AB-CDEF');
   assert.equal(redeemed.ok, true);
+  assert.equal(redeemed.state, 'APPLIED');
+  assert.equal(redeemed.amountLabel, '¥20');
+  assert.ok(redeemed.title.includes('¥20'));
+  const pending = await app.settings.redeemGiftCard('G123-4567-89AB-CDEF');
+  assert.equal(pending.ok, true);
+  assert.equal(pending.state, 'PENDING');
+  assert.equal(pending.amountLabel, '$25');
+  assert.ok(pending.message.includes('$25'));
 
   const avail = await app.settings.accountDeletionAvailability();
   assert.equal(avail.available, true);
@@ -4081,9 +4152,11 @@ test('management view supports peer update, machine status, session import and s
         return { ok: true, result: { cpu: { busyPercent: 32.4 }, memory: { totalBytes: 17179869184, availableBytes: 8589934592 }, disk: { freeBytes: 107374182400 }, runningTasks: 2 } };
       }
       if (channel === 'maker:remote-resources:list' && args[0].collectionId === 'session-import') {
+        assert.equal(args[0].client?.protocolVersion, 1);
         return { ok: true, result: { collectionId: 'session-import', items: [{ ref: { id: 'codex:1' }, display: { title: 'Imported Chat', subtitle: 'Codex' } }] } };
       }
-      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'import') {
+      if (channel === 'maker:remote-resources:invoke' && args[0].actionId === 'import') {
+        assert.equal(args[0].client?.protocolVersion, 1);
         return { ok: true, result: { effects: [{ kind: 'open-session', sessionId: 'sess-imp-1' }] } };
       }
       if (channel === 'maker:schedule:list') return { ok: true, result: [{ id: 'sch-1', name: 'Daily', status: 'active' }] };
@@ -4163,7 +4236,16 @@ test('group profile management updates topic, description, assistant, avatar and
   await app.manageGroup('topic', '', 'Launch Q4');
   await app.manageGroup('description', '', 'Release checklist');
   await app.manageGroup('assistant', '', 'false');
-  await app.manageGroup('avatar', '', 'https://img.example.invalid/a.png');
+  let avatarTransfer;
+  app.native = {
+    pickFile: async () => ['file://avatar.png'],
+    uploadFile: async (_ctx, _uri, _tok, transfer) => {
+      avatarTransfer = transfer;
+      return { ossRef: 'https://img.example.invalid/a.png' };
+    },
+  };
+  assert.equal(await comps.actions.pickGroupAvatar(room), true);
+  assert.ok(avatarTransfer?.tickets instanceof Map);
   await app.revokeGroupInvitation();
 
   assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.topic === 'Launch Q4' && b.expectedRevision === 4));
@@ -4201,10 +4283,10 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
           },
         };
       }
-      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'readme:get') {
+      if (channel === 'maker:remote-resources:invoke' && args[0].actionId === 'readme:get') {
         return { ok: true, result: { result: { markdown: '# GitHub Plugin\nHello' } } };
       }
-      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'configure') {
+      if (channel === 'maker:remote-resources:invoke' && args[0].actionId === 'configure') {
         return { ok: true, result: { effects: [{ kind: 'toast', message: 'Saved' }] } };
       }
       if (channel === 'maker:plugins:list') {
@@ -4322,12 +4404,12 @@ test('companion details handles profile, memories, import flow and voice call se
           };
         }
       }
-      if (channel === 'maker:remote-resources:action') {
+      if (channel === 'maker:remote-resources:invoke') {
         actionsSent.push(args[0]);
         if (args[0]?.collectionId === 'companion-import') {
           return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { result: { status: 'completed', companionRef: { id: 'bot-imported' }, checks: [] } } }] } };
         }
-        return { ok: true, result: { ok: true, effects: [{ type: 'toast', message: 'Updated' }] } };
+        return { ok: true, result: { ok: true, effects: [{ kind: 'toast', message: 'Updated' }] } };
       }
       if (channel === 'device-link:voice:call') {
         const req = args[0];

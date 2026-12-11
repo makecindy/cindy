@@ -1,6 +1,6 @@
 import util from '@ohos.util';
 import { openControllerLink } from './controllerLink';
-import { REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './protocol.generated';
+import { REMOTE_RESOURCE_PROTOCOL_VERSION, REMOTE_RESOURCE_INVOKE_CHANNEL, resolveRemoteText } from './protocol.generated';
 import { feedbackError } from './interfaceFeedback';
 
 const TEAMMATES_COLLECTION = 'teammates';
@@ -228,7 +228,7 @@ export class CompanionDetailsService {
   async runProfileAction(hostId, resourceId, actionId, input, expectedRevision) {
     if (!hostId || !resourceId || !actionId) throw feedbackError('action_unavailable');
     const locale = this.ws.locale || 'zh-CN';
-    const raw = await this.invoke(hostId, 'maker:remote-resources:action', [
+    const raw = await this.invoke(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
       {
         collectionId: TEAMMATES_COLLECTION,
         resourceRef: { collectionId: TEAMMATES_COLLECTION, kind: 'bot', id: resourceId },
@@ -239,7 +239,7 @@ export class CompanionDetailsService {
       },
     ]);
     const toast = Array.isArray(raw?.effects)
-      ? raw.effects.find((e) => e && e.type === 'toast')
+      ? raw.effects.find((e) => e && (e.kind === 'toast' || e.type === 'toast'))
       : null;
     return {
       ok: raw?.ok !== false,
@@ -376,7 +376,7 @@ export class CompanionDetailsService {
 
   async executeImport(hostId, sourceId, options) {
     const requestId = safeString(options?.requestId) || util.generateRandomUUID(true);
-    const raw = await this.invoke(hostId, 'maker:remote-resources:action', [
+    const raw = await this.invoke(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
       {
         collectionId: IMPORT_COLLECTION,
         resourceRef: { collectionId: IMPORT_COLLECTION, kind: 'import', id: 'preview:' + sourceId },

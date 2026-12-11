@@ -256,7 +256,13 @@ export class RoomActions {
     }
     const uris = await this.app.native.pickFile(this.app.context, true, 1, false);
     if (!Array.isArray(uris) || !uris.length) return false;
-    const uploaded = await this.app.native.uploadFile(this.app.context, uris[0], () => this.app.token(), { cancelled: false }, []);
+    const uploaded = await this.app.native.uploadFile(
+      this.app.context,
+      uris[0],
+      () => this.app.token(),
+      { cancelled: false, tickets: new Map() },
+      [],
+    );
     this.current(room);
     const ref = uploaded?.ossRef || uploaded?.url || uploaded?.uri || '';
     if (!ref) throw feedbackError('action_unavailable');
