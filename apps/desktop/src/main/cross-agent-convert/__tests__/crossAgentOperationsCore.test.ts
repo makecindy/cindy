@@ -122,3 +122,26 @@ it('bounds plan retention across callers and expires plans', async () => {
   now = 30 * 60_000;
   await expect(operations.convert(caller(128), [item])).rejects.toThrow('UNKNOWN_ITEMS');
 });
+
+it('rechecks the caller before returning a conversion summary even without step events', async () => {
+  await writeFile(path.join(project, 'CLAUDE.md'), '# Rules\n');
+  const finished = Promise.withResolvers<void>();
+  const result = Promise.withResolvers<{ total: number; successCount: number; skippedCount: number; failedCount: number }>();
+  let current = true;
+  const operations = createCrossAgentOperations({
+    emitStep: () => {},
+    convert: async () => {
+      finished.resolve();
+      return result.promise;
+    },
+  });
+  const caller = { caller: 'renderer:7', assertCurrent() { if (!current) throw new Error('OWNER_CHANGED'); } };
+  const { items } = await operations.detect(caller, project, 'codex');
+  expect(items).toHaveLength(1);
+  const conversion = operations.convert(caller, items);
+  const rejected = expect(conversion).rejects.toThrow('OWNER_CHANGED');
+  await finished.promise;
+  current = false;
+  result.resolve({ total: 1, successCount: 1, skippedCount: 0, failedCount: 0 });
+  await rejected;
+});

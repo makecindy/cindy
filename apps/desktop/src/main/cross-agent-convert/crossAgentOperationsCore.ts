@@ -119,7 +119,10 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
       if (!plan) throw new Error('[UNKNOWN_ITEMS]');
       const current = new Set((await detect({ workingDir: plan.workingDir, agentKind: plan.agentKind })).items.map(itemFingerprint));
       call.assertCurrent();
-      const emit = (event: MigrationStepEvent) => ports.emitStep(call.caller, event);
+      const emit = (event: MigrationStepEvent) => {
+        call.assertCurrent();
+        ports.emitStep(call.caller, event);
+      };
       const accepted: MigrationItem[] = [];
       let skippedCount = 0;
       let failedCount = 0;
@@ -138,10 +141,8 @@ export function createCrossAgentOperations(ports: CrossAgentOperationPorts) {
         }
       }
       call.assertCurrent();
-      const summary = await convert(accepted, event => {
-        if (event.status === 'running') call.assertCurrent();
-        emit(event);
-      });
+      const summary = await convert(accepted, emit);
+      call.assertCurrent();
       return {
         total: requested.length,
         successCount: summary.successCount,

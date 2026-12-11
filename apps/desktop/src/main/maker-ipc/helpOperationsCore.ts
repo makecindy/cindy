@@ -437,6 +437,7 @@ export function createHelpFeedbackDrafts(ports: { file(): string; now?(): Date }
       } finally {
         await fs.rm(staged, { force: true });
       }
+      assertWritable();
       log.info('feedback draft saved', {
         id: draft.id,
         locale: draft.locale,

@@ -188,6 +188,69 @@ test('branch preference writes recheck write admission after queuing and before 
   assert.equal(f.published.length, 1);
 });
 
+test('branch preference rejects a stale reply and push after the preference was committed', async context => {
+  const state = await fixture(context);
+  const baseRepo = path.join(state.root, 'repo');
+  const file = path.join(state.root, 'new-maker-worktree-branch-preferences.json');
+  const rename = fs.rename;
+  context.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
+    await rename(...args);
+    if (args[1] === file) {
+      state.setHeld(true);
+      state.setHeld(false);
+    }
+  });
+  await assert.rejects(async () => state.tools['maker:apply-new-maker-worktree-branch-pref'](state.call(), {
+    baseRepo, sourceBranch: 'committed',
+  }), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(state.published, []);
+  assert.deepEqual(await state.tools['maker:get-new-maker-worktree-branch-pref'](state.call(), { baseRepo }), {
+    baseRepo, sourceBranch: 'committed', revision: 1,
+  });
+});
+
+test('feedback draft rejects a stale owner reply without rolling back the committed draft', async context => {
+  const state = await fixture(context);
+  const file = path.join(state.root, 'help-feedback-drafts.json');
+  const rename = fs.rename;
+  context.mock.method(fs, 'rename', async (...args: Parameters<typeof fs.rename>) => {
+    await rename(...args);
+    if (args[1] === file) state.switchOwner();
+  });
+  const draft = { question: 'q', answer: '', title: 'feedback', body: 'details', locale: 'en' };
+  await assert.rejects(async () => state.tools['maker:help:feedback:create'](state.call(), draft), { code: 'OWNER_CHANGED' });
+  const stored = JSON.parse(await readFile(file, 'utf8')) as { id: string; title: string }[];
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0]?.title, draft.title);
+  assert.ok(stored[0]?.id);
+  assert.deepEqual((await readdir(state.root)).sort(), ['help-feedback-drafts.json', 'owner', 'project']);
+});
+
+for (const code of ['OWNER_CHANGED', 'PRECONDITION_FAILED'] as const) {
+  test('conversion withholds the terminal step and summary after ' + code, async context => {
+    const state = await fixture(context);
+    const target = path.join(state.project, 'AGENTS.md');
+    await writeFile(path.join(state.project, 'CLAUDE.md'), '# Rules\n');
+    const detected = await state.tools['maker:cross-agent:detect'](state.call(), state.project, 'codex');
+    assert.equal(detected.items.length, 1);
+    const stage = fs.writeFile;
+    context.mock.method(fs, 'writeFile', async (...args: Parameters<typeof fs.writeFile>) => {
+      await stage(...args);
+      if (args[0] !== target) return;
+      if (code === 'OWNER_CHANGED') state.switchOwner();
+      else {
+        state.setHeld(true);
+        state.setHeld(false);
+      }
+    });
+    await assert.rejects(async () => state.tools['maker:cross-agent:convert'](state.call(), detected.items), { code });
+    assert.equal(await readFile(target, 'utf8'), '# Rules\n');
+    assert.deepEqual(state.published, [{
+      channel: 'maker:cross-agent:step', payload: { itemId: detected.items[0]?.id, status: 'running' },
+    }]);
+  });
+}
+
 test('read paths recheck the account and hold generation and never rewrite a snapshot', async t => {
   const f = await fixture(t);
   const snapshotFile = path.join(f.ownerDir, 'my-issues-snapshot.json');

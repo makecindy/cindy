@@ -47,17 +47,14 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
     if (!call.assertCallerAuthorized) throwIpcError('PERMISSION_DENIED', 'Trusted Cindy caller required');
     call.assertCallerAuthorized();
   };
-  const assertReplyCurrent = (call: Call) => {
-    call.signal.throwIfAborted();
-    authorize(call);
-    if (authority.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(call.owner, authority.readOwnerStamp()))
-      throwIpcError('OWNER_CHANGED', 'Active account changed');
-  };
   const readGuard = (call: Call): Guard => {
     authorize(call);
     const holdGeneration = authority.profileHoldGeneration();
     const check = () => {
-      assertReplyCurrent(call);
+      call.signal.throwIfAborted();
+      authorize(call);
+      if (authority.isOwnerBoundaryPending() || !matchesHostIpcOwnerStamp(call.owner, authority.readOwnerStamp()))
+        throwIpcError('OWNER_CHANGED', 'Active account changed');
       if (authority.profileHoldGeneration() !== holdGeneration)
         throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed while the request was waiting');
     };
@@ -94,6 +91,7 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
 
   const branchPreference = (call: Call, channel: string, request: unknown) => {
     const handlers = new Map<string, IpcHandler>();
+    let checkWrite: Guard;
     registerNewMakerWorktreeBranchPreferenceHandler({ handle: (name, handler) => handlers.set(name, handler) }, {
       isDeviceLinkInvoke: () => false,
       assertTrustedCaller: () => authorize(call),
@@ -103,13 +101,14 @@ export function createHostSessionTools(ports: SessionToolsPorts) {
         check();
         return preference;
       },
-      async applyPreference(input) {
-        const check = writeGuard(call);
-        const snapshot = await ports.branchPreferences.apply(input, check);
-        assertReplyCurrent(call);
-        return snapshot;
+      applyPreference(input) {
+        checkWrite = writeGuard(call);
+        return ports.branchPreferences.apply(input, checkWrite);
       },
-      broadcast: (name, snapshot) => ports.publish(name, snapshot),
+      broadcast(name, snapshot) {
+        checkWrite();
+        ports.publish(name, snapshot);
+      },
     });
     return handlers.get(channel)!(undefined, request);
   };
