@@ -6,6 +6,7 @@ export const GHOST_MANIFEST_MAX_BYTES = 512 * 1024;
 export interface ReadBoundedFileOptions {
   noFollowFlag?: number | null;
   containWithin?: string;
+  attestOpenFile?: (fd: number) => Promise<boolean>;
   nonBlocking?: boolean;
   rejectHardLinks?: boolean;
   verifyContentStability?: boolean;
@@ -180,6 +181,7 @@ export async function readBoundedFileNoFollowWithStat(
     if (options?.containWithin !== undefined) {
       if (!(await verifyStillWithinRoot(stat, filePath, options.containWithin))) return null;
     }
+    if (options?.attestOpenFile && !(await options.attestOpenFile(handle.fd))) return null;
     if (options?.maxBytesForPrefix) {
       const prefix = await readToLength(handle, Math.min(Number(stat.size), 4096));
       const limit = options.maxBytesForPrefix(prefix);

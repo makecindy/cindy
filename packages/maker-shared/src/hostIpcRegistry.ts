@@ -68,6 +68,7 @@ import { PROFILE_IPC } from './hostIpcEntries/profile.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
+import { SAVED_SETTINGS_IPC } from './hostIpcEntries/savedSettings.js';
 import { SESSION_ACTIONS_IPC } from './hostIpcEntries/sessionActions.js';
 import { SESSION_READS_IPC } from './hostIpcEntries/sessionReads.js';
 import { SESSION_TASK_SUMMARY_IPC } from './hostIpcEntries/sessionTaskSummary.js';
@@ -283,6 +284,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
+  'saved-settings': SAVED_SETTINGS_IPC,
   'session-actions': SESSION_ACTIONS_IPC,
   'session-reads': SESSION_READS_IPC,
   'session-task-summary': SESSION_TASK_SUMMARY_IPC,
@@ -293,6 +295,10 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);
 
 export const HOST_IPC_ENTRIES: readonly HostIpcEntry[] = Object.values(HOST_IPC_FAMILIES).flat().sort(byChannel);
+
+export function isSavedSettingsRead(channel: string): boolean {
+  return SAVED_SETTINGS_IPC.some(entry => entry.channel === channel);
+}
 
 export function findHostIpcEntry(channel: string, entries = HOST_IPC_ENTRIES): HostIpcEntry | undefined {
   return entries.find((entry) => entry.channel === channel);

@@ -373,7 +373,7 @@
 | `codex-micro-guard:set-enabled` | invoke | B（本机输入设备与语音） | 窗口本地照常处理 | 0 | `worklouder-codex/index.ts` |
 | `companion-import` | invoke | C-两段式（窗口做界面动作，数据调 Host）（伙伴与 IM，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog、shell；窗口做界面动作，数据那一半调 Host） | — | 1 | `bot-import/registration.ts` |
 | `companion-wallpapers:delete-entry` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `appearance-settings-ipc.ts` |
-| `companion-wallpapers:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `appearance-settings-ipc.ts` |
+| `companion-wallpapers:get` | invoke | contract | — | 0 | `appearance-settings-ipc.ts` 等 2 个文件 |
 | `companion-wallpapers:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 两次快照都未注册（按需注册或未走到） | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host）（未登记前缀，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `appearance-settings-ipc.ts` |
 | `companion-wallpapers:remove-wallpaper` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `appearance-settings-ipc.ts` |
@@ -825,7 +825,7 @@
 | `maker:agent:pi-kernel-install` | invoke | contract | — | 0 | `maker-ipc/pi-kernel.ts` 等 2 个文件 |
 | `maker:agent:pi-kernel-state` | invoke | contract | — | 2 | `maker-ipc/pi-kernel.ts` 等 2 个文件 |
 | `maker:agent:status` | invoke | contract | — | 13 | `maker-ipc/statusHandlers.ts` |
-| `maker:android:get-config` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/androidHandlers.ts` |
+| `maker:android:get-config` | invoke | contract | — | 1 | `maker-ipc/androidHandlers.ts` 等 2 个文件 |
 | `maker:android:prepare-adb` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |
 | `maker:android:set-adb-path` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |
 | `maker:android:set-default-device` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |
@@ -1084,7 +1084,7 @@
 | `maker:local-model:set-in-picker` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:local-model:start` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
 | `maker:local-model:status` | invoke | A（供应商与模型） | — | 0 | `local-model-runtime/ipc.ts` |
-| `maker:lsp-mode:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
+| `maker:lsp-mode:get` | invoke | contract | — | 1 | `bootstrap-electron.ts` |
 | `maker:lsp-mode:set` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `maker:machine:status` | invoke | C-设备互联（两半已接通）（远端调用由 Host 的 device-link 注册并执行） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
@@ -1500,7 +1500,7 @@
 | `provider-group:command` | invoke | A（供应商与模型） | — | 16 | `provider-group/ipc.ts` |
 | `provider-share:command` | invoke | A（供应商与模型） | — | 4 | `device-link/providerShareRuntime.ts` |
 | `provider-share:export-roster` | invoke | C-两段式（窗口做界面动作，数据调 Host）（供应商与模型，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `device-link/providerShareRuntime.ts` |
-| `provider-share:read-received-notes` | invoke | A（供应商与模型） | — | 0 | `device-link/providerShareRuntime.ts` |
+| `provider-share:read-received-notes` | invoke | contract | — | 0 | `device-link/providerShareRuntime.ts` 等 2 个文件 |
 | `provider-share:set-received-note` | invoke | A（供应商与模型） | — | 0 | `device-link/providerShareRuntime.ts` |
 | `quota-tray:event` | event | B（Windows 托盘额度面板：只属于面板窗口自身的事件（就绪、绘制、尺寸与收起），只有发出事件的那个面板窗口能收到） | 两次快照都未注册（按需注册或未走到） | 0 | `quota-overview/windowsPanel.ts` |
 | `read-file-bytes` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
@@ -1864,7 +1864,7 @@
 | `wechatBot:authorize` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `wechatBot:cancel-authorization` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `wechatBot:choose-working-directory` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `im/index.ts` |
-| `wechatBot:get-channel-settings` | invoke | A（伙伴与 IM） | — | 1 | `im/index.ts` |
+| `wechatBot:get-channel-settings` | invoke | contract | — | 1 | `im/index.ts` 等 2 个文件 |
 | `wechatBot:get-state` | invoke | A（伙伴与 IM） | — | 1 | `im/index.ts` |
 | `wechatBot:reset-working-directory` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |
 | `wechatBot:set-companion` | invoke | A（伙伴与 IM） | — | 0 | `im/index.ts` |

@@ -41,6 +41,7 @@ import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
+import { savedSettingsFamily } from './saved-settings.js';
 import { sessionActionsFamily } from './session-actions.js';
 import { sessionReadsAssembly } from './session-reads.js';
 import { sessionTaskSummaryFamily } from './session-task-summary.js';
@@ -84,6 +85,7 @@ const families = [
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
+  savedSettingsFamily,
   sessionActionsFamily,
   sessionReadsAssembly,
   sessionTaskSummaryFamily,
