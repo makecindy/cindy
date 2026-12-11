@@ -27373,6 +27373,7 @@
     "turnSwitch": {
       "preflightUnavailable": "현재 소스를 사용할 수 없거나 할당량이 소진되어 전송 전 자동 전환됨",
       "sourceDisabled": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다",
+      "sourceDisabledCredits": "스마트 라우팅에서 {{source}}을(를) 꺼서 소스를 자동으로 바꿨습니다. 이번에는 credits를 사용합니다",
       "imageInput": "이미지가 포함되어 비전 지원 소스로 자동 전환됨",
       "cacheExpired": "오래 쉬었다가 이어서 라우트에 따라 소스를 다시 선택함"
     },

@@ -27860,6 +27860,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",
       "sourceDisabled": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente",
+      "sourceDisabledCredits": "Desactivaste {{source}} en Enrutamiento inteligente; se cambió a otra fuente automáticamente. Esta vez se usan créditos",
       "imageInput": "El mensaje incluye imágenes; cambiado a una fuente con visión",
       "cacheExpired": "Tarea retomada tras una pausa larga; fuente reelegida según la ruta"
     },

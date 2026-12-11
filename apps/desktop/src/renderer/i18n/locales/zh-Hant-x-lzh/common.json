@@ -27373,6 +27373,7 @@
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
+      "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
     },

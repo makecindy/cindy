@@ -361,6 +361,7 @@ describe('applying a disabled-source switch before sending', () => {
 
   const translate = (key: string) => ({
     'modelGroups.turnSwitch.sourceDisabled': 'turned off {{source}}, moved',
+    'modelGroups.turnSwitch.sourceDisabledCredits': 'turned off {{source}}, moved, this session is using credits',
   } as Record<string, string>)[key] ?? key;
 
   function ports(decision: ModelGroupTurnDecision, applied = true) {
@@ -416,7 +417,15 @@ describe('applying a disabled-source switch before sending', () => {
       pluginName: 'OpenAI Auto',
       outcome: 'routed',
       modelName: 'GPT · openai-b',
-      reason: 'turned off OpenAI Auto, moved',
+      reason: 'turned off OpenAI Auto, moved, this session is using credits',
+    }), expect.any(String));
+  });
+
+  it('keeps the reason for a credits pick made for a different switch cause', async () => {
+    const { value, writeSwitchNote } = ports({ ...switchDecision, cause: 'preflight-unavailable', usesCredits: true });
+    await expect(runModelGroupBeforeSend(value, 's1')).resolves.toMatchObject({ switched: true });
+    expect(writeSwitchNote).toHaveBeenCalledWith('s1', expect.objectContaining({
+      reason: 'GPT · openai-a → modelGroups.turnSwitch.preflightUnavailable',
     }), expect.any(String));
   });
 
@@ -448,6 +457,11 @@ describe('applying a disabled-source switch before sending', () => {
     const en = createMainI18n(() => ['en']);
     expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', { source: 'OpenAI-Codex' }))
       .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically');
+    const credits = { source: 'OpenAI-Codex', usesCredits: true } as const;
+    expect(describeModelGroupTurnSwitchCause((key) => zh.t(key), 'source-disabled', credits))
+      .toBe('你在智能路由里关掉了 OpenAI-Codex，已自动换来源，这次用的是 credits');
+    expect(describeModelGroupTurnSwitchCause((key) => en.t(key), 'source-disabled', credits))
+      .toBe('You turned off OpenAI-Codex in Smart routing; switched to another source automatically. This session is using credits');
   });
 
   it('keeps the existing wording for the other causes', () => {

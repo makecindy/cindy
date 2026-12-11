@@ -35,6 +35,7 @@ export type ModelGroupTurnSwitchCause =
 
 export interface ModelGroupTurnSwitchNoteDetail {
   source: string;
+  usesCredits?: true;
 }
 
 export interface ModelGroupTurnCurrentRoute {
@@ -74,6 +75,7 @@ export interface ModelGroupTurnDecisionSwitch {
   fromLabel: string;
   toLabel: string;
   fromSource?: string;
+  usesCredits?: true;
   decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
@@ -304,6 +306,7 @@ export async function evaluateModelGroupBeforeSend(
       fromLabel,
       toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
       ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
+      ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
       ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
       target: {
         agentKind: chosen.agentKind,
