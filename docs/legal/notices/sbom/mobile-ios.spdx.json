@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/503fc707e8c1538cb9b0b531c66f418ad94bb5db79cfc06f5eb6fe1dc4c03e9b",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/4dde209b964746812f7879d63738228da65d48cd0906fe9de82ac07e54a59efb",
   "creationInfo": {
-    "created": "2026-12-10T23:15:23Z",
+    "created": "2026-12-11T00:09:25Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -3486,8 +3486,8 @@
     },
     {
       "name": "baseline-browser-mapping",
-      "SPDXID": "SPDXRef-Package-2f96ea77f41fe597",
-      "versionInfo": "2.10.43",
+      "SPDXID": "SPDXRef-Package-454ef5880ae7a205",
+      "versionInfo": "2.11.43",
       "downloadLocation": "https://github.com/web-platform-dx/baseline-browser-mapping",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -3497,7 +3497,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/baseline-browser-mapping@2.10.43"
+          "referenceLocator": "pkg:npm/baseline-browser-mapping@2.11.43"
         }
       ]
     },
@@ -11397,7 +11397,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-2f96ea77f41fe597"
+      "relatedSpdxElement": "SPDXRef-Package-454ef5880ae7a205"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

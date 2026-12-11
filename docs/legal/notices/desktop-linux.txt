@@ -2927,7 +2927,7 @@ SECTION 2: npm packages (943 packages)
 - prosemirror-tables@1.8.5 — MIT — https://github.com/ProseMirror/prosemirror-tables
 - prosemirror-transform@1.12.0 — MIT — https://github.com/prosemirror/prosemirror-transform
 - prosemirror-view@1.42.9 — MIT — https://code.haverbeke.berlin/prosemirror/prosemirror-view
-- protobufjs@7.6.5 — BSD-3-Clause — https://github.com/protobufjs/protobuf.js
+- protobufjs@7.6.6 — BSD-3-Clause — https://github.com/protobufjs/protobuf.js
 - proxy-addr@2.0.8 — MIT — https://github.com/jshttp/proxy-addr
 - pump@3.0.4 — MIT — https://github.com/mafintosh/pump
 - punycode@2.3.1 — MIT — https://github.com/mathiasbynens/punycode.js
@@ -17587,7 +17587,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[348] Applies to: npm:protobufjs@7.6.5
+[348] Applies to: npm:protobufjs@7.6.6
 ------------------------------------------------------------------------------
 This license applies to all parts of protobuf.js except those files
 either explicitly including or referencing a different license or
