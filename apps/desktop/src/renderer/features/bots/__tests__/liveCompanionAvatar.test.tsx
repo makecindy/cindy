@@ -474,7 +474,7 @@ describe('live companion avatar remote terminal holds', () => {
     render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={SESSION} remoteDeviceId="device-a" />);
     await flushPortraitSdk();
     expect(portraitState()).toBe('thinking');
-    act(() => {
+    await act(async () => {
       applyRemoteSessionActivity('device-a', {
         sessionId: SESSION,
         phase: 'completed',
@@ -483,20 +483,20 @@ describe('live companion avatar remote terminal holds', () => {
       });
     });
     expect(portraitState()).toBe('done');
-    act(() => {
+    await act(async () => {
       clearRemoteSessionActivity();
       setRemoteBotsSnapshot([rosterBot({ teammateActivity: { phase: 'completed' }, lastReplyAt: 1_000 })]);
     });
     expect(portraitState()).toBe('done');
-    act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS + 1);
     });
     expect(portraitState()).toBeNull();
-    act(() => {
+    await act(async () => {
       setRemoteBotsSnapshot([rosterBot({ teammateActivity: { phase: 'completed' }, lastReplyAt: 1_000 })]);
     });
     expect(portraitState()).toBeNull();
-    act(() => {
+    await act(async () => {
       setRemoteBotsSnapshot([rosterBot({ teammateActivity: { phase: 'completed' }, lastReplyAt: 8_000 })]);
     });
     expect(portraitState()).toBe('done');
@@ -629,17 +629,17 @@ describe('live companion avatar remote terminal holds', () => {
     render(<LiveCompanionAvatar companion={REMOTE_A} sessionId={tokenless} remoteDeviceId="device-a" />);
     await flushPortraitSdk();
     expect(portraitState()).toBe('thinking');
-    act(() => push('completed', { attention: true }));
+    await act(async () => push('completed', { attention: true }));
     expect(portraitState()).toBe('done');
-    act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(COMPANION_AVATAR_DONE_MS + 1);
     });
     expect(portraitState()).toBeNull();
-    act(() => push('completed', { attention: true }));
+    await act(async () => push('completed', { attention: true }));
     expect(portraitState()).toBeNull();
-    act(() => push('running', { workingPhase: 'replying', attention: false }));
+    await act(async () => push('running', { workingPhase: 'replying', attention: false }));
     expect(portraitState()).toBe('coding');
-    act(() => push('completed', { attention: true }));
+    await act(async () => push('completed', { attention: true }));
     expect(portraitState()).toBe('done');
   });
 

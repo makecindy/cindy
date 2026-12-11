@@ -36,6 +36,7 @@ const listeners = new Set<(deviceId?: string, sessionId?: string) => void>();
 const actionableListeners = new Set<() => void>();
 const activityByDevice = new Map<string, Map<string, RemoteSessionActivity>>();
 const liveGenerations = new Map<string, number>();
+let liveGenerationSequence = 0;
 const EMPTY_ACTIONABLE_REMOTE_ACTIVITIES: ReadonlyMap<string, RemoteSessionActivity> = new Map();
 let actionableRemoteActivities: ReadonlyMap<string, RemoteSessionActivity> = EMPTY_ACTIONABLE_REMOTE_ACTIVITIES;
 type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed: boolean };
@@ -138,8 +139,10 @@ export function getRemoteLiveGeneration(deviceId: string | null | undefined): nu
   return deviceId ? liveGenerations.get(deviceId) ?? 0 : 0;
 }
 
-function bumpRemoteLiveGeneration(deviceId: string): void {
-  liveGenerations.set(deviceId, getRemoteLiveGeneration(deviceId) + 1);
+function registerRemoteLiveGeneration(deviceId: string): void {
+  if (liveGenerations.has(deviceId)) return;
+  liveGenerationSequence += 1;
+  liveGenerations.set(deviceId, liveGenerationSequence);
 }
 
 export function getRemoteTurnInboxPolicy(sessionId: string, deviceId: string): RemoteSessionActivity['turnInboxPolicy'] {
@@ -299,8 +302,8 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   if (!activityMap) {
     activityMap = new Map();
     activityByDevice.set(deviceId, activityMap);
-    if (!liveGenerations.has(deviceId)) liveGenerations.set(deviceId, 0);
   }
+  registerRemoteLiveGeneration(deviceId);
   const current = activityMap.get(sessionId);
   const suppression = suppressedByDevice.get(deviceId)?.get(sessionId);
   if (next.phase === 'running' || next.phase === 'needs-interaction' || !next.attention) {
@@ -346,8 +349,8 @@ export function removeRemoteSessionActivityEntry(
 
 export function removeRemoteSessionActivityForDevice(deviceId: string): void {
   suppressedByDevice.delete(deviceId);
+  liveGenerations.delete(deviceId);
   const hadActivity = activityByDevice.delete(deviceId);
-  if (liveGenerations.has(deviceId)) bumpRemoteLiveGeneration(deviceId);
   if (hadActivity) emit(deviceId);
 }
 
@@ -364,7 +367,11 @@ export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) =>
     return;
   }
   suppressedByDevice.clear();
-  for (const deviceId of liveGenerations.keys()) bumpRemoteLiveGeneration(deviceId);
+  liveGenerations.clear();
   activityByDevice.clear();
   emit();
+}
+
+export function remoteLiveGenerationStatsForTests(): { registered: number; sequence: number } {
+  return { registered: liveGenerations.size, sequence: liveGenerationSequence };
 }

@@ -221,7 +221,10 @@ export function observeCompanionAvatarTerminal(
     record.terminal = null;
   }
   if (state === null) {
-    if (activity.phase === 'running') record.awaitingTerminal = true;
+    if (activity.phase === 'running') {
+      record.awaitingTerminal = true;
+      record.hold = null;
+    }
     trimHoldRecords(records, nowMs);
     return previous;
   }
@@ -230,13 +233,14 @@ export function observeCompanionAvatarTerminal(
     record.terminal = { id: eventId, state };
     record.awaitingTerminal = false;
     const continued = record.hold && record.hold.state === state ? activeHold(record.hold, nowMs) : null;
+    if (!continued) record.hold = null;
     trimHoldRecords(records, nowMs);
     return continued;
   }
   const known = record.terminal;
   if (record.awaitingTerminal) {
     record.awaitingTerminal = false;
-    if (known !== null && eventId !== null && known.id === eventId && known.state === state) {
+    if (state === 'done' && known !== null && eventId !== null && known.id === eventId && known.state === state) {
       record.terminal = { id: eventId, state };
       trimHoldRecords(records, nowMs);
       return activeHold(record.hold, nowMs);

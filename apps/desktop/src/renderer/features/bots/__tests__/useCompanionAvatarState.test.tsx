@@ -288,6 +288,39 @@ describe('useCompanionAvatarState remote terminal holds', () => {
     expect(top.result.current).toBe('done');
   });
 
+  it('does not display a superseded completion after a new running', () => {
+    const { result, rerender } = renderState(liveRunning());
+    rerender({ activity: liveTerminal('completed', 'turn-1') });
+    expect(result.current).toBe('done');
+    advance(1_000);
+    rerender({ activity: liveRunning() });
+    expect(result.current).toBe('thinking');
+    rerender({ activity: liveTerminal('completed', 'turn-1') });
+    expect(result.current).toBe('idle');
+    advance(1_000);
+    rerender({ activity: liveTerminal('completed', 'turn-2') });
+    expect(result.current).toBe('done');
+    advance(COMPANION_AVATAR_DONE_MS + 1);
+    expect(result.current).toBe('idle');
+  });
+
+  it('shows each failure after a new running even with the same identity', () => {
+    const { result, rerender } = renderState(liveRunning());
+    rerender({ activity: liveTerminal('error', 'turn-1') });
+    expect(result.current).toBe('oops');
+    advance(COMPANION_AVATAR_OOPS_MS + 1);
+    expect(result.current).toBe('idle');
+    rerender({ activity: liveRunning() });
+    expect(result.current).toBe('thinking');
+    advance(1_000);
+    rerender({ activity: liveTerminal('error', 'turn-1') });
+    expect(result.current).toBe('oops');
+    advance(COMPANION_AVATAR_OOPS_MS - 1);
+    expect(result.current).toBe('oops');
+    advance(2);
+    expect(result.current).toBe('idle');
+  });
+
   it('ends the top surface and the message bubble hold at the same moment', () => {
     pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
     const top = renderState(remoteCompanionAvatarActivity(remoteBot()));

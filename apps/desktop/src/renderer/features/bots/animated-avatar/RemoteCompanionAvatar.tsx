@@ -9,6 +9,7 @@ export interface RemoteCompanionAvatarProps {
   ownerId: string;
   name: string;
   avatar: string | null;
+  avatarUrl?: string | null;
   avatarColor: string | null;
   ownerKey: string;
   size?: BotAvatarSize;
@@ -23,6 +24,7 @@ export const RemoteCompanionAvatar = memo(function RemoteCompanionAvatar({
   ownerId,
   name,
   avatar,
+  avatarUrl,
   avatarColor,
   ownerKey,
   size,
@@ -34,7 +36,7 @@ export const RemoteCompanionAvatar = memo(function RemoteCompanionAvatar({
   const activity = useRemoteCompanionAvatarActivity({ deviceId, sessionId, ownerId }, snapshot);
   return (
     <BotAvatar
-      bot={{ deviceId, name, avatar, avatarColor }}
+      bot={{ deviceId, name, avatar, avatarUrl, avatarColor }}
       size={size}
       className={className}
       motion={{ ownerKey, activity, animateWhenIdle, pokeOnClick }}

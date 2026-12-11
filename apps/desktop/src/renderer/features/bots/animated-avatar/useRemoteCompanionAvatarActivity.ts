@@ -37,8 +37,38 @@ export function remoteCompanionBotKey(bot: RemoteBot | null): string {
   ].join(KEY_SEPARATOR);
 }
 
+const remoteBotIndexCache = new WeakMap<readonly RemoteBot[], ReadonlyMap<string, RemoteBot>>();
+const remoteBotIndexStats = { builds: 0, entryVisits: 0 };
+
+function remoteBotIndexKey(deviceId: string, botId: string): string {
+  return `${deviceId}${KEY_SEPARATOR}${botId}`;
+}
+
+function remoteBotIndex(): ReadonlyMap<string, RemoteBot> {
+  const roster = getRemoteBotsSnapshot();
+  const cached = remoteBotIndexCache.get(roster);
+  if (cached) return cached;
+  const index = new Map<string, RemoteBot>();
+  for (const bot of roster) {
+    remoteBotIndexStats.entryVisits += 1;
+    index.set(remoteBotIndexKey(bot.deviceId, bot.id), bot);
+  }
+  remoteBotIndexStats.builds += 1;
+  remoteBotIndexCache.set(roster, index);
+  return index;
+}
+
 function findRemoteBot(deviceId: string, botId: string): RemoteBot | null {
-  return getRemoteBotsSnapshot().find((bot) => bot.deviceId === deviceId && bot.id === botId) ?? null;
+  return remoteBotIndex().get(remoteBotIndexKey(deviceId, botId)) ?? null;
+}
+
+export function remoteCompanionRosterIndexStatsForTests(): { builds: number; entryVisits: number } {
+  return { ...remoteBotIndexStats };
+}
+
+export function resetRemoteCompanionRosterIndexStatsForTests(): void {
+  remoteBotIndexStats.builds = 0;
+  remoteBotIndexStats.entryVisits = 0;
 }
 
 export function useRemoteCompanionBot(deviceId: string, botId: string): RemoteBot | null {

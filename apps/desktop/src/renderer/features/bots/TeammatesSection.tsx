@@ -9,6 +9,7 @@ import {
   groupTeammateStatus,
 } from './teammateRosterStatus';
 import { companionAvatarOwnerKey, type CompanionAvatarActivity } from './animated-avatar/companionAvatarState';
+import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import { RemoteCompanionAvatar } from './animated-avatar/RemoteCompanionAvatar';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
@@ -174,10 +175,42 @@ interface TeammateAvatarProps {
   ownerId: string;
   name: string;
   avatar: string;
+  avatarUrl?: string | null;
   avatarColor: string;
   ownerKey: string;
   size: 'row' | 'strip';
   activity: CompanionAvatarActivity | null;
+}
+
+function sameTeammateAvatarActivity(
+  previous: CompanionAvatarActivity | null,
+  next: CompanionAvatarActivity | null,
+): boolean {
+  if (!previous || !next) return !previous && !next;
+  return previous.phase === next.phase
+    && previous.workingPhase === next.workingPhase
+    && previous.lastActivityAtMs === next.lastActivityAtMs
+    && previous.gracefulStopState === next.gracefulStopState
+    && previous.turnGeneration === next.turnGeneration
+    && previous.eventId === next.eventId
+    && previous.sessionId === next.sessionId
+    && previous.ownerId === next.ownerId
+    && previous.deviceId === next.deviceId
+    && previous.stream === next.stream
+    && previous.liveGeneration === next.liveGeneration;
+}
+
+function sameTeammateAvatarProps(previous: TeammateAvatarProps, next: TeammateAvatarProps): boolean {
+  return previous.deviceId === next.deviceId
+    && previous.sessionId === next.sessionId
+    && previous.ownerId === next.ownerId
+    && previous.name === next.name
+    && previous.avatar === next.avatar
+    && previous.avatarUrl === next.avatarUrl
+    && previous.avatarColor === next.avatarColor
+    && previous.ownerKey === next.ownerKey
+    && previous.size === next.size
+    && sameTeammateAvatarActivity(previous.activity, next.activity);
 }
 
 export const TeammateAvatar = memo(function TeammateAvatar({
@@ -186,6 +219,7 @@ export const TeammateAvatar = memo(function TeammateAvatar({
   ownerId,
   name,
   avatar,
+  avatarUrl,
   avatarColor,
   ownerKey,
   size,
@@ -199,6 +233,7 @@ export const TeammateAvatar = memo(function TeammateAvatar({
         ownerId={ownerId}
         name={name}
         avatar={avatar}
+        avatarUrl={avatarUrl}
         avatarColor={avatarColor}
         ownerKey={ownerKey}
         size={size}
@@ -207,12 +242,33 @@ export const TeammateAvatar = memo(function TeammateAvatar({
   }
   return (
     <BotAvatar
-      bot={{ name, avatar, avatarColor }}
+      bot={{ name, avatar, avatarUrl, avatarColor }}
       size={size}
       motion={{ ownerKey, activity }}
     />
   );
-});
+}, sameTeammateAvatarProps);
+
+export function localCompanionAvatarProps(
+  bot: BotProfile,
+  activities: ReadonlyMap<string, AgentIslandSessionActivity>,
+): CompanionAvatarActivity | null {
+  const activity = localCompanionAvatarActivity(bot, activities);
+  if (!activity) return null;
+  return {
+    phase: activity.phase,
+    workingPhase: activity.workingPhase,
+    lastActivityAtMs: activity.lastActivityAtMs,
+    gracefulStopState: activity.gracefulStopState,
+    turnGeneration: activity.turnGeneration,
+    sessionId: activity.sessionId,
+  };
+}
+
+function botAvatarUrl(bot: BotProfile | RemoteBot): string | null {
+  const candidate = (bot as BotProfile & { avatarUrl?: string | null }).avatarUrl;
+  return typeof candidate === 'string' ? candidate : null;
+}
 
 export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask }: {
   onNestedTaskKeys?: (keys: ReadonlySet<string>) => void;
@@ -453,13 +509,14 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     ? remoteTeammateStatus(bot, isRemoteBotUnread(bot), isCloudCompanionRemote(cloud, bot))
     : localTeammateStatus(bot, islandActivity, (unreadByBotId[bot.id] ?? 0) > 0);
   const avatarActivityForBot = (bot: BotProfile | (typeof remoteBots)[number]): CompanionAvatarActivity | null =>
-    'deviceId' in bot ? null : localCompanionAvatarActivity(bot, islandActivity);
+    'deviceId' in bot ? null : localCompanionAvatarProps(bot, islandActivity);
   const avatarPropsForBot = (bot: BotProfile | (typeof remoteBots)[number]) => ({
     deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
     sessionId: 'deviceId' in bot ? bot.sessionId : null,
     ownerId: bot.id,
     name: bot.name,
     avatar: bot.avatar,
+    avatarUrl: botAvatarUrl(bot),
     avatarColor: bot.avatarColor,
     ownerKey: companionAvatarOwnerKey(bot),
     activity: avatarActivityForBot(bot),

@@ -264,7 +264,7 @@ describe('remoteCompanionAvatarActivity', () => {
     pushLive({ phase: 'completed', completionToken: 'turn-b', attention: true });
     const doneB = remoteCompanionAvatarActivity(remoteBot());
     expect(doneB).toMatchObject({ stream: 'live', phase: 'completed', eventId: 'turn-b' });
-    expect(doneB?.liveGeneration).toBe(generation + 1);
+    expect(doneB?.liveGeneration).not.toBe(generation);
     expect(observeCompanionAvatarTerminal(null, doneB, NOW + 5_000)).toBeNull();
     pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
     observeCompanionAvatarTerminal(null, remoteCompanionAvatarActivity(remoteBot()), NOW + 6_000);
@@ -285,10 +285,10 @@ describe('remoteCompanionAvatarActivity', () => {
     removeRemoteSessionActivityEntry('sess-1', 'device-1');
     expect(remoteCompanionAvatarActivity(remoteBot({ teammateActivity: { phase: 'idle' } }))).toBeNull();
     clearRemoteSessionActivity((deviceId) => deviceId === 'device-1');
-    expect(getRemoteLiveGeneration('device-1')).toBe(generation + 1);
+    expect(getRemoteLiveGeneration('device-1')).toBe(0);
     pushLive({ phase: 'completed', completionToken: 'turn-b', attention: true });
     const doneB = remoteCompanionAvatarActivity(remoteBot());
-    expect(doneB?.liveGeneration).toBe(generation + 1);
+    expect(doneB?.liveGeneration).not.toBe(generation);
     expect(observeCompanionAvatarTerminal(null, doneB, NOW + 5_000)).toBeNull();
     pushLive({ phase: 'running', workingPhase: 'replying', attention: false });
     observeCompanionAvatarTerminal(null, remoteCompanionAvatarActivity(remoteBot()), NOW + 6_000);
