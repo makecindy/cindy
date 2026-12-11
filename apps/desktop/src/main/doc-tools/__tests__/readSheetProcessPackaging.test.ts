@@ -12,6 +12,11 @@ const desktopRoot = path.resolve(process.cwd());
 const execFileAsync = promisify(execFile);
 
 describe('read_sheet XLSX worker packaging contract', () => {
+  it('keeps ExcelJS external so its optional S3 reader is loaded only when needed', () => {
+    const vite = fs.readFileSync(path.join(desktopRoot, 'vite.main.config.ts'), 'utf8');
+    expect(vite.match(/external:\s*\[[\s\S]*?\],/)?.[0]).toContain("'exceljs'");
+  });
+
   it('copies the worker runtime dependency closures into packaged node_modules', () => {
     const forge = fs.readFileSync(path.join(desktopRoot, 'forge.config.ts'), 'utf8');
     expect(READ_SHEET_RUNTIME_PACKAGES).toEqual(['jszip', 'exceljs']);
