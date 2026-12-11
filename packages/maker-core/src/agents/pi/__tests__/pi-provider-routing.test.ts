@@ -7261,6 +7261,33 @@ describe("Pi provider-aware model routing", () => {
     },
   );
 
+  it("refuses a queued extra directory after the original writer retires", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-extra-dirs", workingDir: cwd, model: "local-model", permissionMode: "ask",
+    });
+    try {
+      const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+      const previous = readFileSync(file, "utf8");
+      let active = true;
+      const assertCurrent = () => { if (!active) throw Error("writer retired"); };
+      const writes = vi.spyOn(fs, "writeFile");
+      try {
+        const update = handle.setExtraDirs!(["/refs/new"], null, undefined, { assertCurrent });
+        active = false;
+        await expect(update).rejects.toThrow("writer retired");
+        active = true;
+        const change = handle.setExtraDirs!(["/refs/rollback"], null, undefined, { rollback: true, assertCurrent });
+        const mode = handle.setPermissionMode!("auto");
+        active = false;
+        await Promise.all([change, mode].map(write => expect(write).rejects.toThrow("writer retired")));
+        expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(0);
+        expect(readFileSync(file, "utf8")).toBe(previous);
+      } finally { writes.mockRestore(); }
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("projects only the persisted task library grant into native read context", async () => {
     const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
       sessionId: "library-native-context", workingDir: cwd, model: "local-model", permissionMode: "ask",

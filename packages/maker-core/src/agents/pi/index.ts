@@ -68,6 +68,7 @@ import {
   type PiNativePackageEntry,
   type PiNativeProviderSpec,
   type PiModelSwitchPreview,
+  type ExtraDirsUpdateOptions,
   type PiSubagentRunnerLaunchRequest,
   type PiSubagentRunnerProcess,
   type SendOptions,
@@ -3062,6 +3063,7 @@ export class PiAgent extends BaseAgent {
     };
     let permissionWriteChain: Promise<void> = Promise.resolve();
     let permissionWriteGen = 0;
+    let pendingExtraDirsGuard: (() => void) | undefined;
     let autoReviewDirectoryGeneration = 0;
     const directoryPermissionsPendingPersistence = (): boolean => (
       requestedPermissionSnapshot.readOnlyRoots.length !== mutableExtraDirs.length
@@ -3087,6 +3089,7 @@ export class PiAgent extends BaseAgent {
         permissionMode = requestedPermissionSnapshot.mode;
       }
       const gen = ++permissionWriteGen;
+      const assertCurrent = pendingExtraDirsGuard;
       const snapshot = {
         ...requestedPermissionSnapshot,
         readOnlyRoots: [...requestedPermissionSnapshot.readOnlyRoots],
@@ -3094,12 +3097,14 @@ export class PiAgent extends BaseAgent {
         ...reviewPathSnapshot,
       };
       const run = permissionWriteChain.then(async () => {
-        if (gen !== permissionWriteGen) return;
         try {
+          assertCurrent?.();
+          if (gen !== permissionWriteGen) return;
           await writeFile(permissionFile, JSON.stringify(snapshot) + '\n');
           try {
             if (localSubagentSupported) {
-              await syncPiSubagentPermissions(subagentRunRoot, snapshot, subagentRuntimeOwnerId);
+              assertCurrent?.();
+              await syncPiSubagentPermissions(subagentRunRoot, snapshot, subagentRuntimeOwnerId, assertCurrent);
             }
           } catch (error) {
             const activeRuns = await listPiSubagentRuns(subagentRunRoot).catch(() => []);
@@ -3115,6 +3120,7 @@ export class PiAgent extends BaseAgent {
           }
         } catch (error) {
           if (gen === permissionWriteGen) {
+            pendingExtraDirsGuard = undefined;
             requestedPermissionSnapshot = {
               mode: permissionMode,
               readOnlyRoots: [...persistedPermissionSnapshot.readOnlyRoots],
@@ -3126,6 +3132,7 @@ export class PiAgent extends BaseAgent {
           throw error;
         }
         if (gen === permissionWriteGen) {
+          pendingExtraDirsGuard = undefined;
           permissionMode = snapshot.mode;
           mutableExtraDirs = [...snapshot.readOnlyRoots];
           mutableLibraryRoot = snapshot.libraryRoot;
@@ -7561,8 +7568,10 @@ export class PiAgent extends BaseAgent {
         }
       },
 
-      async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
+      async setExtraDirs(dirs: string[], libraryRoot?: string | null, _remote?: { hostId: string; directories: string[] }, options?: ExtraDirsUpdateOptions): Promise<void> {
         if (hardReadOnly) return;
+        options?.assertCurrent?.();
+        pendingExtraDirsGuard = options?.assertCurrent;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           readOnlyRoots: [...dirs],

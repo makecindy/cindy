@@ -213,10 +213,9 @@ import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTur
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
-import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb, readSessionWorkingDirFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
-import { applyRemoteDirectoryGrantUpdate } from '../../desktop/src/main/maker-ipc/remoteDirectoryGrantUpdate.js';
-import { createTaskWritableDirsUpdater } from '../../desktop/src/main/projectDirectoryRuntime.js';
-import { extraDirsForRuntime, libraryRootForRuntime, replaceUserExtraDirs, validateExtraDirs, excludeDirectoryGrantConflictsWithSlots } from '../../desktop/src/main/maker-ipc/extraDirsValidator.js';
+import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../desktop/src/main/maker-host/session-storage.js';
+import { createLegacyHostExtraDirs } from './assembly/session-control.js';
+
 import { createProviderGroupStore } from '../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
 import { withProviderGroupMutation } from '../../desktop/src/main/provider-group/managementScope.js';
@@ -2951,6 +2950,13 @@ async function beginHostOwnerHandoff(): Promise<() => void> {
 }
 const reportSkillRecoveryError = () => hostLog.warn('Skill install or uninstall recovery remains pending');
 
+const setLegacySessionExtraDirs = createLegacyHostExtraDirs({
+  getMaker: () => agentGraph?.maker,
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  profileHoldReason: () => inputQueue.profileHoldReason(),
+  persistSessionFields: (id, patch, beforeDirectoryCommit) => runtimeSelection.persistSessionFields(id, patch, { beforeDirectoryCommit }),
+});
+
 const hostGoal = createHostGoalRuntime({
   input: {
     profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -4750,47 +4756,6 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
   };
 }
 
-async function setSessionExtraDirs(sessionId: string, requestedDirs: string[]): Promise<string[] | void> {
-  const owner = activeOwnerScopeKey();
-  const generation = inputQueue.profileHoldGeneration();
-  const assertWriteAllowed = () => {
-    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
-      throwIpcError('PRECONDITION_FAILED', 'Host account changed');
-    }
-    const held = inputQueue.profileHoldReason();
-    if (held || generation !== inputQueue.profileHoldGeneration()) {
-      throwIpcError('PRECONDITION_FAILED', held ?? 'Host profile ownership changed');
-    }
-  };
-  assertWriteAllowed();
-  return withSendToSessionLock(sessionId, async () => {
-    assertWriteAllowed();
-    const session = agentGraph?.maker.getSession(sessionId);
-    if (session && !session.capabilities.extraDirs.supported) return;
-    const workDir = session?.workDir || await readSessionWorkingDirFromDb(sessionId);
-    const runtime = session
-      ? {
-          setExtraDirs: (dirs: string[]) => session.setExtraDirs(extraDirsForRuntime(dirs), libraryRootForRuntime(dirs)),
-          setWritableDirs: createTaskWritableDirsUpdater(session),
-        }
-      : { setExtraDirs: async () => {}, setWritableDirs: async () => {} };
-    const persisted = await readSessionExtraDirsFromDb(sessionId);
-    const dirs = replaceUserExtraDirs(requestedDirs, persisted);
-    const result = await applyRemoteDirectoryGrantUpdate('extraDirs', dirs, runtime, {
-      assertWriteAllowed,
-      validate: dirs => validateExtraDirs(dirs, workDir),
-      readExtraDirs: async () => persisted,
-      readWritableDirs: () => readSessionWritableDirsFromDb(sessionId),
-      excludeConflicts: excludeDirectoryGrantConflictsWithSlots,
-      persist: patch => runtimeSelection.persistSessionFields(sessionId, patch),
-      terminate: async () => {
-        if (session && agentGraph) await agentGraph.maker.closeSessionIfCurrent(session, 'runtime-refresh');
-      },
-    });
-    return result.dirs;
-  });
-}
-
 function initHostUsageRuntime(ownerScope: string): void {
   disposeHostUsageRuntime?.();
   disposeHostUsageRuntime = null;
@@ -5751,7 +5716,7 @@ function startDeviceLink(): void {
     withInputAttempt: maintenance.withInputAttempt,
     captureNewInput: maintenance.captureAdmission,
     assertRemoteInputControlBoundary: (sessionId, opts) => inputQueue.assertRemoteInputControlBoundary(sessionId, opts),
-    setExtraDirs: setSessionExtraDirs,
+    setExtraDirs: setLegacySessionExtraDirs,
     publish: event => eventHub.publish(event),
     availabilityPolicy: availabilityPolicy ?? undefined,
     disableShareAvailability,

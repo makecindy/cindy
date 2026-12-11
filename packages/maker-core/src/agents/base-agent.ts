@@ -1487,6 +1487,11 @@ export interface AgentMcpServerToolsReport {
   tools: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
 }
 
+export interface ExtraDirsUpdateOptions {
+  rollback?: true;
+  assertCurrent?(): void;
+}
+
 export interface AgentSessionHandle {
   guardRemoteRunForArchive?(runId: string, phase: 'check' | 'seal'): boolean;
   readonly appliedHostedStartupSelection?: AppliedRemoteRuntimeSelection;
@@ -1633,7 +1638,7 @@ export interface AgentSessionHandle {
     dirs: string[],
     libraryRoot?: string | null,
     remote?: { hostId: string; directories: string[] },
-    options?: { rollback: true },
+    options?: ExtraDirsUpdateOptions,
   ): Promise<void>;
 
   requiresRuntimeRecycleForExtraDirs?(): boolean;

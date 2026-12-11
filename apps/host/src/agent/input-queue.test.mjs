@@ -2462,6 +2462,62 @@ test('local text edits reuse the queued route without reading the session store'
   assert.equal(reads, readsBeforeEdit);
 });
 
+test('queued controls reject a replaced writer and edits reject another Host instance', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'original-writer';
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'row', text: 'original' });
+  const initial = h.queue.projection(id);
+  const host = initial.queueSnapshot.host;
+  await assert.rejects(h.queue.updateText(id, 'row', 'wrong', undefined, 'other'), /QUEUE_EDIT_HOST_CHANGED/);
+  assert.throws(() => h.queue.updateContent(id, 'row', { text: 'wrong' }, 'other'), /QUEUE_EDIT_HOST_CHANGED/);
+
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const blocking = h.queue.sessionControlCommand(id, async () => { entered.resolve(); await release.promise; });
+  await entered.promise;
+  const attempts = [
+    h.queue.updateText(id, 'row', 'stale', undefined, host),
+    h.queue.updateContent(id, 'row', { text: 'stale' }, host),
+    h.queue.setEditLock(id, 'row', true),
+    h.queue.setInteractionLock(id, 'panel', true),
+    h.queue.compactInput(id, { agentKind: 'claude-code' }),
+  ].map(work => assert.rejects(work, /admission changed/));
+  lease = makeLease();
+  release.resolve();
+  await Promise.all([blocking, ...attempts]);
+  const projection = h.queue.projection(id);
+  assert.deepEqual(projection.queueEditLocks, []);
+  assert.deepEqual(projection.queueInteractionLocks, initial.queueInteractionLocks);
+  assert.equal(projection.pendingQueue[0].text, 'original');
+  assert.equal((await h.queue.updateText(id, 'row', 'accepted', undefined, host)).pendingQueue[0].text, 'accepted');
+});
+
+test('panel holders retire independently and a queued compact rechecks the original writer', async t => {
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'compact-behind-panel';
+  const first = new AbortController();
+  const second = new AbortController();
+  const set = (signal, locked) => h.queue.setDocumentPanelLock(id, signal, locked);
+  await set(first.signal, true);
+  await set(second.signal, true);
+  first.abort();
+  assert.deepEqual(h.queue.projection(id).queueInteractionLocks, ['pending-queue-panel']);
+  await h.queue.compactInput(id, { agentKind: 'claude-code' });
+  assert.equal(h.maker.getSession(id), null);
+  lease = makeLease();
+  await set(second.signal, false);
+  await waitFor(() => h.queue.projection(id).error?.includes('admission changed'));
+  assert.deepEqual(h.queue.projection(id).queueInteractionLocks, []);
+  assert.equal(h.maker.getSession(id), null);
+});
+
 test('setExpanded, setInteractionLock, setEditLock, clearSession update projection state', async () => {
   const h = createHarness();
   let proj = await h.queue.setExpanded('task-7', true);
@@ -11389,4 +11445,231 @@ test('handoff with delivery="steer" steers an active Host turn and falls back to
   });
   assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
   assert.equal(h.queue.projection(id).pendingQueue[0]?.expiresAtMs, deadline);
+});
+
+test('session writer clear survives a new queue reading the SQLite boundary', async t => {
+  const id = 'writer-clear-restart';
+  const at = Date.parse('2025-02-02T03:04:05.000Z');
+  const writer = { profile: 'test', assertCurrent() {} };
+  const options = {
+    sessionControlAdmission: { profile: 'test', current: () => writer },
+    loadQueueSnapshot: loadAgentInputQueueSnapshot,
+    loadClearBoundary: async id => (await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at,
+  };
+  const first = createHarness(options);
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  try {
+    await first.queue.sessionControls().clearSession(id, new Date(at).toISOString());
+  } finally { await first.queue.dispose(); }
+  const second = createHarness(options);
+  t.after(() => second.queue.dispose());
+  assert.equal(await options.loadClearBoundary(id), at);
+  await assert.rejects(second.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: null }), /INPUT_CLEARED/);
+  assert.equal((await second.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: at })).expectedClearBoundaryMs, at);
+});
+
+for (const clock of ['explicit', 'Host']) {
+  test(`session writer clear distinguishes ${clock} requests across queue restart`, async t => {
+    const id = 'writer-clear-clock-' + clock;
+    const now = Date.parse('2025-02-02T03:04:05.000Z');
+    t.mock.method(Date, 'now', () => now);
+    const writer = { profile: 'test', assertCurrent() {} };
+    const options = {
+      sessionControlAdmission: { profile: 'test', current: () => writer },
+      loadQueueSnapshot: loadAgentInputQueueSnapshot,
+      persistQueueSnapshot: saveAgentInputQueueSnapshot,
+      loadClearBoundary: async id => (await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at,
+    };
+    const first = createHarness(options);
+    await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+    const controls = first.queue.sessionControls();
+    const coordinator = first.queue.orcaCoordinator();
+    const stamp = ms => new Date(ms).toISOString();
+    const fromController = at => runDeviceLinkInvokeContext({
+      controllerDeviceId: 'phone', controllerPlatform: 'ios', channel: 'maker:input:clear-session',
+    }, () => controls.clearSession(id, at));
+    const finalBoundary = now + 1;
+    try {
+      if (clock === 'explicit') await fromController(stamp(now));
+      else await controls.clearSession(id);
+      assert.equal(await options.loadClearBoundary(id), now);
+      coordinator.setExecutionPaused(id, true);
+      await first.queue.enqueue(id, { clientId: 'after-first', text: 'new input' });
+      const generation = coordinator.getGeneration(id);
+      if (clock === 'explicit') {
+        for (const replay of [now, now - 1]) {
+          const result = await fromController(stamp(replay));
+          assert.deepEqual(result.pendingQueue.map(item => item.clientId), ['after-first']);
+          assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(item => item.clientId), ['after-first']);
+          assert.equal(coordinator.getGeneration(id), generation);
+          assert.equal(await options.loadClearBoundary(id), now);
+        }
+      }
+      if (clock === 'explicit') {
+        assert.deepEqual((await fromController(stamp(now))).pendingQueue.map(item => item.clientId), ['after-first']);
+        await assert.rejects(fromController(stamp(now + 1000)), /ahead of the Host clock/);
+        await controls.clearSession(id, stamp(finalBoundary));
+      } else {
+        await fromController();
+      }
+      assert.equal(await options.loadClearBoundary(id), finalBoundary);
+      assert.equal(coordinator.getClearBoundaryMs(id), finalBoundary);
+      assert.ok(coordinator.getGeneration(id) > generation);
+      assert.deepEqual(first.queue.projection(id).pendingQueue, []);
+      assert.deepEqual(await loadAgentInputQueueSnapshot(id), []);
+    } finally { await first.queue.dispose(); }
+    const restarted = createHarness(options);
+    t.after(() => restarted.queue.dispose());
+    await assert.rejects(restarted.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: now }), /INPUT_CLEARED/);
+    const accepted = await restarted.queue.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: finalBoundary });
+    assert.equal(accepted.expectedClearBoundaryMs, finalBoundary);
+  });
+}
+
+test('session writer clear compares replay times on each controller clock', async t => {
+  const id = 'writer-clear-skew';
+  const start = Date.parse('2025-02-02T03:04:05.000Z');
+  let hostTime = start;
+  t.mock.method(Date, 'now', () => hostTime);
+  const writer = { profile: 'test', assertCurrent() {} };
+  const options = {
+    sessionControlAdmission: { profile: 'test', current: () => writer },
+    loadQueueSnapshot: loadAgentInputQueueSnapshot,
+    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    loadClearBoundary: async id => (await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at,
+  };
+  const clear = (queue, controllerDeviceId, ms) => runDeviceLinkInvokeContext({
+    controllerDeviceId, controllerPlatform: 'ios', channel: 'maker:input:clear-session',
+  }, () => queue.sessionControls().clearSession(id, new Date(ms).toISOString()));
+  const pauseAndEnqueue = async (queue, clientId) => {
+    queue.orcaCoordinator().setExecutionPaused(id, true);
+    await queue.enqueue(id, { clientId, text: clientId });
+  };
+  const assertItems = async (queue, expected) => {
+    assert.deepEqual(queue.projection(id).pendingQueue.map(item => item.clientId), expected);
+    assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(item => item.clientId), expected);
+  };
+  const first = createHarness(options).queue;
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  try {
+    await clear(first, 'phone', start - 2000);
+    assert.equal(await options.loadClearBoundary(id), start);
+    await pauseAndEnqueue(first, 'between-clears');
+    await assertItems(first, ['between-clears']);
+    hostTime += 1000;
+    await clear(first, 'phone', hostTime - 2000);
+    await assertItems(first, []);
+    assert.equal(await options.loadClearBoundary(id), hostTime);
+  } finally { await first.dispose(); }
+  const cold = createHarness(options).queue;
+  t.after(() => cold.dispose());
+  await assert.rejects(cold.assertRemoteInputControlBoundary(id, { expectedClearBoundaryMs: start }), /INPUT_CLEARED/);
+  await pauseAndEnqueue(cold, 'after-second');
+  for (const replay of [hostTime - 2000, start - 2000]) {
+    await clear(cold, 'phone', replay);
+    await assertItems(cold, ['after-second']);
+    assert.equal(await options.loadClearBoundary(id), hostTime);
+  }
+  await clear(cold, 'tablet', start - 5000);
+  await assertItems(cold, []);
+  assert.equal(await options.loadClearBoundary(id), hostTime + 1);
+  await pauseAndEnqueue(cold, 'after-tablet');
+  await clear(cold, 'phone', hostTime - 2000);
+  await assertItems(cold, ['after-tablet']);
+});
+
+test('session writer retirement at SQLite commit preserves the clear boundary and queued input', async t => {
+  const id = 'writer-clear-retire';
+  let active = true;
+  const lease = { profile: 'test', assertCurrent() { if (!active) throw Error('writer retired'); } };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease },
+    persistQueueSnapshot: saveAgentInputQueueSnapshot, loadQueueSnapshot: loadAgentInputQueueSnapshot });
+  t.after(() => h.queue.dispose());
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  h.queue.orcaCoordinator().setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'keep', text: 'keep' });
+  const withDb = unitDatabase.withMemberDatabase.bind(unitDatabase);
+  t.mock.method(unitDatabase, 'withMemberDatabase', operation => { active = false; return withDb(operation); });
+  await assert.rejects(h.queue.sessionControls().clearSession(id), /writer retired/);
+  assert.equal((await unitDatabase.queryOne('SELECT cleared_at FROM sessions WHERE id = ?', [id])).cleared_at, null);
+  assert.deepEqual((await loadAgentInputQueueSnapshot(id)).map(item => item.clientId), ['keep']);
+  assert.equal(h.queue.orcaCoordinator().getClearBoundaryMs(id), null);
+});
+
+test('session writer clear advances the supplied boundary and invalidates old queue generations', async t => {
+  const lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const id = 'writer-clear';
+  await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'desktop','active',1,1)", [id]);
+  const coordinator = h.queue.orcaCoordinator();
+  const generation = coordinator.getGeneration(id);
+  const stamp = '2025-01-02T03:04:05.000Z';
+  await h.queue.clearSession(id, stamp);
+  assert.equal(coordinator.getClearBoundaryMs(id), Date.parse(stamp));
+  assert.equal(coordinator.isGenerationCurrent(id, generation), false);
+  await assert.rejects(h.queue.setHold(id, null, { expectedClearBoundaryMs: null }), /INPUT_CLEARED/);
+  await h.queue.clearSession(id, '2024-01-02T03:04:05.000Z');
+  assert.equal(coordinator.getClearBoundaryMs(id), Date.parse(stamp));
+});
+
+test('session writer resume rebuilds from committed input after the previous lease lost its write', async t => {
+  const id = 'writer-recovery';
+  const makeLease = () => ({ profile: 'test', assertCurrent() {} });
+  let lease = makeLease();
+  let committed = [];
+  const written = [];
+  let revoke = false;
+  let revokeDuringRead = false;
+  const h = createHarness({
+    sessionControlAdmission: { profile: 'test', current: () => lease },
+    loadQueueSnapshot: async () => {
+      if (revokeDuringRead) { revokeDuringRead = false; lease = makeLease(); }
+      return structuredClone(committed);
+    },
+    persistQueueSnapshot: async (_id, rows, _stopped, _paused, beforeCommit) => {
+      if (revoke) { revoke = false; lease = makeLease(); }
+      beforeCommit();
+      committed = structuredClone(rows);
+      written.push(rows.map(row => row.text));
+    },
+  });
+  t.after(() => h.queue.dispose());
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.enqueue(id, { clientId: 'saved', text: 'committed' });
+  revoke = true;
+  await assert.rejects(h.queue.updateText(id, 'saved', 'revoked'), /admission changed/);
+  assert.deepEqual(committed.map(row => row.text), ['committed']);
+  revokeDuringRead = true;
+  await assert.rejects(h.queue.resume(id, { resumeExecution: false }), /admission changed/);
+  assert.deepEqual(committed.map(row => row.text), ['committed']);
+  const recovered = await h.queue.resume(id, { resumeExecution: false });
+  assert.deepEqual(recovered.pendingQueue.map(row => row.text), ['committed']);
+  assert.equal(recovered.error, null);
+  await h.queue.updateText(id, 'saved', 'accepted');
+  assert.deepEqual(committed.map(row => row.text), ['accepted']);
+  assert.equal(written.flat().includes('revoked'), false);
+});
+
+test('session writer controls refuse every input operation when the writer is unavailable', async t => {
+  const legacy = createHarness();
+  t.after(() => legacy.queue.dispose());
+  assert.throws(() => legacy.queue.sessionControls(), /admission/);
+  const id = 'no-input-writer';
+  let lease = { profile: 'test', assertCurrent() {} };
+  const h = createHarness({ sessionControlAdmission: { profile: 'test', current: () => lease } });
+  t.after(() => h.queue.dispose());
+  const controls = h.queue.sessionControls();
+  lease = null;
+  const initial = h.queue.projection(id);
+  for (const invoke of [
+    () => controls.setEditLock(id, 'row', true), () => controls.setInteractionLock(id, 'panel', true),
+    () => controls.setDocumentPanelLock(id, new AbortController().signal, true),
+    () => controls.updateText(id, 'row', 'stale'), () => controls.updateContent(id, 'row', { text: 'stale' }),
+    () => controls.clearSession(id), () => controls.cancelUsageLimitWait(id), () => controls.compactInput(id, {}),
+  ]) await assert.rejects(async () => invoke(), /admission/);
+  const after = h.queue.projection(id);
+  assert.deepEqual(after.queueInteractionLocks, initial.queueInteractionLocks);
+  assert.equal(h.queue.orcaCoordinator().getClearBoundaryMs(id), null);
 });
