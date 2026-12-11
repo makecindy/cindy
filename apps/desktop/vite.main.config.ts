@@ -166,6 +166,9 @@ export default defineConfig(({ mode }) => {
     build: {
       watch:
         mode === 'development' ? { buildDelay: DEV_WATCH_BUILD_DELAY_MS } : undefined,
+      commonjsOptions: {
+        ignore: ['@aws-sdk/client-s3'],
+      },
       rollupOptions: {
         output: {
           manualChunks(id: string) {
