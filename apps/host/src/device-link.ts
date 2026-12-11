@@ -5,6 +5,7 @@ import { companionFailureCode, registerCompanionCloudControl, type CompanionClou
 import type { CompanionSwitchOptions } from '../../desktop/src/shared/companionCloud.js';
 import type { HostOrca } from './agent/orca.js';
 import { completeHostInboxSession, type HostInboxCompletionPorts } from './agent/inbox-completion.js';
+import { resolveInboxCompletionIntent } from '../../desktop/src/main/localDb/completeSessionsCore.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
 import type { AccountDeviceDirectory, DeviceDirectoryReadGuard } from './server-api.js';
 import { randomUUID } from 'node:crypto';
@@ -1376,23 +1377,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     const sessionId = requireString(id, 'id');
     const raw = requireObject(rawPatch, 'patch');
-    if ('completeInbox' in raw) {
-      const source = getDeviceLinkInvokeContext();
-      if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
-        throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
-      }
-      if (raw.completeInbox !== true || Object.keys(raw).length !== 1) {
-        throwIpcError('INVALID_PARAMS', 'Invalid inbox completion intent');
-      }
-      const completion = deps.inboxCompletion;
-      if (!completion) throwIpcError('INVALID_PARAMS', 'field not allowed in patch-meta: completeInbox');
-      const assertController = captureControllerAccess(source.controllerDeviceId, true, peer => {
+    const completion = resolveInboxCompletionIntent(raw, getDeviceLinkInvokeContext(), deps.inboxCompletion);
+    if (completion) {
+      const assertController = captureControllerAccess(completion.controllerDeviceId, true, peer => {
         if (!current()) throwIpcError('OWNER_CHANGED', 'Host account changed');
         if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
       });
       const holdGeneration = deps.profileHoldGeneration?.();
       const result = await completeHostInboxSession(sessionId, {
-        ...completion,
+        ...completion.complete,
         assertAccess: () => {
           assertController();
           if (deps.profileHoldGeneration?.() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed');

@@ -1,4 +1,5 @@
 import { inArray } from 'drizzle-orm';
+import { isScopedPeer } from '@cindy/device-link';
 
 import type { DbClient } from './client/DbClient.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from './archiveBusyGuard.js';
@@ -6,6 +7,22 @@ import { assertGenericSessionLifecycleAllowed } from './archivedTaskRestore.js';
 import { sessions } from './schema.js';
 import { queryFollowingSessionIds } from './taskInboxViewCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+
+export function resolveInboxCompletionIntent<T>(
+  patch: Record<string, unknown>,
+  context: { controllerDeviceId: string; sharedTask?: unknown } | null,
+  complete: T | undefined,
+): { controllerDeviceId: string; complete: T } | null {
+  if (!('completeInbox' in patch)) return null;
+  if (!context || context.sharedTask || isScopedPeer(context.controllerDeviceId)) {
+    throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+  }
+  if (patch.completeInbox !== true || Object.keys(patch).length !== 1) {
+    throwIpcError('INVALID_PARAMS', 'Invalid inbox completion intent');
+  }
+  if (!complete) throwIpcError('INVALID_PARAMS', 'field not allowed in patch-meta: completeInbox');
+  return { controllerDeviceId: context.controllerDeviceId, complete };
+}
 
 export async function markHandledInboxRunsRead<T>(sessionId: string, assertCommit: () => void, deps: {
   list(): Promise<readonly { sessionId?: string | null; runId: string; readAt?: unknown; status: string }[]>;

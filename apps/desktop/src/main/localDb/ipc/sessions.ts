@@ -149,6 +149,7 @@ import {
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissSessionAlerts } from '../sessionAlertActions.js';
+import { resolveInboxCompletionIntent } from '../completeSessionsCore.js';
 import { isDataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 import { broadcastMessageRow, rebroadcastAgentSwitchBoundary } from './messages';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
@@ -1488,17 +1489,8 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
-    if ('completeInbox' in p) {
-      const context = getDeviceLinkInvokeContext();
-      if (!context || context.sharedTask || isScopedPeer(context.controllerDeviceId)) {
-        throwIpcError('PERMISSION_DENIED', 'An account device link is required');
-      }
-      if (p.completeInbox !== true || Object.keys(p).length !== 1) {
-        throwIpcError('INVALID_PARAMS', 'Invalid inbox completion intent');
-      }
-      if (!opts.completeInbox) throwIpcError('INVALID_PARAMS', 'field not allowed in patch-meta: completeInbox');
-      return opts.completeInbox(sid);
-    }
+    const completion = resolveInboxCompletionIntent(p, getDeviceLinkInvokeContext(), opts.completeInbox);
+    if (completion) return completion.complete(sid);
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
     const updated = await patchSessionMetaInDb(
       sid,

@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { providerShareHostPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import type { DbClient } from '../client/DbClient.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../archiveBusyGuard.js';
-import { completeSessionsInCore } from '../completeSessionsCore.js';
+import { completeSessionsInCore, resolveInboxCompletionIntent } from '../completeSessionsCore.js';
 import {
   botProfiles,
   botSessionLinks,
@@ -19,6 +20,35 @@ import {
   queryFollowingSessionIds,
   queryVisibleOpenSessionTarget,
 } from '../taskInboxViewCore.js';
+
+describe('resolveInboxCompletionIntent', () => {
+  const context = { controllerDeviceId: 'desktop' };
+  const intent = { completeInbox: true };
+
+  it('leaves ordinary metadata patches alone and returns the registered capability only for the standalone intent', () => {
+    const complete = vi.fn();
+    expect(resolveInboxCompletionIntent({ status: 'archived' }, null, undefined)).toBeNull();
+    expect(resolveInboxCompletionIntent(intent, context, complete)).toEqual({ ...context, complete });
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    { ...context, sharedTask: true },
+    { controllerDeviceId: sharedTaskHostPeer('task', 'desktop') },
+    { controllerDeviceId: providerShareHostPeer('share', 'desktop') },
+  ])('rejects non-account callers before inspecting the intent or capability (%j)', source => {
+    expect(() => resolveInboxCompletionIntent({ completeInbox: false }, source, undefined)).toThrow('[PERMISSION_DENIED]');
+  });
+
+  it.each([{ completeInbox: false }, { completeInbox: true, status: 'archived' }])('rejects malformed intents (%j)', patch => {
+    expect(() => resolveInboxCompletionIntent(patch, context, undefined)).toThrow('[INVALID_PARAMS] Invalid inbox completion intent');
+  });
+
+  it('preserves the legacy unsupported-field response when the capability is absent', () => {
+    expect(() => resolveInboxCompletionIntent(intent, context, undefined)).toThrow('[INVALID_PARAMS] field not allowed in patch-meta: completeInbox');
+  });
+});
 
 describe('completeSessionsInCore + taskInboxViewCore DB queries', () => {
   let sqlite: Database.Database;
