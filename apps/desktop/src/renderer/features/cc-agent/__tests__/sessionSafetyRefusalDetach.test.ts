@@ -119,7 +119,7 @@ describe('CCAgentSessionView staged model-group safety refusal detach', () => {
   });
 
   it('clears a staged safety-refusal route on external pendingSwitch loss only after latching and only when idle', () => {
-    const file = readFileSync(resolve('src/renderer/features/cc-agent/CCAgentSessionView.tsx'), 'utf8');
+    const file = readFileSync(resolve('src/renderer/features/cc-agent/CCAgentSessionView.tsx'), 'utf8').replace(/\r\n/g, '\n');
     const anchor = file.indexOf('const sawStagedSafetyBindingRef =');
     const effectStart = file.indexOf('useEffect(() => {', anchor);
     const effectEnd = file.indexOf('clearStagedSafetyRefusalModelSwitch,\n  ]);', effectStart);
