@@ -1156,6 +1156,9 @@ function translateInputCommand(
           const bounds = target.getBoundingClientRect();
           return pointTarget(frameDocument, x - bounds.left, y - bounds.top) ?? { target, x, y };
         }
+        if (target.contentWindow) {
+          throw new Error('cross-origin iframe input is not supported');
+        }
       } catch {
         throw new Error('cross-origin iframe input is not supported');
       }
@@ -1277,6 +1280,9 @@ function translateInputCommand(
       try {
         const frameDocument = active.contentDocument;
         if (frameDocument) return deepestActiveElement(frameDocument) ?? active;
+        if (active.contentWindow) {
+          throw new Error('cross-origin iframe input is not supported');
+        }
       } catch {
         throw new Error('cross-origin iframe input is not supported');
       }
@@ -1792,6 +1798,222 @@ function nativeModifiers(mask: number): string[] {
     ...(mask & 4 ? ['meta'] : []),
     ...(mask & 8 ? ['shift'] : []),
   ];
+}
+
+let hostFocusSequence = 0;
+
+function isCrossOriginIframeInputError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'cross-origin iframe input is not supported';
+}
+
+function isNoEditableFocusedError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'no editable element is focused';
+}
+
+function cdpKeyToElectronKeyCode(key: string): string | undefined {
+  const mapped = nativeKeyCode(key);
+  if (mapped) return mapped;
+  if (key === ' ') return 'Space';
+  if (key.length === 1 && /^[\x21-\x7e]$/.test(key)) return key;
+  return undefined;
+}
+
+type WebContentsWithGuestInput = WebContents & {
+  sendInputEvent?: (event: {
+    type: 'keyDown' | 'keyUp' | 'char';
+    keyCode: string;
+    modifiers?: string[];
+  }) => void;
+  hostWebContents?: {
+    isDestroyed?: () => boolean;
+    executeJavaScript?: (code: string) => Promise<unknown>;
+  };
+};
+
+async function withHostFocusPreserved<T>(
+  wc: WebContents,
+  run: () => Promise<T>,
+): Promise<T> {
+  const hostWc = (wc as WebContentsWithGuestInput).hostWebContents;
+  if (!hostWc || hostWc.isDestroyed?.() || typeof hostWc.executeJavaScript !== 'function') {
+    return run();
+  }
+  const token = `rsb-focus-${(hostFocusSequence += 1).toString(36)}`;
+  let saved = false;
+  try {
+    saved =
+      (await hostWc.executeJavaScript(`(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body || active === document.documentElement || active.tagName === 'WEBVIEW') {
+          return false;
+        }
+        const key = Symbol.for('cindy.rsb.saved-host-focus');
+        const map = (window[key] ??= new Map());
+        map.set(${JSON.stringify(token)}, active);
+        return true;
+      })()`)) === true;
+  } catch {
+    saved = false;
+  }
+  try {
+    return await run();
+  } finally {
+    if (saved && !hostWc.isDestroyed?.()) {
+      try {
+        await hostWc.executeJavaScript(`(() => {
+          const key = Symbol.for('cindy.rsb.saved-host-focus');
+          const map = window[key];
+          const el = map?.get(${JSON.stringify(token)});
+          map?.delete(${JSON.stringify(token)});
+          if (el && el.isConnected && document.activeElement !== el && typeof el.focus === 'function') {
+            try {
+              el.focus({ preventScroll: true });
+            } catch {
+              el.focus();
+            }
+          }
+        })()`);
+      } catch {
+      }
+    }
+  }
+}
+
+async function dispatchTranslatedInsertTextBestEffort(
+  wc: WebContents,
+  text: string,
+): Promise<void> {
+  try {
+    await dispatchTranslatedInput(wc, 'Input.insertText', { text });
+  } catch (err) {
+    if (isNoEditableFocusedError(err)) return;
+    throw err;
+  }
+}
+
+export async function dispatchGuestCdpInput(
+  wc: WebContents,
+  sendDebuggerCommand: DebuggerTransport['sendCommand'],
+  method: string,
+  params: Record<string, unknown> | undefined,
+  assertActive: () => void,
+): Promise<unknown> {
+  const guestWc = wc as WebContentsWithGuestInput;
+  if (method === 'Input.insertText') {
+    const text = params?.text;
+    if (typeof text !== 'string') throw new Error('text must be a string');
+    await dispatchTranslatedInsertTextBestEffort(wc, text);
+    assertActive();
+    return {};
+  }
+
+  if (method === 'Input.dispatchKeyEvent') {
+    const type = typeof params?.type === 'string' ? params.type : 'keyDown';
+    const rawKey = typeof params?.key === 'string' ? params.key : '';
+    const text = typeof params?.text === 'string' ? params.text : '';
+    const mask = typeof params?.modifiers === 'number' && Number.isFinite(params.modifiers) ? params.modifiers : 0;
+    const mods = nativeModifiers(mask);
+    const sendInputEvent = guestWc.sendInputEvent;
+    if (typeof sendInputEvent === 'function') {
+      if (type === 'char') {
+        if (text === '\r' || text === '\n') {
+          sendInputEvent.call(wc, {
+            type: 'char',
+            keyCode: '\r',
+            ...(mods.length > 0 ? { modifiers: mods } : {}),
+          });
+          assertActive();
+          return {};
+        }
+        if (text.length === 1 && /^[\x20-\x7e]$/.test(text)) {
+          sendInputEvent.call(wc, {
+            type: 'char',
+            keyCode: text,
+            ...(mods.length > 0 ? { modifiers: mods } : {}),
+          });
+          assertActive();
+          return {};
+        }
+        if (text.length > 0) {
+          await dispatchTranslatedInsertTextBestEffort(wc, text);
+          assertActive();
+        }
+        return {};
+      }
+      const electronKey = cdpKeyToElectronKeyCode(rawKey);
+      if ((type === 'keyDown' || type === 'rawKeyDown' || type === 'keyUp') && electronKey) {
+        sendInputEvent.call(wc, {
+          type: type === 'keyUp' ? 'keyUp' : 'keyDown',
+          keyCode: electronKey,
+          ...(mods.length > 0 ? { modifiers: mods } : {}),
+        });
+        if (type === 'keyDown' && text.length > 0) {
+          if (text === '\r' || text === '\n') {
+            sendInputEvent.call(wc, {
+              type: 'char',
+              keyCode: '\r',
+              ...(mods.length > 0 ? { modifiers: mods } : {}),
+            });
+          } else if (text.length === 1 && /^[\x20-\x7e]$/.test(text)) {
+            sendInputEvent.call(wc, {
+              type: 'char',
+              keyCode: text,
+              ...(mods.length > 0 ? { modifiers: mods } : {}),
+            });
+          } else {
+            await dispatchTranslatedInsertTextBestEffort(wc, text);
+          }
+        }
+        assertActive();
+        return {};
+      }
+    }
+    try {
+      await dispatchTranslatedInput(wc, 'Input.dispatchKeyEvent', {
+        ...(params ?? {}),
+        type,
+        key: rawKey || text || 'Unidentified',
+      });
+    } catch (err) {
+      if (!isNoEditableFocusedError(err)) throw err;
+    }
+    assertActive();
+    return {};
+  }
+
+  if (method === 'Input.dispatchMouseEvent') {
+    await assertNonZeroGuestViewport(sendDebuggerCommand);
+    assertActive();
+    const type = typeof params?.type === 'string' ? params.type : '';
+    const isTranslatableMouse =
+      type === 'mouseMoved' || type === 'mousePressed' || type === 'mouseReleased';
+    if (isTranslatableMouse && typeof wc.executeJavaScript === 'function') {
+      try {
+        await dispatchTranslatedInput(wc, 'Input.dispatchMouseEvent', params ?? {});
+        assertActive();
+        return {};
+      } catch (err) {
+        if (!isCrossOriginIframeInputError(err)) throw err;
+      }
+    }
+    const result = await withHostFocusPreserved(wc, () =>
+      sendDebuggerCommand(method, params),
+    );
+    assertActive();
+    return result;
+  }
+
+  if (method === 'Input.dispatchTouchEvent') {
+    await assertNonZeroGuestViewport(sendDebuggerCommand);
+    assertActive();
+    const result = await withHostFocusPreserved(wc, () =>
+      sendDebuggerCommand(method, params),
+    );
+    assertActive();
+    return result;
+  }
+
+  return undefined;
 }
 
 async function dispatchClick(
@@ -2542,21 +2764,23 @@ export class RsbWebviewAutomation {
             const start = await centerOfNode(send, resolvedStart);
             const end = await centerOfNode(send, resolvedEnd);
             await assertNonZeroGuestViewport(send);
-            await send('Input.dispatchMouseEvent', {
-              type: 'mouseMoved',
-              x: start.x,
-              y: start.y,
-            });
-            await send('Input.dispatchMouseEvent', {
-              type: 'mousePressed',
-              x: start.x,
-              y: start.y,
-              button: 'left',
-              clickCount: 1,
-            });
+            const dragEvents: Array<Record<string, unknown>> = [
+              {
+                type: 'mouseMoved',
+                x: start.x,
+                y: start.y,
+              },
+              {
+                type: 'mousePressed',
+                x: start.x,
+                y: start.y,
+                button: 'left',
+                clickCount: 1,
+              },
+            ];
             for (let step = 1; step <= 8; step += 1) {
               const ratio = step / 8;
-              await send('Input.dispatchMouseEvent', {
+              dragEvents.push({
                 type: 'mouseMoved',
                 x: start.x + (end.x - start.x) * ratio,
                 y: start.y + (end.y - start.y) * ratio,
@@ -2564,13 +2788,28 @@ export class RsbWebviewAutomation {
                 buttons: 1,
               });
             }
-            await send('Input.dispatchMouseEvent', {
+            dragEvents.push({
               type: 'mouseReleased',
               x: end.x,
               y: end.y,
               button: 'left',
               clickCount: 1,
             });
+            let useNativeCdpDrag = false;
+            for (const eventParams of dragEvents) {
+              if (!useNativeCdpDrag) {
+                try {
+                  await dispatchInput('Input.dispatchMouseEvent', eventParams);
+                  continue;
+                } catch (err) {
+                  if (!isCrossOriginIframeInputError(err)) throw err;
+                  useNativeCdpDrag = true;
+                }
+              }
+              await withHostFocusPreserved(wc, () =>
+                send('Input.dispatchMouseEvent', eventParams),
+              );
+            }
             return { tabId, kind: request.kind, start, end };
           } finally {
             await releaseObject(send, startTarget?.objectId);

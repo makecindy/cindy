@@ -108,12 +108,13 @@ afterEach(() => {
 });
 
 describe('RsbWebviewBackend — bundled recipe sessions', () => {
-  it('preserves existing CDP input transport and binds native key events to the guest', async () => {
+  it('isolates CDP text and keyboard input to the guest instead of raw debugger commands', async () => {
     const wc = fakeWc();
     const send = vi.fn(async (_method: string) => ({}));
+    const executeJavaScript = vi.fn(async (_source: string) => ({ ok: true }));
     const events: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
     Object.assign(wc, {
-      executeJavaScript: vi.fn(async () => ({ ok: true })),
+      executeJavaScript,
       sendInputEvent(this: WebContents, event: { type: string; keyCode: string; modifiers?: string[] }) {
         expect(this).toBe(wc);
         events.push(event);
@@ -129,11 +130,25 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
     try {
       const begin = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method: 'Cindy.begin' } });
       const sessionId = (begin.data as { sessionId: string }).sessionId;
-      for (const method of ['Input.dispatchKeyEvent', 'Input.insertText']) {
-        const reply = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method, sessionId, params: { key: 'Enter', text: 'text' } } });
-        expect(reply.ok).toBe(true);
-        expect(send.mock.calls.some(([sent]) => sent === method)).toBe(true);
-      }
+      const keyReply = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchKeyEvent', sessionId, params: { type: 'keyDown', key: 'Enter', text: '\r' } },
+      });
+      expect(keyReply.ok).toBe(true);
+      const insertReply = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.insertText', sessionId, params: { text: 'isolated-text' } },
+      });
+      expect(insertReply.ok).toBe(true);
+      expect(send.mock.calls.some(([sent]) => sent === 'Input.dispatchKeyEvent' || sent === 'Input.insertText')).toBe(false);
+      expect(executeJavaScript.mock.calls.some(([source]) => String(source).includes('"method":"Input.insertText"') && String(source).includes('"text":"isolated-text"'))).toBe(true);
+      expect(events).toEqual([
+        { type: 'keyDown', keyCode: 'ENTER' },
+        { type: 'char', keyCode: '\r' },
+      ]);
+      events.length = 0;
       const reply = await backend.call({ action: 'act', targetId: 't', request: { kind: 'press', key: 'Shift+Enter' } });
       expect(reply.ok).toBe(true);
       expect(events).toEqual([
@@ -141,6 +156,69 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
         { type: 'char', keyCode: '\r', modifiers: ['shift'] },
         { type: 'keyUp', keyCode: 'ENTER', modifiers: ['shift'] },
       ]);
+    } finally { await backend.dispose(); }
+  });
+
+  it('routes same-origin recipe mouse events through guest JS and preserves host focus on cross-origin fallback', async () => {
+    const wc = fakeWc();
+    const sent: Array<[string, Record<string, unknown> | undefined]> = [];
+    const send = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      sent.push([method, params]);
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 1280, clientHeight: 720 } };
+      }
+      return {};
+    });
+    let crossOrigin = false;
+    const executeJavaScript = vi.fn(async () =>
+      crossOrigin
+        ? { ok: false, error: 'cross-origin iframe input is not supported' }
+        : { ok: true },
+    );
+    const hostScripts: string[] = [];
+    const hostWebContents = {
+      isDestroyed: () => false,
+      executeJavaScript: vi.fn(async (source: string) => {
+        hostScripts.push(source);
+        return true;
+      }),
+    };
+    Object.assign(wc, {
+      executeJavaScript,
+      hostWebContents,
+      removeListener: vi.fn(),
+      debugger: { isAttached: () => true, sendCommand: send, on: vi.fn(), removeListener: vi.fn() },
+    });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't', webContentsId: 1 }], new Map([['t', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => null, logger: logger() }, logger: logger(),
+    });
+    try {
+      const begin = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method: 'Cindy.begin' } });
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+
+      const sameOriginClick = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 60, y: 40, button: 'left', clickCount: 1 } },
+      });
+      expect(sameOriginClick.ok).toBe(true);
+      expect(sent.some(([method]) => method === 'Input.dispatchMouseEvent')).toBe(false);
+      expect(executeJavaScript).toHaveBeenCalledTimes(1);
+      expect(hostScripts).toHaveLength(0);
+
+      crossOrigin = true;
+      const crossOriginClick = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 80, y: 50, button: 'left', clickCount: 1 } },
+      });
+      expect(crossOriginClick.ok).toBe(true);
+      expect(sent.filter(([method]) => method === 'Input.dispatchMouseEvent')).toHaveLength(1);
+      expect(hostScripts).toHaveLength(2);
+      expect(hostScripts[0]).toContain('cindy.rsb.saved-host-focus');
+      expect(hostScripts[1]).toContain('el.focus');
     } finally { await backend.dispose(); }
   });
 

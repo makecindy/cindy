@@ -2,7 +2,7 @@
 import type { WebContents } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 
-import { RsbWebviewAutomation } from '../rsb-webview-automation.js';
+import { dispatchGuestCdpInput, RsbWebviewAutomation } from '../rsb-webview-automation.js';
 
 function dispatchSyntheticNativeKey(
   target: Element,
@@ -604,6 +604,97 @@ describe('native key validation through the actual page translator', () => {
     } finally {
       automation.dispose();
       iframe.remove();
+    }
+  });
+
+  it('inserts text inside the guest translator without raw CDP and tolerates unfocused targets', async () => {
+    const textarea = document.createElement('textarea');
+    document.body.append(textarea);
+    textarea.focus();
+    const sendDebuggerCommand = vi.fn(async () => ({}));
+    const wc = {
+      executeJavaScript: (source: string) => window.eval(source),
+    } as unknown as WebContents;
+    try {
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.insertText',
+        { text: 'line1\nline2' },
+        () => {},
+      );
+      expect(textarea.value).toBe('line1\nline2');
+      expect(sendDebuggerCommand).not.toHaveBeenCalled();
+
+      textarea.blur();
+      await expect(
+        dispatchGuestCdpInput(
+          wc,
+          sendDebuggerCommand,
+          'Input.insertText',
+          { text: 'ignored' },
+          () => {},
+        ),
+      ).resolves.toEqual({});
+      expect(textarea.value).toBe('line1\nline2');
+      expect(sendDebuggerCommand).not.toHaveBeenCalled();
+    } finally {
+      textarea.remove();
+    }
+  });
+
+  it('falls back to raw CDP with host focus restoration when clicking a cross-origin iframe', async () => {
+    const iframe = document.createElement('iframe');
+    document.body.append(iframe);
+    Object.defineProperty(iframe, 'contentDocument', { configurable: true, value: null });
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: {} });
+    const originalElementFromPoint = document.elementFromPoint;
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: () => iframe,
+    });
+    const hostInput = document.createElement('textarea');
+    document.body.append(hostInput);
+    hostInput.focus();
+    const sendDebuggerCommand = vi.fn(async (method: string) => {
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 1280, clientHeight: 720 } };
+      }
+      if (method === 'Input.dispatchMouseEvent') {
+        hostInput.blur();
+      }
+      return {};
+    });
+    const wc = {
+      executeJavaScript: (source: string) => window.eval(source),
+      hostWebContents: {
+        isDestroyed: () => false,
+        executeJavaScript: (source: string) => window.eval(source),
+      },
+    } as unknown as WebContents;
+    try {
+      await dispatchGuestCdpInput(
+        wc,
+        sendDebuggerCommand,
+        'Input.dispatchMouseEvent',
+        { type: 'mousePressed', x: 25, y: 25, button: 'left', clickCount: 1 },
+        () => {},
+      );
+      expect(sendDebuggerCommand).toHaveBeenCalledWith('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: 25,
+        y: 25,
+        button: 'left',
+        clickCount: 1,
+      });
+      expect(document.activeElement).toBe(hostInput);
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        value: originalElementFromPoint,
+      });
+      iframe.remove();
+      hostInput.remove();
     }
   });
 });

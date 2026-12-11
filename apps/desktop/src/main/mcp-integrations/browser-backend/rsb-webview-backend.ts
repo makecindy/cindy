@@ -20,7 +20,7 @@ import type {
   BrowserBackend,
 } from './types.js';
 import {
-  assertNonZeroGuestViewport,
+  dispatchGuestCdpInput,
   RsbWebviewAutomation,
 } from './rsb-webview-automation.js';
 import { artifactSessionRoot, RsbWebviewArtifacts } from './rsb-webview-artifacts.js';
@@ -307,16 +307,25 @@ export class RsbWebviewBackend implements BrowserBackend {
             await this.recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params));
           await this.network.observe(resolved.wc);
           const debuggerTransport = resolved.wc.debugger;
+          const sendDebuggerCommand = (
+            commandMethod: string,
+            commandParams?: Record<string, unknown>,
+          ) =>
+            commandParams === undefined
+              ? debuggerTransport.sendCommand(commandMethod)
+              : debuggerTransport.sendCommand(commandMethod, commandParams);
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
               this.assertActive();
-              if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
-                await assertNonZeroGuestViewport((commandMethod, commandParams) =>
-                  commandParams === undefined
-                    ? debuggerTransport.sendCommand(commandMethod)
-                    : debuggerTransport.sendCommand(commandMethod, commandParams),
-                );
-                this.assertActive();
+              const intercepted = await dispatchGuestCdpInput(
+                resolved.wc,
+                sendDebuggerCommand,
+                method,
+                params,
+                () => this.assertActive(),
+              );
+              if (intercepted !== undefined) {
+                return intercepted;
               }
               const result = await debuggerTransport.sendCommand(method, params);
               this.assertActive();
