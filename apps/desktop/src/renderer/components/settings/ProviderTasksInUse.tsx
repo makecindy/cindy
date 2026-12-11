@@ -12,8 +12,7 @@ import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTi
 import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { providerDisplayName } from '@/lib/providerDisplayName';
-import { displayNameOfStoredModelId, findCatalogModel, type ProviderView } from '@cindy/model-providers';
-import { dbToMakerAgentKind } from '../../../shared/agentKindConversion';
+import { displayNameOfStoredModelId } from '@cindy/model-providers';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
@@ -69,8 +68,7 @@ export function ProviderTaskMenuItem({ summary, onClick, separator = true }: { s
 
 
 export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
-  provider?: ProviderView; providerName?: string; providerCatalog?: readonly ProviderView[];
-  pluginModels?: readonly { id: string; name: string }[]; routeScoped?: boolean;
+  providerName: string; routeScoped?: boolean;
 }) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -108,8 +106,8 @@ export function useProviderTaskHeader(usage?: ProviderTaskUsage, options?: {
 
 const BATCH_SIZE = 20;
 
-export function ProviderTasksDialog({ provider, providerName, providerCatalog = [], pluginModels, rows, summary, onClose, returnFocus, routeScoped = false }: {
-  provider?: ProviderView; providerName?: string; providerCatalog?: readonly ProviderView[]; pluginModels?: readonly { id: string; name: string }[]; rows: readonly ProviderTaskRow[]; summary: Summary;
+export function ProviderTasksDialog({ providerName = '', rows, summary, onClose, returnFocus, routeScoped = false }: {
+  providerName?: string; rows: readonly ProviderTaskRow[]; summary: Summary;
   routeScoped?: boolean; onClose: () => void; returnFocus: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
@@ -143,24 +141,27 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
     setSearchParams(next, { replace: true });
   }
 
+  function renderRoutingLabel(routeId?: string) {
+    const className = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-[1.455] text-[var(--text-secondary)]';
+    const label = t(`${key}.smartRouting`);
+    return routeId
+      ? <button type="button" data-settings-search-action="Opens the smart route bound to this task" onClick={() => openBoundRoute(routeId)} className={`${className} hover:bg-[var(--surface-hover)]`}>{label}</button>
+      : <span className={className}>{label}</span>;
+  }
+
   function renderRow(row: ProviderTaskRow) {
     const { session, status, activityAt, agentKind, pluginEngine, nextTurn } = row;
     const selection = session.modelGroupBinding?.selection;
     const route = session.runtimeEffective ?? session;
-    const source = providerCatalog.find(candidate => candidate.id === route.providerId) ?? provider;
-    const agent = dbToMakerAgentKind(route.agentKind);
-    const modelName = row.modelName ?? pluginModels?.find(model => model.id === route.model)?.name ?? findCatalogModel(source, route.model, agent)?.name
-      ?? findCatalogModel(provider, route.model, agent)?.name
-      ?? displayNameOfStoredModelId(route.model);
-    const routingLabelClass = 'relative shrink-0 rounded-full bg-[var(--surface-chip)] px-2 py-px text-11 leading-[1.455] text-[var(--text-secondary)]';
+    const modelName = row.modelName ?? displayNameOfStoredModelId(route.model);
     const project = sessionTaskProjectIconDirectory(session)?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
     const open = () => void resolveSessionRoute(session.id, session).then(route => { onClose(); navigate(route); });
     const engineName = pluginEngine?.name ?? modelGroupHarnessLabel(agentKind) ?? t('newChat.pluginEngines.genericName');
     const nextSource = nextTurn?.kind === 'pendingSwitch' ? nextTurn.source : undefined;
     const nextSourceName = typeof nextSource === 'string' ? nextSource : nextSource ? providerDisplayName(nextSource, t) : undefined;
-    const nextTurnText = nextTurn?.kind === 'pendingSwitch'
-      ? t(`${key}.nextTurnTarget`, { target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · ') })
-      : nextTurn?.kind === 'sourceDisabled' ? t(`${key}.nextTurnSourceDisabled`) : undefined;
+    const nextTurnText = nextTurn ? t(`${key}.nextTurnTarget`, {
+      target: [localizedModelName(nextTurn.modelName, t), nextSourceName].filter(Boolean).join(' · '),
+    }) : undefined;
     return <div key={session.id} className="provider-task-row relative rounded-lg pl-3 pr-2 hover:bg-[var(--surface-hover)] focus-within:bg-[var(--surface-hover)]">
       <div className="flex min-h-14 items-center gap-2">
         <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
@@ -175,9 +176,7 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
         <div className="flex max-w-[45%] shrink-0 flex-col items-end gap-1 text-12 leading-[1.333] text-[var(--text-secondary)]">
           <div className="flex max-w-full items-center gap-1.5">
             <span className="truncate" title={route.model}>{localizedModelName(modelName, t)}</span>
-            {!routeScoped && selection && (selection.deviceId
-              ? <span className={routingLabelClass}>{t(`${key}.smartRouting`)}</span>
-              : <button type="button" data-settings-search-action="Opens the smart route bound to this task" onClick={() => openBoundRoute(selection.id)} className={`${routingLabelClass} hover:bg-[var(--surface-hover)]`}>{t(`${key}.smartRouting`)}</button>)}
+            {selection && renderRoutingLabel(selection.deviceId ? undefined : selection.id)}
           </div>
           <div className="flex max-w-full items-center gap-2 text-[var(--text-tertiary)]">
             <span className="inline-flex min-w-0 items-center gap-1" title={engineName} data-provider-task-engine={agentKind}>
@@ -188,7 +187,10 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
           </div>
         </div>
       </div>
-      {nextTurnText && <p className="break-words pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>{nextTurnText}</p>}
+      {nextTurnText && <div className="flex flex-wrap items-center gap-1.5 pb-2 pl-[26px] text-12 leading-[1.333] text-[var(--text-secondary)]" data-provider-task-next-turn={nextTurn?.kind}>
+        <span className="min-w-0 break-words">{nextTurnText}</span>
+        {nextTurn && 'routeId' in nextTurn && renderRoutingLabel(nextTurn.routeId)}
+      </div>}
     </div>;
   }
   function group(title: string, count: number, items: readonly ProviderTaskRow[]) {
@@ -213,7 +215,7 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
       }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
         <div className="flex shrink-0 items-start gap-3 px-5 py-4">
           <div className="min-w-0 flex-1">
-            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName ?? (provider ? providerDisplayName(provider, t) : '') })}</Dialog.Title>
+            <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{t(routeScoped ? `${key}.routeTitle` : `${key}.title`, { provider: providerName })}</Dialog.Title>
             <Dialog.Description className="mt-1 flex items-center gap-1 text-12 leading-[1.333] text-[var(--text-tertiary)]">
               {summary.status !== 'idle' && <><TaskStatusLabel summary={summary} /><span aria-hidden>·</span></>}
               <span>{summary.truncated ? t(`${key}.totalAtLeast`, { amount: summary.total }) : t(`${key}.total`, { count: summary.total })}</span>
@@ -226,7 +228,7 @@ export function ProviderTasksDialog({ provider, providerName, providerCatalog = 
           {group(`${key}.idleGroup`, summary.counts.idle, visible.filter(row => row.status === 'idle'))}
           {limit < rows.length ? <div ref={setSentinelNode} className="h-1" /> : (summary.truncated || rows.length > BATCH_SIZE) ? <p className="py-3 text-center text-12 text-[var(--text-tertiary)]">{t(summary.truncated ? `${key}.recentShown` : `${key}.allShown`, { count: rows.length })}</p> : null}
         </div>
-        {!routeScoped && <p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>}
+        <p className="shrink-0 px-5 py-3.5 text-12 text-[var(--text-tertiary)]">{t(`${key}.hint`)}</p>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;

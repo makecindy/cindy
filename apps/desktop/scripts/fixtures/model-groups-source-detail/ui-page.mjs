@@ -35,7 +35,7 @@ export default {
       await dialog.getByText('检查接口超时').waitFor();
       assert.equal(await dialog.locator('.provider-task-row').count(), 1);
       assert.equal(await dialog.getByText('直接使用 OpenAI-Codex').count(), 0);
-      assert.equal(await dialog.locator('[data-settings-search-action="Opens the smart route bound to this task"]').count(), 0);
+      assert.equal(await dialog.locator('[data-settings-search-action="Opens the smart route bound to this task"]').count(), 1);
       await ui.capture('source-tasks-dialog');
       return;
     }

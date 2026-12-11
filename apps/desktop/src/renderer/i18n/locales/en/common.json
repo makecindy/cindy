@@ -4217,7 +4217,6 @@
       "imagesOnly": "Images only",
       "tasksInUse": {
         "nextTurnTarget": "Next turn → {{target}}",
-        "nextTurnSourceDisabled": "Automatically switches sources on the next turn",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",

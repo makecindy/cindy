@@ -24,7 +24,7 @@ function Harness() {
   const returnFocus = useRef<HTMLElement | null>(null);
   return <>
     <ProviderTaskPill summary={summary} onClick={() => setOpen(true)} />
-    {open && <ProviderTasksDialog provider={providers[0]} providerCatalog={providers} rows={rows} summary={summary} onClose={() => setOpen(false)} returnFocus={returnFocus} />}
+    {open && <ProviderTasksDialog providerName={providers[0].name} rows={rows} summary={summary} onClose={() => setOpen(false)} returnFocus={returnFocus} />}
   </>;
 }
 

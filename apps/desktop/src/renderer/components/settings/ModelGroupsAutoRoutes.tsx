@@ -770,13 +770,12 @@ function SourceRouteDetailWithTasks(props: SourceRouteDetailProps & { taskRouteI
 
 const EMPTY_PROVIDER_TASK_USAGE: ProviderTaskUsage = { rows: [], summary: providerTaskSummary([]) };
 
-function SourceRouteProviderTasks({ provider, name, usage }: {
-  provider?: Provider;
+function SourceRouteProviderTasks({ name, usage }: {
   name: string;
   usage?: ProviderTaskUsage;
 }) {
   const { rootRef, usageStatus, dialog } = useProviderTaskHeader(usage ?? EMPTY_PROVIDER_TASK_USAGE, {
-    provider, providerName: name, routeScoped: true,
+    providerName: name, routeScoped: true,
   });
   return <div ref={rootRef} className="contents">{usageStatus}{dialog}</div>;
 }
@@ -1015,7 +1014,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                     trailing={
                       <div className="flex shrink-0 items-center gap-1">
                         {tasksByProvider && showTasks && (
-                          <SourceRouteProviderTasks provider={option?.provider} name={rowTitle} usage={tasksByProvider.get(taskKey)} />
+                          <SourceRouteProviderTasks name={rowTitle} usage={tasksByProvider.get(taskKey)} />
                         )}
                         {route.strategy === 'expiring' && (
                           <span className="mr-2 flex items-center" data-model-group-source-tier={tier}>

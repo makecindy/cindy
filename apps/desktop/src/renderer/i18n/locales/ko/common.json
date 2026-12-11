@@ -4168,7 +4168,6 @@
       "imagesOnly": "이미지 전용",
       "tasksInUse": {
         "nextTurnTarget": "다음 턴 → {{target}}",
-        "nextTurnSourceDisabled": "다음 턴에 소스가 자동으로 전환됩니다",
         "count": {
           "running_other": "{{count}}개 실행 중",
           "awaiting_other": "{{count}}개 응답 대기",

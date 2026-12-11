@@ -146,7 +146,9 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { providerShareIdOfAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
-import { getCachedDeviceProviders } from '@/hooks/useDeviceProviders';
+import { getCachedDeviceProviders, subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
+import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { ProviderSharePasteButton } from '@/features/provider-share/ProviderSharePasteDialog';
@@ -635,7 +637,7 @@ function ManagedProviderHeader({
   );
 }
 
-const ProviderTaskCatalogContext = createContext<{ usage: ProviderTaskUsage; catalog: readonly ProviderView[] } | null>(null);
+const ProviderTaskUsageContext = createContext<ProviderTaskUsage | null>(null);
 
 function DetailHeader({
   children,
@@ -674,8 +676,8 @@ function DetailHeader({
   const { t } = useTranslation();
   const loginPrompt = pageHooks.useProviderLoginPrompt(provider?.id);
   const shownDetail = loginPrompt ?? detail;
-  const taskContext = useContext(ProviderTaskCatalogContext);
-  const taskHeader = useProviderTaskHeader(provider ? taskContext?.usage : undefined, { provider, providerCatalog: taskContext?.catalog });
+  const taskUsage = useContext(ProviderTaskUsageContext);
+  const taskHeader = useProviderTaskHeader(provider ? taskUsage ?? undefined : undefined, { providerName: provider ? providerDisplayName(provider, t) : title });
   const management = useProviderManagement(provider);
   const borrowing = pageHooks.useProviderBorrow(provider).borrowed !== null;
   const canRename = can('rename') && !!provider && provider.id !== 'xd' && !isOrganizationManagedProvider(provider);
@@ -3577,6 +3579,25 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [railGroupOpen, setRailGroupOpen] = useState<{ hidden: boolean; suspended: boolean }>(
     { hidden: false, suspended: false },
   );
+  const tasksWindowShown = useWindowShown();
+  const watchedTaskShares = useMemo(() => tasksWindowShown ? receivedShares : [], [tasksWindowShown, receivedShares]);
+  const taskProviderShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => !pluginEngineKeyFromProviderId(share.providerId))
+    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
+  const taskEngineShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => pluginEngineKeyFromProviderId(share.providerId))
+    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
+  const { catalogues: taskEngineShareCatalogues } = useDevicesPluginEngines(taskEngineShareDeviceIds);
+  const [taskShareCatalogRevision, setTaskShareCatalogRevision] = useState(0);
+  const taskShareProviderCatalogues = useMemo(() => new Map(taskProviderShareDeviceIds.map(deviceId =>
+    [deviceId, getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })],
+  )), [taskProviderShareDeviceIds, taskShareCatalogRevision]);
+  useEffect(() => {
+    if (!taskProviderShareDeviceIds.length) return;
+    const stops = taskProviderShareDeviceIds.map(deviceId => subscribeDeviceProviders(deviceId,
+      () => setTaskShareCatalogRevision(revision => revision + 1)));
+    setTaskShareCatalogRevision(revision => revision + 1);
+    return () => { for (const stop of stops) stop(); };
+  }, [taskProviderShareDeviceIds]);
+
   const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
   const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
     const visible = new Set<string>();
@@ -3590,19 +3611,20 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     const engineIdentities = [
       ...allPluginEngines.map(engine => ({ deviceId: null, engine })),
       ...offeredRemotePluginEngines.map(entry => ({ deviceId: entry.deviceId, engine: entry.engine })),
+      ...Array.from(taskEngineShareCatalogues).flatMap(([deviceId, catalog]) => (catalog ?? []).map(engine => ({ deviceId, engine }))),
     ];
     const remote = new Map<string, { providers: readonly ProviderView[] }>(remoteTaskCatalogs);
     for (const share of receivedShares) {
       const deviceId = PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId;
       if (!groupedShareIds.has(share.shareId) || share.shareId === railSelectedShareId) visible.add(providerTaskKey(deviceId, share.providerId));
-      const cached = getCachedDeviceProviders(deviceId);
+      const cached = taskShareProviderCatalogues.get(deviceId);
       if (cached) remote.set(deviceId, cached);
     }
     return { selfDeviceId: null, local: currentProviders, remote, shares: receivedShares,
       engines, engineIdentities, visible, foldedInto: listedFolds.foldedInto, groupMembers: taskGroups.memberOf };
   }, [ordinaryLocalProviders, sharedLocalProviders, ordinaryRemoteProviders, sharedRemoteProviders, pluginEngines,
     remotePluginEngines, allPluginEngines, offeredRemotePluginEngines, receivedShares, groupedShareIds, railSelectedShareId,
-    currentProviders, remoteTaskCatalogs, listedFolds, taskGroups]);
+    currentProviders, remoteTaskCatalogs, listedFolds, taskGroups, taskShareProviderCatalogues, taskEngineShareCatalogues]);
   const selectedTaskKey = selectedShare ? providerTaskKey(PROVIDER_SHARE_AGENT_DEVICE_PREFIX + selectedShare.shareId, selectedShare.providerId)
     : selectedRemote ? providerTaskKey(selectedRemote.deviceId, selectedRemote.provider.id)
     : selectedEngine ? providerTaskKey(null, selectedEngine.providerId)
@@ -4027,7 +4049,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 />
               </div>
             ) : effectiveSelected ? (
-              <ProviderTaskCatalogContext.Provider value={{ usage: selectedTaskUsage, catalog: currentProviders }}>
+              <ProviderTaskUsageContext.Provider value={selectedTaskUsage}>
               {renderDetailHeader(
                 effectiveSelected,
                 <>
@@ -4324,7 +4346,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   )}
                 </>,
               )}
-              </ProviderTaskCatalogContext.Provider>
+              </ProviderTaskUsageContext.Provider>
             ) : (
               <div
                 className="flex flex-1 items-center justify-center px-8 text-center text-13"

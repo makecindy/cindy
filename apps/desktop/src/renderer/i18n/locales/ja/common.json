@@ -4168,7 +4168,6 @@
       "imagesOnly": "画像生成のみ",
       "tasksInUse": {
         "nextTurnTarget": "次のターン → {{target}}",
-        "nextTurnSourceDisabled": "次のターンで自動的にソースを切り替えます",
         "count": {
           "running_other": "{{count}} 件実行中",
           "awaiting_other": "{{count}} 件対応待ち",
