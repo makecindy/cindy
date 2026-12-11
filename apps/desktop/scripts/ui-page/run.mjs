@@ -484,7 +484,7 @@ export async function runPlan(plan, options, externalSignal) {
       return electronPage;
     };
 
-    const openVariant = async (variant, bundle, definition, opened = {}) => {
+    const openVariant = async (variant, bundle, definition, opened = {}, timeout = options.timeout) => {
       let page, context;
       if (app) {
         page = await freshElectronPage(variant.viewport);
@@ -530,7 +530,7 @@ export async function runPlan(plan, options, externalSignal) {
         data: definition.cases[variant.case]?.data ?? {},
         storage: definition.cases[variant.case]?.storage,
       };
-      page.setDefaultTimeout(Math.min(options.timeout, 10000));
+      page.setDefaultTimeout(Math.min(timeout, 10000));
       if (app) {
         const document = `/variant-${++documents}.html`;
         current.document = path.join(scratch, 'bundle', document);
@@ -541,7 +541,7 @@ export async function runPlan(plan, options, externalSignal) {
         .waitForFunction(
           () => window.__uiPage?.ready || document.documentElement.dataset.uiPageError,
           undefined,
-          { timeout: options.timeout },
+          { timeout },
         )
         .catch((error) => {
           throw new Error(
@@ -564,6 +564,7 @@ export async function runPlan(plan, options, externalSignal) {
 
     const runVariant = async (item, variant, role) => {
       const definition = item.definition;
+      const timeout = definition.cases[variant.case]?.timeout ?? options.timeout;
       if (process.env.CINDY_UI_PROGRESS) process.stderr.write(`UI_VARIANT ${variant.id} ${role}\n`);
       const dir = path.join(variant.id, role === 'before' ? 'before' : '');
       await mkdir(path.join(evidence, dir), { recursive: true });
@@ -668,7 +669,7 @@ export async function runPlan(plan, options, externalSignal) {
       try {
         work = (async () => {
           opened = {};
-          await openVariant(variant, item.bundles[role], definition, opened);
+          await openVariant(variant, item.bundles[role], definition, opened, timeout);
           result.timings.readyMs = Math.round(performance.now() - started);
           const { page } = opened;
           if (definition.adhoc && options.cases === 'all' && !item.expanded) {
@@ -720,7 +721,7 @@ export async function runPlan(plan, options, externalSignal) {
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               timedOut = true;
-              const error = new Error(`variant timed out after ${options.timeout}ms`);
+              const error = new Error(`variant timed out after ${timeout}ms`);
               reject(error);
               if (launching || (app && !electronPage)) controller.abort(error);
               else if (opened?.context) void opened.context.close().catch(() => {});
@@ -729,7 +730,7 @@ export async function runPlan(plan, options, externalSignal) {
                   electronPage.goto('about:blank'),
                   delay(3000).then(() => Promise.reject(new Error('renderer hung'))),
                 ]).catch(() => stopRuntime().catch(() => {}));
-            }, options.timeout);
+            }, timeout);
           }),
           new Promise((_, reject) => {
             const stop = () => {
@@ -767,7 +768,7 @@ export async function runPlan(plan, options, externalSignal) {
               () => true,
               () => true,
             ),
-            delay(timedOut ? Math.min(options.timeout, 10000) + 2000 : 2000).then(() => false),
+            delay(timedOut ? Math.min(timeout, 10000) + 2000 : 2000).then(() => false),
           ]);
           if (!settled)
             summary.strandedScenarios = [...(summary.strandedScenarios ?? []), variant.id];

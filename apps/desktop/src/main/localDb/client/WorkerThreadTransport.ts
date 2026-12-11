@@ -1,3 +1,5 @@
+import { memberWriter, assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
+import { updateOrcaIdentity, markOrcaMemberRole } from '../worker/opHandlers/orcaMemberTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
 import { readReviewRunOwner } from '../../../shared/reviewRun.js';
@@ -36,6 +38,7 @@ import {
   DB_TRANSPORT_NOT_SENT,
   DB_TRANSPORT_OUTCOME_UNKNOWN,
   DB_RPC_CANCELLED,
+  admitWorkerTransaction,
   startDbRequest,
   type DbTransport,
   type DbTransportTerminationInfo,
@@ -49,6 +52,8 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
+const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
 const runGoalEditTransaction = ${runGoalEditTransaction.toString()};
 const commitGoalEdit = ${commitGoalEdit.toString()};
 const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
@@ -57,6 +62,9 @@ const readReviewRunOwner = ${readReviewRunOwner.toString()};
 const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
 const planMessageDelete = ${planMessageDelete.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
+const admitWorkerTransaction = ${admitWorkerTransaction.toString()};
+const memberFenceVersion = ${memberFenceVersion.toString()};
+const assertMemberFence = ${assertMemberFence.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
@@ -546,6 +554,8 @@ function dispatchTransaction(readyDb, payload) {
       return orcaReleaseWorkerCreationReservation(readyDb, request.args);
     case 'orca.upsertWorker':
       return orcaUpsertWorker(readyDb, request.args);
+    case 'orca.updateWorkerIdentity': return updateOrcaIdentity(readyDb, request.args);
+    case 'orca.markMemberRole': return markOrcaMemberRole(readyDb, request.args);
     case 'orca.setWorkerFocus':
       return orcaSetWorkerFocus(readyDb, request.args);
     case 'orca.removeWorker':
@@ -1639,10 +1649,10 @@ function orcaSetWorkerFocus(readyDb, args) {
   const workerId = expectString(payload.workerId, 'workerId');
   const now = expectNumber(payload.now, 'now');
   const clearOthers = readyDb.prepare('UPDATE orca_workers SET focused = 0, updated_at = ? WHERE team_id = ? AND focused = 1');
-  const setOne = readyDb.prepare('UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ?');
+  const setOne = readyDb.prepare("UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ? AND team_id = ? AND EXISTS (SELECT 1 FROM orca_teams WHERE id = ? AND status = 'active' AND (? IS NULL OR lead_session_id = ?))");
   readyDb.transaction(() => {
     clearOthers.run(now, teamId);
-    setOne.run(now, workerId);
+    if (setOne.run(now, workerId, teamId, teamId, payload.leadSessionId ?? null, payload.leadSessionId ?? null).changes !== 1) throw new Error('WORKER_STATE_CHANGED');
   })();
 }
 
@@ -1735,7 +1745,8 @@ function orcaUpsertWorker(readyDb, args) {
       const remote = asRecord(payload.remoteExecution, 'remoteExecution');
       if (remote.proxySession !== undefined) {
         const proxy = asRecord(remote.proxySession, 'remoteExecution.proxySession');
-        readyDb.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+        const hiddenAt = proxy.hiddenAt == null ? null : expectNumber(proxy.hiddenAt, 'proxySession.hiddenAt');
+        const baseParams = [
           sessionId, expectString(proxy.title, 'proxySession.title'),
           expectString(proxy.model, 'proxySession.model'),
           proxy.effort == null ? 'high' : expectString(proxy.effort, 'proxySession.effort'),
@@ -1743,7 +1754,17 @@ function orcaUpsertWorker(readyDb, args) {
           expectString(proxy.agentKind, 'proxySession.agentKind'), now, now,
           proxy.providerId == null ? null : expectString(proxy.providerId, 'proxySession.providerId'),
           proxy.agentDeviceId == null ? null : expectString(proxy.agentDeviceId, 'proxySession.agentDeviceId'),
-        );
+        ];
+        if (hiddenAt !== null) {
+          readyDb.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id, hidden_at) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?, ?)").run(
+            ...baseParams,
+            hiddenAt,
+          );
+        } else {
+          readyDb.prepare("INSERT INTO sessions (id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode, fast_mode, status, agent_kind, orca_role, source, created_at, updated_at, provider_id, agent_device_id) VALUES (?, ?, 'default', NULL, 'project', ?, ?, ?, ?, 'active', ?, 'worker', 'desktop', ?, ?, ?, ?)").run(
+            ...baseParams,
+          );
+        }
       }
     }
     if (payload.focused === true) {
@@ -2728,7 +2749,13 @@ parentPort.on('message', async (req) => {
   try {
     if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
     startDbRequest(req.startState);
-    const result = await dispatch(req.op, req.args);
+    const result = req.memberAdmission ? requireReadyDb().transaction(() => {
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));
+      if (req.memberFence) assertMemberFence(requireReadyDb(), req.memberFence, memberFenceVersion);
+      const result = dispatchTx(requireReadyDb(), req.args);
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({ memberAdmission: req.id, committing: true }));
+      return result;
+    }).immediate() : await dispatch(req.op, req.args);
     parentPort.postMessage({ id: req.id, ok: true, result, timing: timing() });
   } catch (err) {
     if (isSqliteCorruption(err)) corruptionError = err;
@@ -2744,6 +2771,7 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
+  admitMember?: () => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -2846,7 +2874,7 @@ export class WorkerThreadTransport implements DbTransport {
       return Promise.reject(createCorruptDbUnavailableError(this.corruptionError));
     }
     const id = WorkerThreadTransport.nextId++;
-    const req: RpcRequest = { id, op, args };
+    const req: RpcRequest = { id, op, args, memberFence: op === 'tx' ? memberWriter.getStore() : undefined };
     const replan = currentReplanRpcLimit();
     const background = isBackgroundDbRpc();
     return new Promise<R>((resolve, reject) => {
@@ -3067,7 +3095,21 @@ export class WorkerThreadTransport implements DbTransport {
     const budgetElapsedMs = Date.now() - item.budgetStartedAtMs;
     const remainingBudgetMs = Math.max(1, this.rpcTimeoutMs - budgetElapsedMs);
     const timeout = setTimeout(onTimeout, remainingBudgetMs);
+    const transaction = (item.req.args as { name?: string } | undefined)?.name;
+    const member = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
+      transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole');
+    const state = member ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
+    if (state) item.req.memberAdmission = state;
     this.pending.set(id, {
+      admitMember: state && (() => {
+        let admitted = -1;
+        try {
+          item.preSend!();
+          admitted = 1;
+        } catch {}
+        Atomics.store(state, 0, admitted);
+        Atomics.notify(state, 0);
+      }),
       op,
       enqueuedAt: item.enqueuedAt,
       dispatchedAt: performance.timeOrigin + performance.now(),
@@ -3176,6 +3218,7 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private handleMessage(msg: WorkerMessage): void {
+    if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
     if ('id' in msg) {
       this.releaseReplan(msg.id);
       if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {

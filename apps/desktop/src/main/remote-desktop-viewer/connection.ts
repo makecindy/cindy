@@ -126,6 +126,10 @@ export class RemoteViewerConnection {
     )
       throw new Error('DESKTOP_STOPPED');
   }
+  peer(generation: number): string {
+    this.check(generation);
+    return this.target!.deviceId;
+  }
   beginMedia(generation: number, attempt: unknown): string {
     this.check(generation);
     const target = this.target;

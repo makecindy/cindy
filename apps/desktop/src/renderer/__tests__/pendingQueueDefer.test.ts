@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import type { AgentInputProjection, AgentInputQueuedMessage } from '../../shared/agentInputQueue';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { list as listMessages } from '@/lib/messageService';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import {
   __resetStickySessionOriginForTest,
@@ -30,6 +31,7 @@ vi.mock('@/lib/messageService', () => ({
 }));
 
 vi.mock('@/lib/sessionService', () => ({
+  get: vi.fn(async () => { throw new Error('[NOT_FOUND] Session not found'); }),
   touchUserSend: vi.fn(async () => {}),
   update: vi.fn(async () => ({})),
 }));
@@ -102,6 +104,11 @@ import { toast } from '@/lib/toast';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../main/maker-ipc/agent-input-coordinator';
 import { buildRenderItems } from '../components/chat/MessageStream';
 import { appendPendingQueueItems } from '../components/chat/pendingQueueItems';
+import {
+  dispatchDeferredUiAssignment,
+  getRecoverableDeferredUiAssignment,
+  rememberDeferredUiAssignment,
+} from '../features/cc-agent/deferredUiAssignment';
 
 const MODEL = 'claude-opus-4-7';
 const EFFORT = 'medium';
@@ -406,6 +413,75 @@ describe('renderer input queue facade', () => {
     expect(snap.pendingQueue.map((q) => q.text)).toEqual(['hello']);
     expect(snap.messages).toHaveLength(0);
     expect(snap.isFirstMessage).toBe(false);
+  });
+
+  it('recovers a Worker assignment after reloading the persisted first message with a local annotated image', async () => {
+    const leadSessionId = 'lead-with-annotated-image';
+    const identity = { clientId: 'first-message-with-image', createdAt: '2026-12-08T00:00:00.000Z' };
+    const file: AttachedFile = {
+      id: 'first-image',
+      name: 'screenshot.png',
+      path: 'C:\\workspace\\screenshot.png',
+      ext: '.png',
+      category: 'image',
+      mimeType: 'image/png',
+      size: 10,
+      annotationStrokes: [{ points: [{ x: 0.1, y: 0.1 }] }],
+    };
+    const values = new Map<string, string>();
+    vi.stubGlobal('window', {
+      ...window,
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const dispatchOrcaUiAssignment = vi.fn(async () => ({ ok: true }));
+    Object.assign(window.electronAPI.maker, { dispatchOrcaUiAssignment });
+    const assignment = {
+      workerSessionId: 'worker-with-image-context',
+      initialTask: 'Inspect the screenshot',
+      snapshotBeforeMs: Date.parse(identity.createdAt),
+      leadMessageClientId: identity.clientId,
+    };
+    rememberDeferredUiAssignment(leadSessionId, assignment);
+
+    expect(await makerChatStore.sendMessage(
+      leadSessionId, 'Look at this', MODEL, EFFORT, PERM, WD, [file], undefined,
+      { firstMessageIdentity: identity },
+    )).toBe(true);
+    expect(annotationBurnInMocks.materialize).toHaveBeenCalledOnce();
+    expect(input.enqueue).toHaveBeenCalledOnce();
+    const [, item] = input.enqueue.mock.calls[0];
+    vi.mocked(listMessages).mockResolvedValueOnce([{
+      id: 'persisted-image-message',
+      clientId: item.clientId,
+      sessionId: leadSessionId,
+      role: 'user',
+      content: item.persistedContent,
+      createdAt: item.chatMessage.createdAt!,
+      toolUseId: null,
+      agentMeta: null,
+    }]);
+
+    makerChatStore.reloadMessages(leadSessionId);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(leadSessionId).historyLoaded).toBe(true));
+    const recover = () => getRecoverableDeferredUiAssignment({
+      leadSessionId,
+      messages: makerChatStore.getSnapshot(leadSessionId).messages,
+      remoteRouteUnavailable: false,
+    });
+    expect(recover()).toEqual(assignment);
+    await dispatchDeferredUiAssignment(leadSessionId, recover());
+
+    expect(item.chatMessage).toMatchObject(identity);
+    expect(dispatchOrcaUiAssignment).toHaveBeenCalledExactlyOnceWith(
+      leadSessionId, assignment.workerSessionId, assignment.initialTask, assignment.snapshotBeforeMs, true,
+    );
+    expect(recover()).toBeUndefined();
+    expect(input.enqueue).toHaveBeenCalledOnce();
   });
 
   it('marks only dictated composer sends; typed queue items keep their exact shape', async () => {

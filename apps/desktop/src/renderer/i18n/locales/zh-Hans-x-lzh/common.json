@@ -81,7 +81,7 @@
       "connect": "连百炼",
       "disconnect": "断百炼之连",
       "cliMissing": "请先装百炼官方命令行（bl），乃可连。",
-      "note": "示所登入百炼之余量，不验模型密钥之所归。闭应用则须再授权。",
+      "note": "示为此连接所授权之百炼余量，不验模型密钥之所归。闭应用须再授权。",
       "error": {
         "no-credentials": "请先连百炼账户，乃可观其余量。",
         "auth": "百炼官方命令列授权未成，请再连账户。",
@@ -4004,6 +4004,7 @@
         "imported": "已纳之差事",
         "sourceError": "{{name}} 之记录读之未成"
       },
+      "directoryUnconfirmed": "目录存否未明",
       "missingDir": "原卷匣已不存",
       "groupTasks_other": "差事 {{count}}",
       "dialogue": "言谈",
@@ -7433,6 +7434,7 @@
       },
       "toast": {
         "revoked": "已撤此设备之访问权",
+        "databasePending": "设置已存，数据库待核",
         "revokeFailed": "撤销未成",
         "restored": "已复此设备之访问权",
         "restoreFailed": "恢复未成"
@@ -10604,7 +10606,9 @@
         "browserActivated": "已择此扩展",
         "browserActivationFailed": "未能择此扩展，请启扩展并确认切换。",
         "automationHostSelect": "以此机独掌「{{name}}」之自动事务乎？",
+        "automationHostSelectOther": "以「{{device}}」独掌「{{name}}」之自动事务乎？",
         "automationHostClear": "撤此机所掌「{{name}}」之自动事务乎？",
+        "automationHostClearCurrent": "撤「{{name}}」今之自动事务主机乎？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "以「{{name}}」承此连接？",
         "browserSwitchDetail": "实例：{{instance}}\n注册名：{{host}}\n将替今之注册，扩展转连此法器。",
@@ -14816,12 +14820,7 @@
       },
       "failureHint": {
         "title": "复语未遂",
-        "one": "{{name}} 未克作复",
-        "oneAnonymous": "一语未复",
-        "many_one": "{{count}} 语未复",
-        "many_other": "{{count}} 语未复",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复",
-        "dismissAll": "尽释"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复"
       },
       "topicCard": {
         "replyTopic": "续议此题",
@@ -14890,6 +14889,7 @@
         "description": "遇须君亲书之登录信息、密码或验证码，许此同伴请君于任一设备填之。君所填者不交予它。"
       },
       "intro": "择此同伴可用之技艺、器具与 MCP，自下一讯始行。",
+      "projectIntro": "此同伴之本机法器技艺，承自所属之案。",
       "alwaysOn": "常开",
       "core": {
         "group": "本技",
@@ -15119,6 +15119,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技艺「{{slug}}」，其正文 {{bodyBytes, number}} 字节，逾 64 KB。「{{name}}」仍行于原机。请先更新彼机之 Cindy，或另择一机。",
       "shadowTitle": "此同伴已于「{{device}}」行事",
       "shadowHint": "此机旧谈，仅可观览。后续消息，请至主机查看。",
+      "localRestorePendingTitle": "此同伴本机复原未竟",
+      "localRestorePendingHint": "此机旧谈，仅可观览。可点右侧之钮，续于此机复原。",
       "openOnHome": "启「{{device}}」上之同伴",
       "runsOn": "行于「{{device}}」",
       "runsHere": "行于此机",
@@ -18031,6 +18033,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理闲置 worktree 与分支",
+      "branchOnlyTitle": "本地分支颇多",
+      "branchOnlyEmpty": "本地分支多，故有此示。今无可径清之 worktree。",
       "entryUrgentTitle": "宜清理闲置 worktree",
       "entrySub": "已积旧枝 {{cindyBranches}}、闲院 {{idleWorktrees}}",
       "entrySubWithFailed": "含旧枝 {{cindyBranches}}、闲院 {{idleWorktrees}}、残件 {{failed}}",
@@ -18516,6 +18520,7 @@
       "acpImagePromptTooLarge": "信未发。请分次传图，或缩图再试。",
       "piRetryHistoryTooLarge": "此信未发。Pi 读取旧录以重试时，一帧逾本机 16 MiB 之限。可另启任务。",
       "piRetryHistoryUnavailable": "此信未发。Pi 读旧录以发信时失误。可再试，或另启任务。",
+      "requestBudgetExceeded": "此请逾可用之资。",
       "upstreamServerError": "模型供方返异（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返异（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未发。",
@@ -19229,6 +19234,9 @@
         "directory": "目录：",
         "baseline": "基准分支：",
         "additionalDirectories": "兼有：",
+        "deliverySent": "审议之所得，已达原务。",
+        "deliveryNotSent": "审议之所得，未传原务。",
+        "deliveryUnknown": "未审其达否。重传之前，请先察原务。",
         "unverifiedResult": "以下之论已生，然未能验其是否仍有效。"
       }
     },
@@ -19540,6 +19548,7 @@
     },
     "turnChanges": {
       "title": "已改 {{count}} 卷",
+      "recordedTitle": "已录 {{count}} 卷",
       "partialTitle": "此讯之卷变更未尽录",
       "review": "审",
       "undo": "撤",
@@ -20678,7 +20687,15 @@
       "deepLink": {
         "copied": "链接已录",
         "copyFailed": "录之未成，请亲手录之",
-        "projectNotFound": "寻所对之案不得，或已封存，或不在此机"
+        "projectNotFound": "寻所对之案不得，或已封存，或不在此机",
+        "pluginNotFound": "未装法器「{{plugin}}」，请先往法器页装之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有数具，请往法器页择其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，请先往法器页察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未设妥，请先往法器页设之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事输入框尚有未发之辞，欲以外部链接之问易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新讯待答",
       "railNav": {
@@ -23945,6 +23962,17 @@
       "team": "团队",
       "newHint": "新用：一举布众员于数机"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "致 Lead",
+      "createTogether": "首言既发，差事与团队同建",
+      "recheckTeam": "差事之机已更，先核团队成员之设。",
+      "recheckMember": "请核此成员在差事之机上的设置。",
+      "teamCount_other": "团队 · {{count}} 人",
+      "members": "已备成员：{{names}}",
+      "sendAndEnable": "发言并启协同",
+      "firstMessageSent": "首言已达 Lead"
+    },
     "teamProgress": {
       "title": "组队之进",
       "summary": "共 {{total}} 员，已置 {{created}} 员",
@@ -23978,6 +24006,24 @@
         "first-member-failed": "首员未置。",
         "first-member-uncertain": "首员之结果待核。"
       }
+    },
+    "teamChatCard": {
+      "creating": "正筹团队",
+      "finished": "团队尽置",
+      "partial": "团队已置数员",
+      "incomplete": "团队未置毕",
+      "count": "{{ready}} / {{total}} 员已置",
+      "readyWaiting": "已置 · 候命",
+      "readyWorking": "已置 · 已任事",
+      "readyQueued": "已置 · 首务已列次",
+      "failed": "未置：{{reason}}",
+      "unconfirmed": "待核：{{reason}}",
+      "notStarted": "未始：{{reason}}",
+      "branchUnavailable": "分支不可用",
+      "companionModel": "同伴自备模型",
+      "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
+      "viewProgress": "观进度",
+      "retryFailed": "再试未置之员"
     },
     "teamView": {
       "templates": "通用范式",
@@ -24301,6 +24347,7 @@
     "toast": {
       "failed": "无从起审",
       "remoteUnsupported": "今版唯能审此机之差事",
+      "acceptanceUnconfirmed": "审阅始否未明。于此页再试，可察前议。",
       "agentDeviceUnsupported": "Agent 行于他机之差事，暂不可审"
     },
     "externalArtifactConfirm": {
@@ -27151,6 +27198,8 @@
       "only": "今唯彼可用",
       "soonest": "诸源限额皆尽，彼最先复",
       "soonestUntil": "诸源限额皆尽，彼最先复（{{reset}}）",
+      "creditsFallback": "订阅之额皆尽，改以 credits 续之",
+      "creditsFallbackSource": "订阅之额皆尽，以 {{source}} 之 credits 续之",
       "standby": "此番未及",
       "standbyQuota": "限额尚余 {{left}}%，{{reset}} 方重设，姑留之",
       "off": "已于此路停用",
@@ -27376,6 +27425,7 @@
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
       "sourceDisabled": "君于智能路由闭 {{source}}，已自易他源",
+      "sourceDisabledCredits": "君于智能路由闭 {{source}}，已自易他源，今用 credits",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
     },

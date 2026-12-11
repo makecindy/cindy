@@ -1,7 +1,7 @@
 import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
-import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { aggregateTeammateStatus, mergeTeammateTaskStatus } from '@cindy/maker-shared/teammate-status';
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
@@ -18,7 +18,6 @@ import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import {
   useBotNestedTasksMap,
   useGroupNestedTasksMap,
-  type BotWorkspaceTasksSummary,
   type SidebarPartnerDescriptor,
 } from './useBotWorkspaceData';
 import { resetBotGlanceToOverview, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
@@ -48,6 +47,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
+import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -161,11 +161,12 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
   return width > 0 ? Math.max(1, Math.floor((width + 4) / AVATAR_SLOT_PX)) : Number.POSITIVE_INFINITY;
 }
 
-export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask }: {
+export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask, scrollAnchor }: {
   onNestedTaskKeys?: (keys: ReadonlySet<string>) => void;
   inboxNow?: number;
   onTaskAction?: BotNestedTaskAction;
   onCompleteTask?: CompletePartnerTask;
+  scrollAnchor?: SidebarScrollAnchorTracker;
 } = {}) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -503,13 +504,32 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   if (selectedChat && !previewChats.includes(selectedChat)) {
     previewChats[CHAT_PREVIEW_LIMIT - 1] = selectedChat;
   }
+  const visibleActiveGroups = useMemo(
+    () =>
+      visibleChats
+        .filter(
+          (entry): entry is Extract<(typeof visibleChats)[number], { kind: 'group' }> =>
+            entry.kind === 'group' && !entry.group.archived && !entry.group.dissolvedAt,
+        )
+        .map((entry) => entry.group),
+    [visibleChats],
+  );
+  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups, inboxNow);
   const needsAttention = (entry: (typeof visibleChats)[number]) => {
     const unread = entry.kind === 'group' ? isBotGroupUnread(entry.group)
       : entry.kind === 'cindy' ? cindyOptions.some(option => option.unread)
         : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
-    const status = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
+    const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
       : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
-    return unread || status === 'awaiting' || status === 'error';
+    if (entry.kind === 'group') {
+      if (entry.group.notificationMode === 'none') return false;
+      const status = mergeTeammateTaskStatus(baseStatus, nestedTasksByGroup.get(entry.group.id), 'group');
+      if (status === 'awaiting' || status === 'done') return true;
+      if (!unread) return false;
+      if (entry.group.notificationMode === 'mentions') return entry.group.serverUnread?.mentioned === true;
+      return true;
+    }
+    return unread || baseStatus === 'awaiting' || baseStatus === 'error';
   };
   const selectedChatKey = selectedChat?.kind === 'group' ? `group:${selectedChat.group.id}`
     : selectedChat?.kind === 'cindy' ? 'cindy-devices'
@@ -599,17 +619,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     }
     return list;
   }, [currentCindy, visibleChats]);
-  const visibleActiveGroups = useMemo(
-    () =>
-      visibleChats
-        .filter(
-          (entry): entry is Extract<(typeof visibleChats)[number], { kind: 'group' }> =>
-            entry.kind === 'group' && !entry.group.archived && !entry.group.dissolvedAt,
-        )
-        .map((entry) => entry.group),
-    [visibleChats],
-  );
-  const nestedTasksByGroup = useGroupNestedTasksMap(visibleActiveGroups, inboxNow);
   const groupOwnedSessionKeys = useMemo(() => {
     const keys = new Set<string>();
     for (const summary of nestedTasksByGroup.values()) {
@@ -635,19 +644,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(visibleNestedTaskKeys) as string[]));
   }, [onNestedTaskKeys, visibleNestedTaskKeys]);
-  const mergeWithNestedStatus = (
-    base: TeammateStatus,
-    summary?: BotWorkspaceTasksSummary,
-  ): TeammateStatus => {
-    if (!summary || summary.sidebarTasks.length === 0) return base;
-    const taskStatuses: TeammateStatus[] = [];
-    if (summary.errorCount > 0) taskStatuses.push('error');
-    if (summary.awaitingCount > 0) taskStatuses.push('awaiting');
-    if (summary.workingCount > 0) taskStatuses.push('running');
-    if (summary.unreadDoneCount > 0) taskStatuses.push('done');
-    if (taskStatuses.length === 0) return base;
-    return aggregateTeammateStatus([base, ...taskStatuses]);
-  };
   const selectedPartnerSessionId = useMemo(() => {
     if (!selectedChat || selectedChat.kind === 'group') return null;
     if (selectedChat.kind === 'cindy') {
@@ -947,9 +943,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const hasGroupNested = Boolean(groupSummary && groupSummary.sidebarTasks.length > 0);
     const groupExpanded = isNestedExpanded(groupKey);
     const groupRoute = '/bots/groups/' + encodeURIComponent(group.id);
-    const groupStatus = mergeWithNestedStatus(
+    const groupStatus = mergeTeammateTaskStatus(
       groupTeammateStatus(group, bots, islandActivity, isBotGroupUnread(group)),
       groupSummary,
+      'group',
     );
     return (
       <BotGroupSidebarRow
@@ -1213,6 +1210,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
 
   return (
     <div ref={sidebarRef} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
+      <SidebarScrollAnchorProbe tracker={scrollAnchor} />
       {renderContextMenu('remote', menuRemoteBot ? remoteBotKey(menuRemoteBot) : '', menuRemoteBot && (() => {
         const route = `/bots/remote/${encodeURIComponent(menuRemoteBot.deviceId)}/${encodeURIComponent(menuRemoteBot.id)}`;
         const selected = menuRemoteBot.id === botId && menuRemoteBot.deviceId === deviceId;
@@ -1353,7 +1351,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
               const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
                 : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
-              const status = mergeWithNestedStatus(baseStatus, nestedSummary);
+              const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind === 'group' ? 'group' : 'bot');
               const mentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
               const taskHints: string[] = [];
               if (nestedSummary && nestedSummary.inboxCount > 0) {
@@ -1375,9 +1373,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
             const hidden = entries.filter((item) => !shown.includes(item));
             const hiddenMentioned = hidden.some(item => item.mentioned);
             const hiddenStatus = aggregateTeammateStatus(hidden.map(item => item.status));
-            const hiddenGroupAttention = hidden.some(item => item.entry.kind === 'group'
-              && ((item.mentioned && (item.status === 'done' || item.status === 'unread'))
-                || (hiddenStatus === 'unread' && item.status === 'unread')));
+            const hiddenHasNonGroupUnread = hidden.some(item => item.entry.kind !== 'group' && item.status === 'unread');
+            const hiddenGroupAttention = hiddenMentioned
+              || (hiddenStatus === 'unread' && !hiddenHasNonGroupUnread && hidden.some(item => item.entry.kind === 'group' && item.status === 'unread'));
 
             const moreLabel = [`${t('bots.list.sectionExpand')} · +${hidden.length}`,
               ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
@@ -1556,7 +1554,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 return (
                   <Fragment key="cindy-devices">
                     <CindyDeviceRow current={currentCindy} options={cindyOptions}
-                      status={mergeWithNestedStatus(cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus, cindyNestedSummary)}
+                      status={mergeTeammateTaskStatus(cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus, cindyNestedSummary)}
                       selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
                       timestamp={renderNestedWorkingBadge('cindy-devices', cindyTimestampText)}
                       trailingAction={renderNestedToggle('cindy-devices')}
@@ -1684,7 +1682,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                             {remoteSubtitleText}
                           </span>
                           <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
-                            <TeammateRowStatus status={mergeWithNestedStatus(status, remoteNestedSummary)} inline />
+                            <TeammateRowStatus status={mergeTeammateTaskStatus(status, remoteNestedSummary)} inline />
                           </span>
                         </span>
                       </button>
@@ -1812,7 +1810,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         {duplicatingBotId === bot.id ? (
                           <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
                         ) : null}
-                        <TeammateRowStatus status={mergeWithNestedStatus(status, localNestedSummary)} inline />
+                        <TeammateRowStatus status={mergeTeammateTaskStatus(status, localNestedSummary)} inline />
                       </span>
                     </span>
                   </button>

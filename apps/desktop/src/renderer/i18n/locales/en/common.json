@@ -81,7 +81,7 @@
       "connect": "Connect Bailian",
       "disconnect": "Disconnect Bailian",
       "cliMissing": "Install the official Bailian CLI (bl) to connect.",
-      "note": "Shows the signed-in Bailian account's quota, not a verified model-key match. Authorization is for this app session.",
+      "note": "Shows the quota of the Bailian account you authorize for this connection. Cindy does not verify which account owns the model key. Authorize again after quitting the app.",
       "error": {
         "no-credentials": "Connect a Bailian account to see its quota.",
         "auth": "Bailian could not authorize the official CLI session. Connect again.",
@@ -4043,6 +4043,7 @@
         "imported": "Already imported",
         "sourceError": "Couldn’t read {{name}} history"
       },
+      "directoryUnconfirmed": "Folder status unconfirmed",
       "missingDir": "Folder missing",
       "groupTasks_one": "1 session",
       "groupTasks_other": "{{count}} sessions",
@@ -7494,6 +7495,7 @@
       },
       "toast": {
         "revoked": "Access revoked for this device",
+        "databasePending": "Settings saved, awaiting database confirmation",
         "revokeFailed": "Failed to revoke access",
         "restored": "Access restored for this device",
         "restoreFailed": "Failed to restore access"
@@ -10680,7 +10682,9 @@
         "browserActivated": "Browser extension selected",
         "browserActivationFailed": "The extension could not be selected. Check that it is enabled and approve any connection switch.",
         "automationHostSelect": "Use this computer for {{name}}’s automatic tasks?",
+        "automationHostSelectOther": "Use {{device}} as the automation host for {{name}}?",
         "automationHostClear": "Clear the primary computer for {{name}}’s automatic tasks?",
+        "automationHostClearCurrent": "Clear the current automation host for {{name}}?",
         "browserSwitchTitle": "Switch browser extension connection?",
         "browserSwitchMessage": "Use “{{name}}” for this browser connection?",
         "browserSwitchDetail": "Instance: {{instance}}\nRegistration: {{host}}\nThis replaces the current registration. The extension will connect to this plugin.",
@@ -14884,12 +14888,7 @@
       },
       "failureHint": {
         "title": "Buddy failed to reply",
-        "one": "{{name}} couldn’t reply",
-        "oneAnonymous": "Buddy couldn’t reply",
-        "many_one": "{{count}} failed reply",
-        "many_other": "{{count}} failed replies",
-        "inlineMany": "{{names}} and {{count}} buddies failed to reply",
-        "dismissAll": "Clear all"
+        "inlineMany": "{{names}} and {{count}} buddies failed to reply"
       },
       "topicCard": {
         "replyTopic": "Reply to topic",
@@ -14958,6 +14957,7 @@
         "description": "When this buddy reaches a sign-in, password or code it can't type itself, it may ask you to type it on any of your devices. Your values are never shared with it."
       },
       "intro": "Choose which skills, tools and MCP servers this buddy can use. Changes apply from the next message.",
+      "projectIntro": "This buddy inherits local plugin skills from its project.",
       "alwaysOn": "Always on",
       "core": {
         "group": "Core skill",
@@ -15188,6 +15188,8 @@
       "desktopSkillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Update Cindy on that computer or choose another computer.",
       "shadowTitle": "This buddy now runs on “{{device}}”",
       "shadowHint": "This computer keeps a read-only copy of its conversation. Open the main computer to see later messages.",
+      "localRestorePendingTitle": "This buddy hasn’t finished restoring on this computer",
+      "localRestorePendingHint": "This computer keeps a read-only copy of its conversation. Retry restoring here to resume.",
       "openOnHome": "Open on “{{device}}”",
       "runsOn": "Runs on “{{device}}”",
       "runsHere": "Runs on this computer",
@@ -18124,6 +18126,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Clean up idle worktrees & branches",
+      "branchOnlyTitle": "Many local branches",
+      "branchOnlyEmpty": "This reminder is for local branches. There are no worktrees to clean directly.",
       "entryUrgentTitle": "Clean up idle worktrees",
       "entrySub": "{{cindyBranches}} historical branches & {{idleWorktrees}} idle copies accumulated",
       "entrySubWithFailed": "{{cindyBranches}} historical branches, {{idleWorktrees}} idle copies & {{failed}} leftover(s)",
@@ -18625,6 +18629,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
+      "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
@@ -19338,6 +19343,9 @@
         "directory": "Directory: ",
         "baseline": "Base branch: ",
         "additionalDirectories": "Also: ",
+        "deliverySent": "Findings delivered to the source session.",
+        "deliveryNotSent": "Findings were not sent to the source session.",
+        "deliveryUnknown": "Delivery is uncertain. Check the source session before sending again.",
         "unverifiedResult": "The reviewer produced these findings, but their validity could not be verified."
       }
     },
@@ -19649,6 +19657,7 @@
     },
     "turnChanges": {
       "title": "Changed {{count}} files",
+      "recordedTitle": "Files recorded: {{count}}",
       "partialTitle": "File changes were not fully captured",
       "review": "Review",
       "undo": "Undo",
@@ -20787,7 +20796,15 @@
       "deepLink": {
         "copied": "Link copied",
         "copyFailed": "Couldn’t copy the link. Copy it manually.",
-        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device"
+        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device",
+        "pluginNotFound": "Plugin “{{plugin}}” is not installed. Install it from Plugins first.",
+        "pluginAmbiguous": "Multiple instances of plugin “{{plugin}}” are installed. Choose one in Plugins.",
+        "pluginUnavailable": "Plugin “{{name}}” is currently unavailable. Check its status in Plugins.",
+        "pluginNeedsSetup": "Plugin “{{name}}” needs setup before use. Complete setup in Plugins.",
+        "replaceDraftTitle": "Replace current new-session draft?",
+        "replaceDraftDescription": "Your new session already has an unsent draft. Replace it with the question from this link?",
+        "replaceDraftConfirm": "Replace draft",
+        "replaceDraftCancel": "Keep current draft"
       },
       "railUnreadHint": "New message awaiting reply",
       "railNav": {
@@ -24081,6 +24098,18 @@
       "team": "Team",
       "newHint": "New: plan multiple members across computers"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Write to Lead",
+      "createTogether": "Sending the first message creates the session and team together",
+      "members": "Team members: {{names}}",
+      "sendAndEnable": "Send and start collaboration",
+      "firstMessageSent": "First message sent to Lead",
+      "recheckTeam": "Review your team settings before sending on the new computer.",
+      "recheckMember": "Check this member’s settings for the new computer.",
+      "teamCount_one": "Team · {{count}} member",
+      "teamCount_other": "Team · {{count}} members"
+    },
     "teamProgress": {
       "title": "Team setup progress",
       "summary": "{{created}} of {{total}} members created",
@@ -24114,6 +24143,24 @@
         "first-member-failed": "The first member was not created.",
         "first-member-uncertain": "The first member’s result is uncertain."
       }
+    },
+    "teamChatCard": {
+      "creating": "Creating the team",
+      "finished": "Team ready",
+      "partial": "Part of the team is ready",
+      "incomplete": "Team creation incomplete",
+      "count": "{{ready}} / {{total}} ready",
+      "readyWaiting": "Ready · Standing by",
+      "readyWorking": "Ready · Work started",
+      "readyQueued": "Ready · First instruction queued",
+      "failed": "Not created: {{reason}}",
+      "unconfirmed": "Unconfirmed: {{reason}}",
+      "notStarted": "Not started: {{reason}}",
+      "branchUnavailable": "Branch unavailable",
+      "companionModel": "Buddy’s own model",
+      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
+      "viewProgress": "View progress",
+      "retryFailed": "Retry failed members"
     },
     "teamView": {
       "templates": "Templates",
@@ -24438,6 +24485,7 @@
     "toast": {
       "failed": "Couldn't start review",
       "remoteUnsupported": "This version can only review local sessions",
+      "acceptanceUnconfirmed": "Review status is unconfirmed. Retry here to check the same review.",
       "agentDeviceUnsupported": "Review isn't available yet for sessions whose Agent runs on another computer"
     },
     "externalArtifactConfirm": {
@@ -27305,6 +27353,8 @@
       "only": "The only one available now",
       "soonest": "Every source is out of quota; this one recovers first",
       "soonestUntil": "Every source is out of quota; this one recovers first ({{reset}})",
+      "creditsFallback": "All subscription quota is used up; continuing on credits",
+      "creditsFallbackSource": "All subscription quota is used up; continuing on {{source}}'s credits",
       "standby": "Not picked this time",
       "standbyQuota": "{{left}}% of its quota is left and does not reset until {{reset}}, so it is kept for later",
       "off": "Off in this route",
@@ -27532,6 +27582,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
+      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },

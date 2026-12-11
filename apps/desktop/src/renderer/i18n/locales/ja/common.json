@@ -81,7 +81,7 @@
       "connect": "百煉に接続",
       "disconnect": "百煉との接続を解除",
       "cliMissing": "接続するには公式の百煉 CLI（bl）をインストールしてください。",
-      "note": "ログインした百煉アカウントの使用枠です。モデルキーとの一致は確認していません。認証は今回のアプリセッションに限られます。",
+      "note": "この接続で認証した百煉アカウントの使用枠が表示されます。モデルキーとの一致は確認しません。アプリを終了すると再認証が必要です。",
       "error": {
         "no-credentials": "使用枠を確認するには、百煉アカウントに接続してください。",
         "auth": "公式 CLI セッションを認証できませんでした。百煉アカウントに再接続してください。",
@@ -4004,6 +4004,7 @@
         "imported": "インポート済み",
         "sourceError": "{{name}} の記録を読み取れません"
       },
+      "directoryUnconfirmed": "フォルダーの状態は未確認です",
       "missingDir": "元のフォルダなし",
       "groupTasks_other": "{{count}} 件",
       "dialogue": "会話",
@@ -7433,6 +7434,7 @@
       },
       "toast": {
         "revoked": "このデバイスのアクセス権を撤回しました",
+        "databasePending": "設定を保存しました。データベースの確認待ちです",
         "revokeFailed": "撤回に失敗しました",
         "restored": "このデバイスのアクセス権を復元しました",
         "restoreFailed": "復元に失敗しました"
@@ -10618,7 +10620,9 @@
         "browserActivated": "ブラウザー拡張機能を選択しました",
         "browserActivationFailed": "選択できませんでした。プラグインを有効にし、接続の切り替えを確認してください。",
         "automationHostSelect": "このコンピュータで「{{name}}」の自動タスクを実行しますか？",
+        "automationHostSelectOther": "「{{device}}」で「{{name}}」の自動タスクを実行しますか？",
         "automationHostClear": "「{{name}}」の自動タスク用コンピュータの指定を解除しますか？",
+        "automationHostClearCurrent": "「{{name}}」の自動タスクに現在指定されているコンピュータを解除しますか？",
         "browserSwitchTitle": "ブラウザー拡張機能の接続を切り替えますか？",
         "browserSwitchMessage": "この接続で「{{name}}」を使用しますか？",
         "browserSwitchDetail": "インスタンス: {{instance}}\n登録名: {{host}}\n現在の登録を置き換え、拡張機能をこのプラグインに接続します。",
@@ -14816,12 +14820,7 @@
       },
       "failureHint": {
         "title": "返信に失敗",
-        "one": "{{name}} の返信に失敗",
-        "oneAnonymous": "1 件の返信に失敗",
-        "many_one": "{{count}} 件の返信に失敗",
-        "many_other": "{{count}} 件の返信に失敗",
-        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
-        "dismissAll": "すべてクリア"
+        "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした"
       },
       "topicCard": {
         "replyTopic": "トピックに返信",
@@ -14890,6 +14889,7 @@
         "description": "サインイン情報、パスワード、確認コードなど本人の入力が必要なとき、この仲間がいずれかのデバイスでの入力を依頼できます。入力した内容が仲間に渡ることはありません。"
       },
       "intro": "この仲間が使えるスキル、ツール、MCP を選びます。次のメッセージから反映されます。",
+      "projectIntro": "この仲間は、所属するプロジェクトからローカルプラグインのスキルを引き継ぎます。",
       "alwaysOn": "常にオン",
       "core": {
         "group": "コアスキル",
@@ -15119,6 +15119,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」はスキル「{{slug}}」を受け取れません。本文は {{bodyBytes, number}} バイトで、上限の 64 KB を超えています。「{{name}}」は元のパソコンで引き続き動作しています。そのパソコンの Cindy を更新するか、別のパソコンを選んでください。",
       "shadowTitle": "この仲間は「{{device}}」で動作しています",
       "shadowHint": "このコンピュータには読み取り専用の会話履歴が残ります。以降のメッセージはメインのコンピュータで確認できます。",
+      "localRestorePendingTitle": "この仲間のこのコンピュータへの復元が未完了です",
+      "localRestorePendingHint": "このコンピュータには読み取り専用の会話履歴が残ります。右側のボタンから復元を再試行してください。",
       "openOnHome": "「{{device}}」で開く",
       "runsOn": "「{{device}}」で実行中",
       "runsHere": "このパソコンで実行中",
@@ -18031,6 +18033,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "未使用の worktree とブランチを整理",
+      "branchOnlyTitle": "ローカルブランチが多数あります",
+      "branchOnlyEmpty": "ローカルブランチの数に対する通知です。直接整理できる worktree はありません。",
       "entryUrgentTitle": "未使用の worktree を整理",
       "entrySub": "履歴ブランチ {{cindyBranches}} 件・未使用コピー {{idleWorktrees}} 件が蓄積",
       "entrySubWithFailed": "履歴ブランチ {{cindyBranches}} 件・未使用 {{idleWorktrees}} 件・回収保留 {{failed}} 件",
@@ -18525,6 +18529,7 @@
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
+      "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。",
       "upstreamServerError": "モデルプロバイダーのサービスがエラー（server_error）を返しました。今回の返信は完了しませんでした。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
@@ -19238,6 +19243,9 @@
         "directory": "ディレクトリ：",
         "baseline": "基準ブランチ：",
         "additionalDirectories": "ほかに：",
+        "deliverySent": "レビュー結果が元のタスクに届きました。",
+        "deliveryNotSent": "レビュー結果は元のタスクに送信されませんでした。",
+        "deliveryUnknown": "届いたかどうか確認できません。再送する前に元のタスクを確認してください。",
         "unverifiedResult": "以下の指摘は生成されましたが、現在も有効か確認できませんでした。"
       }
     },
@@ -19549,6 +19557,7 @@
     },
     "turnChanges": {
       "title": "{{count}} ファイルを変更",
+      "recordedTitle": "記録済みファイル: {{count}} 件",
       "partialTitle": "このメッセージのファイル変更を完全には取得できませんでした",
       "review": "レビュー",
       "undo": "元に戻す",
@@ -20678,7 +20687,15 @@
       "deepLink": {
         "copied": "リンクをコピーしました",
         "copyFailed": "コピーに失敗しました。手動でコピーしてください",
-        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります"
+        "projectNotFound": "対応するプロジェクトが見つかりません。アーカイブされたか、このデバイスに存在しない可能性があります",
+        "pluginNotFound": "プラグイン「{{plugin}}」がインストールされていません。プラグインページからインストールしてください",
+        "pluginAmbiguous": "同名のプラグイン「{{plugin}}」が複数あります。プラグインページから使用するインスタンスを選択してください",
+        "pluginUnavailable": "プラグイン「{{name}}」は現在利用できません。プラグインページで状態を確認してください",
+        "pluginNeedsSetup": "プラグイン「{{name}}」の設定が完了していません。プラグインページで設定を完了してください",
+        "replaceDraftTitle": "現在の新規タスク下書きを置き換えますか？",
+        "replaceDraftDescription": "新規タスクの入力欄に未送信の下書きがあります。外部リンクからの質問で置き換えますか？",
+        "replaceDraftConfirm": "下書きを置き換える",
+        "replaceDraftCancel": "元の下書きを残す"
       },
       "railUnreadHint": "返信待ちの新着メッセージ",
       "railNav": {
@@ -23945,6 +23962,17 @@
       "team": "チーム",
       "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Lead にメッセージを書く",
+      "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
+      "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
+      "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
+      "teamCount_other": "チーム · {{count}} 人",
+      "members": "チームメンバー：{{names}}",
+      "sendAndEnable": "送信してコラボレーションを開始",
+      "firstMessageSent": "最初のメッセージを Lead に送信しました"
+    },
     "teamProgress": {
       "title": "チーム作成の進行状況",
       "summary": "{{total}} 人中 {{created}} 人を作成しました",
@@ -23978,6 +24006,24 @@
         "first-member-failed": "最初のメンバーは作成されませんでした。",
         "first-member-uncertain": "最初のメンバーの結果を確認できません。"
       }
+    },
+    "teamChatCard": {
+      "creating": "チームを作成中",
+      "finished": "チームの準備が完了",
+      "partial": "チームの一部が準備完了",
+      "incomplete": "チームの作成が未完了",
+      "count": "{{ready}} / {{total}} 人が準備完了",
+      "readyWaiting": "準備完了 · 待機中",
+      "readyWorking": "準備完了 · 作業を開始",
+      "readyQueued": "準備完了 · 最初のタスクは順番待ち",
+      "failed": "作成できませんでした：{{reason}}",
+      "unconfirmed": "未確認：{{reason}}",
+      "notStarted": "未開始：{{reason}}",
+      "branchUnavailable": "ブランチを利用できません",
+      "companionModel": "仲間のモデル",
+      "leadMemberUpdates": "メンバーの変更は今後リードに通知され、メンバー全員の一覧も確認できます",
+      "viewProgress": "進捗を表示",
+      "retryFailed": "作成できなかったメンバーを再試行"
     },
     "teamView": {
       "templates": "共通テンプレート",
@@ -24301,6 +24347,7 @@
     "toast": {
       "failed": "レビューを開始できませんでした",
       "remoteUnsupported": "このバージョンではローカルタスクのみレビューできます",
+      "acceptanceUnconfirmed": "レビューが開始されたか確認できません。この画面で再試行すると、同じレビューの状態を確認できます。",
       "agentDeviceUnsupported": "Agent を別のパソコンで実行しているタスクは、まだレビューできません"
     },
     "externalArtifactConfirm": {
@@ -27151,6 +27198,8 @@
       "only": "今使えるのはこれだけ",
       "soonest": "すべてのソースのクォータを使い切りました。これが最も早く回復します",
       "soonestUntil": "すべてのソースのクォータを使い切りました。これが最も早く回復します（{{reset}}）",
+      "creditsFallback": "サブスクリプションの枠をすべて使い切ったため、credits で続けます",
+      "creditsFallbackSource": "サブスクリプションの枠をすべて使い切ったため、{{source}} の credits で続けます",
       "standby": "今回は選ばれませんでした",
       "standbyQuota": "残り {{left}}%、リセットは {{reset}} のため温存",
       "off": "このルートではオフ",
@@ -27376,6 +27425,7 @@
     "turnSwitch": {
       "preflightUnavailable": "現在のソースが利用不可または上限のため、送信前に自動で切り替えました",
       "sourceDisabled": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました",
+      "sourceDisabledCredits": "スマートルーティングで {{source}} をオフにしたため、自動でソースを切り替えました。今回は credits を使っています",
       "imageInput": "画像が含まれているため、画像対応ソースへ自動で切り替えました",
       "cacheExpired": "しばらく間が空いたため、ルートに沿ってソースを選び直しました"
     },

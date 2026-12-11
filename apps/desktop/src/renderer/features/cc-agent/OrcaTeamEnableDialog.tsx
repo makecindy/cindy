@@ -127,6 +127,7 @@ export function OrcaTeamEnableDialog({
           onEdit={eligible && leadSessionId === run.sourceSessionId ? () => {
             if (!run.queue.canEditFailedEnable()) return;
             orcaTeamEnableRuns.dismiss(run, viewId);
+            run.queue.stop();
             setEdit({ leadSessionId, owner: getDataOwnerGeneration(), draft: run.draft });
           } : undefined}
         />
