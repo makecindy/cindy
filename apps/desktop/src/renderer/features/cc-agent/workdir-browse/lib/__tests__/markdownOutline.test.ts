@@ -49,6 +49,16 @@ describe('stripInlineMarkdown', () => {
 });
 
 describe('extractMarkdownHeadings', () => {
+  it('preserves heading lines when a UTF-8 BOM precedes a heading or YAML frontmatter', () => {
+    expect(extractMarkdownHeadings('\uFEFF# Overview\r\n## Installation')).toEqual([
+      { id: 'h-1', level: 1, text: 'Overview', line: 1 },
+      { id: 'h-2', level: 2, text: 'Installation', line: 2 },
+    ]);
+    expect(extractMarkdownHeadings('\uFEFF---\n# metadata\n---\n# Overview')).toEqual([
+      { id: 'h-4', level: 1, text: 'Overview', line: 4 },
+    ]);
+  });
+
   it('extracts ATX H1-H6 with 1-based lines across CRLF and skips empty or indented non-headings', () => {
     const md = [
       '# Title',

@@ -453,7 +453,7 @@ export function stripInlineMarkdown(raw: string): string {
 
 export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
   if (!source) return [];
-  const lines = source.split(/\r?\n/);
+  const lines = source.replace(/^\uFEFF/, '').split(/\r?\n/);
   const headings: MarkdownHeading[] = [];
 
   let i = 0;
