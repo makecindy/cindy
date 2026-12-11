@@ -78,8 +78,9 @@ export async function withMacUpgradeGuest<T>(pin: Readonly<Target>, share: strin
   if (!local.guest || local.fileSystem !== 'virtiofs' || local.tag !== expected.tag || !/^up-[0-9a-f]{32}$/.test(expected.tag))
     return blocked('dedicated-guest-mailbox');
   if (local.uid !== expected.uid || local.consoleUid !== local.uid || !(local.uid > 0)) return blocked('aqua-user');
-  const root = path.join(local.home, 'Applications') + path.sep;
-  if (local.targetBundle !== expected.bundle || !path.isAbsolute(root) || !expected.bundle.startsWith(root) || path.resolve(expected.bundle) !== expected.bundle || !expected.bundle.endsWith('.app'))
+  const root = path.posix.join(local.home, 'Applications') + path.posix.sep;
+  if (local.targetBundle !== expected.bundle || !path.posix.isAbsolute(root) || !expected.bundle.startsWith(root) ||
+      path.posix.resolve(expected.bundle) !== expected.bundle || !expected.bundle.endsWith('.app'))
     return blocked('test-installation');
   if (expected.policyDigest !== macPolicyDigest() || !/^[0-9a-f]{64}$/.test(expected.image)) return blocked('unpinned-policy-or-image');
   const nonce = randomUUID();
@@ -119,10 +120,10 @@ const readMainWindow: WindowReader = (target, marker) => native('window', String
 export async function observeMacSuccessor(input: Readonly<Successor>, publish: (marker: string) => Promise<void>, read: WindowReader, phase: 'preflight' | 'replacement' = 'replacement') {
   const target = Object.freeze({ ...input });
   if (target.pid === target.oldPid || !Number.isSafeInteger(target.pid) || target.pid <= 0 || !target.started ||
-      !path.isAbsolute(target.bundle) || path.resolve(target.bundle) !== target.bundle || !target.bundle.endsWith('.app') ||
-      path.dirname(target.executable) !== path.join(target.bundle, 'Contents/MacOS') || !target.version || !/^[a-f0-9]{40}$/.test(target.commit))
+      !path.posix.isAbsolute(target.bundle) || path.posix.resolve(target.bundle) !== target.bundle || !target.bundle.endsWith('.app') ||
+      path.posix.dirname(target.executable) !== path.posix.join(target.bundle, 'Contents/MacOS') || !target.version || !/^[a-f0-9]{40}$/.test(target.commit))
     return failed('invalid-successor');
-  const document = path.join(target.bundle, 'Contents/Resources/app.asar/.vite/renderer/main_window/index.html');
+  const document = path.posix.join(target.bundle, 'Contents/Resources/app.asar/.vite/renderer/main_window/index.html');
   const marker = randomUUID();
   for (const wanted of ['', marker]) {
     let frame: Frame | undefined;
