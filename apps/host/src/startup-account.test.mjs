@@ -100,6 +100,7 @@ function setup(overrides = {}) {
     startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
     getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
+    profileOccupancy: { admission: null },
     createDesktopScanner: () => async () => [], hostLog: { info() {} }, OwnerDatabaseError, HostProfileInUseError,
     imClaimPersistence: () => ({ recover() {} }),
     HostAccountMismatchError, HostSignInRequiredError,
@@ -181,10 +182,12 @@ test('startup rejects a different signed-in owner before opening storage', async
 });
 
 test('matching owner authentication proceeds to its own database', async () => {
-  const h = setup();
+  const admission = { profile: 'isolated-test-profile', assertCurrent() {}, release() {} };
+  const h = setup({ profileOccupancy: { admission } });
   await assert.rejects(h.start('account-b'), /database opened/);
   assert.equal(h.opens.length, 1);
   assert.equal(h.opens[0].ownerId, 'account-b');
+  assert.equal(h.opens[0].admission, admission);
   assert.deepEqual(h.steps, ['owner:account-b', 'boundary:account-b', 'open']);
 });
 

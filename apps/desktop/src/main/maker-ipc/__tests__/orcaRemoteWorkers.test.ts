@@ -178,6 +178,15 @@ describe('execution devices', () => {
     } finally { workers.stop(); }
   });
 
+  it('refuses a legacy catalog that ignores a requested shared model source', async () => {
+    const { workers, remoteInvoke } = setup({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:models' ? ok({ codex: [] }) : undefined });
+    try {
+      await expect(workers.readModels('mac-mini', { agentDeviceId: 'share:original' })).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    } finally { workers.stop(); }
+  });
+
   it('only offers other online desktops that allow remote control', () => {
     expect(isExecutionDeviceCandidate(device({}))).toBe(true);
     expect(isExecutionDeviceCandidate(device({ online: false }))).toBe(false);
