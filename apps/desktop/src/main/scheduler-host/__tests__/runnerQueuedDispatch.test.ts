@@ -723,6 +723,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       if (outcome === 'pause' || outcome === 'delete') ctx.abortController.abort();
       await vi.advanceTimersByTimeAsync(100);
       expect(recordTurnAttempt).toHaveBeenCalledOnce();
+      expect(recordTurnAttempt).toHaveBeenCalledWith(SESSION_ID, { anchor: 'snapshot-run-input' }, expect.anything());
       if (outcome === 'deadline') {
         expect(takeOver).toHaveBeenCalledOnce();
         expect(coordinator.isAutoResumePending(SESSION_ID)).toBe(true);

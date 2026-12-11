@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未易：方整理今差事之上下文。请俟其毕而后再试",
     "SESSION_RUNNING": "今差事方行，请稍后再试。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "今 Pi 模型未启图片输入。请易至支持图片之模型；若为自订模型，请于供方设置中启“支持图片输入”，而后新开 Pi 差事。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "今模型未启图片输入。请易至支持图片之模型，或于模型设置中启“支持图片输入”后重试。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 方于他差事中运行，此番来源之易未生效（此差事仍用原来源）。俟其毕而后再试。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目录重载未经确认，已终此差事。请重启差事而后再易模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目标模型或来源须异之远程路由，请阖而重立远程差事，乃生效。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID 键与 ⌃⌘Q 亦先启隐私画面；再按方锁屏。",
           "change": "更易",
           "set": "设捷键",
-          "permissionMissing": "隐私画面须辅助功能之权。",
+          "permissionMissing": "隐私画面须辅助功能之权",
           "grant": "往授之",
-          "inactive": "启「以隐私画面代锁屏」后方生效。"
+          "inactive": "启「以隐私画面代锁屏」后方生效"
         }
       }
     },
@@ -9145,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "启隐私画面",
-          "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏。"
+          "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏"
         },
         "region-screenshot": {
           "label": "截图",
@@ -9680,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "启同伴之谈",
-        "description": "启此同伴主谈，置游标于书讯处。"
+        "description": "启此同伴主谈，置游标于书讯处"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可见差事",
@@ -19152,6 +19153,10 @@
         "labelNeutral": "重连",
         "labelUsageReset": "耗用已复，已自续",
         "labelNetworkRecovered": "网络已复，已自续",
+        "labelStreamInterrupted": "答中途中断，已自续",
+        "labelNoResponse": "久未得答，已自续",
+        "labelServerError": "服务暂误，已自续",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断之由",
           "attempt": "此番再试 {{attempt}}/{{total}}",
@@ -27308,6 +27313,8 @@
       "coveredByMerged": "已在智能供方 {{name}} 中，仅计一次",
       "notConnected": "未连线",
       "remove": "逐出此路",
+      "allowCredits": "额尽则以 credits 续之",
+      "poolCreditsNote": "账号组循组规使用 credits，此处不可另设",
       "useSource": "令此路用 {{name}}",
       "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",
@@ -27386,6 +27393,8 @@
         "off": "未用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未启用",
+        "creditsDisabledHint": "智能择路不耗此 credits，可于路由中勾选启用",
         "creditsUnlimited": "{{left}}% · credits 无限"
       },
       "recentTitle": "近日所择",

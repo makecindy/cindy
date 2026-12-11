@@ -901,13 +901,30 @@ it('marks a removed local provider and named account once their catalogs are kno
   expect(row(2).textContent).not.toContain('modelGroups.settings.notConnected');
 });
 
+it.each([true, false])('shows the pool credits note only while an account has credits (%s)', hasCredits => {
+  const source = { providerId: 'pool' };
+  const options: SourceOption[] = [{
+    key: modelGroupSourceKey(source), ...source, label: 'Pool', usable: true,
+    pool: { providerId: 'pool', kind: 'openai', configured: true, strategy: 'order', accounts: [
+      { id: 'sub', status: 'limited', weight: 1, limit: 1, paused: false, running: 0, directory: '',
+        usage: { codex: { buckets: {}, credits: { hasCredits, unlimited: false, balance: hasCredits ? '10' : '0' } } } },
+      { id: 'other', status: 'ready', weight: 1, limit: 1, paused: false, running: 0, directory: '' },
+    ] },
+  }];
+  render(<SourceRouteDetail config={{ routes: [] }}
+    route={{ id: 'auto:pool', name: 'Pool', strategy: 'order', sources: [source] }}
+    options={options} save={async () => true} onBack={() => {}} />);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(Boolean(screen.queryByText('modelGroups.settings.poolCreditsNote'))).toBe(hasCredits);
+});
+
 it('shows the quota reset until the subscription recovers', () => {
   const source = { providerId: 'pool', accountId: 'sub' };
   const ready = { providerId: 'other' };
   const route = { id: 'auto:pool', name: 'Pool', strategy: 'rotate' as const, sources: [source, ready] };
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const time = new Date(reset * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset) => {
+  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset, allowCredits?: true) => {
     const bucket = (id: string, usedPercent: number) => ({
       limitId: id, limitName: id, updatedAt: Date.now(), secondary: null, primary: { windowMinutes: 300, usedPercent, resetsAt },
     });
@@ -921,7 +938,8 @@ it('shows the quota reset until the subscription recovers', () => {
       { key: modelGroupSourceKey(source), ...source, label: 'Subscription', usable: true },
       { key: modelGroupSourceKey(ready), ...ready, label: 'Other', usable: true },
     ];
-    return <SourceRouteDetail config={{ routes: [] }} route={route} options={options} save={async () => true} onBack={() => {}} />;
+    return <SourceRouteDetail config={{ routes: [] }} route={{ ...route, sources: [{ ...source, allowCredits }, ready] }}
+      options={options} save={async () => true} onBack={() => {}} />;
   };
   const shown = new RegExp(`${time}$`);
   const member = () => view.container.querySelector('[data-source-route-member="0"]')!;
@@ -929,8 +947,15 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(screen.getByText(shown)).toBeTruthy();
   view.rerender(renderDetail('ready'));
   expect(screen.queryByText(shown)).toBeNull();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  view.rerender(renderDetail('ready', 'available'));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'available'));
   expect(screen.queryByText(shown)).toBeNull();
+  expect(member().className).toContain('opacity-60');
+  view.rerender(renderDetail('limited', 'available', reset, true));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
   expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
   expect(screen.getByText(shown)).toBeTruthy();

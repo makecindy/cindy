@@ -8052,6 +8052,60 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-image' });
   });
 
+  it.each(['claude-code', 'codex'] as const)(
+    'preserves queue-head recovery for MODEL_IMAGE_INPUT_UNSUPPORTED on %s send and steer',
+    async (agentKind) => {
+      const h = createHarness();
+      h.setAgentKind(agentKind);
+      const sid = `model-image-capability-${agentKind}`;
+      const imageItem = makeItem('q-image', 'describe the screenshot');
+      h.sendToAgent.mockRejectedValueOnce(
+        Object.assign(new Error('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled'), {
+          code: 'MODEL_IMAGE_INPUT_UNSUPPORTED',
+        }),
+      );
+
+      h.coordinator.enqueue(sid, imageItem);
+      await flush();
+
+      let projection = latestProjection(h.projections);
+      expect(projection.error).toBe('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled');
+      expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['q-image']);
+      expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-image' });
+
+      await h.coordinator.retryLastError(sid);
+      await flush();
+
+      projection = latestProjection(h.projections);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(projection.pendingQueue).toEqual([]);
+      expect(projection.error).toBeNull();
+      expect(projection.recovery).toBeNull();
+
+      const steerItem = makeItem('q-steer-image', 'steer with screenshot');
+      h.steerToAgent.mockRejectedValueOnce(
+        new Error('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled'),
+      );
+      h.coordinator.enqueue(sid, steerItem);
+      await flush();
+
+      await expect(h.coordinator.steer(sid, steerItem, { removeFromQueue: true })).resolves.toBe(
+        false,
+      );
+      await flush();
+
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'original turn failed');
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+
+      projection = latestProjection(h.projections);
+      expect(projection.error).toBe('[MODEL_IMAGE_INPUT_UNSUPPORTED] image input disabled');
+      expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['q-steer-image']);
+      expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-steer-image' });
+    },
+  );
+
   it('retries a queue-head recovery when an external live reservation clears without a terminal event', async () => {
     vi.useFakeTimers();
     try {

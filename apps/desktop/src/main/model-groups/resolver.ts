@@ -53,6 +53,7 @@ export interface ModelGroupLocalAccountFact {
   running?: number;
   payAsYouGo?: boolean;
   credits?: boolean;
+  soleAccount?: true;
 }
 
 export interface LocalPluginEngineProbeResult {
@@ -78,6 +79,7 @@ export interface ModelGroupPoolQuotaFact {
 
 export interface ModelGroupLocalSubscriptionQuota {
   credits: boolean;
+  soleAccount?: true;
   windows?: readonly ModelGroupTraceQuota[];
   available?: boolean;
 }
@@ -594,8 +596,12 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(!payAsYouGo && !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true)
+        ...(!payAsYouGo && !agentDeviceId && !sshHostId
+          && (subscriptionQuota?.credits === true || accountFact?.credits === true)
           ? { credits: true as const }
+          : {}),
+        ...(subscriptionQuota?.soleAccount || (accountFact?.soleAccount && (view?.subscriptionAccountKeys?.length ?? 0) < 2)
+          ? { soleSubscriptionAccount: true as const }
           : {}),
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
         ...(needsPrice
@@ -770,7 +776,20 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       ...(picked.image ? [{ type: picked.image === 'applied' ? 'image' as const : 'imageFallback' as const }] : []),
     ];
     if (scope !== deps.scope()) return { outcome: 'unavailable', groupName, trace: [] };
-    if (picked.index === null) return prepare(request, scope, { outcome: 'unavailable', groupName, trace: picked.trace });
+    if (picked.index === null) {
+      const creditsExcludedSources = picked.creditsExcludedIndices?.map(index => {
+        const { providerId, accountId } = route.candidates[index];
+        return {
+          providerId,
+          ...(accountId ? { accountId } : {}),
+          ...(facts[index].soleSubscriptionAccount ? { soleAccount: true as const } : {}),
+        };
+      });
+      return prepare(request, scope, {
+        outcome: 'unavailable', groupName, trace: picked.trace,
+        ...(creditsExcludedSources ? { creditsExcludedSources } : {}),
+      });
+    }
     const candidate = route.candidates[picked.index];
     const entry = picked.trace[picked.index];
     const chosen = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model };

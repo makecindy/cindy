@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "モデルは切り替わっていません。このタスクのコンテキストを整理しています。完了してから再試行してください。",
     "SESSION_RUNNING": "このタスクは現在実行中です。しばらくしてからもう一度お試しください。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "現在の Pi モデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えてください。カスタムモデルの場合は、プロバイダー設定で「画像入力に対応」を有効にしてから、新しい Pi タスクを開始してください。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "現在のモデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えるか、モデル設定で「画像入力に対応」を有効にして再試行してください。",
     "CREDENTIAL_SWITCH_BUSY": "他の Codex タスクが実行中のため、今回のプロバイダー切り替えは適用されませんでした（このタスクは元のプロバイダーのままです）。他のタスクが終わってからもう一度お試しください。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "モデルカタログの再読み込みを確認できなかったため、このタスクを終了しました。タスクを開き直してからモデルを切り替えてください。",
     "REMOTE_WORKDIR_INVALID": "リモートプロジェクトのパスが無効です。プロジェクトディレクトリを選び直してください。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID ボタンや ⌃⌘Q でも、まずプライバシースクリーンが開きます。もう一度押すとロックします。",
           "change": "変更",
           "set": "ショートカットを設定",
-          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です。",
+          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です",
           "grant": "許可する",
-          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます。"
+          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます"
         }
       }
     },
@@ -9145,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "プライバシースクリーンを開く",
-          "description": "すぐにすべての画面を覆います。AI は作業を続け、キー入力かクリックで Mac がロックされます。"
+          "description": "すぐにすべての画面を覆って AI の作業を続け、キー入力かクリックで Mac をロックします"
         },
         "region-screenshot": {
           "label": "スクリーンショット",
@@ -9680,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "仲間との会話を開く",
-        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します"
       },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
@@ -19161,6 +19162,10 @@
         "labelNeutral": "再接続",
         "labelUsageReset": "使用量が回復したため自動で続行しました",
         "labelNetworkRecovered": "ネットワークが復旧し、自動で続行しました",
+        "labelStreamInterrupted": "応答が途中で中断したため、自動で続行しました",
+        "labelNoResponse": "しばらく応答がなかったため、自動で続行しました",
+        "labelServerError": "サービスで一時的なエラーが発生したため、自動で続行しました",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断の理由",
           "attempt": "今回の再試行 {{attempt}}/{{total}}",
@@ -27308,6 +27313,8 @@
       "coveredByMerged": "スマートプロバイダー {{name}} に含まれています。1 回だけ数えます",
       "notConnected": "未接続",
       "remove": "このルートから外す",
+      "allowCredits": "利用枠を使い切ったら credits で続ける",
+      "poolCreditsNote": "アカウントグループはグループ内のルールに従って credits を使用します。ここでは個別に設定できません。",
       "useSource": "このルートで {{name}} を使う",
       "sourceOffHint": "オフにすると、新しいタスクでは使われなくなります。使用中のタスクは中断されず、次のメッセージから自動的にほかのソースに切り替わります。",
       "sourceOffHintNoAlternative": "今はほかに代わりになるソースがありません。オフにすると、使用中のタスクはひとまずこのソースを使い続け、ほかのソースが使えるようになったら自動的に切り替わります。新しいタスクでは最初に選んだモデルが使われます。",
@@ -27386,6 +27393,8 @@
         "off": "使用していません",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits（無効）",
+        "creditsDisabledHint": "スマートルーティングではこの credits を使用しません。ルート設定で有効にできます。",
         "creditsUnlimited": "{{left}}% · credits 無制限"
       },
       "recentTitle": "最近の選択",
