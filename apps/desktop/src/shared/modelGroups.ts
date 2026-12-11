@@ -321,6 +321,7 @@ export const isSourceRouteProviderId = (providerId: string | null | undefined): 
 export const MODEL_GROUPS_DEFAULTS: ModelGroupsConfig = { routes: [] };
 
 export const MODEL_GROUP_EXPANDED_LIMIT = 512;
+export const MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT = 512;
 export const MODEL_GROUP_HIDDEN_AUTO_LIMIT = 128;
 export const MODEL_GROUP_MODEL_SHOWN_LIMIT = 256;
 
@@ -647,8 +648,8 @@ export function modelGroupCandidateBaseKey(key: string): string {
   return marker >= 0 ? key.slice(0, marker) : key;
 }
 
-export function modelGroupCandidateRowKey(candidate: ModelGroupCandidate): string {
-  return candidate.via?.key ?? modelGroupCandidateKey(candidate);
+export function modelGroupCandidateRowKey(candidate: ModelGroupCandidate, route?: Pick<ModelGroupRoute, 'parent'>): string {
+  return candidate.via?.key ?? (route?.parent ? `source:${modelGroupSourceKey(candidate)}` : modelGroupCandidateKey(candidate));
 }
 
 export function modelGroupCandidateAccountId(key: string): string | undefined {
@@ -662,6 +663,12 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
   const id = text(value.id, MODEL_GROUP_LIMITS.id);
   const name = text(value.name, MODEL_GROUP_LIMITS.name);
   if (!id || !name) return null;
+  const parentRaw = isExpandedModelGroupId(id) && value.parent && typeof value.parent === 'object' ? value.parent as Record<string, unknown> : null;
+  const parentModel = parentRaw ? text(parentRaw.model, MODEL_GROUP_LIMITS.field) : '';
+  const parent = parentRaw
+    ? { id: text(parentRaw.id, MODEL_GROUP_LIMITS.id), name: text(parentRaw.name, MODEL_GROUP_LIMITS.name), ...(parentModel ? { model: parentModel } : {}) }
+    : null;
+  const isExpanded = !!(parent?.id && parent.name);
   const seen = new Set<string>();
   const candidates = (Array.isArray(value.candidates) ? value.candidates : [])
     .map(candidate)
@@ -672,7 +679,7 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
       seen.add(key);
       return true;
     })
-    .slice(0, MODEL_GROUP_LIMITS.candidates);
+    .slice(0, isExpanded ? MODEL_GROUP_EXPANDED_CANDIDATE_LIMIT : MODEL_GROUP_LIMITS.candidates);
   const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.pick)
     ?? MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';
   const exceptions = (Array.isArray(value.exceptions) ? value.exceptions : [])
@@ -680,12 +687,6 @@ function normalizeModelGroupRoute(raw: unknown): ModelGroupRoute | null {
     .filter((item): item is ModelGroupException => !!item)
     .slice(0, MODEL_GROUP_LIMITS.exceptions);
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
-  const parentRaw = isExpandedModelGroupId(id) && value.parent && typeof value.parent === 'object' ? value.parent as Record<string, unknown> : null;
-  const parentModel = parentRaw ? text(parentRaw.model, MODEL_GROUP_LIMITS.field) : '';
-  const parent = parentRaw
-    ? { id: text(parentRaw.id, MODEL_GROUP_LIMITS.id), name: text(parentRaw.name, MODEL_GROUP_LIMITS.name), ...(parentModel ? { model: parentModel } : {}) }
-    : null;
-  const isExpanded = !!(parent?.id && parent.name);
   const sanitizedRouteEffort = !isExpanded ? sanitizeModelGroupRouteEffort(effort) : null;
   const legacyEnabledEfforts = !isExpanded && !sanitizedRouteEffort
     ? candidates

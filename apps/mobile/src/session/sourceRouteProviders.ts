@@ -25,6 +25,7 @@ function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name' |
 
 export const MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
 export const MODEL_GROUPS_FILTER_ID = 'model-groups';
+const MAX_EXPANDED_ROUTE_CANDIDATES = 512;
 
 export function isMobileSourceRouteProviderId(providerId: string | null | undefined): boolean {
   return !!providerId && providerId.startsWith(MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX);
@@ -140,7 +141,7 @@ export function parseHostModelGroupsPayload(raw: unknown): HostModelGroupsPayloa
         const parentName = str(parent?.name, 40);
         const parentModel = str(parent?.model, 128);
         if (!id || !name || !parentId || !parentName || !Array.isArray(entry?.candidates)) return [];
-        const candidates = entry.candidates.slice(0, 16).flatMap((c): HostExpandedCandidate[] => {
+        const candidates = entry.candidates.slice(0, MAX_EXPANDED_ROUTE_CANDIDATES).flatMap((c): HostExpandedCandidate[] => {
           const cand = rec(c);
           const agentKind = cand?.agentKind;
           const providerId = str(cand?.providerId, 256);

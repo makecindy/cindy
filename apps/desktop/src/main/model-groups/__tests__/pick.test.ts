@@ -28,6 +28,7 @@ import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
+import { applyRouteWeightStep } from '../../provider-group/scheduler.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -49,6 +50,29 @@ const fact = (windows: ModelGroupTraceQuota[] | null, available = true): ModelGr
 const FACTS = [fact([week(26, 100)]), fact([week(39, 20)]), fact(null)];
 
 describe('pickModelGroupCandidate', () => {
+  it('keeps separate accounts and computers as independent weighted sources despite duplicate channels', () => {
+    const locations = [{ accountId: 'one' }, { accountId: 'two' }, { agentDeviceId: 'laptop' }];
+    const grouped: ModelGroupRoute = { id: 'src:scopes', name: 'GPT', strategy: 'weighted', parent: { id: 'accounts', name: 'Accounts' },
+      candidates: locations.flatMap((location) => ['first/gpt', 'second/gpt'].map((model) => ({
+        agentKind: 'codex', providerId: 'same', model, ...location,
+      }))),
+    };
+    let counters = new Map<string, number>();
+    const picks: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const picked = pickModelGroupCandidate(grouped, grouped.candidates.map(() => fact(null)), { now: NOW, weightCounters: counters });
+      expect(picked.weightStep?.participants).toHaveLength(3);
+      counters = applyRouteWeightStep(counters, picked.weightStep!);
+      const candidate = grouped.candidates[picked.index!];
+      picks.push(candidate.accountId ?? candidate.agentDeviceId!);
+    }
+    for (const id of ['one', 'two', 'laptop']) expect(picks.filter((picked) => picked === id)).toHaveLength(4);
+    const current = grouped.candidates[1];
+    expect(pickModelGroupCandidate(grouped, grouped.candidates.map(() => fact(null)), {
+      now: NOW, keepKey: modelGroupCandidateKey(current), weightCounters: counters,
+    }).index).toBe(1);
+  });
+
   it.each([
     ['expiring', undefined, 1, 'expiring'],
     ['order', undefined, 0, 'order'],
@@ -1194,6 +1218,60 @@ describe('a source that refers to a combined provider', () => {
   });
   const selection = { type: 'route', id: 'r1' } as const;
   const states = (result: ModelGroupResolveResult) => result.trace.map((entry) => `${entry.providerId}:${entry.state}`);
+
+  it.each(['rotate', 'expiring'] as const)('remembers inner %s across committed picks of a sibling row', async (innerStrategy) => {
+    const config = groups('rotate', [merged, plain('api')], [plain('a'), { ...plain('a'), model: 'alias/gpt' }, plain('b')], innerStrategy);
+    const providers = ['a', 'b', 'api'].map((id) => ({ ...view(id), models: { codex: [
+      { id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }, { id: 'alias/gpt', name: 'GPT', mode: 'chat', efforts: [] },
+    ] } })) as unknown as ProviderView[];
+    const resolver = createModelGroupResolver({ config: () => config, views: async () => providers, agents: () => ['codex'],
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW });
+    const picks: string[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      await resolver.resolve({ selection, dryRun: true });
+      const result = await resolver.resolve({ selection });
+      resolver.commit(result.decisionId!);
+      if (result.outcome === 'routed') picks.push(result.route.providerId);
+    }
+    expect(picks).toEqual(['a', 'api', 'b', 'api', 'a', 'api', 'b', 'api']);
+  });
+
+  it.each(['order', 'weighted'] as const)('counts each provider once inside a merged row in an outer %s route', async (outerStrategy) => {
+    const members = [
+      { ...plain('a'), model: 'first/gpt', weight: 3 },
+      { ...plain('a'), model: 'second/gpt', weight: 3 },
+      { ...plain('b'), model: 'only/gpt', weight: 1 },
+    ];
+    const config = groups(outerStrategy, [{ ...merged, weight: 2 }, plain('api')], members, 'weighted');
+    const views = ['a', 'b', 'api'].map((id) => ({ ...view(id), models: { codex: [
+      'gpt', 'first/gpt', 'second/gpt', 'only/gpt',
+    ].map((model) => ({ id: model, name: model, mode: 'chat', efforts: [] })) } })) as unknown as ProviderView[];
+    const resolver = createModelGroupResolver({ config: () => config, views: async () => views, agents: () => ['codex'],
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW });
+    const picks: string[] = [];
+    for (let i = 0; i < 120; i += 1) {
+      await resolver.resolve({ selection, dryRun: true });
+      await resolver.resolve({ selection });
+      const result = await resolver.resolve({ selection });
+      expect(resolver.commit(result.decisionId!)).toBe(true);
+      if (result.outcome === 'routed') picks.push(result.route.providerId);
+    }
+    const mergedPicks = outerStrategy === 'weighted' ? 80 : 120;
+    expect(picks.filter((id) => id === 'a')).toHaveLength(mergedPicks * 3 / 4);
+    expect(picks.filter((id) => id === 'b')).toHaveLength(mergedPicks / 4);
+    expect(picks.filter((id) => id === 'api')).toHaveLength(120 - mergedPicks);
+    const stale = await resolver.resolve({ selection });
+    for (const candidate of config.routes[1].candidates) candidate.weight = 1;
+    resolver.commit(stale.decisionId!);
+    const after: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      const result = await resolver.resolve({ selection });
+      resolver.commit(result.decisionId!);
+      if (result.outcome === 'routed') after.push(result.route.providerId);
+    }
+    expect(after.filter((id) => id === 'a')).toHaveLength(outerStrategy === 'weighted' ? 4 : 6);
+    expect(after.filter((id) => id === 'b')).toHaveLength(outerStrategy === 'weighted' ? 4 : 6);
+  });
 
   it('lets the combined provider choose the member and the route choose the row', async () => {
     const result = await make(groups('order', [merged, plain('api')])).resolve({ selection, dryRun: true });

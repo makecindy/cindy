@@ -662,6 +662,30 @@ describe('host model group strategies', () => {
     }]);
   });
 
+  it('keeps the merged model visible when only the ninth provider offers an enabled channel', () => {
+    const providers = Array.from({ length: 9 }, (_, i) => ({
+      id: `p${i}`, name: `P${i}`, source: 'builtin', agents: ['codex'], connected: true, routing: { codex: {} },
+      models: { codex: ['first/gpt', 'second/gpt'].map((id) => ({ id, name: 'GPT', efforts: [], disabled: i < 8 })) },
+    })) as unknown as import('@cindy/model-providers').ProviderView[];
+    const payload = parseHostModelGroupsPayload({ routes: [],
+      sourceRoutes: [{ id: 'many', name: 'Many', sources: providers.map(({ id }) => ({ providerId: id })) }],
+      expandedRoutes: [{ id: 'src:many', name: 'GPT', parent: { id: 'many', name: 'Many', model: 'gpt' },
+        candidates: providers.flatMap((provider) => provider.models.codex!.map(({ id }) => ({ agentKind: 'codex', providerId: provider.id, model: id }))),
+      }],
+    });
+    expect(payload?.expandedRoutes[0].candidates).toHaveLength(18);
+    const listed = withMobileSourceRouteProviders(providers, payload);
+    expect(listed.providers.find(({ id }) => id === 'sroute:many')?.models?.codex?.map(({ id }) => id)).toEqual(['first/gpt']);
+    for (const model of ['first/gpt', 'second/gpt']) {
+      expect(listed.mergedOf('p8', model)).toEqual({ providerId: 'sroute:many', modelId: 'first/gpt' });
+    }
+    const oversized = parseHostModelGroupsPayload({ routes: [], expandedRoutes: [{
+      id: 'src:many', name: 'GPT', parent: { id: 'many', name: 'Many' },
+      candidates: Array.from({ length: 513 }, (_, i) => ({ agentKind: 'codex', providerId: 'p8', model: `channel-${i}/gpt` })),
+    }] });
+    expect(oversized?.expandedRoutes[0].candidates).toHaveLength(512);
+  });
+
   it('leaves turned-off source route members listed independently on mobile', () => {
     const provider = (id: string) => ({
       id, name: id, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
