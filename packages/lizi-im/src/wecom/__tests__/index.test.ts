@@ -154,6 +154,41 @@ it("restores the prior leased connection when saving new credentials fails, then
   }
 });
 
+it.each([
+  ["error", "WECOM_CONNECTION_FAILED"],
+  ["connected", "WECOM_CONNECTION_REPLACED"],
+])("closes a failed WeCom candidate that emits %s before throwing", async (event, failure) => {
+  const { host, secrets } = createHost();
+  const clients: FakeClient[] = [];
+  const lease = new AbortController();
+  const im = new WecomIM(host, {
+    clientFactory({ botId }) {
+      const client = new FakeClient();
+      clients.push(client);
+      if (botId === "bot-2") {
+        vi.spyOn(client, "connect").mockImplementation(() => {
+          const error = new Error("startup failed");
+          client.isConnected = true;
+          client.emit(event, error);
+          throw error;
+        });
+      }
+      return client as never;
+    },
+    captureOwnership: () => ({ signal: lease.signal, assertCurrent: () => lease.signal.throwIfAborted() }),
+  });
+  try {
+    await im.init();
+    await expect(im.setConfig({ botId: "bot-2", secret: "secret-2" })).rejects.toThrow(failure);
+    expect(clients.map(client => client.isConnected)).toEqual([false, false, true]);
+    expect(im.getStatus()).toEqual({ kind: "connected", appId: "bot-1" });
+    expect(secrets.get("wecom-bot-id")).toBe("bot-1");
+    expect(secrets.get("wecom-bot-secret")).toBe("secret-1");
+  } finally {
+    await im.dispose();
+  }
+});
+
 it.each(["opening", "saving", "stale without abort", "both leases revoked", "account changed", "replaced"])(
   "rolls back a WeCom replacement interrupted while %s",
   async (phase) => {

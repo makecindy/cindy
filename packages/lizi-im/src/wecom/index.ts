@@ -1347,13 +1347,17 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       lease?.assertCurrent();
       client.connect();
     } catch (error) {
-      if (!this.isCurrent(client, generation)) return;
-      this.client = null;
-      const reason = sanitizeReason(
-        error instanceof Error ? error.message : String(error),
-      );
-      this.log.warn("connection start failed", safeError(error));
-      this.setStatus({ kind: "error", reason });
+      if (this.client === client && this.generation === generation) {
+        const wasCurrent = this.isCurrent(client, generation);
+        this.closeConnection();
+        if (wasCurrent) {
+          const reason = sanitizeReason(
+            error instanceof Error ? error.message : String(error),
+          );
+          this.log.warn("connection start failed", safeError(error));
+          this.setStatus({ kind: "error", reason });
+        }
+      }
       if (beforeConnect) throw error;
     }
   }
