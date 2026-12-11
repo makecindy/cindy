@@ -134,6 +134,8 @@ using System;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 public static class GitReviewDirectory {
+  public const uint FILE_SHARE_READ = 0x00000001;
+  public const uint FILE_SHARE_WRITE = 0x00000002;
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   public static extern SafeFileHandle CreateFileW(string path, uint access, uint share,
     IntPtr security, uint creation, uint flags, IntPtr template);
@@ -143,13 +145,14 @@ public static class GitReviewDirectory {
 }
 '@
 $pins = @()
+$ancestorShare = [GitReviewDirectory]::FILE_SHARE_READ -bor [GitReviewDirectory]::FILE_SHARE_WRITE
 try {
   $path = $env:CINDY_GIT_REVIEW_PARENT
   $prefix = [IO.Path]::GetPathRoot($path)
   $parts = $path.Substring($prefix.Length).Split('\', [StringSplitOptions]::RemoveEmptyEntries)
   foreach ($name in (@('') + $parts)) {
     if ($name) { $prefix = [IO.Path]::Combine($prefix, $name) }
-    $pin = [GitReviewDirectory]::CreateFileW($prefix, 128, 1, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    $pin = [GitReviewDirectory]::CreateFileW($prefix, 128, $ancestorShare, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
     if ($pin.IsInvalid) { throw 'directory unavailable' }
     $pins += $pin
     $attr = [IO.File]::GetAttributes($prefix)
@@ -200,7 +203,7 @@ async function discardUntracked(repoRoot: string, gitPath: string): Promise<void
       const pinned = await directory.stat({ bigint: true });
       if (pinned.dev !== parentId.dev || pinned.ino !== parentId.ino) throw new GitReviewStageError('discard parent changed');
       const leaf = '/proc/self/fd/' + directory.fd + '/' + parts.at(-1)!;
-      const entry = lstatSync(leaf);
+      const entry = lstatSync(leaf, { bigint: true });
       if (!entry.isFile() && !entry.isSymbolicLink()) throw new GitReviewStageError('refusing to discard a non-file');
       authorize();
       await fs.unlink(leaf);

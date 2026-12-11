@@ -47,7 +47,13 @@ function stored(root: string) {
 
 async function fixture(t: TestContext, reflog = true) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let connection: Database.Database | undefined;
+  let currentDb: ReturnType<typeof createDbClientForHandle> | undefined;
+  t.after(() => {
+    if (currentDb) clearCurrentDbClient(currentDb);
+    if (connection?.open) connection.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   const repo = path.join(root, 'repo'),
     bare = path.join(root, 'remote.git'),
     profile = path.join(root, 'profile');
@@ -56,6 +62,7 @@ async function fixture(t: TestContext, reflog = true) {
   git(root, 'init', '-q', '-b', 'main', repo);
   git(root, 'init', '--bare', '-q', '-b', 'main', bare);
   if (!reflog) git(repo, 'config', 'core.logAllRefUpdates', 'false');
+  git(repo, 'config', 'core.autocrlf', 'false');
   git(repo, 'config', 'user.email', 'fixture@example.invalid');
   git(repo, 'config', 'user.name', 'fixture');
   git(repo, 'config', 'commit.gpgsign', 'false');
@@ -75,6 +82,7 @@ async function fixture(t: TestContext, reflog = true) {
   const oid = git(repo, 'rev-parse', 'HEAD');
   const sqlite = path.join(profile, 'session.sqlite');
   const init = new Database(sqlite);
+  connection = init;
   init.exec(
     'CREATE TABLE sessions (' +
       Object.values(getTableColumns(sessions))
@@ -91,12 +99,10 @@ async function fixture(t: TestContext, reflog = true) {
   init.exec("INSERT INTO messages VALUES ('task', 'user', NULL, 'anchor')");
   init.close();
   const handle = new Database(sqlite, { readonly: true });
+  connection = handle;
   const db = createDbClientForHandle({ db: handle, drizzle: drizzle(handle) });
+  currentDb = db;
   setCurrentDbClient(db, 'owner');
-  t.after(() => {
-    clearCurrentDbClient(db);
-    handle.close();
-  });
   const scope: ReviewScope = {
     sessionId: 'task',
     workingDir: repo,
@@ -333,6 +339,34 @@ test('a quiet apply conflict restores the original branch and OID', async t => {
   assert.equal(git(f.bare, 'rev-parse', 'main'), upstream);
   assert.equal(git(f.repo, 'ls-files', '--unmerged'), '');
   assert.equal(fs.existsSync(path.join(f.writer.gitDir, 'rebase-apply')), false);
+});
+
+for (const backend of ['merge', 'apply']) test('a signing failure during ' + backend + ' rebase restores the original branch', async t => {
+  const f = await fixture(t);
+  git(f.repo, 'switch', '-qc', 'upstream-change');
+  fs.writeFileSync(path.join(f.repo, 'upstream.txt'), 'upstream only\n');
+  git(f.repo, 'add', 'upstream.txt');
+  git(f.repo, 'commit', '-qm', 'upstream');
+  git(f.repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+  const upstream = git(f.repo, 'rev-parse', 'HEAD');
+  git(f.repo, 'switch', '-q', 'main');
+  fs.appendFileSync(f.file, 'local change\n');
+  git(f.repo, 'commit', '-qam', 'local');
+  const before = f.snapshot();
+  git(f.repo, 'config', 'rebase.backend', backend);
+  git(f.repo, 'config', 'core.logAllRefUpdates', 'true');
+  git(f.repo, 'config', 'gpg.format', 'openpgp');
+  git(f.repo, 'config', 'gpg.openpgp.program', path.join(f.root, 'missing-signer'));
+  git(f.repo, 'config', 'commit.gpgsign', 'true');
+
+  const result = await f.writes.write('git-review:push', { sessionId: 'task', syncBeforePush: true });
+  assert.equal('kind' in result && result.kind, 'needs-force');
+  assert.equal(git(f.repo, 'symbolic-ref', 'HEAD'), 'refs/heads/main');
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), before[2]);
+  assert.equal(git(f.bare, 'rev-parse', 'main'), upstream);
+  assert.equal(git(f.repo, 'status', '--porcelain'), '');
+  assert.equal(fs.readFileSync(f.file, 'utf8'), before[0]);
+  assert.equal(fs.existsSync(path.join(f.writer.gitDir, 'rebase-' + backend)), false);
 });
 
 for (const backend of ['merge', 'apply']) test('preserves an external ' + backend + ' rebase racing Host dispatch', async t => {

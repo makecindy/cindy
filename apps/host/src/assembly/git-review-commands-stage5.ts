@@ -18,7 +18,12 @@ import {
   runLocalGitBuffer,
   withGitExecutionBackend,
 } from '../../../desktop/src/main/git-review/gitRunner.js';
-import { interruptedRebaseState } from '../../../desktop/src/main/git-review/pushOps.js';
+import {
+  hasRebaseReflogAction,
+  interruptedRebaseState,
+  matchesRebaseReflogAction,
+  REBASE_REFLOG_ARGS,
+} from '../../../desktop/src/main/git-review/pushOps.js';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
 import type { ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
@@ -26,7 +31,7 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import {
   getTurnChangeSets,
-  listTurnChangeSets,
+  listAccountTurnChangeSets,
   TURN_CHANGE_SET_DETAIL_ID_LIMIT,
 } from '../../../desktop/src/main/turn-change-set/store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -82,7 +87,7 @@ function metadata(dir: string, name: string): string {
 
 function repositoryIdentity(repo: string, gitDir: string, commonDir: string) {
   const dotGit = path.join(repo, '.git');
-  const stat = fs.lstatSync(dotGit);
+  const stat = fs.lstatSync(dotGit, { bigint: true });
   const git = stat.isDirectory()
     ? dotGit
     : path.resolve(repo, /^gitdir: (.+)$/.exec(metadata(repo, '.git'))?.[1] ?? changed());
@@ -133,15 +138,19 @@ export function assembleGitReviewWrites(current: (sessionId: string) => GitRevie
     const identity = repositoryIdentity(repoRoot, gitDir, commonDir);
     const originalHead = metadata(gitDir, 'HEAD');
     if (branch && originalHead !== 'ref: refs/heads/' + branch) changed();
-    let rebase: { original: string; onto: string; state: string; dev: bigint; ino: bigint; stoppedFile: string; stopped: string } | undefined;
+    type RebaseProof = { stoppedFile: string; stopped: string } | { reflogAction: string };
+    let rebase: { original: string; onto: string; state: string; dev: bigint; ino: bigint; proof: RebaseProof } | undefined;
     function ownsInterruptedRebase() {
       if (!rebase || !branch || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(metadata(gitDir, 'HEAD'))) return false;
-      const { state } = rebase;
+      const { state, proof } = rebase;
       const stat = fs.lstatSync(state, { bigint: true, throwIfNoEntry: false });
       return stat?.isDirectory() && stat.dev === rebase.dev && stat.ino === rebase.ino
-        && metadata(state, rebase.stoppedFile) === rebase.stopped && metadata(state, 'head-name') === 'refs/heads/' + branch
+        && metadata(state, 'head-name') === 'refs/heads/' + branch
         && metadata(state, 'orig-head') === rebase.original && metadata(state, 'onto') === rebase.onto
-        && gitValue(repoRoot, 'rev-parse', 'refs/heads/' + branch) === rebase.original;
+        && gitValue(repoRoot, 'rev-parse', 'refs/heads/' + branch) === rebase.original
+        && ('reflogAction' in proof
+          ? matchesRebaseReflogAction(gitValue(repoRoot, ...REBASE_REFLOG_ARGS), proof.reflogAction)
+          : metadata(state, proof.stoppedFile) === proof.stopped);
     }
     const check = (cwd: string | undefined, args: readonly string[]) => {
       const next = current(sessionId);
@@ -203,7 +212,7 @@ export function assembleGitReviewWrites(current: (sessionId: string) => GitRevie
           async run(args, opts) {
             if (args[0] === 'rebase' && args[1] === '--no-autostash' && args.length === 3) {
               check(opts?.cwd, args);
-              if (['rebase-merge', 'rebase-apply'].some(dir => fs.lstatSync(path.join(gitDir, dir), { throwIfNoEntry: false }))) changed();
+              if (['rebase-merge', 'rebase-apply'].some(dir => fs.lstatSync(path.join(gitDir, dir), { bigint: true, throwIfNoEntry: false }))) changed();
               const original = gitValue(repoRoot, 'rev-parse', 'HEAD');
               const onto = gitValue(repoRoot, 'rev-parse', '--verify', args[2]!);
               try {
@@ -211,10 +220,17 @@ export function assembleGitReviewWrites(current: (sessionId: string) => GitRevie
               } catch (error) {
                 const conflict = interruptedRebaseState(error, gitDir);
                 if (conflict) {
-                  const stoppedFile = conflict.backend === 'merge' ? 'stopped-sha' : 'original-commit';
-                  const stopped = metadata(conflict.dir, stoppedFile);
-                  if (stopped !== gitValue(repoRoot, 'rev-parse', '--verify', 'REBASE_HEAD')) changed();
-                  rebase = { original, onto, state: conflict.dir, dev: conflict.stat.dev, ino: conflict.stat.ino, stoppedFile, stopped };
+                  const reflogAction = opts?.extraEnv?.GIT_REFLOG_ACTION;
+                  let proof: RebaseProof;
+                  if (reflogAction && await hasRebaseReflogAction(repoRoot, reflogAction)) {
+                    proof = { reflogAction };
+                  } else {
+                    const stoppedFile = conflict.backend === 'merge' ? 'stopped-sha' : 'original-commit';
+                    const stopped = metadata(conflict.dir, stoppedFile);
+                    if (stopped !== gitValue(repoRoot, 'rev-parse', '--verify', 'REBASE_HEAD')) changed();
+                    proof = { stoppedFile, stopped };
+                  }
+                  rebase = { original, onto, state: conflict.dir, dev: conflict.stat.dev, ino: conflict.stat.ino, proof };
                 }
                 throw error;
               }
@@ -351,20 +367,10 @@ export function assembleDeviceGitReviewReads(
           .from(sessions)
           .where(eq(sessions.id, sessionId))
           .get();
-        check();
-        admission.assertCurrent();
+        assertAuthorized();
         if (!row) throwIpcError('PRECONDITION_FAILED', 'Session unavailable');
         if (op === 'turn-list') {
-          const index = await listTurnChangeSets(sessionId, readDb);
-          const owned = new Set<string>();
-          for (let start = 0; start < index.length; start += TURN_CHANGE_SET_DETAIL_ID_LIMIT) {
-            check();
-            admission.assertCurrent();
-            const ids = index.slice(start, start + TURN_CHANGE_SET_DETAIL_ID_LIMIT).map((entry) => entry.id);
-            const details = await getTurnChangeSets(sessionId, ids, readDb, admission.client.userId);
-            for (const detail of details) owned.add(detail.id);
-          }
-          return index.filter((entry) => owned.has(entry.id));
+          return listAccountTurnChangeSets(sessionId, admission.client.userId, readDb, assertAuthorized);
         }
         if (op === 'turn-get') {
           const ids = (payload as { ids?: unknown }).ids;

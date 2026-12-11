@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { GitRunError, gitChildEnv, runGit } from './gitRunner.js';
@@ -208,6 +209,20 @@ export function interruptedRebaseState(error: unknown, gitDir: string) {
   if (entries.length === 1 && entries[0]?.stat.isDirectory() && entries[0].stat.ino) return entries[0];
 }
 
+export const REBASE_REFLOG_ARGS = ['log', '-g', '-1', '--no-show-signature', '--format=%gs', 'HEAD', '--'] as const;
+
+export function matchesRebaseReflogAction(subject: string, action: string): boolean {
+  return subject.startsWith(action + ' (') || subject.startsWith(action + ': ');
+}
+
+export function hasRebaseReflogAction(repoRoot: string, action: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', ...REBASE_REFLOG_ARGS], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, (error, stdout) => resolve(!error && matchesRebaseReflogAction(stdout, action)));
+  });
+}
+
 function hasUnmergedIndex(repoRoot: string): Promise<boolean> {
   return new Promise(resolve => {
     execFile('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false',
@@ -390,17 +405,20 @@ async function syncAndPush(
     }
     const gitDir = (await runGit(['rev-parse', '--absolute-git-dir'], { cwd: repoRoot })).stdout.replace(/\r?\n$/, '');
     if (rebaseEntries(gitDir).length) return needsForceResult(repoRoot, branch, status, target);
+    const reflogAction = 'cindy-push-rebase-' + randomUUID();
     try {
       await runGit(['rebase', '--no-autostash', target.trackingRef], {
         cwd: repoRoot,
         timeoutMs: 120_000,
         maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES,
+        extraEnv: { GIT_REFLOG_ACTION: reflogAction },
       });
     } catch (error) {
       const state = interruptedRebaseState(error, gitDir);
-      if (state && await hasUnmergedIndex(repoRoot)) {
+      if (state && (await hasUnmergedIndex(repoRoot) || await hasRebaseReflogAction(repoRoot, reflogAction))) {
         const current = interruptedRebaseState(error, gitDir);
-        if (current?.dir === state.dir && current.stat.ino === state.stat.ino && current.stat.dev === state.stat.dev) {
+        if (current?.dir === state.dir && current.stat.ino === state.stat.ino && current.stat.dev === state.stat.dev
+          && current.stat.ctimeNs === state.stat.ctimeNs) {
           await runGit(['rebase', '--abort'], { cwd: repoRoot, timeoutMs: 15_000 }).catch(() => {});
         }
       }
