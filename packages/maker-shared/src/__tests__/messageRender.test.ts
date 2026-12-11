@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   buildMessageRenderItems,
+  createLivePlanTracker,
   dedupeToolMediaByUrl,
   extractPlanTodos,
   extractTodosFromSourceMessage,
@@ -2024,6 +2025,161 @@ describe('message render todo grouping', () => {
     const items = buildMessageRenderItems(messages, { isSessionStreaming: false });
 
     expect(items.map((item) => item.type)).toEqual(['message', 'todo', 'message']);
+  });
+});
+
+describe('createLivePlanTracker', () => {
+  it('tracks repeated update_plan snapshots sharing the same toolUseId and clears on empty plan', () => {
+    const tracker = createLivePlanTracker();
+    expect(tracker.getPlan()).toBeNull();
+
+    expect(
+      tracker.applyToolUse(
+        'update_plan',
+        {
+          plan: [
+            { step: 'Step A', status: 'in_progress' },
+            { step: 'Step B', status: 'pending' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Step A', status: 'in_progress' },
+      { content: 'Step B', status: 'pending' },
+    ]);
+
+    expect(
+      tracker.applyToolUse(
+        'update_plan',
+        {
+          plan: [
+            { step: 'Step A', status: 'in_progress' },
+            { step: 'Step B', status: 'pending' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(false);
+
+    expect(
+      tracker.applyToolUse(
+        'update_plan',
+        {
+          plan: [
+            { step: 'Step A', status: 'completed' },
+            { step: 'Step B', status: 'in_progress' },
+          ],
+        },
+        'plan:turn-1',
+      ),
+    ).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Step A', status: 'completed' },
+      { content: 'Step B', status: 'in_progress' },
+    ]);
+
+    expect(tracker.applyToolUse('update_plan', { plan: [] }, 'plan:turn-1')).toBe(true);
+    expect(tracker.getPlan()).toBeNull();
+  });
+
+  it('tracks Claude TaskCreate/TaskUpdate across tool_result_full and ignores unrelated tool results', () => {
+    const tracker = createLivePlanTracker();
+    expect(tracker.applyToolUse('Read', { file_path: '/tmp/a.ts' }, 'read-1')).toBe(false);
+    expect(tracker.applyToolResult('read-1', 'file contents')).toBe(false);
+
+    expect(tracker.applyToolUse('TaskCreate', { subject: 'Inspect logs' }, 'tc-1')).toBe(true);
+    expect(tracker.getPlan()).toEqual([{ content: 'Inspect logs', status: 'pending' }]);
+    expect(tracker.applyToolResult('tc-1', 'Task #1 created successfully: Inspect logs')).toBe(false);
+
+    expect(tracker.applyToolUse('TaskCreate', { subject: 'Fix bug' }, 'tc-2')).toBe(true);
+    expect(tracker.applyToolResult('tc-2', 'Task #2 created successfully: Fix bug')).toBe(false);
+
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '1', status: 'completed' }, 'tu-1')).toBe(true);
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '2', status: 'in_progress' }, 'tu-2')).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Inspect logs', status: 'completed' },
+      { content: 'Fix bug', status: 'in_progress' },
+    ]);
+  });
+
+  it('stays hidden for seeded history until current turn updates a seeded task', () => {
+    const tracker = createLivePlanTracker();
+    tracker.seedFromMessages([
+      { role: 'user', clientId: 'u1', content: 'Run migration' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: 'Backup' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: Backup' } },
+      { role: 'tool_use', clientId: 'c2', toolName: 'TaskCreate', toolUseId: 'tc-2', toolInput: { subject: 'Migrate' } },
+      { role: 'tool_result', clientId: 'r2', toolUseId: 'tc-2', content: { toolUseId: 'tc-2', result: 'Task #2 created successfully: Migrate' } },
+      { role: 'tool_use', clientId: 'c3', toolName: 'TaskUpdate', toolUseId: 'tu-1', toolInput: { taskId: '1', status: 'completed' } },
+    ]);
+    expect(tracker.getPlan()).toBeNull();
+
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '2', status: 'in_progress' }, 'tu-2')).toBe(true);
+    expect(tracker.getPlan()).toEqual([
+      { content: 'Backup', status: 'completed' },
+      { content: 'Migrate', status: 'in_progress' },
+    ]);
+  });
+
+  it('merges late history so a continuation TaskUpdate can resolve a previously created task', () => {
+    const tracker = createLivePlanTracker();
+    expect(tracker.applyToolUse('TaskUpdate', { taskId: '1', status: 'in_progress' }, 'tu-live')).toBe(false);
+    expect(tracker.getPlan()).toBeNull();
+
+    tracker.seedFromMessages([
+      { role: 'user', clientId: 'u1', content: 'Run migration' },
+      { role: 'tool_use', clientId: 'c1', toolName: 'TaskCreate', toolUseId: 'tc-1', toolInput: { subject: 'Backup' } },
+      { role: 'tool_result', clientId: 'r1', toolUseId: 'tc-1', content: { toolUseId: 'tc-1', result: 'Task #1 created successfully: Backup' } },
+    ]);
+
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'in_progress' }]);
+  });
+
+  it.each(['TaskList', 'TaskGet'] as const)('recovers a persisted %s result without replaying the persisted tool use', (toolName) => {
+    const tracker = createLivePlanTracker();
+    const input = toolName === 'TaskGet' ? { taskId: '1' } : {};
+    const task = { id: '1', subject: 'Backup', status: 'in_progress' };
+    const resultText = JSON.stringify(toolName === 'TaskGet' ? { task } : { tasks: [task] });
+    expect(tracker.applyToolUse(toolName, input, 'live-task')).toBe(false);
+
+    tracker.seedFromMessages([
+      { role: 'tool_use', clientId: 'persisted-use', toolName, toolUseId: 'live-task', toolInput: input },
+      { role: 'tool_use', clientId: 'other-use', toolName: 'TaskList', toolUseId: 'other-task', toolInput: {} },
+      { role: 'tool_result', clientId: 'live-result', toolUseId: 'live-task', content: resultText },
+      { role: 'tool_result', clientId: 'other-result', toolUseId: 'other-task', content: '{"tasks":[]}' },
+    ]);
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'in_progress' }]);
+  });
+
+  it.each(['before', 'after', 'persisted-only'])('resolves TaskCreate bindings with live result timing: %s', (order) => {
+    const tracker = createLivePlanTracker();
+    tracker.applyToolUse('TaskCreate', { subject: 'Backup' }, 'live-create');
+    tracker.applyToolUse('TaskUpdate', { taskId: order === 'persisted-only' ? '1' : '2', status: 'completed' }, 'live-update');
+    const applyLiveResult = () => tracker.applyToolResult('live-create', 'Task #2 created successfully: Backup');
+    if (order === 'before') applyLiveResult();
+
+    tracker.seedFromMessages([
+      { role: 'tool_use', clientId: 'persisted-create', toolName: 'TaskCreate', toolUseId: 'live-create', toolInput: { subject: 'Do not replay' } },
+      { role: 'tool_result', clientId: 'persisted-result', toolUseId: 'live-create', content: 'Task #1 created successfully: Backup' },
+    ]);
+    if (order === 'after') {
+      expect(tracker.getPlan()).toBeNull();
+      applyLiveResult();
+    }
+    expect(tracker.getPlan()).toEqual([{ content: 'Backup', status: 'completed' }]);
+  });
+
+  it('applies Codex terminal plan snapshot without activating on empty non-plan turns', () => {
+    const idle = createLivePlanTracker();
+    expect(idle.applyTerminalSnapshot([])).toBe(false);
+    expect(idle.getPlan()).toBeNull();
+
+    const active = createLivePlanTracker();
+    active.applyToolUse('update_plan', { plan: [{ step: 'Run tests', status: 'in_progress' }] }, 'plan:t1');
+    expect(active.applyTerminalSnapshot([{ step: 'Run tests', status: 'completed' }])).toBe(true);
+    expect(active.getPlan()).toEqual([{ content: 'Run tests', status: 'completed' }]);
   });
 });
 

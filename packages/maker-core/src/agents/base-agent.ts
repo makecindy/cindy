@@ -916,6 +916,7 @@ export interface AgentDeps {
     reasoningEffort?: Effort | '';
   }) => void;
 
+  getCodexBudgetRequestId?: (sessionId: string, threadId: string, turnId: string) => string | undefined;
   hasCodexUpstreamServerError?: (sessionId: string, threadId: string, turnId: string) => boolean;
   getRejectedCodexDownshiftModel?: (sessionId: string, threadId: string, turnId: string) => CodexDownshiftModelRejection | undefined;
 
@@ -925,6 +926,12 @@ export interface AgentDeps {
     sessionId: string,
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
   ) => () => void;
+
+  registerCodexReviewerRouteContext?: (args: {
+    sessionId: string;
+    threadId: string;
+    model: string;
+  }) => void;
 
   getCodexSubagentIdentity?: (args: { childThreadId: string }) => {
     model: string;

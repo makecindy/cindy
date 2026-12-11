@@ -15,7 +15,7 @@ import { onScreenshotTranslationPreferenceChanged, readScreenshotTranslationPref
 import { isScreenshotTranslationLanguage, resolveScreenshotTranslationLanguage, type ScreenshotTranslationLanguage } from '../../shared/screenshotTranslation';
 import { acquireOverlayEscape } from '../overlayEscape';
 import { throwIpcError } from '../utils/ipcValidate';
-import { recordingControlsBounds, scrollCaptureLayout, scrollPreviewBounds, validRecordingBytes, type ScrollCaptureLayout, type RegionCaptureBegin, type RegionCaptureCapabilities, type RegionCaptureFrame, type RegionCaptureMode } from '../../shared/regionCapture';
+import { recordingControlsBounds, scrollCaptureLayout, scrollPreviewBounds, validRecordingBytes, type ScrollCaptureLayout, type RegionCaptureBegin, type RegionCaptureCapabilities, type RegionCaptureFrame, type RegionCaptureMode, type RegionRecordingFormat } from '../../shared/regionCapture';
 import { captureLiveRegion, RegionVideoCapture } from './liveCapture';
 import { saveRegionRecording } from './save';
 import { RecordingAudioHost } from './recordingAudio';
@@ -75,7 +75,7 @@ export interface RegionScreenshotSessionDeps {
   topInsets?: ReadonlyMap<number, number>;
   onResult: (result: RegionScreenshotResult) => void;
   openEditor?: (image: RegionScreenshotBitmap, display: Display, selection: RegionRect) => boolean;
-  openRecording?: (bytes: Uint8Array<ArrayBuffer>, format: 'webm' | 'gif', display: Display) => boolean;
+  openRecording?: (bytes: Uint8Array<ArrayBuffer>, format: RegionRecordingFormat, display: Display) => boolean;
   onClosed: () => void;
   onRevealed?: () => void;
 }
@@ -482,9 +482,12 @@ export class RegionScreenshotSession {
   previewRecording(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, bytes: unknown, format: unknown): boolean {
     const member = this.member(sender, frame, token), live = this.live;
     if (!member || !live || live.member !== member || this.exporting || live.mode === 'scroll') return false;
-    const expected = live.mode === 'gif' ? 'gif' : 'webm';
+    const expected = live.mode === 'gif' ? 'gif' : 'mp4';
     if (format !== expected || !validRecordingBytes(bytes, format)) return false;
-    if (!this.deps.openRecording?.(new Uint8Array(bytes), expected, member.capture.display)) return false;
+    const clip = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? new Uint8Array(bytes.buffer)
+      : new Uint8Array(bytes);
+    if (!this.deps.openRecording?.(clip, expected, member.capture.display)) return false;
     this.handedToEditor = true;
     this.close();
     return true;
@@ -530,7 +533,7 @@ export class RegionScreenshotSession {
   async liveFrame(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, showKeys: unknown, previewHeight?: unknown): Promise<RegionCaptureFrame | null> {
     const member = this.member(sender, frame, token);
     const live = this.live;
-    if (!member || !live || live.member !== member || live.editing || live.sampling || this.exporting || Date.now() - live.lastSample < 80) return null;
+    if (!member || !live || live.member !== member || live.editing || live.sampling || this.exporting || Date.now() - live.lastSample < (live.mode === 'video' ? 25 : 80)) return null;
     if (live.layout && typeof previewHeight === 'number' && Number.isFinite(previewHeight)) live.previewHeight = Math.max(1, Math.min(live.layout.preview.height, Math.ceil(previewHeight)));
     live.sampling = true;
     live.lastSample = Date.now();
@@ -644,7 +647,7 @@ export class RegionScreenshotSession {
   async saveRecording(sender: WebContents, frame: Electron.WebFrameMain | null, token: unknown, bytes: unknown, format: unknown): Promise<boolean> {
     const member = this.member(sender, frame, token);
     if (!member || !this.live || this.live.member !== member || this.exporting) return false;
-    const expected = this.live.mode === 'gif' ? 'gif' : this.live.mode === 'video' ? 'webm' : null;
+    const expected = this.live.mode === 'gif' ? 'gif' : this.live.mode === 'video' ? 'mp4' : null;
     if (!expected || format !== expected || !validRecordingBytes(bytes, format)) return false;
     this.exporting = true;
     this.releaseEscape();

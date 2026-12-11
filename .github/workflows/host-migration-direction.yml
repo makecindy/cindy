@@ -36,16 +36,22 @@ jobs:
         id: checkout
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
 
-      - name: Fetch comparison base commit
+      - name: Resolve comparison base commit
         id: base
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
+          COMPARE_BASE=$BASE_SHA
+          if git rev-parse --verify 'HEAD^2^{commit}' >/dev/null 2>&1; then
+            COMPARE_BASE=$(git rev-parse HEAD^1)
+          elif ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
+          echo "COMPARE_BASE=$COMPARE_BASE" >> "$GITHUB_ENV"
 
       - name: Setup pnpm
         id: pnpm
@@ -75,17 +81,15 @@ jobs:
 
       - name: Report migration direction
         id: analyze
+        if: steps.base.outcome == 'success'
         continue-on-error: true
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          node scripts/check-host-migration-direction.mjs --base "$BASE_SHA" --head HEAD --report-only \
+          node scripts/check-host-migration-direction.mjs --base "$COMPARE_BASE" --head HEAD --report-only \
             --json "$RUNNER_TEMP/host-migration-direction.json" | tee "$RUNNER_TEMP/host-migration-direction.txt"
 
       - name: Write summary
         if: ${{ always() }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           OUTCOMES: >-
             Checkout=${{ steps.checkout.outcome }}
             比较基点=${{ steps.base.outcome }}
@@ -97,11 +101,15 @@ jobs:
           SELFTEST: ${{ steps.selftest.outcome }}
         run: |
           block=false
-          if [ "$SELFTEST" = failure ] && git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null \
-            && ! git diff --quiet "$BASE_SHA" HEAD -- scripts/check-host-migration-direction.mjs \
-              scripts/__tests__/check-host-migration-direction.test.mjs; then
-            block=true
-          fi
+          unfinished=''
+          status=0
+          git diff --quiet "$COMPARE_BASE" HEAD -- scripts/check-host-migration-direction.mjs \
+            scripts/__tests__/check-host-migration-direction.test.mjs || status=$?
+          case "$status" in
+            0) ;;
+            1) if [ "$SELFTEST" = failure ]; then block=true; fi ;;
+            *) unfinished="、检查器差异（git diff $status）" ;;
+          esac
           {
             echo '## Host 迁移方向（观察期，仅报告）'
             echo
@@ -109,7 +117,6 @@ jobs:
               echo '本 PR 改了检查器，而检查器单测失败，本任务判为失败。'
               echo
             fi
-            unfinished=''
             for pair in $OUTCOMES; do
               if [ "${pair#*=}" != success ]; then unfinished="$unfinished、${pair%%=*}（${pair#*=}）"; fi
             done

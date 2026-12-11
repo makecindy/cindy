@@ -1,5 +1,5 @@
 import {
-  DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
+  supportsOrcaMemberWrites, isOrcaMemberWrite, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, StallDiagnostics, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
@@ -83,6 +83,7 @@ interface PeerState {
   offers: Map<string, { capabilities: string[]; resumeOnly: boolean }>;
   pushDictionary: number | undefined;
   githubRead: boolean;
+  orcaMemberWrite?: boolean;
   pendingInvokes: number;
   requests: Set<string>;
   sentAt: number | null;
@@ -283,14 +284,21 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   private connectFirst(deviceId: string): Promise<void> {
-    const initialGraceMs = this.sessionCapablePeers.has(deviceId) ? RELAY_SESSION_GRACE_MAX_MS : SESSION_GRACE_MAX_MS;
+    const initialGraceMs = this.sessionCapablePeers.has(deviceId) || this.options.path?.(deviceId) === 'relay'
+      ? RELAY_SESSION_GRACE_MAX_MS
+      : SESSION_GRACE_MAX_MS;
     const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
     current.dialing = true;
     void this.options.connect!(deviceId).then((connected) => {
-      const pending = connected ? this.sessionPendingMs(deviceId) : 0;
       if (this.sessionWaits.get(deviceId) !== current) return;
+      if (!connected || this.available(deviceId)) {
+        current.release();
+        return;
+      }
+      if (this.options.connectedAt?.(deviceId) == null) return;
+      const pending = this.sessionPendingMs(deviceId);
       if (pending > 0) current.until(pending); else current.release();
     }, current.release);
     return wait;
@@ -426,6 +434,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       peer.generation += 1;
       peer.linkOnSession = true;
       this.clearReplaceGrace(peer);
+      peer.orcaMemberWrite = Array.isArray(accept.capabilities) && supportsOrcaMemberWrites(accept.capabilities);
       peer.githubRead = Array.isArray(accept.capabilities) && accept.capabilities.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1);
       const resume = accepted as { agentNetInvokeEpoch?: unknown; agentNetResumeOnly?: unknown } | null;
       const epoch = resume?.agentNetInvokeEpoch;
@@ -493,6 +502,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
       checkBeforeSend();
       const peer = this.peer(dst);
+      if (isOrcaMemberWrite(wirePayload.channel) && !peer.orcaMemberWrite)
+        return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Update the target to edit team members' } };
       if (wirePayload.channel === 'git-context:github-read' && !peer.githubRead) {
         return { ok: false, error: { code: 'IPC_ERROR', message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }

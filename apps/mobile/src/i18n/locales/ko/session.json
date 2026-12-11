@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR 또는 GitLab MR 링크",
     "moveUp": "위로 이동",
-    "strip": "이 작업에 연결된 PR"
+    "strip": "이 작업에 연결된 PR",
+    "capsule": {
+      "short": {
+        "failed": "검사 실패",
+        "conflict": "충돌 있음",
+        "pending": "검사 중",
+        "passed": "검사 통과",
+        "open": "열림",
+        "draft": "초안",
+        "unavailable": "상태 불러오는 중",
+        "merged": "병합됨",
+        "closed": "닫힘"
+      },
+      "pendingProgress": "검사 중 {{completed}}/{{total}}",
+      "all": {
+        "failed": "모두 검사 실패",
+        "conflict": "모두 충돌 있음",
+        "pending": "검사 중",
+        "passed": "모두 검사 통과",
+        "open": "모두 열림",
+        "draft": "모두 초안",
+        "unavailable": "아직 상태 정보가 없습니다",
+        "merged": "모두 병합됨",
+        "closed": "모두 닫힘"
+      },
+      "count": {
+        "failed": "{{count}}건 실패",
+        "conflict": "{{count}}건 충돌",
+        "pending": "{{count}}건 검사 중",
+        "passed": "{{count}}건 통과",
+        "open": "{{count}}건 열림",
+        "draft": "{{count}}건 초안",
+        "unavailable": "{{count}}건 미확인",
+        "merged": "{{count}}건 병합됨",
+        "closed": "{{count}}건 닫힘"
+      },
+      "accessibilityLabel_one": "PR {{count}}개, {{summary}}",
+      "accessibilityLabel_other": "PR {{count}}개, {{summary}}",
+      "expandHint": "PR 카드 펼치기",
+      "collapse": "PR 카드 접기"
+    }
   },
   "paneResize": {
     "label": "열 너비",
@@ -661,6 +701,8 @@
       "taskCost": "작업 비용",
       "actualCost": "실제 비용",
       "estimatedValue": "추정 가치",
+      "partialEstimate": "일부 사용량 추정 불가",
+      "estimateUnavailable": "추정액 없음",
       "tokenUnit": "token",
       "totalTokens": "누적 토큰",
       "seeDetails": "내역 보기",
@@ -763,6 +805,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
     "modelAccessDenied": "현재 모델 프로바이더 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
     "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
+    "requestBudgetExceeded": "이 요청은 사용 가능한 예산을 초과합니다. 요청을 줄이거나 예산이 더 넉넉한 모델을 선택한 후 다시 시도하세요.",
     "providerQuotaExhausted": "모델 프로바이더 계정의 할당량 또는 잔액이 부족합니다. 프로바이더 계정을 확인하세요.",
     "providerQuotaExhaustedWithProvider": "{{provider}} 계정의 할당량 또는 잔액이 부족합니다. 계정 상태를 확인하세요.",
     "usageLimitReachedWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다"
@@ -785,6 +828,7 @@
     "legacyPlanRecovery": "이 컴퓨터에서는 계획 모드로 저장된 메시지를 복원할 수 없습니다. 계획 모드를 끄거나 컴퓨터의 Cindy를 업데이트한 후 다시 시도해 주세요.",
     "creationRecoveryRequired": "첫 메시지를 삭제하기 전에 작업 생성을 다시 시도하세요. 이 메시지에는 후속 메시지를 복원하는 데 필요한 정보가 저장되어 있습니다.",
     "confirmationRequired": "이 컴퓨터에서 메시지 수신 여부를 확인할 수 없습니다. 기록을 확인하거나 컴퓨터의 Cindy를 업데이트한 후 다시 시도하세요.",
+    "maintenanceRetry": "호스트가 유지보수를 준비하고 있습니다. 초안은 보관되었습니다. 잠시 후 다시 시도해 주세요.",
     "profileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
     "taskInactive": "이 작업은 현재 메시지를 받을 수 없습니다.",
     "inputNotSupported": "이 컴퓨터는 이 작업에 이런 유형의 메시지를 보내는 기능을 지원하지 않습니다.",

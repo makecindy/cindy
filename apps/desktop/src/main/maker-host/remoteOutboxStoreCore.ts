@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { isValidComposerDraftBlobUrl } from '@cindy/device-link';
+import {
+  DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH,
+  DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+  normalizeDesktopRemoteOutboxId,
+} from '../../shared/desktopRemoteOutboxContract.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
 export const DESKTOP_REMOTE_OUTBOX_MAX_ENTRIES = 200;
@@ -136,10 +142,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function readNonEmptyString(value: unknown, maxLen = 256): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > maxLen) return null;
-  return trimmed;
+  return normalizeDesktopRemoteOutboxId(value, maxLen);
 }
 
 function readFiniteNumber(value: unknown): number | null {
@@ -188,7 +191,7 @@ function sanitizeAttachment(raw: unknown): DesktopRemoteOutboxAttachment | null 
 
 function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload | null {
   if (!isRecord(raw)) return null;
-  const clientId = readNonEmptyString(raw.clientId, 128);
+  const clientId = readNonEmptyString(raw.clientId, DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);
   const content = typeof raw.content === 'string' ? raw.content : null;
   const createdAt = readNonEmptyString(raw.createdAt, 64);
   if (!clientId || content === null || !createdAt) return null;
@@ -223,9 +226,9 @@ function sanitizeMessagePayload(raw: unknown): DesktopRemoteOutboxMessagePayload
 export function parseDesktopRemoteOutboxRecord(raw: unknown): DesktopRemoteOutboxRecord | null {
   if (!isRecord(raw)) return null;
   const kind = raw.kind;
-  const deviceId = readNonEmptyString(raw.deviceId, 160);
-  const sessionId = readNonEmptyString(raw.sessionId, 160);
-  const clientId = readNonEmptyString(raw.clientId, 128);
+  const deviceId = readNonEmptyString(raw.deviceId, DESKTOP_REMOTE_OUTBOX_MAX_DEVICE_ID_LENGTH);
+  const sessionId = readNonEmptyString(raw.sessionId, DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH);
+  const clientId = readNonEmptyString(raw.clientId, DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH);
   const createdAt = readFiniteNumber(raw.createdAt);
   const updatedAt = readFiniteNumber(raw.updatedAt) ?? createdAt;
   const localSeq = readFiniteNumber(raw.localSeq) ?? 0;
@@ -517,8 +520,14 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     clientId: string;
     kind?: 'message' | 'creation';
   }): Promise<boolean> {
-    const sessionId = readNonEmptyString(params?.sessionId, 160);
-    const clientId = readNonEmptyString(params?.clientId, 128);
+    const sessionId = readNonEmptyString(
+      params?.sessionId,
+      DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+    );
+    const clientId = readNonEmptyString(
+      params?.clientId,
+      DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH,
+    );
     if (!sessionId || !clientId) throwIpcError('INVALID_PARAMS', 'sessionId and clientId required');
     const target = currentScope();
     return runSerial(target, async beforePublish => {
@@ -538,7 +547,10 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
   }
 
   async function removeSession(sessionIdRaw: unknown): Promise<number> {
-    const sessionId = readNonEmptyString(sessionIdRaw, 160);
+    const sessionId = readNonEmptyString(
+      sessionIdRaw,
+      DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
+    );
     if (!sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     const target = currentScope();
     return runSerial(target, async beforePublish => {

@@ -2110,6 +2110,28 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     expect(branchName()).toBe('feature');
   });
 
+  it('explains a branch-only reminder when the direct cleanup scan returns no worktrees', async () => {
+    const cleanupIdle = vi.fn();
+    Object.assign(window.electronAPI, {
+      worktreeWorkspaceClutterSummary: vi.fn().mockResolvedValue({
+        localBranchCount: 20, cindyBranchCount: 0, worktreeCount: 0, idleWorktreeCount: 0,
+        activeWorktreeCount: 0, failedCleanupCount: 0, protectedWorktreePaths: [], tier: 'urgent',
+      }),
+      worktreeCleanupCandidates: vi.fn().mockResolvedValue({
+        baseRepo: '/repo', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false,
+      }),
+      worktreeCleanupIdle: cleanupIdle,
+    });
+    render(<BranchWorktreeChip {...props} onOrganizeWorkspace={vi.fn()} />);
+    await screen.findByTestId('workspace-clutter-red-dot');
+    await openPopover();
+    fireEvent.click(await screen.findByText('newChat.workspaceCleanup.branchOnlyTitle'));
+    fireEvent.click(screen.getByText('newChat.workspaceCleanup.tabDirect'));
+    await screen.findByText('newChat.workspaceCleanup.branchOnlyEmpty');
+    expect(screen.getByTestId('run-direct-cleanup-btn').hasAttribute('disabled')).toBe(true);
+    expect(cleanupIdle).not.toHaveBeenCalled();
+  });
+
   it('defaults workspace cleanup pane to direct zero-AI batch cleanup when local cleanup IPCs exist', async () => {
     const clutterApi = vi.fn().mockResolvedValue({
       localBranchCount: 10,
