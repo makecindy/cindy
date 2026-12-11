@@ -30,6 +30,7 @@ interface ProbeDeps {
     getHeldLocalTaskActivities(): unknown[];
   };
   provisioning?: { listSnapshots(): unknown[] };
+  preparingSessionIds?: string[];
 }
 
 function loadListActive(deps: ProbeDeps): (event: unknown, options?: unknown) => Promise<unknown> {
@@ -46,6 +47,7 @@ function loadListActive(deps: ProbeDeps): (event: unknown, options?: unknown) =>
     heldSessionProbeRows,
     safeSessionActionSummary,
     handoffProvisioningHolder: deps.provisioning,
+    inputCoordinator: { listPreparingSessionIds: () => deps.preparingSessionIds ?? [] },
     maker: deps.maker ?? { listActiveSessions: () => [] },
     readDeviceLinkModelSelectionOrigin: () => 'controller',
     getDeviceLinkInvokeContext: () => undefined,
@@ -108,6 +110,72 @@ describe('maker:list-active 的相位探测', () => {
           { sessionId: 'live-1', phase: 'running', attention: false, startedAt: 1, lastActivityAt: 2, activityLines: [] },
         ],
         getHeldLocalTaskActivities: () => [heldActivity('live-1')],
+      },
+    });
+
+    const payload = await handler({}, { summary: true, snapshotVersion: 2 }) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+
+    expect(payload.sessions.map((item) => item.sessionId)).toEqual(['live-1']);
+  });
+
+  it('还在准备中的会话列进快照，控制端不会把它当成已结束', async () => {
+    const handler = loadListActive({
+      preparingSessionIds: ['preparing-1'],
+      activityService: {
+        getLocalTaskActivitySnapshots: () => [
+          { sessionId: 'preparing-1', phase: 'running', attention: false, startedAt: 7, lastActivityAt: 8, activityLines: [] },
+        ],
+        getHeldLocalTaskActivities: () => [],
+      },
+    });
+
+    const payload = await handler({}, { summary: true, snapshotVersion: 2 }) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+
+    expect(payload.sessions).toHaveLength(1);
+    expect(payload.sessions[0]).toMatchObject({
+      sessionId: 'preparing-1',
+      activityPhase: 'running',
+      activityAttention: false,
+      activityStartedAtMs: 7,
+      activityLastActivityAtMs: 8,
+    });
+  });
+
+  it('准备中但岛里还没报运行中的会话不列进快照', async () => {
+    const handler = loadListActive({
+      preparingSessionIds: ['preparing-1'],
+      activityService: {
+        getLocalTaskActivitySnapshots: () => [
+          { sessionId: 'preparing-1', phase: 'completed', attention: false, startedAt: 7, lastActivityAt: 8, activityLines: [] },
+        ],
+        getHeldLocalTaskActivities: () => [],
+      },
+    });
+
+    const payload = await handler({}, { summary: true, snapshotVersion: 2 }) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+
+    expect(payload.sessions).toEqual([]);
+  });
+
+  it('准备中的会话已经在活跃运行时里时不重复列', async () => {
+    const handler = loadListActive({
+      preparingSessionIds: ['live-1'],
+      maker: {
+        listActiveSessions: () => [
+          { id: 'live-1', agentKind: 'codex', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
+        ],
+      },
+      activityService: {
+        getLocalTaskActivitySnapshots: () => [
+          { sessionId: 'live-1', phase: 'running', attention: false, startedAt: 1, lastActivityAt: 2, activityLines: [] },
+        ],
+        getHeldLocalTaskActivities: () => [],
       },
     });
 

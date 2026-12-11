@@ -26217,6 +26217,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (activeIds.has(row.sessionId) || provisioningById.has(row.sessionId)) continue;
       sessionsList.push(row);
     }
+    for (const sessionId of inputCoordinator.listPreparingSessionIds()) {
+      if (activeIds.has(sessionId) || provisioningById.has(sessionId)) continue;
+      const activity = activityById.get(sessionId);
+      if (activity?.phase !== 'running') continue;
+      sessionsList.push({
+        sessionId,
+        agentKind: 'claude-code',
+        workDir: '',
+        capabilities: undefined,
+        isTurnRunning: false,
+        activityPhase: 'running',
+        activityAttention: false,
+        ...(typeof activity.startedAt === 'number' ? { activityStartedAtMs: activity.startedAt } : {}),
+        ...(typeof activity.lastActivityAt === 'number' ? { activityLastActivityAtMs: activity.lastActivityAt } : {}),
+      });
+    }
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
