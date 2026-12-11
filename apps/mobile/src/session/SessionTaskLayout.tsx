@@ -74,6 +74,7 @@ export function SessionTaskLayout({ children }: {
   }>();
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const sessionId = readRouteParam(params.sessionId) ?? '';
+  const currentBotId = readRouteParam(params.resourceKind) === 'bot' ? (readRouteParam(params.resourceId) ?? undefined) : undefined;
   const linkedDeviceId = readRouteParam(params.deviceId);
   const listedSession = useRemoteSessionLinkTarget(sessionId);
   const explicitlyLinked = useRemoteSessionDetail(linkedDeviceId ?? '', sessionId);
@@ -388,6 +389,8 @@ export function SessionTaskLayout({ children }: {
       column={
         <SessionListDrawer
           currentSessionId={activeSessionId}
+          currentDeviceId={activeDeviceId || undefined}
+          currentBotId={companionHomeTarget?.botId ?? currentBotId}
           newSessionActionRef={newSessionActionRef}
           sessionRemovalBridgeRef={sessionRemovalBridgeRef}
           newSessionInSystemBar={Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}

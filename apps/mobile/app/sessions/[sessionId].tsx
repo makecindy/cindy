@@ -13803,6 +13803,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           newSessionActionRef={homeNewSessionActionRef}
           newSessionInSystemBar={paneLayout.persistent && Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}
           currentSessionId={sessionId}
+          currentDeviceId={deviceId || undefined}
+          currentBotId={readRouteParam(params.resourceKind) === 'bot' ? (readRouteParam(params.resourceId) ?? undefined) : undefined}
           onClose={closeSessionListDrawer}
           onClosed={handleSessionListDrawerClosed}
           runNavigation={queueDrawerNavigation}
