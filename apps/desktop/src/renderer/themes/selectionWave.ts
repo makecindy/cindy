@@ -39,6 +39,22 @@ function wave({ left, right, y }: Stroke) {
 const namespace = 'http://www.w3.org/2000/svg';
 const editable = 'input,textarea,[contenteditable]:not([contenteditable="false"])';
 
+// A body-level path cannot follow two different clipping or stacking contexts.
+// Leave the native underline in charge for mixed selections and very large trees.
+export function hasMixedSelectionContext(range: Range, root: Element): boolean {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let visited = 0;
+  for (let child = walker.nextNode(); child; child = walker.nextNode()) {
+    if (++visited > 256) return true;
+    if (!range.intersectsNode(child)) continue;
+    const style = getComputedStyle(child as Element);
+    if ((style.overflowX && style.overflowX !== 'visible') ||
+        (style.overflowY && style.overflowY !== 'visible') ||
+        style.writingMode?.startsWith('vertical')) return true;
+  }
+  return false;
+}
+
 export function watchSelectionWave(selection: ThemeSelectionDecoration, color: string): () => void {
   const controller = new AbortController();
   const options = { capture: true, passive: true, signal: controller.signal };
@@ -46,7 +62,8 @@ export function watchSelectionWave(selection: ThemeSelectionDecoration, color: s
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const svg = document.createElementNS(namespace, 'svg');
   svg.setAttribute('aria-hidden', 'true');
-  svg.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2147483646';
+  svg.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none';
+  svg.classList.add('z-raised');
   svg.style.color = color;
   const line = document.createElementNS(namespace, 'path');
   const nib = document.createElementNS(namespace, 'path');
@@ -64,7 +81,16 @@ export function watchSelectionWave(selection: ThemeSelectionDecoration, color: s
   let frame = 0;
   let pressure: Animation | undefined;
   let dragging = false;
+  let observedRoot: Element | null = null;
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => queue());
+  const observe = (root: Element | null) => {
+    if (root === observedRoot) return;
+    resize?.disconnect();
+    observedRoot = root;
+    for (let ancestor = root; ancestor; ancestor = ancestor.parentElement) resize?.observe(ancestor);
+  };
   const clear = () => {
+    observe(null);
     pressure?.cancel();
     svg.remove();
     delete document.documentElement.dataset.themeSelectionWave;
@@ -77,7 +103,8 @@ export function watchSelectionWave(selection: ThemeSelectionDecoration, color: s
     const range = selected.getRangeAt(0);
     const node = range.commonAncestorContainer;
     const root = node instanceof Element ? node : node.parentElement;
-    if (!root || root.closest(editable)) return clear();
+    if (!root || root.closest(`${editable},dialog,[role="dialog"],[data-radix-popper-content-wrapper]`)) return clear();
+    if (hasMixedSelectionContext(range, root)) return clear();
     const clip = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
     for (let element: Element | null = root; element && element !== document.documentElement; element = element.parentElement) {
       const style = getComputedStyle(element);
@@ -97,6 +124,7 @@ export function watchSelectionWave(selection: ThemeSelectionDecoration, color: s
     if (rects.length > 1800) return clear();
     const strokes = selectionStrokes(Array.from(rects), clip);
     if (!strokes.length) return clear();
+    observe(root);
     line.setAttribute('d', strokes.map(wave).join(''));
     if (!svg.isConnected) document.body.append(svg);
     document.documentElement.dataset.themeSelectionWave = '';
