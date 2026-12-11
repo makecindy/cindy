@@ -11,6 +11,7 @@ export interface AlternateDraftModel {
   prefs: Pick<VendorPrefs, 'model' | 'providerId' | 'effort'>;
   fast: boolean | 'ultrafast';
   favoriteUid: string | null;
+  fromRecent?: true;
   agentDevice?: { deviceId: string; name: string } | null;
   modelGroup?: ModelGroupSelection | null;
 }

@@ -319,7 +319,8 @@ async function submit(options: {
   >;
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
   rememberedPluginEngineDeviceId?: string;
-  localAlternate?: boolean;
+  localAlternate?: boolean | 'recent';
+  presetEffort?: Effort;
   effort?: Effort;
   submittedEffort?: Effort;
   permissionModeOverride?: PermissionMode;
@@ -400,6 +401,7 @@ async function submit(options: {
     prefs: { model: selectedModel, providerId: selectedProviderId, effort: options.effort ?? 'medium' },
     fast: false,
     favoriteUid: null,
+    ...(options.localAlternate === 'recent' ? { fromRecent: true as const } : {}),
     agentDevice: options.agentDeviceId ? { deviceId: options.agentDeviceId, name: options.agentDeviceId } : null,
   } : null;
   const chatPrefs = Object.freeze({ effort: options.effort ?? 'medium' });
@@ -616,7 +618,7 @@ async function submit(options: {
     sshCodexDraftHostId: agentKind === 'codex' ? options.remoteHostId : null,
     sshDraftSelection: { model: selectedModel, effort: options.effort ?? 'medium', fastMode: false },
     capabilityAgentKind: agentKind, persistedAgentKind: agentKind,
-    calibratedDraftModel: selectedModel, chatPrefs, getProviderModelEffort: () => undefined,
+    calibratedDraftModel: selectedModel, chatPrefs, getProviderModelEffort: () => options.presetEffort,
     chatInitialProviderId: selectedProviderId, chatInitialPermissionMode: options.submittedPermissionMode ?? 'default',
     effectiveSourceId: selectedProviderId,
     sendInFlightRef: { current: false }, directoryRecoveryRef: { current: { isSelecting: () => false } },
@@ -1659,6 +1661,18 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.createSession.mock.calls[0][0].effort).toBe('high');
     expect(result.sendMessage.mock.calls[0][3]).toBe('high');
+  });
+  it.each([
+    { fromRecent: true, expected: 'medium' },
+    { fromRecent: false, expected: 'max' },
+  ] as const)('uses $expected for creation and first send when fromRecent=$fromRecent', async ({ fromRecent, expected }) => {
+    const result = await submit({
+      localAlternate: fromRecent && 'recent', effort: 'medium', presetEffort: 'max',
+      providers: [provider(providerId, ['medium', 'max'])],
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createSession.mock.calls[0][0]).toMatchObject({ providerId, effort: expected });
+    expect(result.sendMessage.mock.calls[0][3]).toBe(expected);
   });
   it('still rejects an explicitly invalid effort on a model with supported levels', async () => {
     const result = await submit({ providers: [provider(providerId, ['high'])], submittedEffort: 'medium' });

@@ -2294,6 +2294,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     return resolveNewMakerDraftEffort({
       currentEffort: chatPrefs.effort,
       presetEffort:
+        (localAlternate?.fromRecent ? localAlternate.prefs.effort : undefined) ??
         activeRestoredWorkdir?.builtin?.effort ??
         getProviderModelEffort(
           capabilityAgentKind,
@@ -2314,6 +2315,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     calibratedDraftModel,
     chatPrefs.effort,
     modelPresetVersion,
+    localAlternate,
     activeRestoredWorkdir?.builtin?.effort,
   ]);
 
@@ -4588,6 +4590,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       effort?: Effort;
       fast: boolean | 'ultrafast';
       favoriteUid: string | null;
+      fromRecent?: true;
       resetToRecommended?: true;
       agentDevice?: { deviceId: string; name: string } | null;
     }) => {
@@ -4611,7 +4614,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         });
       };
       const localRemoteChoice = !isDeviceLinkDraft && !effectiveRemoteHostId && selection.agentDevice;
-      if (!localRemoteChoice && (localAlternate || (!usesDeviceCatalog && localModelIssue)) && !effectiveRemoteHostId) {
+      const useAlternate = !localRemoteChoice && !effectiveRemoteHostId &&
+        ((localAlternate && !localAlternate.fromRecent) || (!usesDeviceCatalog && localModelIssue));
+      if (useAlternate || selection.fromRecent) {
         if (localAlternate?.agentDevice) {
           setDlSel(null);
           dlSeedKeyRef.current = null;
@@ -4631,10 +4636,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           },
           fast: selection.fast,
           favoriteUid: selection.favoriteUid,
+          ...(selection.fromRecent ? { fromRecent: true as const } : {}),
         });
-        return;
+        if (useAlternate) return;
+      } else {
+        setAlternateModel(null);
       }
-      setAlternateModel(null);
       forgetRemoteAlternateDraftModel();
       setDraftFavoriteAnchor(
         normalizeDbAgentKind(selection.vendor),
@@ -4795,7 +4802,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const nextPrefs = {
         model: selection.modelId,
         providerId: selection.providerId,
-        ...(selection.effort ? { effort: selection.effort } : {}),
+        ...(!selection.fromRecent && selection.effort ? { effort: selection.effort } : {}),
       };
       if (selection.resetToRecommended) {
         patchVendorPrefsPreservingModelChoice(selection.vendor, nextPrefs);
@@ -4808,6 +4815,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       } else {
         markDefaultTupleCustomized();
         patchVendorPrefs(selection.vendor, nextPrefs);
+        if (selection.fromRecent) return;
         rememberLocalWorkdirModelChoice(
           buildBuiltinWorkdirModelChoice({
             vendor: selection.vendor,
