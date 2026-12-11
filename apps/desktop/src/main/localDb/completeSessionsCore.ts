@@ -1,0 +1,117 @@
+import { inArray } from 'drizzle-orm';
+
+import type { DbClient } from './client/DbClient.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from './archiveBusyGuard.js';
+import { assertGenericSessionLifecycleAllowed } from './archivedTaskRestore.js';
+import { sessions } from './schema.js';
+import { queryFollowingSessionIds } from './taskInboxViewCore.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
+
+export interface CompleteSessionChangeRow {
+  sessionId: string;
+  title: string | null;
+  workingDir: string | null;
+  mode: 'handled' | 'archived';
+  inboxHandledAt?: string | null;
+}
+
+export interface CompleteSessionsCoreDeps {
+  db: DbClient['drizzle'];
+  callerSessionId?: string;
+  beforeMutation?: () => Promise<void>;
+  isBusyForArchive?: (sessionId: string) => boolean;
+  patchInboxHandled(
+    sessionId: string,
+    expectedActivity: string | null,
+  ): Promise<{ title: string | null; workingDir: string | null; inboxHandledAt: string | null }>;
+  onMarkedHandled?(sessionId: string): Promise<void> | void;
+  archiveSession(
+    sessionId: string,
+  ): Promise<{ title: string | null; workingDir: string | null }>;
+}
+
+const msToIso = (ms: number | null | undefined): string | null =>
+  ms == null ? null : new Date(ms).toISOString();
+
+export async function completeSessionsInCore(
+  sessionIds: readonly string[],
+  deps: CompleteSessionsCoreDeps,
+): Promise<{ changed: CompleteSessionChangeRow[]; error?: { sessionId: string; cause: unknown } }> {
+  const rows =
+    sessionIds.length === 0
+      ? []
+      : await deps.db
+          .select({
+            id: sessions.id,
+            status: sessions.status,
+            source: sessions.source,
+            title: sessions.title,
+            workingDir: sessions.workingDir,
+            pinnedAt: sessions.pinnedAt,
+            lastActivityAt: sessions.lastActivityAt,
+            userSendAt: sessions.userSendAt,
+          })
+          .from(sessions)
+          .where(inArray(sessions.id, [...sessionIds]));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const followingIds = await queryFollowingSessionIds(deps.db);
+
+  for (const id of sessionIds) {
+    const row = byId.get(id);
+    if (!row) throwIpcError('NOT_FOUND', `Session 不存在: ${id}`);
+    if (row.status === 'deleted') {
+      throwIpcError('PRECONDITION_FAILED', `已删除的任务不能标记完成: ${id}`);
+    }
+    if (row.source === 'bot') {
+      await assertGenericSessionLifecycleAllowed(deps.db, id);
+    }
+    const keepActive = row.pinnedAt != null || followingIds.has(id);
+    if (!keepActive && row.status === 'active' && deps.callerSessionId && id === deps.callerSessionId) {
+      throwIpcError('PRECONDITION_FAILED', '不能通过完成操作归档当前正在运行的任务本身。');
+    }
+  }
+
+  const changed: CompleteSessionChangeRow[] = [];
+  for (const sessionId of sessionIds) {
+    const row = byId.get(sessionId)!;
+    try {
+      await deps.beforeMutation?.();
+      if (row.status === 'archived') {
+        changed.push({
+          sessionId,
+          title: row.title ?? null,
+          workingDir: row.workingDir ?? null,
+          mode: 'archived',
+        });
+        continue;
+      }
+      const keepActive = row.pinnedAt != null || followingIds.has(sessionId);
+      if (keepActive) {
+        if (deps.isBusyForArchive?.(sessionId)) {
+          throwIpcError('PRECONDITION_FAILED', TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE);
+        }
+        const expectedActivity = msToIso(row.lastActivityAt ?? row.userSendAt);
+        const updated = await deps.patchInboxHandled(sessionId, expectedActivity);
+        await deps.onMarkedHandled?.(sessionId);
+        changed.push({
+          sessionId,
+          title: updated.title ?? row.title ?? null,
+          workingDir: updated.workingDir ?? row.workingDir ?? null,
+          mode: 'handled',
+          inboxHandledAt: updated.inboxHandledAt ?? null,
+        });
+      } else {
+        const archived = await deps.archiveSession(sessionId);
+        changed.push({
+          sessionId,
+          title: archived.title ?? row.title ?? null,
+          workingDir: archived.workingDir ?? row.workingDir ?? null,
+          mode: 'archived',
+        });
+      }
+    } catch (cause) {
+      return { changed, error: { sessionId, cause } };
+    }
+  }
+  return { changed };
+}

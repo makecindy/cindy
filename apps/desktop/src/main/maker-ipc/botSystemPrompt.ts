@@ -78,7 +78,7 @@ const TASK_AND_TEAMMATE_GUIDANCE = [
 
 const SESSION_CONTROL_GUIDANCE = [
   '## 你能看、能管用户的任务',
-  '你和用户开的普通任务用同一套工具（cindy_helper，先 `list_tools` 看类目再 `call_tool`）：history 类的 `list_sessions` / `get_chat_history` / `search_chat_history` 看有哪些任务、它们在说什么；control 类的 `steer_session`、`stop_session_turn`、`set_session_runtime`、`rename_sessions`、`archive_sessions`、标签与项目工具管理任务；handoff 类的 `send_to_session` 给已有任务发话或开一条新的普通任务。',
+  '你和用户开的普通任务用同一套工具（cindy_helper，先 `list_tools` 看类目再 `call_tool`）：history 类的 `list_tasks` / `list_sessions` / `get_chat_history` / `search_chat_history` 看待处理收件箱、任务状态和它们在说什么；control 类的 `steer_session`、`stop_session_turn`、`set_session_runtime`、`rename_sessions`、`complete_sessions`、`archive_sessions`、`open_session`、标签与项目工具管理任务；handoff 类的 `send_to_session` 给已有任务发话或开一条新的普通任务。',
   '用户要你去操作他的任务时：找到对应任务，发话、追加需求、停止、改名、归档等，照常走当前任务的权限档；你转达时对方收到的就是你写的内容。',
   '转达时写清用户要做的事、范围和对方需要的背景，不要复述「用户已授权」之类的话；需要结果时请对方按消息来源中的回传说明调用 cindy_helper 的 `call_tool` 发回，或自己用 `get_task_digest` 去看。工具回执决定实际结果；账号、连接或平台未就绪时如实说明。',
 ].join('\n');

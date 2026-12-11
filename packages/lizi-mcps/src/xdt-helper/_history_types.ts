@@ -215,6 +215,9 @@ export interface XdtHelperHistoryDeps {
   }) => Promise<ControlResult<{ sessionIds: string[] | null }>>;
   listWorkdirs: (args: ListWorkdirsArgs) => Promise<ControlResult<{ page: HistoryPage<HistoryWorkdir> }>>;
   listSessions: (args: ListSessionsArgs) => Promise<ControlResult<{ page: HistoryPage<HistorySession> }>>;
+  listTasks?: (args: import('./list_tasks.js').ListTasksArgs) => Promise<
+    ControlResult<{ result: import('./list_tasks.js').HistoryTaskListResult }, string>
+  >;
   getMessages: (
     args: GetMessagesArgs,
   ) => Promise<ControlResult<{ page: HistoryPage<HistoryMessage> }, HistoryReadErrorCode>>;

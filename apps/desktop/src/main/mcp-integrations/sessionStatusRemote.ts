@@ -2,7 +2,7 @@ import {
   confirmRemoteSessionDeletion, DeviceLinkError, isRemoteSessionDeletionUnknown,
   remoteSessionDeleteTargetRefusal, SESSION_DELETE_STATUS_CHANNEL, unwrapSessionDeletionInvoke, type InvokeResultPayload,
 } from '@cindy/device-link';
-import type { ArchiveSessionsDeps, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
+import type { ArchiveSessionsDeps, CompleteSessionItem, CompleteSessionsResult, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../localDb/archiveBusyGuard.js';
 
@@ -49,13 +49,22 @@ function failure(code: string, message: string, beforeSend = false): Failure {
           message.includes('[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls')) {
         return { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除或由专属生命周期管理，不能通过此工具恢复或归档。' };
       }
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
     case 'NOT_FOUND':
       if (message.includes('[NOT_FOUND] Session 不存在')) {
         return { errorCode: 'NOT_FOUND', message: '目标任务不存在。' };
       }
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
     default:
+      if (message.includes('[PRECONDITION_FAILED] Inbox activity changed before completion')) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务在标记完成前收到了新活动，已保留在待处理中。' };
+      }
       return unknownOutcome();
   }
 }
@@ -70,7 +79,7 @@ type RemoteInvokeDeps = {
     options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload>;
 };
-type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null };
+type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null } | { inboxHandled: string | null };
 type RemoteItem = { sessionId: string; title: string | null; workingDir: string | null };
 
 export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
@@ -96,8 +105,257 @@ export function createRemoteSessionsSnoozeSetter(deps: RemoteInvokeDeps): NonNul
 function confirmsRemoteChange(row: Record<string, unknown>, change: RemoteChange): boolean {
   if ('status' in change) return row.status === change.status;
   if ('snoozedUntil' in change) return row.snoozedUntil === change.snoozedUntil;
+  if ('inboxHandled' in change) {
+    return typeof row.inboxHandledAt === 'string' && Number.isFinite(Date.parse(row.inboxHandledAt));
+  }
   if (change.pinnedAt === null) return row.pinnedAt === null && row.summary === null;
   return typeof row.pinnedAt === 'string' && Number.isFinite(Date.parse(row.pinnedAt));
+}
+
+export function createRemoteSessionsCompleter(deps: RemoteInvokeDeps) {
+  return async (deviceId: string, sessionIds: string[]): Promise<CompleteSessionsResult> => {
+    const assertActionCurrent = captureTaskActionSyncGuard();
+    const changed: CompleteSessionItem[] = [];
+    const fail = (index: number, reason: Failure): CompleteSessionsResult => ({
+      ok: false,
+      ...reason,
+      changed,
+      failedSessionId: sessionIds[index],
+      remainingSessionIds: sessionIds.slice(index + 1),
+    });
+    let assertCurrent: () => void;
+    try {
+      assertCurrent = deps.captureAccess();
+    } catch {
+      return fail(0, { errorCode: 'HOST_NOT_READY', message: '账号正在切换，没有写入。' });
+    }
+    let remoteFollowingIds: Set<string> | null = null;
+    let remoteUnreadRunIdsBySession: Map<string, string[]> | null | undefined;
+    let actionExpiredBeforeSend = false;
+    const makeOptions = () => ({
+      preSend: () => {
+        assertCurrent();
+        try {
+          assertActionCurrent?.();
+        } catch (error) {
+          actionExpiredBeforeSend = true;
+          throw error;
+        }
+      },
+    });
+    const loadRemoteFollowing = async (): Promise<Set<string> | Failure> => {
+      if (remoteFollowingIds) return remoteFollowingIds;
+      const reply = await deps.invoke(deviceId, 'maker:schedule:list', [null, { sessionBindings: true }], makeOptions());
+      assertCurrent();
+      if (!reply.ok) return failure(reply.error.code, reply.error.message, true);
+      if (!Array.isArray(reply.result)) {
+        return { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑未返回有效的自动化绑定列表。' };
+      }
+      const set = new Set<string>();
+      for (const item of reply.result) {
+        if (!item || typeof item !== 'object') continue;
+        const row = item as { status?: unknown; targetSessionId?: unknown };
+        if (row.status === 'active' && typeof row.targetSessionId === 'string' && row.targetSessionId) {
+          set.add(row.targetSessionId);
+        }
+      }
+      remoteFollowingIds = set;
+      return set;
+    };
+    const markRemoteScheduleRunsReadBestEffort = async (sessionId: string): Promise<void> => {
+      try {
+        if (remoteUnreadRunIdsBySession === undefined) {
+          const runsReply = await deps.invoke(
+            deviceId,
+            'maker:schedule:list-sidebar-index-runs',
+            [{ compact: true }],
+            makeOptions(),
+          );
+          assertCurrent();
+          const rawRuns =
+            runsReply.ok && runsReply.result && typeof runsReply.result === 'object' && Array.isArray((runsReply.result as { runs?: unknown }).runs)
+              ? (runsReply.result as { runs: unknown[] }).runs
+              : runsReply.ok && Array.isArray(runsReply.result)
+                ? runsReply.result
+                : null;
+          if (!rawRuns) {
+            remoteUnreadRunIdsBySession = null;
+            return;
+          }
+          const bySession = new Map<string, string[]>();
+          for (const entry of rawRuns) {
+            if (!entry || typeof entry !== 'object') continue;
+            const run = entry as { runId?: unknown; sessionId?: unknown; readAt?: unknown; status?: unknown };
+            if (
+              typeof run.runId === 'string' &&
+              typeof run.sessionId === 'string' &&
+              run.readAt == null &&
+              (run.status === 'success' || run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted')
+            ) {
+              const list = bySession.get(run.sessionId) ?? [];
+              list.push(run.runId);
+              bySession.set(run.sessionId, list);
+            }
+          }
+          remoteUnreadRunIdsBySession = bySession;
+        }
+        const runIds = remoteUnreadRunIdsBySession?.get(sessionId);
+        if (!runIds || runIds.length === 0) return;
+        for (const runId of runIds) {
+          await deps.invoke(deviceId, 'maker:schedule:mark-run-read', [runId], makeOptions());
+          assertCurrent();
+        }
+      } catch {
+        return;
+      }
+    };
+
+    for (const [index, sessionId] of sessionIds.entries()) {
+      actionExpiredBeforeSend = false;
+      try {
+        assertCurrent();
+      } catch {
+        changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        return fail(index, { errorCode: 'HOST_NOT_READY', message: '账号已切换，当前项及后续项未执行。' });
+      }
+      try {
+        await assertTaskActionCurrent();
+        assertCurrent();
+      } catch {
+        changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        return fail(index, {
+          errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+          message: '请求来源已失效，当前项及后续项未执行。',
+        });
+      }
+      try {
+        const snapshot = await deps.invoke(deviceId, 'local-db:sessions:get', [sessionId], makeOptions());
+        assertCurrent();
+        if (!snapshot.ok) return fail(index, failure(snapshot.error.code, snapshot.error.message, true));
+        const task = snapshot.result as {
+          id?: string;
+          title?: string | null;
+          workingDir?: string | null;
+          status?: string;
+          pinnedAt?: unknown;
+          lastActivityAt?: unknown;
+          userSendAt?: unknown;
+          inboxHandledAt?: unknown;
+          orcaRole?: unknown;
+          companion?: { role?: unknown } | null;
+        } | null;
+        if (task?.id !== sessionId) return fail(index, { errorCode: 'NOT_FOUND', message: '目标任务不存在。' });
+        if (task.status === 'deleted') {
+          return fail(index, { errorCode: 'PRECONDITION_FAILED', message: '已删除的任务不能标记完成。' });
+        }
+        if (task.companion && typeof task.companion === 'object' && task.companion.role === 'canonical') {
+          return fail(index, {
+            errorCode: 'PRECONDITION_FAILED',
+            message: '伙伴主对话由专属生命周期管理，不能通过完成操作关闭。',
+          });
+        }
+        if (task.status === 'archived') {
+          changed.push({
+            sessionId,
+            title: typeof task.title === 'string' ? task.title : null,
+            workingDir: typeof task.workingDir === 'string' ? task.workingDir : null,
+            mode: 'archived',
+          });
+          continue;
+        }
+        let keepActive = task.pinnedAt != null;
+        if (!keepActive) {
+          const following = await loadRemoteFollowing();
+          if (!(following instanceof Set)) return fail(index, following);
+          keepActive = following.has(sessionId);
+          if (!keepActive && task.orcaRole === 'lead') {
+            const workersReply = await deps.invoke(
+              deviceId,
+              'local-db:orca-workflows:list-workers-by-lead',
+              [sessionId],
+              makeOptions(),
+            );
+            assertCurrent();
+            if (workersReply.ok && Array.isArray(workersReply.result)) {
+              for (const worker of workersReply.result) {
+                const w = worker as { sessionId?: unknown; executionDevice?: unknown } | null;
+                if (w && !w.executionDevice && typeof w.sessionId === 'string' && following.has(w.sessionId)) {
+                  keepActive = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (keepActive) {
+          if (task.inboxHandledAt === undefined) {
+            return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持保留活跃任务并标记收件箱完成。' });
+          }
+          const expectedActivity =
+            typeof task.lastActivityAt === 'string'
+              ? task.lastActivityAt
+              : typeof task.userSendAt === 'string'
+                ? task.userSendAt
+                : null;
+          const write = await deps.invoke(
+            deviceId,
+            'local-db:sessions:patch-meta',
+            [sessionId, { inboxHandled: expectedActivity }],
+            makeOptions(),
+          );
+          assertCurrent();
+          if (!write.ok) return fail(index, failure(write.error.code, write.error.message));
+          const updated = write.result as Record<string, unknown> | null;
+          if (!updated || updated.id !== sessionId || !confirmsRemoteChange(updated, { inboxHandled: expectedActivity })) {
+            return fail(index, unknownOutcome());
+          }
+          await markRemoteScheduleRunsReadBestEffort(sessionId);
+          changed.push({
+            sessionId,
+            title: typeof updated.title === 'string' ? updated.title : null,
+            workingDir: typeof updated.workingDir === 'string' ? updated.workingDir : null,
+            mode: 'handled',
+            inboxHandledAt: typeof updated.inboxHandledAt === 'string' ? updated.inboxHandledAt : null,
+          });
+        } else {
+          const write = await deps.invoke(
+            deviceId,
+            'local-db:sessions:patch-meta',
+            [sessionId, { status: 'archived' }],
+            makeOptions(),
+          );
+          assertCurrent();
+          if (!write.ok) return fail(index, failure(write.error.code, write.error.message));
+          const updated = write.result as Record<string, unknown> | null;
+          if (!updated || updated.id !== sessionId || !confirmsRemoteChange(updated, { status: 'archived' })) {
+            return fail(index, unknownOutcome());
+          }
+          changed.push({
+            sessionId,
+            title: typeof updated.title === 'string' ? updated.title : null,
+            workingDir: typeof updated.workingDir === 'string' ? updated.workingDir : null,
+            mode: 'archived',
+          });
+        }
+      } catch (error) {
+        if (actionExpiredBeforeSend) {
+          changed.forEach((item) => { item.title = null; item.workingDir = null; });
+          return fail(index, {
+            errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
+            message: '请求来源已失效，当前项及后续项未执行。',
+          });
+        }
+        try { assertCurrent(); } catch {
+          changed.forEach((item) => { item.title = null; item.workingDir = null; });
+        }
+        const reason = error instanceof DeviceLinkError
+          ? (error.inFlight ? unknownOutcome() : failure(error.code, error.message, true))
+          : failure('IPC_ERROR', error instanceof Error ? error.message : '');
+        return fail(index, reason);
+      }
+    }
+    return { ok: true, changed };
+  };
 }
 
 export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
