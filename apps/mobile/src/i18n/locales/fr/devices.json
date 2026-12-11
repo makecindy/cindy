@@ -1298,6 +1298,7 @@
       "disk-full": "Importation impossible : espace disque insuffisant",
       "native-unloadable": "Importation impossible : chargement de l’historique original impossible"
     },
+    "folderUnconfirmed": "État du dossier à confirmer",
     "folderMissing": "Dossier introuvable",
     "retry": "Réessayer",
     "done": "Terminé",
