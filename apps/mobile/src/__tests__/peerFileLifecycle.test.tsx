@@ -1472,70 +1472,79 @@ it.each(["session-reset", "user-abort", "owner-changed", "relay-changed"] as con
   },
 );
 
-it("forwards direct-path guard to link.invoke preSend while keeping cancel preSend allowed on relay", async () => {
-  let path: "direct" | "relay" | null = "direct";
-  const offStream = installPeerStreamTransport(
-    (device) => device === "device",
-    () => path,
-  );
-  const ticket = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
-  const dispatchedOps: string[] = [];
-  let releaseWrite!: () => void;
-  state.uploadBytes = new Uint8Array([1, 2, 3, 4]);
-  state.rpc.mockImplementation(async (_device, _channel, [request], opts?: { preSend?: () => void }) => {
-    if (request.action === "caps") {
-      return {
-        version: 1,
-        streaming: true,
-        attachments: true,
-        streamAttachments: true,
-        streamTransport: true,
-        idleMs: 300_000,
-        sessionBound: true,
-      };
-    }
-    if (request.action === "stream-open") {
-      return { connection: "33333333-4444-5555-6666-777777777777" };
-    }
-    if (request.action === "stream-rpc") {
-      const parsed = JSON.parse(request.payload);
-      const req = parsed.args?.[0]?.request;
-      if (req?.op === "begin") {
-        opts?.preSend?.();
-        dispatchedOps.push("begin");
-        return JSON.stringify({ ok: true, result: { ticket } });
-      }
-      if (req?.op === "write") {
-        await new Promise<void>((resolve) => { releaseWrite = resolve; });
-        opts?.preSend?.();
-        dispatchedOps.push("write");
-        return JSON.stringify({ ok: true, result: { ok: true } });
-      }
-      if (req?.op === "cancel") {
-        opts?.preSend?.();
-        dispatchedOps.push("cancel");
-        return JSON.stringify({ ok: true, result: { ok: true } });
-      }
-    }
-    return { ok: true };
-  });
-
-  try {
-    const pending = state.upload(
-      "device",
-      "file:///cache/presend.bin",
-      { size: 4, sha256: "d".repeat(64), mimeType: "application/octet-stream" },
-      undefined,
-      undefined,
-      { requireDirectStream: true },
+it.each(["relay-switch", "user-abort"] as const)(
+  "forwards direct-path and cancel guards to link.invoke preSend while keeping cancel preSend allowed (%s)",
+  async (cause) => {
+    let path: "direct" | "relay" | null = "direct";
+    const offStream = installPeerStreamTransport(
+      (device) => device === "device",
+      () => path,
     );
-    await vi.waitFor(() => expect(releaseWrite).toBeTypeOf("function"));
-    path = "relay";
-    releaseWrite();
-    expect(await pending).toBeNull();
-    await vi.waitFor(() => expect(dispatchedOps).toEqual(["begin", "cancel"]));
-    expect(offers()).toHaveLength(0);
-  } finally {
-    offStream();
-  }
-});
+    const ticket = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    const dispatchedOps: string[] = [];
+    const abort = new AbortController();
+    let releaseWrite!: () => void;
+    state.uploadBytes = new Uint8Array([1, 2, 3, 4]);
+    state.rpc.mockImplementation(async (_device, _channel, [request], opts?: { preSend?: () => void }) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          streamAttachments: true,
+          streamTransport: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "stream-open") {
+        return { connection: "33333333-4444-5555-6666-777777777777" };
+      }
+      if (request.action === "stream-rpc") {
+        const parsed = JSON.parse(request.payload);
+        const req = parsed.args?.[0]?.request;
+        if (req?.op === "begin") {
+          opts?.preSend?.();
+          dispatchedOps.push("begin");
+          return JSON.stringify({ ok: true, result: { ticket } });
+        }
+        if (req?.op === "write") {
+          await new Promise<void>((resolve) => { releaseWrite = resolve; });
+          opts?.preSend?.();
+          dispatchedOps.push("write");
+          return JSON.stringify({ ok: true, result: { ok: true } });
+        }
+        if (req?.op === "cancel") {
+          opts?.preSend?.();
+          dispatchedOps.push("cancel");
+          return JSON.stringify({ ok: true, result: { ok: true } });
+        }
+      }
+      return { ok: true };
+    });
+
+    try {
+      const pending = state.upload(
+        "device",
+        "file:///cache/presend.bin",
+        { size: 4, sha256: "d".repeat(64), mimeType: "application/octet-stream" },
+        abort.signal,
+        undefined,
+        { requireDirectStream: true },
+      );
+      await vi.waitFor(() => expect(releaseWrite).toBeTypeOf("function"));
+      if (cause === "relay-switch") path = "relay";
+      else abort.abort();
+      releaseWrite();
+      if (cause === "relay-switch") {
+        expect(await pending).toBeNull();
+      } else {
+        await expect(pending).rejects.toThrow("FILE_PEER_CANCELLED");
+      }
+      await vi.waitFor(() => expect(dispatchedOps).toEqual(["begin", "cancel"]));
+      expect(offers()).toHaveLength(0);
+    } finally {
+      offStream();
+    }
+  },
+);

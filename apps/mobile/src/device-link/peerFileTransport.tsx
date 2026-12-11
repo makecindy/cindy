@@ -1130,6 +1130,7 @@ export function PeerFileTransport() {
               handle = new File(uri).open();
               const transferStartedAt = Date.now();
               const ensureDirectDataAllowed = () => {
+                check();
                 if (
                   requireDirectStream &&
                   (!streams.current.has(active.id) || !hasDirectStream(device))
@@ -1138,6 +1139,7 @@ export function PeerFileTransport() {
                 }
               };
               const ensureStreamCancelAllowed = () => {
+                if (!current()) throw new Error("FILE_PEER_CANCELLED");
                 if (
                   requireDirectStream &&
                   (!streams.current.has(active.id) || !peerStreamTransport(device))
