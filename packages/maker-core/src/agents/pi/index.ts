@@ -5191,6 +5191,12 @@ export class PiAgent extends BaseAgent {
             }
           }
           if (event.type === 'extension_ui_request') {
+            if (event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
+              if (!closed && !accountBoundaryTeardown && !hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && planModeExtAvailable) {
+                translatePiEvent(event, queue, ctx);
+              }
+              return;
+            }
             if (event.method === 'input' &&
                 (event.title === 'cindy:provider-refresh' || event.title === 'cindy:provider-refresh-ack')) {
               const requestId = typeof event.id === 'string' ? event.id : '';

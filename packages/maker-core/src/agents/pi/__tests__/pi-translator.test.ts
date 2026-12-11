@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { findMessageTodoInsertions, getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
 import { rewriteContextModeDoctorPath } from '../context-mode-doctor-path.js';
@@ -40,6 +41,60 @@ function makeQueue(): { queue: AsyncQueue<AgentEvent>; events: AgentEvent[] } {
 const ev = (e: Record<string, unknown>): PiRpcEvent => e as unknown as PiRpcEvent;
 
 describe('pi translator', () => {
+  it('keeps native progress across follow-ups, ignores stale widgets and preserves the completed card', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const widget = (widgetLines?: string[], widgetKey = 'plan-todos') =>
+      send('extension_ui_request', { method: 'setWidget', widgetKey, widgetLines });
+    const steps = ['☐ First', '☐ Second'];
+    widget(steps);
+    send('agent_start');
+    widget(steps, 'another-widget');
+    widget(['unrecognized', '☐ Second']);
+    widget(steps);
+    send('agent_end');
+    send('agent_start');
+    widget(steps);
+    widget(['☑ First', '☑ Second']);
+    widget();
+    send('agent_settled');
+    widget(steps);
+    const rows = events.filter(e => e.type === 'tool_use').map(e => e.data);
+    const toolUseId = (rows[0] as { toolUseId: string }).toolUseId;
+    expect(rows).toMatchObject([
+      { toolUseId, input: { plan: [{ status: 'in_progress' }, { status: 'pending' }] } },
+      { toolUseId, input: { plan: [{ status: 'completed' }, { status: 'completed' }] } },
+    ]);
+    disposePiTranslateContext(ctx);
+  });
+
+  it('clears interrupted progress without completing it or changing its history on resume', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const send = (type: string, data = {}) => translatePiEvent(ev({ type, ...data }), queue, ctx);
+    const widget = { method: 'setWidget', widgetKey: 'plan-todos', widgetLines: ['☑ First', '☐ Second'] };
+    send('agent_start');
+    send('extension_ui_request', widget);
+    markPiHostAbortRequested(ctx);
+    send('agent_settled');
+    send('agent_start');
+    send('extension_ui_request', widget);
+    const rows = events.filter(e => e.type === 'tool_use').map(e => e.data as { toolUseId: string });
+    const history = rows.slice(0, 2).map(content => ({ role: 'tool_use', clientId: content.toolUseId, content }));
+    expect(getLatestMessageTodoState(history)).toMatchObject({ insertion: null, isResolved: true });
+    expect([...findMessageTodoInsertions(history).values()]).toMatchObject([
+      { todos: [{ status: 'completed' }, { status: 'in_progress' }] },
+    ]);
+    expect(rows).toMatchObject([
+      { input: { plan: [{ status: 'completed' }, { status: 'in_progress' }] } },
+      { input: { plan: [] } },
+      { input: { plan: [{ status: 'completed' }, { status: 'in_progress' }] } },
+    ]);
+    expect(new Set(rows.map(row => row.toolUseId)).size).toBe(3);
+    disposePiTranslateContext(ctx);
+  });
+
   it.each([true, false])('only exposes proof on the usable projected terminal (aborted: %s)', aborted => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

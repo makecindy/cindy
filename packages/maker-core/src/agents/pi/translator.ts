@@ -1,3 +1,4 @@
+import { isPiPlan, PiPlan } from './plan.js';
 import { markPiResponsesCompletion, type PiResponsesCompletion } from './responses-completion.js';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -173,6 +174,8 @@ export interface PiTranslateContext {
   subagentToolCalls: Map<string, AgentTaskUpdateEventData>;
   rewriteToolResultText?: (text: string) => string;
   toolNamesByCallId: Map<string, string>;
+  plan: PiPlan;
+  pendingPlans: Map<string, unknown>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
@@ -266,6 +269,8 @@ export function createPiTranslateContext(
     delegatedUsageIncompleteTaskIds: new Set(),
     subagentToolCalls: new Map(),
     toolNamesByCallId: new Map(),
+    plan: new PiPlan(),
+    pendingPlans: new Map(),
     pendingWorkerDispatches: new Set(),
     workerDispatched: false,
     pendingAssistantError: null,
@@ -359,6 +364,7 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   ctx.activeCompaction = null;
   ctx.subagentToolCalls.clear();
   ctx.toolNamesByCallId.clear();
+  ctx.pendingPlans.clear();
   ctx.pendingWorkerDispatches.clear();
   ctx.workerDispatched = false;
 }
@@ -794,6 +800,14 @@ function translatePiEventInternal(
   ctx: PiTranslateContext,
 ): void {
   switch (event.type) {
+    case 'extension_ui_request': {
+      if (ctx.isStreaming && !isCurrentTurnHostAbortRequested(ctx) &&
+          event.method === 'setWidget' && event.widgetKey === 'plan-todos') {
+        const snapshot = ctx.plan.widget(event.widgetLines);
+        if (snapshot) queue.push(snapshot);
+      }
+      return;
+    }
     case 'agent_start': {
       ctx.replyPhase = null;
       if (ctx.isStreaming && !ctx.turnSettled && !ctx.terminalAssistantErrorEmitted
@@ -805,6 +819,8 @@ function translatePiEventInternal(
         return;
       }
       ctx.turnGeneration += 1;
+      ctx.plan = new PiPlan();
+      ctx.pendingPlans.clear();
       ctx.cacheRecoveryHasOutput = false;
       ctx.cacheRecoveryHandled = false;
       ctx.pendingHostTurnStartToken = null;
@@ -989,6 +1005,10 @@ function translatePiEventInternal(
       const toolName = String(event.toolName ?? 'tool');
       const toolArgs = (event.args as Record<string, unknown>) ?? {};
       if (toolUseId) ctx.toolNamesByCallId.set(toolUseId, toolName);
+      if (toolName === 'update_plan' && !event.parentToolCallId && toolUseId) {
+        ctx.pendingPlans.set(toolUseId, toolArgs);
+        return;
+      }
       if (toolUseId && toolName === 'cindy_mcp_call_tool'
           && toolArgs.server === 'cindy_orca' && toolArgs.tool === 'send_to_worker') {
         ctx.pendingWorkerDispatches.add(toolUseId);
@@ -1000,7 +1020,8 @@ function translatePiEventInternal(
           ...parseMessageToolUse({
             role: 'tool_use',
             content: {
-              toolName: toolName === PI_SUBAGENT_TOOL_NAME ? PI_NATIVE_SUBAGENT_DISPLAY_NAME : toolName,
+              toolName: toolName === PI_SUBAGENT_TOOL_NAME ? PI_NATIVE_SUBAGENT_DISPLAY_NAME
+                : toolName === 'update_plan' ? 'pi:update_plan' : toolName,
               input: toolArgs,
             },
             toolUseId,
@@ -1087,6 +1108,19 @@ function translatePiEventInternal(
           ?? '',
       );
       if (toolUseId) ctx.toolNamesByCallId.delete(toolUseId);
+      if (toolName === 'update_plan' && ctx.pendingPlans.has(toolUseId)) {
+        const input = ctx.pendingPlans.get(toolUseId);
+        ctx.pendingPlans.delete(toolUseId);
+        const plan = (event.result as { details?: { cindyPlan?: unknown } } | undefined)?.details?.cindyPlan;
+        if (!isError && isPiPlan(plan)) {
+          if (ctx.isStreaming && !isCurrentTurnHostAbortRequested(ctx) && !event.parentToolCallId) {
+            const snapshot = ctx.plan.update(plan);
+            if (snapshot) queue.push(snapshot);
+          }
+          return;
+        }
+        queue.push({ type: 'tool_use', source: 'pi', data: { toolName: 'pi:update_plan', toolUseId, input } });
+      }
       if (ctx.pendingWorkerDispatches.delete(toolUseId) && toolName === 'cindy_mcp_call_tool'
           && !isError && confirmsWorkerDispatch(rawText)) {
         ctx.workerDispatched = true;
@@ -1188,6 +1222,11 @@ function translatePiEventInternal(
         : hostAbortRequested || ctx.finalAssistantStopReason === 'aborted'
           ? 'cancelled'
           : 'completed';
+      ctx.pendingPlans.clear();
+      if (outcome === 'cancelled') {
+        const clear = ctx.plan.clear();
+        if (clear) queue.push(clear);
+      }
       ctx.pendingAssistantError = null;
       clearPiHostAbortRequests(ctx);
       if (terminalError) {

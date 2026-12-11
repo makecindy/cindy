@@ -1,3 +1,4 @@
+import { isPiPlan } from './plan.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
@@ -4684,6 +4685,45 @@ function rgGlob(
   });
 }
 
+const isPiPlan = ${isPiPlan.toString()};
+
+function ownsPlanTool(pi: any): boolean {
+  try {
+    const tool = pi.getAllTools().find((entry: any) => entry.name === 'update_plan');
+    return typeof __filename === 'string' && typeof tool?.sourceInfo?.path === 'string' &&
+      realpathSync(tool.sourceInfo.path) === realpathSync(__filename);
+  } catch {
+    return false;
+  }
+}
+
+function registerCindyPlanTool(pi: any): void {
+  pi.on('session_start', () => {
+    if (typeof pi.getAllTools !== 'function') return;
+    const tools = pi.getAllTools();
+    if (!Array.isArray(tools) || tools.some((tool: any) => tool.name === 'update_plan')) return;
+    pi.registerTool({
+      name: 'update_plan',
+      label: 'Update plan',
+      description: 'Show progress on a multi-step task. Send the full list each time, with at most one step in progress. Send an empty list to clear. Skip this tool when Pi is already tracking a native plan.',
+      parameters: {
+        type: 'object', additionalProperties: false, required: ['plan'],
+        properties: { plan: { type: 'array', maxItems: 100, items: {
+          type: 'object', additionalProperties: false, required: ['step', 'status'],
+          properties: {
+            step: { type: 'string', minLength: 1, maxLength: 1024 },
+            status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+          },
+        } } },
+      },
+      execute: async (_id: string, params: any) => {
+        if (!isPiPlan(params?.plan)) throw new Error('Provide valid steps with at most one step in progress.');
+        return { content: [{ type: 'text', text: 'Plan updated.' }], details: { cindyPlan: params.plan } };
+      },
+    });
+  });
+}
+
 /** Use Pi's existing UI RPC so a question becomes a real Host waiting interaction. */
 function registerCindyQuestionTool(pi: any): void {
   pi.registerTool({
@@ -5188,7 +5228,10 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* A missing receipt forces the host to retire this process. */ }
     },
   });
-  if (!currentPermissionState().reviewOnly) registerCindyQuestionTool(pi);
+  if (!currentPermissionState().reviewOnly) {
+    registerCindyQuestionTool(pi);
+    if (!localHostToolsOnly) registerCindyPlanTool(pi);
+  }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
     const runtimeRequest = runtimeRequestModel();
@@ -5660,6 +5703,7 @@ export default async function cindyBridge(piApi: any) {
       };
     }
     if (event.toolName === 'ask_user_question') return;
+    if (event.toolName === 'update_plan' && ownsPlanTool(pi)) return;
     if (FILE_WRITE_BUILTINS.has(event.toolName)) {
       try {
         // Internal synchronization point: the host snapshots only the target file for
