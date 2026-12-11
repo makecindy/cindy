@@ -16516,6 +16516,7 @@
           "awaitingPlan": "En attente de revue · vous devez confirmer le plan",
           "awaitingFallback": "En attente de votre confirmation",
           "cancelledBeforeRun": "La tâche a été arrêtée par l'utilisateur : ce message n'a pas été exécuté.",
+          "sessionBusyUndelivered": "La tâche est restée occupée par d'autres travaux : ce message n'a pas été envoyé. Renvoyez-le dans un instant.",
           "liveSessionDirUnmapped": "Cette tâche s'exécute dans un répertoire qui n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez ce répertoire comme projet dans la barre latérale, ou fermez cette tâche dans l'application de bureau puis renvoyez le message.",
           "interactionExpired": "La tâche est terminée : cette interaction n'est plus valide.",
           "telegramOfficialBot": "bot officiel Telegram"
@@ -21816,6 +21817,8 @@
       "tipProjectTotal": "Worktrees utilisés : {{size}} ({{count}})",
       "tipReclaimable": "Nettoyable : {{size}} ({{count}})",
       "tipDiskLow": "Espace libre : {{free}} ({{percent}} %)",
+      "footerReclaimable": "Nettoyable : {{size}}",
+      "footerDiskLow": "Espace libre : {{free}}",
       "riskLinkedTask": "Lié à la tâche {{title}}",
       "lockClickForceHint": "Cliquer pour forcer la suppression",
       "forceConfirmTitle": "Forcer la suppression · {{name}}",

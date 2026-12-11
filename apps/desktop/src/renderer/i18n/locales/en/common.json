@@ -16358,6 +16358,7 @@
           "awaitingPlan": "Waiting for review · needs you to confirm the plan",
           "awaitingFallback": "Waiting for your confirmation",
           "cancelledBeforeRun": "The session was stopped by the user, so this message was not run.",
+          "sessionBusyUndelivered": "This session stayed busy with other work, so this message wasn't sent. Send it again in a moment.",
           "liveSessionDirUnmapped": "This session is running in a directory that no longer belongs to any project, so this message was not run. Add that directory as a project in the sidebar, or close this session in the desktop app and resend.",
           "interactionExpired": "The session has ended, so this interaction is no longer valid.",
           "telegramOfficialBot": "Telegram official bot"
@@ -21557,6 +21558,8 @@
       "tipProjectTotal": "In-use worktrees: {{size}} ({{count}})",
       "tipReclaimable": "Reclaimable: {{size}} ({{count}})",
       "tipDiskLow": "Disk free: {{free}} ({{percent}}%)",
+      "footerReclaimable": "Reclaimable: {{size}}",
+      "footerDiskLow": "Disk free: {{free}}",
       "riskLinkedTask": "Linked to session {{title}}",
       "lockClickForceHint": "Click to force delete",
       "forceConfirmTitle": "Force delete · {{name}}",

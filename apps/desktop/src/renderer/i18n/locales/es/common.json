@@ -16516,6 +16516,7 @@
           "awaitingPlan": "Esperando revisión · necesita que confirmes el plan",
           "awaitingFallback": "Esperando tu confirmación",
           "cancelledBeforeRun": "El usuario detuvo la tarea, así que este mensaje no se ejecutó.",
+          "sessionBusyUndelivered": "La tarea siguió ocupada con otro trabajo, así que este mensaje no se envió. Vuelve a enviarlo en un momento.",
           "liveSessionDirUnmapped": "Esta tarea se está ejecutando en un directorio que ya no pertenece a ningún proyecto, así que este mensaje no se ejecutó. Añade ese directorio como proyecto en la barra lateral, o cierra esta tarea en la app de escritorio y vuelve a enviarlo.",
           "interactionExpired": "La tarea terminó, así que esta interacción ya no es válida.",
           "telegramOfficialBot": "bot oficial de Telegram"
@@ -21816,6 +21817,8 @@
       "tipProjectTotal": "Worktrees en uso: {{size}} ({{count}})",
       "tipReclaimable": "Limpiable: {{size}} ({{count}})",
       "tipDiskLow": "Disco libre: {{free}} ({{percent}} %)",
+      "footerReclaimable": "Limpiable: {{size}}",
+      "footerDiskLow": "Disco libre: {{free}}",
       "riskLinkedTask": "Vinculado a la tarea {{title}}",
       "lockClickForceHint": "Haz clic para forzar la eliminación",
       "forceConfirmTitle": "Forzar eliminación · {{name}}",
