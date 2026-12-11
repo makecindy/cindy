@@ -621,8 +621,14 @@ export function startCompanionCloud(input: {
     const row = await readPreference(api, actor.id, COMPANION_INSTALL_KEY);
     const record = row?.value && typeof row.value === 'object' ? row.value as { installationId?: unknown; deviceId?: unknown } : {};
     const current = record.installationId;
-    let owner: InstallOwner = current === installId ? 'mine'
-      : typeof record.deviceId === 'string' && record.deviceId !== input.selfDeviceId ? 'handed' : 'other';
+    const handedFromOtherDevice = typeof record.deviceId === 'string'
+      && !!input.selfDeviceId
+      && record.deviceId !== input.selfDeviceId;
+    let owner: InstallOwner = handedFromOtherDevice
+      ? 'handed'
+      : current === installId
+        ? 'mine'
+        : 'other';
     if ((owner === 'other' && (mode === 'takeover' || typeof current !== 'string')) || (owner === 'handed' && mode !== 'check')) {
       try {
         await api('/preferences', 'POST', { operationId: `cinstall:${actor.id}:${installId}:${row?.revision ?? 0}`,
