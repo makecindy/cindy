@@ -13212,6 +13212,7 @@
       "hintWork": "跑完后 {{appName}} 会自动接着完成任务",
       "hintService": "服务会一直运行，不会自动结束",
       "hintEnded": "{{appName}} 已收到这个结果",
+      "outputMissingRecord": "这条命令缺少可供读取输出的任务记录。",
       "outputUnavailableTitle": "暂时看不到输出"
     },
     "resourceUsage": {
@@ -19552,6 +19553,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "这台电脑无法恢复任务原来的运行状态。请选择其他电脑或供应商的模型，通过上下文交接继续；原消息会保留。",
       "REMOTE_AGENT_INVALID": "和运行 Agent 的电脑通信出错。请重试；如果一直出现，请把两台电脑上的 Cindy 都更新到最新版。",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "插件引擎未能恢复之前的对话。消息已保留。请选择其他引擎继续，或新建任务。",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "插件引擎未及时响应。请检查网络或 Proxy 设置，然后在此任务中重试。",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "这个插件引擎用不了任务所在电脑的工具，暂时不能从另一台电脑运行这个任务。请换一个引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "这个插件引擎只能运行本机的任务，还不能让其他电脑使用。",
       "REMOTE_AGENT_RESUME_REJECTED": "运行模型的电脑无法恢复这个任务。请从任务列表新建任务，将需要继续的内容复制过去。原任务和排队消息会保留。",

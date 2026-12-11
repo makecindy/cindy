@@ -13212,6 +13212,7 @@
       "hintWork": "끝나면 {{appName}}이(가) 자동으로 작업을 이어갑니다",
       "hintService": "서비스는 스스로 종료되지 않습니다",
       "hintEnded": "{{appName}}이(가) 이 결과를 받았습니다",
+      "outputMissingRecord": "이 명령의 출력을 읽을 수 있는 작업 기록이 없습니다.",
       "outputUnavailableTitle": "출력을 볼 수 없음"
     },
     "resourceUsage": {
@@ -19552,6 +19553,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "이 컴퓨터에서는 작업의 이전 실행 상태를 복원할 수 없습니다. 다른 컴퓨터 또는 제공자의 모델을 선택해 컨텍스트를 전달하고 계속하세요. 기존 메시지는 유지됩니다.",
       "REMOTE_AGENT_INVALID": "Agent를 실행하는 컴퓨터와 통신하는 중 오류가 발생했습니다. 다시 시도하고, 계속되면 두 컴퓨터의 Cindy를 모두 최신 버전으로 업데이트하세요.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "플러그인 엔진이 이전 대화를 복원하지 못했습니다. 메시지는 보존됩니다. 다른 엔진을 선택하거나 새 작업을 시작하세요.",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "플러그인 엔진이 제시간에 응답하지 않았습니다. 네트워크 또는 프록시 설정을 확인한 후 이 작업에서 다시 시도하세요.",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "이 플러그인 엔진은 작업이 있는 컴퓨터의 도구를 사용할 수 없어, 지금은 다른 컴퓨터에서 이 작업을 실행할 수 없습니다. 다른 엔진이나 모델을 선택하세요.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "이 플러그인 엔진은 이 컴퓨터의 작업만 실행할 수 있으며, 아직 다른 컴퓨터에서 사용할 수 없습니다.",
       "REMOTE_AGENT_RESUME_REJECTED": "모델을 실행하는 컴퓨터에서 이 작업을 재개할 수 없습니다. 작업 목록에서 새 작업을 만들고 계속하는 데 필요한 내용을 복사하세요. 기존 작업과 전송 대기 중인 메시지는 유지됩니다.",

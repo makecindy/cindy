@@ -196,7 +196,8 @@ import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNe
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { CompanionShortcutBindings } from '@/features/bots/CompanionShortcutBindings';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
-import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { getCompanionCloudSnapshot, useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { cloudRemoteBots } from '@/features/bots/companionCloudPresentation';
 import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
 import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
@@ -702,7 +703,7 @@ export function MainLayout() {
       const route = deviceId === 'local'
         ? Promise.resolve(standardSessionRoute(sessionId))
         : deviceId
-        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId)?.route
+        ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
         : resolveSessionRoute(sessionId, remoteSession);
       void route.then((target) => {
@@ -740,7 +741,7 @@ export function MainLayout() {
     },
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
     readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
-      ?? remoteBotRouteForSession(readRemoteBots(), sessionId),
+      ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId, true),
     resolveBotRoute: (sessionId) => resolveBotRouteForSessionEntry(sessionId, {
       readProfiles: getBotProfiles,
       loadProfiles: ensureBotProfilesLoaded,

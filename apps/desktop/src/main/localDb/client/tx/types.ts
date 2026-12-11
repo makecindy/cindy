@@ -357,6 +357,7 @@ export interface SessionAgentSwitchFallbackArgs {
 }
 
 export interface ContextRebuildArgs {
+  manualAcp?: { sdkSessionId: string | null };
   sessionId: string;
   markerId: string;
   markerClientId: string;
@@ -1415,7 +1416,7 @@ export type DbTxResultByName = {
   } | null;
   'toolResults.compactSession': CompactSessionToolResultsResult;
   'session.agentSwitchFallback': undefined;
-  'context.rebuild': undefined;
+  'context.rebuild': { updatedAt: number; reused?: true } | undefined;
   'goal.edit': import('../../../goal-host/goalEditCore.js').CommittedGoalEdit;
   'message.insert': { changes: number };
   'message.updateContent': { changes: number };

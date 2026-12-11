@@ -1033,11 +1033,33 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+  it.each(['ready', 'invalid'] as const)('restores only the stopped remote error on restart (route %s)', async route => {
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps());
+    const sessionId = 'stopped-remote-read';
+    const error = 'Check the other computer before continuing manually.';
+    const record = { id: 'wait', sessionId, error, autoResumeStoppedAt: 2, savedAt: 1,
+      route: 'original', remoteRead: { readOutcome: 'unresolved-request' } };
+    const restore = vi.fn();
+    const wiring = loadNetworkRecoverySettingsWiring({
+      agentInputCoordinatorHolder: coordinator, activeOwnerScopeKey: () => 'owner',
+      savedNetworkRecoveryWaits: new Map(), app: { isPackaged: true }, networkRecoverySuspended: false,
+      networkRecoveryStore: { readAll: () => [record] }, isSavedNetworkRecoveryWaitValid: async () => false,
+      getSessionRowSnapshot: async () => ({ status: 'active' }), isSameStartupInterruptedTurn: () => true,
+      usageLimitSavedRoute: () => 'original', remoteRunRecoveryRoute: () => route, networkRecoveryAutoResume: { restore },
+    });
+    await wiring.restoreSavedNetworkRecoveryWait(sessionId);
+    expect(coordinator.getProjection(sessionId)).toMatchObject({
+      error: route === 'ready' ? error : null, pendingQueue: [], networkRecoveryWait: null,
+    });
+    expect(restore).not.toHaveBeenCalled();
+  });
 
   it.each([
     { outcome: 'completed', streamItem: { t: 'event', event: { type: 'done' } }, wakeResult: 'superseded' },
     { outcome: 'ended', streamItem: { t: 'closed', reason: 'controller-gone' }, wakeResult: 'resumed' },
     { outcome: 'revoked', streamItem: { t: 'closed', reason: 'access-revoked' }, wakeResult: 'no-progress' },
+    { outcome: 'manual', streamItem: { t: 'request', requestId: 'aaaaaaaa-1234-4234-8234-123456789012',
+      request: { type: 'interaction', request: { question: 'Continue?' } } }, wakeResult: 'superseded' },
   ])('preserves the remote read outcome ($outcome) when sleep holds recovery mid-read', async ({ outcome, streamItem, wakeResult }) => {
     const sessionId = 'remote-read-during-sleep';
     const token = 1;
@@ -1055,12 +1077,14 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       .mockResolvedValueOnce({ runs: [] })
       .mockImplementationOnce(async () => {
         slept = true;
-        return { runs: [{ runId: remoteRead.runId, cursor: bytes.length, data: bytes.toString('base64'), done: true }] };
+        return { runs: [{ runId: remoteRead.runId, cursor: bytes.length, data: bytes.toString('base64'),
+          ...(outcome === 'manual' ? {} : { done: true }) }] };
       })
       .mockResolvedValue({ runs: [{
         runId: remoteRead.runId, cursor: bytes.length, done: true, missing: outcome === 'revoked',
       }] });
     const take = vi.fn(async () => true);
+    const save = vi.fn(async () => true);
     const discardRemoteReadRecovery = vi.fn();
     const continueAfterNetworkRecovery = vi.fn(async () => 'resumed');
     const settleInterruptedRemoteSchedule = vi.fn();
@@ -1076,7 +1100,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       isLocalSleepWait: () => true, isSleepWorkHeld: () => slept,
       remoteRunReaders: new WeakMap(), createRemoteRunReader,
       remoteAgentInvoker: () => poll, remoteBackgroundInvoke: vi.fn(),
-      networkRecoveryStore: { take, save: vi.fn(async () => true) }, pendingSchedulerAutoResumeRunBySession: new Map(),
+      networkRecoveryStore: { take, save }, pendingSchedulerAutoResumeRunBySession: new Map(),
       getSchedulerIfInitialized: () => ({}), schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
       resumeInterruptedScheduleRun: async () => null,
       getSessionRowSnapshot: async () => ({ agentKind: 'cc', agentDeviceId: 'remote-host', sdkSessionId: 'native' }),
@@ -1095,9 +1119,19 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     slept = false;
     await expect(wake(sessionId, token, info, Date.now())).resolves.toBe(wakeResult);
     expect(poll).toHaveBeenCalledTimes(2);
-    expect(take).toHaveBeenCalledTimes(outcome === 'revoked' ? 0 : 1);
-    expect(discardRemoteReadRecovery).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
-    expect(settleInterruptedRemoteSchedule).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+    if (outcome === 'manual') {
+      const error = expect.stringContaining('continuing manually');
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({
+        autoResumeStoppedAt: expect.any(Number), error, remoteRead: expect.objectContaining({ cursor: 0, readOutcome: 'unresolved-request' }),
+      }), expect.any(Function));
+      expect(discardRemoteReadRecovery).toHaveBeenCalledExactlyOnceWith(sessionId, token, error);
+      expect(settleInterruptedRemoteSchedule).toHaveBeenCalledExactlyOnceWith(record, error);
+      expect(take).not.toHaveBeenCalled();
+    } else {
+      expect(take).toHaveBeenCalledTimes(outcome === 'revoked' ? 0 : 1);
+      expect(discardRemoteReadRecovery).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+      expect(settleInterruptedRemoteSchedule).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+    }
     expect(continueAfterNetworkRecovery).toHaveBeenCalledTimes(outcome === 'ended' ? 1 : 0);
   });
 
