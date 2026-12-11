@@ -39,10 +39,12 @@ export function useWorkerProjectSelection(
     deviceId?: string;
     active?: boolean;
     windows?: boolean;
+    keepExplicitCurrentProject?: boolean;
     draft?: { value: WorkerProjectDraft; onChange: Dispatch<SetStateAction<WorkerProjectDraft>> };
+    readBaseContext?: () => Promise<WorkerProjectContext>;
   } = {},
 ) {
-  const { deviceId, active = enabled, windows = false } = options;
+  const { deviceId, active = enabled, windows = false, readBaseContext } = options;
   const owner = getDataOwnerGeneration();
   const baseScope = JSON.stringify([open, leadSessionId, deviceId, owner]);
   const scope = JSON.stringify([baseScope, active]);
@@ -93,7 +95,7 @@ export function useWorkerProjectSelection(
       const workflows = deviceId ? orcaWorkflowsForDevice(deviceId) : window.electronAPI.localDb.orcaWorkflows;
       let base = baseSnapshot.current?.scope === baseScope ? baseSnapshot.current.context : undefined;
       if (!base) {
-        base = await workflows.projectContext(leadSessionId);
+        base = await (readBaseContext?.() ?? workflows.projectContext(leadSessionId));
         if (!base?.selected || typeof base.selected.directory !== 'string'
           || !base.inherited || typeof base.inherited.directory !== 'string' || !Array.isArray(base.projects))
           throw new Error('Invalid Worker project context');
@@ -148,7 +150,7 @@ export function useWorkerProjectSelection(
     return () => {
       cancelled = true;
     };
-  }, [key, baseScope, open, enabled, leadSessionId, directory, deviceId]);
+  }, [key, baseScope, open, enabled, leadSessionId, directory, deviceId, readBaseContext]);
   const context = enabled && snapshot?.key === key ? snapshot.context : undefined;
   const sameDir = (a: string | null | undefined, b: string | null | undefined) =>
     deviceId ? workingDirEquals(a, b, { windows }) : a === b;
@@ -205,7 +207,7 @@ export function useWorkerProjectSelection(
       const current = context?.inherited.baseRepo ?? context?.recordedDirectory;
       const target = source === 'dialogue'
         ? { dialogue: true } as const
-        : source !== 'browse' && sameDir(value, current) ? undefined : { directory: value };
+        : !options.keepExplicitCurrentProject && source !== 'browse' && sameDir(value, current) ? undefined : { directory: value };
       setDraft({ ...EMPTY_WORKER_PROJECT_DRAFT, target });
     },
     fields: (dialogueSelected ? { workerDialogue: true } : context

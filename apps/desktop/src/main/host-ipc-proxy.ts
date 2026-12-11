@@ -61,6 +61,7 @@ export interface HostIpcProxyDeps {
 }
 
 interface CallerScope {
+  readonly pickedProject?: import('@cindy/maker-core/at-resources').ProjectRootIdentity;
   readonly id?: string;
   readonly signal: AbortSignal;
   readonly paging?: { sequence: number; connection: string; clientVersion: string; locale?: SupportedLocale };
@@ -76,6 +77,7 @@ interface CallerScope {
 interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
+  supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
   invalidate(): void;
@@ -443,6 +445,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const send = async (caller: CallerScope | undefined, focusHeader?: string) => {
       if (isCurrent && !isCurrent(instance)) return;
       const reply = await post(hostIpcPath(entry.channel), {
+        ...(entry.channel === 'maker:worker:project-context' && caller?.pickedProject ? { pickedProject: caller.pickedProject } : {}),
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
         timeoutMs: entry.channel === MODEL_PAGE ? null : entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
@@ -500,9 +503,23 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (reply.status !== 200) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
   }, stream => { if (deps.modelConnection?.() === stream) deps.reconnectModelStream?.(); });
   return {
+    async supports(entry) {
+      try {
+        const instance = instanceId ?? await attach();
+        if (!instance) return null;
+        const generation = connectionGeneration;
+        const { entries } = await negotiated(instance);
+        if (instance !== instanceId || generation !== connectionGeneration) return null;
+        return !mismatched.has(entry.channel) && entries.get(entry.channel) === hostIpcFingerprint(entry);
+      } catch (error) {
+        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
+        return null;
+      }
+    },
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: { ...deps.readOwner() } };
+      if (entry.channel === 'maker:review:start' && (args[0] as { step?: string } | null)?.step === 'observe') manifest = null;
       if (isModelPageChannel(entry.channel)) {
         const stream = deps.modelConnection?.();
         if (!document?.id || !stream || !matchesHostIpcOwnerStamp(before.owner, stream.owner)
@@ -566,7 +583,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         return deliver(result);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
-        if (access !== 'read') {
+        if (access !== 'read' || document?.pickedProject) {
           forgetFailedWrite(error);
           throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
         }
@@ -633,12 +650,12 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: HostIpcProxy;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate'>;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
   readonly invoke?: (event: IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[], document: CallerDocument) => Promise<unknown>;
-  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
+  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => CallerDocument) => void;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
@@ -689,7 +706,10 @@ export function registerHostIpcProxies(input: {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }
   }
-  input.trackWebContents?.(currentDocument);
+  input.trackWebContents?.(sender => {
+    const { id, abort } = currentDocument(sender);
+    return { id, signal: abort.signal };
+  });
   const registered: string[] = [];
   for (const entry of entries) {
     const admit = input.admit[entry.sender];

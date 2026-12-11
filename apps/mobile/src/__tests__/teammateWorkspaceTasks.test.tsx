@@ -63,9 +63,9 @@ vi.mock('@/session/sessionList', () => ({
 const {
   classifyMobileTeammateTasks,
   groupHomeTeammateTasks,
-  mergeMobileTeammateStatus,
   omitClaimedTeammateTasks,
 } = await import('@/session/teammateWorkspaceTasks');
+const { mergeTeammateTaskStatus } = await import('@cindy/maker-shared/teammate-status');
 const { HomeTeammateNestedTasks, HomeTeammatesStripActiveTasks } = await import(
   '@/session/HomeTeammateTasks'
 );
@@ -157,7 +157,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
       't-run',
     ]);
     expect(summary.archived).toHaveLength(0);
-    expect(mergeMobileTeammateStatus('idle', summary)).toBe('error');
+    expect(mergeTeammateTaskStatus('idle', summary)).toBe('error');
 
     expect(grouping.claimedSessionKeys.has('mac-1:t-err')).toBe(true);
     expect(grouping.claimedSessionKeys.has('mac-1:t-run')).toBe(true);
@@ -237,7 +237,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(cindySummary.snoozed.map((t) => t.session.id)).toEqual(['t-snooze']);
     expect(cindySummary.archived.map((t) => t.session.id)).toEqual(['t-arch']);
     expect(cindySummary.sidebarTasks).toHaveLength(0);
-    expect(mergeMobileTeammateStatus('idle', cindySummary)).toBe('idle');
+    expect(mergeTeammateTaskStatus('idle', cindySummary)).toBe('idle');
 
     const botASummary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-a']))!;
     expect(botASummary).toBeDefined();
@@ -246,7 +246,7 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
       ['t-orca', 'awaiting'],
     ]);
     expect(botASummary.working).toHaveLength(0);
-    expect(mergeMobileTeammateStatus('idle', botASummary)).toBe('awaiting');
+    expect(mergeTeammateTaskStatus('idle', botASummary)).toBe('awaiting');
   });
 
   it('attributes modern V2 send_to_session tasks via teammates following links even without legacy taskTeammate', () => {

@@ -45,6 +45,12 @@ export function createPlatformClientBridge(options: {
   });
   return {
     call: gate.call,
+    callReviewWindow(peer: string, request: Record<string, unknown>, signal: AbortSignal) {
+      const status = gate.status();
+      if (!current || current.id !== peer || current.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)
+        throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      return gate.call(request, { signal });
+    },
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();
       const selected = current;

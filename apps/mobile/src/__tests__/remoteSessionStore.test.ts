@@ -7908,4 +7908,68 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
       expect(remoteSessionStore.getSessionLiveActivity('s1')).toMatchObject({ attention: true, completionToken: 'overlap' });
     }
   });
+
+  it.each(['legacy', 'push', 'snapshot', 'future'])('expires remote errors using the %s deadline without a clear push', async (source) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    try {
+      const { SESSION_ERROR_ATTENTION_TTL_MS } = await import('@cindy/maker-shared/session-activity');
+      const remainingMs = source === 'legacy' || source === 'future' ? SESSION_ERROR_ATTENTION_TTL_MS : 60_000;
+      const lastActivityAtMs = source === 'future'
+        ? Date.now() + 5 * 60 * 60 * 1000 : Date.now() - SESSION_ERROR_ATTENTION_TTL_MS + remainingMs;
+      const activityStartedAtMs = Date.now() - 1000;
+      remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s-err-ttl', { activeTurnStartedAt: activityStartedAtMs })]);
+      const activity = {
+        sessionId: 's-err-ttl',
+        phase: 'error',
+        attention: true,
+        compactDetail: 'boom',
+      };
+      const snapshot = {
+        sessionId: activity.sessionId,
+        isTurnRunning: false,
+        activityPhase: 'error',
+        activityAttention: true,
+        activityStartedAtMs,
+        ...(source === 'snapshot' || source === 'future' ? { activityLastActivityAtMs: lastActivityAtMs } : {}),
+      };
+      if (source === 'snapshot') remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      else remoteSessionStore.applySessionActivity('dev-1', {
+        ...activity,
+        ...(source === 'push' || source === 'future' ? { lastActivityAtMs } : {}),
+      });
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
+        phase: 'error',
+        attention: true,
+      });
+
+      vi.advanceTimersByTime(remainingMs - 1);
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toMatchObject({
+        phase: 'error',
+        attention: true,
+      });
+
+      vi.advanceTimersByTime(1);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+      remoteSessionStore.setActiveSessionSnapshots('dev-1', [snapshot]);
+      remoteSessionStore.applySessionActivity('dev-1', {
+        ...activity, ...(source !== 'legacy' ? { lastActivityAtMs } : {}),
+      });
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')).toBeNull();
+
+      if (source === 'legacy') {
+        remoteSessionStore.setDeviceSessions('dev-1', 'Host', [session('s-err-ttl', {
+          activeTurnStartedAt: Date.now() - 1000, lastTurnEndedAt: Date.now(),
+        })]);
+        expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')?.phase).toBe('error');
+      }
+
+      remoteSessionStore.applySessionActivity('dev-1', { ...activity, phase: 'completed', attention: false });
+      remoteSessionStore.applySessionActivity('dev-1', activity);
+      expect(remoteSessionStore.getSessionLiveActivity('s-err-ttl')?.phase).toBe('error');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
