@@ -692,10 +692,45 @@ describe('CreateWorkerPopover', () => {
     ], expect.anything());
   });
 
+  it.each([true, false, null])('checks the remote task host before confirming a restored independent dialogue (%s)', async (supported) => {
+    setUpNewTaskFavorites('remote-new-task-dialogue');
+    mocks.capabilitiesByAgent['claude-code'] = supported === null ? null : {
+      ...mocks.capabilitiesByAgent['claude-code']!,
+      supportsOrcaWorkerProject: true, supportsOrcaWorkerDialogue: supported,
+    };
+    Object.assign(window.electronAPI, {
+      deviceLink: { invoke: async (_device: string, channel: string) =>
+        channel === 'maker:collaboration-settings:get' ? { workerHardLimit: 5, workerSoftLimit: 3 } : null },
+    });
+    const submit = vi.fn(() => true);
+    const values = createWorkerDraft(false);
+    render(<CreateWorkerPopover open deviceId="remote-host" onClose={vi.fn()} onCreate={vi.fn()}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: submit, editDraft: {
+        members: [{ id: 'reviewer', values: {
+          ...values, selectedRole: 'reviewer', project: { ...values.project, target: { dialogue: true } },
+        } }],
+        pinnedDevices: [], customRoles: [],
+      } }} />);
+    await screen.findByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+    await act(async () => {});
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    expect(send.disabled).toBe(supported !== true);
+    expect(screen.getAllByText('orca.teamView.favorites.unavailable').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.saveNew' })).toBeNull();
+    fireEvent.click(send);
+    if (supported) {
+      expect(submit).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ form: expect.objectContaining({ role: 'reviewer', workerDialogue: true }) }),
+      ], expect.anything());
+    } else {
+      expect(submit).not.toHaveBeenCalled();
+    }
+  });
+
   it('reopens the latest confirmed team after confirming changes on a different host', async () => {
     const owner = 'new-task-confirmed-team-host';
     setUpNewTaskFavorites(owner);
-    for (const name of ['Parked favorite', 'Active favorite']) {
+    for (const name of ['Parked favorite', 'Active favorite', 'Editing favorite']) {
       expect((await saveOrcaTeamFavorite(owner, { name, members: [
         { role: 'reviewer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, effort: 'high' },
       ] })).ok).toBe(true);
@@ -747,6 +782,12 @@ describe('CreateWorkerPopover', () => {
     await editTask('Task A');
     await saveTask();
     expectSavedTask(1, 'Task A');
+    fireEvent.click(screen.getByRole('button', { name: 'Open local team' }));
+    await pickNewTaskFavorite('Editing favorite');
+    await editTask('Task not yet parked');
+    expect(within(screen.getByRole('button', { name: 'Editing favorite' }))
+      .getByText('orca.teamView.favorites.modified')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
     fireEvent.click(screen.getByRole('button', { name: 'Open remote team' }));
     await editTask('Task B');
     await saveTask();
@@ -755,12 +796,16 @@ describe('CreateWorkerPopover', () => {
     await saveTask();
     expectSavedTask(3, 'Task B');
     fireEvent.click(screen.getByRole('button', { name: 'Open local team' }));
+    expect(within(await screen.findByRole('button', { name: 'Editing favorite' }))
+      .getByText('orca.teamView.favorites.modified')).toBeTruthy();
     expect(within(await screen.findByRole('button', { name: 'Parked favorite' }))
       .getByText('orca.teamView.favorites.modified')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
     expect((await selectReviewerTask()).value).toBe('Parked blank task');
     await pickNewTaskFavorite('Parked favorite');
     expect((await selectReviewerTask()).value).toBe('Parked favorite task');
+    await pickNewTaskFavorite('Editing favorite');
+    expect((await selectReviewerTask()).value).toBe('Task not yet parked');
   });
 
   it.each(['sent', 'discarded', 'replaced after an owner change'] as const)('restores an edited favorite from the same new-task composer until it is %s', async (end) => {

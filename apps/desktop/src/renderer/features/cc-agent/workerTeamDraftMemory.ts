@@ -23,7 +23,7 @@ export interface ParkedFavoriteDraft extends FavoriteDraftBaseline {
   members: readonly WorkerMemberDraft[];
 }
 
-interface WorkerTeamDraftMemory {
+export interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
   confirmedDraft?: WorkerTeamDraft;
   unsavedDraft?: readonly WorkerMemberDraft[];

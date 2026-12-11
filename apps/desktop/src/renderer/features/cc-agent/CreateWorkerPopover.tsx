@@ -151,7 +151,7 @@ import {
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
 import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
-import { workerTeamDraftSignature } from './workerTeamFavoriteDraft';
+import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavoriteDraft';
 import {
   buildWorkerRequest,
   canCreateWorker,
@@ -268,7 +268,7 @@ interface TeamEditorContext {
   permission: OrcaWorkerPermissionPreference | null;
   updatePermission: (value: OrcaWorkerPermissionPreference) => void;
   firstMemberId?: string;
-  newTaskLocalDialogueSupported?: boolean;
+  newTaskHostDialogueSupported?: boolean;
   recheckMembers?: ReadonlySet<string>;
   readBaseContext: () => Promise<WorkerProjectContext>;
   report: (id: string, prepared: PreparedTeamMember | null) => void;
@@ -422,11 +422,14 @@ function CreateWorkerPopoverForm({
       const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope);
       if (editDraft) {
         if (newTaskTeam && teamDraftScope) {
-          updateTeamMemory((memory) => memory.confirmedDraft === editDraft && memory.draft ? memory : {
-            ...memory,
-            draft: editDraft,
-            confirmedDraft: editDraft,
-            selection: { favoriteId: null, signature: workerTeamDraftSignature(editDraft.members) },
+          updateTeamMemory((memory) => {
+            if (memory.confirmedDraft === editDraft && memory.draft) return memory;
+            return {
+              ...(memory.selection?.favoriteId && memory.draft ? parkWorkerTeamDraft(memory, memory.draft.members) : memory),
+              draft: editDraft,
+              confirmedDraft: editDraft,
+              selection: { favoriteId: null, signature: workerTeamDraftSignature(editDraft.members) },
+            };
           });
         } else setTeamDraft(editDraft);
       }
@@ -1684,16 +1687,16 @@ function CreateWorkerPopoverForm({
   );
   const companionHasContext = Boolean(companionLaunchContext && companionLaunchContext.messageCount > 0);
   const usingCompanionDefaults = workerUsesCompanionDefaults(draft, selectedCompanion);
-  const newTaskLocalDialogueSupported = teamMember?.context.newTaskLocalDialogueSupported;
-  const newTaskLocalDialogueSelected = newTaskLocalDialogueSupported !== undefined && !executionDeviceId
+  const newTaskHostDialogueSupported = teamMember?.context.newTaskHostDialogueSupported;
+  const newTaskHostDialogueSelected = newTaskHostDialogueSupported !== undefined && !executionDeviceId
     && draft.project.target && 'dialogue' in draft.project.target;
-  const newTaskLocalDialogueBlocked = newTaskLocalDialogueSelected && !newTaskLocalDialogueSupported;
+  const newTaskHostDialogueBlocked = newTaskHostDialogueSelected && !newTaskHostDialogueSupported;
   const canCreate = !resettingPermission && !isSubmitting && canCreateWorker(draft, {
     role: activeRole,
     companion: selectedCompanion,
     companionLaunch: !!companionLaunchContext,
     companionHasContext,
-    projectReady: (!projectEnabled || project.ready) && !projectCapabilityBlocked && !newTaskLocalDialogueBlocked,
+    projectReady: (!projectEnabled || project.ready) && !projectCapabilityBlocked && !newTaskHostDialogueBlocked,
     executionDevice,
     executionDeviceUnavailable,
     remoteDirMode,
@@ -1935,7 +1938,7 @@ function CreateWorkerPopoverForm({
       workerPermissionMode: rememberedPermission,
       followingPermission,
       project: projectEnabled ? project.fields
-        : newTaskLocalDialogueSelected && !newTaskLocalDialogueBlocked ? { workerDialogue: true } : undefined,
+        : newTaskHostDialogueSelected && !newTaskHostDialogueBlocked ? { workerDialogue: true } : undefined,
       executionDevice,
       remoteDirMode,
       agentLocationSelectable,
@@ -2331,7 +2334,9 @@ function CreateWorkerPopoverForm({
       }
     },
     firstMemberId: teamDraft.members[0]?.id,
-    newTaskLocalDialogueSupported: newTaskTeam ? newLocalTeamCapabilities?.supportsOrcaWorkerDialogue === true : undefined,
+    newTaskHostDialogueSupported: !newTaskTeam ? undefined : leadDeviceId
+      ? !hostCaps.loading && !hostCaps.error && hostCaps.capabilities?.supportsOrcaWorkerDialogue === true
+      : newLocalTeamCapabilities?.supportsOrcaWorkerDialogue === true,
     recheckMembers: teamEnable?.newTask?.recheckMembers,
     readBaseContext: readTeamBaseContext,
     report: reportPrepared,

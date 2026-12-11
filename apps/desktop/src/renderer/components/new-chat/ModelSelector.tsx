@@ -6092,7 +6092,7 @@ export function ModelSelector({
   return (
     <div className="flex w-full min-w-0 flex-wrap items-end gap-1.5">
       <div className="grid min-w-0 max-w-full flex-[1_1_200px] grid-cols-[minmax(0,1fr)] gap-1.5">
-        <span className="text-12 text-[var(--text-secondary)]">{ariaContext ?? t('newChat.modelSelector.modelLabel')}</span>
+        <span className="text-12 text-[var(--text-secondary)]">{ariaContext ?? t('orca.rolePill.modelLabel')}</span>
         {modelField}
       </div>
       <div className="grid w-[60px] shrink-0 grid-cols-[minmax(0,1fr)] gap-1.5">

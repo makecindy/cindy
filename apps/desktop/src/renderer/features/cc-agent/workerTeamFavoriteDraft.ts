@@ -8,6 +8,7 @@ import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
 import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDevice } from './workerTeamDraft';
+import type { WorkerTeamDraftMemory } from './workerTeamDraftMemory';
 
 export interface WorkerTeamFavoritesContext {
   leadSessionId?: string;
@@ -26,6 +27,20 @@ export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | Pr
 export const workerTeamDraftSignature = (members: readonly WorkerMemberDraft[], withTasks = true) => JSON.stringify(members.map(({ values }) => [
   withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
 ]));
+
+export function parkWorkerTeamDraft(
+  memory: WorkerTeamDraftMemory,
+  members: readonly WorkerMemberDraft[],
+  baselineSignature = memory.selection?.signature,
+): WorkerTeamDraftMemory {
+  if (!members.length || workerTeamDraftSignature(members) === baselineSignature) return memory;
+  const selection = memory.selection;
+  return selection?.favoriteId != null
+    ? { ...memory, favoriteDrafts: new Map(memory.favoriteDrafts).set(selection.favoriteId, {
+      members, revision: selection.revision, signature: selection.signature, justSavedSignature: selection.justSavedSignature,
+    }) }
+    : { ...memory, unsavedDraft: members };
+}
 
 export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
   const { pluginEngine, executionDeviceId, project } = values;

@@ -33,6 +33,7 @@ import {
   canUseWorkerTeamFavorites,
   createFavoriteProjectCheck,
   favoriteFieldValue,
+  parkWorkerTeamDraft,
   restoreWorkerTeamFavoriteMember,
   snapshotWorkerTeamMember,
   workerTeamDraftSignature as draftSignature,
@@ -175,13 +176,7 @@ export function useWorkerTeamFavorites({
   };
 
   const parkCurrent = (settledMembers: Members) => {
-    if (!hasEdits(settledMembers)) return;
-    updateMemory((memory) => activeFavorite
-      ? { ...memory, favoriteDrafts: new Map(memory.favoriteDrafts).set(activeFavorite.favoriteId, {
-        members: settledMembers, revision: activeFavorite.revision, signature: activeFavorite.signature,
-        justSavedSignature: activeFavorite.justSavedSignature,
-      }) }
-      : { ...memory, unsavedDraft: settledMembers });
+    updateMemory((memory) => parkWorkerTeamDraft(memory, settledMembers, baselineSignature));
   };
 
   const markTemplate = (next: Members, settledMembers: Members) => {
