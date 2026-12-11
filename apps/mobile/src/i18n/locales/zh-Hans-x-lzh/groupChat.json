@@ -803,10 +803,7 @@
     "title": "复语未遂",
     "one": "{{name}} 未克作复",
     "oneAnonymous": "一语未复",
-    "many_one": "{{count}} 语未复",
-    "many_other": "{{count}} 语未复",
-    "inlineMany": "{{names}} 等 {{count}} 同伴未克作复",
-    "dismissAll": "尽释"
+    "inlineMany": "{{names}} 等 {{count}} 同伴未克作复"
   },
   "topicCard": {
     "replyTopic": "续议此题",

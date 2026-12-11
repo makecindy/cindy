@@ -2,7 +2,11 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   isSessionRightStatusWaitingOrError,
+  reconcileLegacySessionErrorDeadline,
   resolveSessionRightStatus,
+  resolveSessionErrorAttentionDeadline,
+  type SessionErrorAttentionDeadline,
+  type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
 import {
   createRemoteAttentionSuppression,
@@ -22,6 +26,7 @@ export interface RemoteSessionActivity {
   workingPhase?: string;
   interactionKind?: string;
   attention: boolean;
+  errorAttention?: SessionErrorAttentionDeadline;
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
   recovered?: boolean;
@@ -42,7 +47,75 @@ type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed:
 const suppressedByDevice = new Map<string, Map<string, StoredRemoteAttention>>();
 const activityPushSeqByDevice = new Map<string, Map<string, number>>();
 let activityPushSeqCounter = 0;
+const remoteErrorExpiresAt = new Map<string, { deviceId: string; sessionId: string; expiresAt: number }>();
+const MAX_REMOTE_ERROR_TIMER_MS = 2_147_483_647;
+let remoteErrorExpiryTimer: ReturnType<typeof setTimeout> | null = null;
 let revision = 0;
+
+function clearRemoteErrorExpiryTimer(): void {
+  if (remoteErrorExpiryTimer === null) return;
+  clearTimeout(remoteErrorExpiryTimer);
+  remoteErrorExpiryTimer = null;
+}
+
+function expireStaleRemoteErrors(now: number = Date.now()): void {
+  clearRemoteErrorExpiryTimer();
+  const expired: Array<{ deviceId: string; sessionId: string }> = [];
+  for (const [key, entry] of remoteErrorExpiresAt) {
+    if (entry.expiresAt <= now) {
+      remoteErrorExpiresAt.delete(key);
+      expired.push({ deviceId: entry.deviceId, sessionId: entry.sessionId });
+    }
+  }
+  for (const { deviceId, sessionId } of expired) {
+    const activity = activityByDevice.get(deviceId)?.get(sessionId);
+    if (activity?.phase === 'error' && activity.attention) {
+      emit(deviceId, sessionId);
+    }
+  }
+  scheduleRemoteErrorExpiryTimer();
+}
+
+function scheduleRemoteErrorExpiryTimer(): void {
+  clearRemoteErrorExpiryTimer();
+  if (remoteErrorExpiresAt.size === 0) return;
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const entry of remoteErrorExpiresAt.values()) {
+    if (entry.expiresAt < earliest) earliest = entry.expiresAt;
+  }
+  if (!Number.isFinite(earliest)) return;
+  const delay = Math.min(MAX_REMOTE_ERROR_TIMER_MS, Math.max(0, earliest - Date.now()));
+  remoteErrorExpiryTimer = setTimeout(() => {
+    remoteErrorExpiryTimer = null;
+    expireStaleRemoteErrors();
+  }, delay);
+}
+
+function syncRemoteErrorExpiry(deviceId: string, sessionId: string, activity: RemoteSessionActivity | undefined): void {
+  const key = remoteActionableActivityKey(sessionId, deviceId);
+  const expiresAt = activity?.errorAttention?.expiresAtMs;
+  if (activity?.phase === 'error' && activity.attention && expiresAt !== undefined && expiresAt > Date.now()) {
+    remoteErrorExpiresAt.set(key, {
+      deviceId,
+      sessionId,
+      expiresAt,
+    });
+    scheduleRemoteErrorExpiryTimer();
+    return;
+  }
+  if (remoteErrorExpiresAt.delete(key)) scheduleRemoteErrorExpiryTimer();
+}
+
+function dropRemoteErrorExpiriesForDevice(deviceId: string): void {
+  let removed = false;
+  for (const [key, entry] of remoteErrorExpiresAt) {
+    if (entry.deviceId === deviceId) {
+      remoteErrorExpiresAt.delete(key);
+      removed = true;
+    }
+  }
+  if (removed) scheduleRemoteErrorExpiryTimer();
+}
 
 export function remoteActionableActivityKey(sessionId: string, deviceId: string): string {
   return `${deviceId}\0${sessionId}`;
@@ -104,6 +177,7 @@ function writeRemoteSessionActivityEntry(
     activityByDevice.set(deviceId, activityMap);
   }
   activityMap.set(sessionId, next);
+  syncRemoteErrorExpiry(deviceId, sessionId, next);
   emit(deviceId, sessionId);
 }
 
@@ -129,6 +203,7 @@ const KNOWN_HOST_PHASES = new Set(['idle', 'running', 'needs-interaction', 'comp
 
 function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boolean {
   return (
+    a.errorAttention === b.errorAttention &&
     a.completionToken === b.completionToken &&
     a.turnInboxPolicy === b.turnInboxPolicy &&
     a.phase === b.phase &&
@@ -156,9 +231,12 @@ export function getRemoteSessionActivity(
   deviceId: string | null | undefined,
 ): RemoteSessionActivity | undefined {
   const activity = deviceId ? activityByDevice.get(deviceId)?.get(sessionId) : undefined;
-  return (activity?.phase === 'completed' || activity?.phase === 'error') && !activity.attention
-    ? undefined
-    : activity;
+  if (!activity) return undefined;
+  if ((activity.phase === 'completed' || activity.phase === 'error') && !activity.attention) {
+    return undefined;
+  }
+  if (activity.errorAttention && activity.errorAttention.expiresAtMs <= Date.now()) return undefined;
+  return activity;
 }
 
 export function getRemoteTurnInboxPolicy(sessionId: string, deviceId: string): RemoteSessionActivity['turnInboxPolicy'] {
@@ -182,7 +260,9 @@ export function acknowledgeRemoteSessionActivity(
     }
     receipt = { ...suppression, confirmed: false };
     suppressedMap.set(sessionId, receipt);
-    activityByDevice.get(deviceId)!.set(sessionId, { ...current, attention: false });
+    const hiddenEntry = { ...current, attention: false };
+    activityByDevice.get(deviceId)!.set(sessionId, hiddenEntry);
+    syncRemoteErrorExpiry(deviceId, sessionId, hiddenEntry);
     emit(deviceId, sessionId);
   }
   if (!receipt || receipt.confirmed || (receipt.phase === 'error' && intent === 'passive')) return undefined;
@@ -199,7 +279,9 @@ export function acknowledgeRemoteSessionActivity(
     const activities = activityByDevice.get(deviceId);
     const hidden = activities?.get(sessionId);
     if (!hidden || hidden.attention) return;
-    activities!.set(sessionId, { ...hidden, attention: true });
+    const restored = { ...hidden, attention: true };
+    activities!.set(sessionId, restored);
+    syncRemoteErrorExpiry(deviceId, sessionId, restored);
     emit(deviceId, sessionId);
   };
 }
@@ -289,7 +371,7 @@ export function useRemoteSessionActivityRevision(): number {
   return useSyncExternalStore(subscribeRemoteSessionActivity, getRemoteSessionActivityRevision, getRemoteSessionActivityRevision);
 }
 
-export function applyRemoteSessionActivity(deviceId: string, payload: unknown): void {
+export function applyRemoteSessionActivity(deviceId: string, payload: unknown, turnStartedAtMs?: number | null): void {
   if (typeof payload !== 'object' || payload === null) return;
   const p = payload as Record<string, unknown>;
   const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
@@ -297,6 +379,10 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
   bumpActivityPushSeq(deviceId, sessionId);
   if (!isPhase(p.phase)) return;
   const attention = p.attention === true;
+  const current = activityByDevice.get(deviceId)?.get(sessionId);
+  const errorAttention = p.phase === 'error' && attention
+    ? resolveSessionErrorAttentionDeadline({ occurredAtMs: p.lastActivityAtMs, turnStartedAtMs }, current?.errorAttention)
+    : undefined;
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
   const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention || turnInboxPolicy !== undefined;
@@ -314,6 +400,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     workingPhase: typeof p.workingPhase === 'string' ? p.workingPhase : undefined,
     interactionKind: typeof p.interactionKind === 'string' ? p.interactionKind : undefined,
     attention,
+    ...(errorAttention ? { errorAttention } : {}),
     turnInboxPolicy,
     completionNotification: p.completionNotification === 'pending' || p.completionNotification === 'teammate' || p.completionNotification === 'silent' ? p.completionNotification : undefined,
   };
@@ -322,7 +409,6 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown): 
     activityMap = new Map();
     activityByDevice.set(deviceId, activityMap);
   }
-  const current = activityMap.get(sessionId);
   const suppression = suppressedByDevice.get(deviceId)?.get(sessionId);
   if (next.phase === 'running' || next.phase === 'needs-interaction' || !next.attention) {
     clearSuppressionEntry(deviceId, sessionId);
@@ -420,6 +506,21 @@ export function reconcileRemoteSessionActivityWithHostPhase(
   }
 }
 
+export function reconcileRemoteLegacyErrorTurn(
+  deviceId: string,
+  session: SessionInterruptionState & { id: string },
+): void {
+  const activities = activityByDevice.get(deviceId);
+  const current = activities?.get(session.id);
+  if (!activities || current?.phase !== 'error' || !current.attention) return;
+  const errorAttention = reconcileLegacySessionErrorDeadline(current.errorAttention, session);
+  if (errorAttention === current.errorAttention) return;
+  const next = { ...current, errorAttention };
+  activities.set(session.id, next);
+  syncRemoteErrorExpiry(deviceId, session.id, next);
+  emit(deviceId, session.id);
+}
+
 export function dropStaleRemoteTerminalActivity(
   sessionId: string,
   deviceId: string | null | undefined,
@@ -436,6 +537,7 @@ export function removeRemoteSessionActivityEntry(
 ): void {
   if (!deviceId) return;
   clearSuppressionEntry(deviceId, sessionId);
+  syncRemoteErrorExpiry(deviceId, sessionId, undefined);
   const activityMap = activityByDevice.get(deviceId);
   const hadEntry = activityMap?.delete(sessionId) === true;
   if (activityMap?.size === 0) activityByDevice.delete(deviceId);
@@ -447,11 +549,17 @@ export function removeRemoteSessionActivityEntry(
 export function removeRemoteSessionActivityForDevice(deviceId: string): void {
   suppressedByDevice.delete(deviceId);
   activityPushSeqByDevice.delete(deviceId);
+  dropRemoteErrorExpiriesForDevice(deviceId);
   if (activityByDevice.delete(deviceId)) emit(deviceId);
 }
 
 export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) => boolean): void {
-  if (activityByDevice.size === 0 && suppressedByDevice.size === 0 && activityPushSeqByDevice.size === 0) return;
+  if (
+    activityByDevice.size === 0
+    && suppressedByDevice.size === 0
+    && activityPushSeqByDevice.size === 0
+    && remoteErrorExpiresAt.size === 0
+  ) return;
   if (matchesDevice) {
     for (const deviceId of new Set([...activityByDevice.keys(), ...suppressedByDevice.keys()])) {
       if (matchesDevice(deviceId)) removeRemoteSessionActivityForDevice(deviceId);
@@ -462,7 +570,31 @@ export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) =>
     return;
   }
   suppressedByDevice.clear();
+  remoteErrorExpiresAt.clear();
+  clearRemoteErrorExpiryTimer();
   activityByDevice.clear();
   activityPushSeqByDevice.clear();
   emit();
+}
+
+const unsubscribeRemoteErrorExpiryWake = (() => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  const onWake = () => {
+    if (document.visibilityState === 'hidden') return;
+    if (remoteErrorExpiresAt.size > 0) expireStaleRemoteErrors();
+  };
+  window.addEventListener('focus', onWake);
+  document.addEventListener('visibilitychange', onWake);
+  return () => {
+    window.removeEventListener('focus', onWake);
+    document.removeEventListener('visibilitychange', onWake);
+  };
+})();
+
+if (import.meta.hot) {
+  import.meta.hot.accept(() => {});
+  import.meta.hot.dispose(() => {
+    unsubscribeRemoteErrorExpiryWake?.();
+    clearRemoteErrorExpiryTimer();
+  });
 }

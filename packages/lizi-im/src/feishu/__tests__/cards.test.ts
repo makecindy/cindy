@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildInteractiveCardV1,
+  buildReplyCardV2,
   FEISHU_V1_ACTION_MAX_COMPONENTS,
 } from '../cards.js';
+import { messages } from '../messages.js';
 import type { InteractiveCardSpec } from '../../types.js';
 
 function specWithButtons(count: number): InteractiveCardSpec {
@@ -73,5 +75,20 @@ describe('buildInteractiveCardV1 按钮排布', () => {
     expect(buttons.map((btn) => [btn.value.id, btn.text.content])).toEqual(
       Array.from({ length: 7 }, (_, i) => [`btn:${i}`, `L${i}`]),
     );
+  });
+});
+
+describe('buildReplyCardV2 empty body', () => {
+  it('keeps the empty-reply placeholder when the process record has no plan items', () => {
+    const card = buildReplyCardV2({
+      text: '  ',
+      imageMap: null,
+      process: { title: '过程记录', lines: ['读取文件'], plan: { title: '清单', items: [] } },
+    });
+
+    expect(card).toMatchObject({ body: { elements: [
+      { tag: 'collapsible_panel', expanded: false },
+      { tag: 'markdown', content: messages.streaming.emptyReply },
+    ] } });
   });
 });

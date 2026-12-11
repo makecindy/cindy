@@ -84,7 +84,8 @@ export function createChatGroupSend(ports: {
     pending.delete(sourceId);
     if (!pending.size) pendingPlanCancels.delete(roomId);
   }
-  function retirePlanning(roomId: string) {
+  function retirePlanning(roomId: string, sourceId?: string) {
+    if (sourceId !== undefined && planIntents.get(roomId)?.sourceId !== sourceId && planning.get(roomId)?.sourceMessageId !== sourceId) return;
     acceptedIntentVersions.set(roomId, ++nextIntentVersion);
     planning.get(roomId)?.controller.abort(); planning.delete(roomId);
     planIntents.delete(roomId); pendingPlanCancels.delete(roomId);
