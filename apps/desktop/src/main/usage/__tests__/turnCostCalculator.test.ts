@@ -1352,6 +1352,11 @@ describe('subscription value and usage details', () => {
       currency: 'USD',
       kind: 'value-estimate',
     });
+    const [fast] = withFastSegment.segments!;
+    const partial = { ...fast!, inputTokens: 200_000 };
+    expect(estimateClaudeSubscriptionTurnValue([{ ...withFastSegment, segments: [{ ...partial, priceVariant: 'standard' }] }], pricing))
+      .toMatchObject({ amount: 4, kind: 'value-estimate' });
+    expect(estimateClaudeSubscriptionTurnValue([{ ...withFastSegment, segments: [partial] }], pricing)).toBeNull();
   });
 
   it('builds token totals and structured per-model costs from model deltas', () => {

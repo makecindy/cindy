@@ -494,15 +494,20 @@ export function gatewayLedgerCurrency(
 export function resolveCatalogModelReferencePrice(
   modelId: string,
   registry: ModelRegistry | null | undefined,
-  at?: string | Date,
+  options: { at: Date; aggregateInputTokens: number },
 ): ModelReferencePrice | undefined {
   const normalized = modelId.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
   if (!normalized || normalized === 'unknown') return undefined;
-  return (
-    resolveBaseModelReferencePrice(registry, normalized, { at, priceGroup: 'global' })?.price ??
-    resolveBaseModelReferencePrice(registry, normalized, { at, currency: 'USD' })?.price ??
-    resolveBaseModelReferencePrice(registry, normalized, { at })?.price
-  );
+  const { at, aggregateInputTokens } = options;
+  if (!Number.isFinite(at.getTime())) return undefined;
+  const price = (
+    resolveBaseModelReferencePrice(registry, normalized, { at, priceGroup: 'global' }) ??
+    resolveBaseModelReferencePrice(registry, normalized, { at, currency: 'USD' }) ??
+    resolveBaseModelReferencePrice(registry, normalized, { at })
+  )?.price;
+  return price && (price.maxInputTokens === undefined || aggregateInputTokens < price.maxInputTokens)
+    ? price
+    : undefined;
 }
 
 export function computeReferencePriceTokensMoney(

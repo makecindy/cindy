@@ -419,20 +419,17 @@ function classifyAcpUsageAccounting(usage: Record<string, unknown>): {
   const cached = cacheReadTokens + cacheCreationTokens;
   const thoughtTokens = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.reasoningTokens) ?? 0;
   const totalTokens = tokenCount(usage.totalTokens);
-  const inputIncludesCacheWithoutThought =
-    cached > 0 && totalTokens !== null && totalTokens === input + output;
-  const inputIncludesCacheWithSeparateThought =
-    cached > 0 &&
-    thoughtTokens > 0 &&
-    totalTokens !== null &&
-    totalTokens === input + output + thoughtTokens;
-  const inputIncludesCache =
-    inputIncludesCacheWithoutThought || inputIncludesCacheWithSeparateThought;
-  const outputExcludesThought =
-    thoughtTokens > 0 &&
-    totalTokens !== null &&
-    (inputIncludesCacheWithSeparateThought ||
-      (!inputIncludesCache && totalTokens === input + cached + output + thoughtTokens));
+  const base = input + output;
+  const includesReasoning = (withoutThought: number) =>
+    thoughtTokens <= output && totalTokens === withoutThought;
+  const excludesReasoning = (withoutThought: number) =>
+    thoughtTokens > 0 && totalTokens === withoutThought + thoughtTokens;
+  const cacheCanBeIncluded = cached > 0 && cached <= input;
+  const separateCacheMatches = includesReasoning(base + cached) || excludesReasoning(base + cached);
+  const inputIncludesCache = cacheCanBeIncluded && !separateCacheMatches &&
+    (includesReasoning(base) || excludesReasoning(base));
+  const outputExcludesThought = excludesReasoning(inputIncludesCache ? base : base + cached) &&
+    !includesReasoning(base + cached) && !(cacheCanBeIncluded && includesReasoning(base));
   return {
     input,
     output,

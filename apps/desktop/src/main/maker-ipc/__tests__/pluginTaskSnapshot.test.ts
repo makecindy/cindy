@@ -712,7 +712,7 @@ it('getTeam batches daily_session_usage and message costs for worker and coordin
     {
       sessionId: 'worker-acp-sess',
       role: 'assistant',
-      createdAt: 1800,
+      createdAt: Date.parse('2026-11-21T00:00:00Z'),
       agentMeta: JSON.stringify({
         turnUsageDetails: {
           inputTokens: 100_000,

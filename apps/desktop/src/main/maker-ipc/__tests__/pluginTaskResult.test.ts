@@ -85,14 +85,14 @@ describe('collaboration results across the plugin task pipe', () => {
           turnUsageDetails: { totalTokens: 500000, model: 'claude-opus-5-5' },
         }),
       },
-    ], 80, { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
-    expect(subSummary.tokens).toBe(1336816);
+    ], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
+    expect(subSummary.tokens).toBe(1836816);
     expect(resolvePluginSessionCostUsage(
       { totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false },
       subSummary,
       7,
     )).toEqual({
-      costUSD: 1.055544,
+      costUSD: 11.045544,
       approximate: true,
       costBasis: 'reference',
       reason: null,
@@ -102,7 +102,7 @@ describe('collaboration results across the plugin task pipe', () => {
       {
         sessionId: 's2',
         role: 'assistant',
-        createdAt: 200,
+        createdAt: Date.parse('2026-11-21T00:00:00Z'),
         agentMeta: JSON.stringify({
           turnUsageDetails: {
             inputTokens: 360556,
@@ -114,7 +114,7 @@ describe('collaboration results across the plugin task pipe', () => {
           },
         }),
       },
-    ], null, { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
+    ], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
     expect(acpSummary.tokens).toBe(13307326);
     expect(resolvePluginSessionCostUsage(null, acpSummary, 7)).toEqual({
       costUSD: 6.338204,
@@ -133,7 +133,7 @@ describe('collaboration results across the plugin task pipe', () => {
           turnUsageDetails: { totalTokens: 100000, model: 'deepseek-v4-pro' },
         }),
       },
-    ], null, { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
+    ], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
     expect(resolvePluginSessionCostUsage(null, cnySummary, 7)).toEqual({
       costUSD: 2,
       approximate: true,
@@ -181,12 +181,37 @@ describe('collaboration results across the plugin task pipe', () => {
           turnUsageDetails: { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 1200, model: 'private-custom-model' },
         }),
       },
-    ], null, { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
+    ], { registry: BUNDLED_CATALOG.modelRegistry, usdToCny: 7 });
     expect(resolvePluginSessionCostUsage(null, partialUnpriced, 7)).toEqual({
       costUSD: null,
       approximate: false,
       costBasis: 'unknown',
       reason: 'Session contains unpriced model usage',
     });
+  });
+
+  it.each([
+    ['gemini-4-argon', '2026-11-30', 1_000_000, 0, 2],
+    ['gemini-4-argon', '2026-12-01', 1_000_000, 0, 4],
+    ['gemini-3.1-pro-preview', '2026-11-30', 199_999, 0, 0.399998],
+    ['gemini-3.1-pro-preview', '2026-11-30', 199_999, 2, null],
+  ])('prices %s at the receipt date %s only when the input bound supports it', (model, day, inputTokens, cacheReadTokens, costUSD) => {
+    const summary = summarizePluginSessionMessages([{
+      sessionId: 'history', role: 'assistant', createdAt: Date.parse(day),
+      agentMeta: JSON.stringify({ turnUsageDetails: { model, inputTokens, cacheReadTokens } }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBe(costUSD);
+  });
+
+  it('does not expose a stored partial receipt as complete session cost', () => {
+    const summary = summarizePluginSessionMessages([{
+      sessionId: 'partial', role: 'assistant', createdAt: Date.parse('2026-11-30'),
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 0.02, currency: 'USD', kind: 'value-estimate' },
+        turnUsageDetails: { inputTokens: 4000, hasUnpricedUsage: true },
+      }),
+    }]);
+    expect(summary.tokens).toBe(4000);
+    expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBeNull();
   });
 });

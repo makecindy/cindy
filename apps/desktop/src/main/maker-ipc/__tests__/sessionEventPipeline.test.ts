@@ -2935,14 +2935,16 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
-  it('persists quoted ACP usage as the task estimate without counting unquoted prompts as spend', async () => {
+  it.each([true, false])('publishes a multi-model ACP estimate only when all parts are priced (%s)', async (complete) => {
     const h = harness(undefined, 'acp');
     const usage = { inputTokens: 10_000, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
     const receipt = event('done', {
       type: 'acp/prompt_end',
       usage: { ...usage, inputTokens: 30_000 },
       usageParts: [
-        { usage, usageModel: 'unquoted' },
+        complete
+          ? { usage, usageModel: 'gemini-4-neon', usagePrice: { currency: 'USD', inputPerMtok: 2 } }
+          : { usage, usageModel: 'unquoted' },
         { usage, usageModel: 'gemini-4-neon', usagePrice: { currency: 'USD', inputPerMtok: 2 } },
         { usage, usageModel: 'second', usagePrice: { currency: 'CNY', inputPerMtok: 7 } },
       ],
@@ -2953,21 +2955,31 @@ describe('usage through the production event pipeline', () => {
       h.emit(receipt);
       await microtasks();
 
-      const usd = expect.objectContaining({ amount: 0.02, currency: 'USD', kind: 'value-estimate' });
+      const usd = expect.objectContaining({ amount: 0.04, currency: 'USD', kind: 'value-estimate' });
       const cny = expect.objectContaining({ amount: expect.closeTo(0.07), currency: 'CNY', kind: 'value-estimate' });
-      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        sessionId: 'task',
-        clientId: 'acp-assistant-row',
-        money: usd,
-        estimatedAmounts: [usd, cny],
-        requireMessage: true,
-        turnUsageDetails: expect.objectContaining({ inputTokens: 30_000, totalTokens: 30_000 }),
-      }));
+      if (complete) {
+        expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          sessionId: 'task',
+          clientId: 'acp-assistant-row',
+          money: usd,
+          estimatedAmounts: [usd, cny],
+          requireMessage: true,
+          turnUsageDetails: expect.objectContaining({ inputTokens: 30_000, totalTokens: 30_000 }),
+        }));
+      } else {
+        expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+        expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
+          sessionId: 'task',
+          clientId: 'acp-assistant-row',
+          turnUsageDetails: expect.objectContaining({
+            totalTokens: 30_000,
+            hasUnpricedUsage: true,
+            perModelTokens: expect.arrayContaining([expect.objectContaining({ model: 'unquoted', inputTokens: 10_000 })]),
+          }),
+        }));
+      }
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(3);
       expect(effects.fn('recordSessionTurnSpend')).not.toHaveBeenCalled();
-      expect(effects.fn('recordTurnUsageOnMessage')).not.toHaveBeenCalledWith(expect.objectContaining({
-        turnUsageDetails: expect.objectContaining({ totalTokens: 30_000 }),
-      }));
     } finally {
       await h.dispose();
     }

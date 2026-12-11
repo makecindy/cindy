@@ -43,9 +43,7 @@ export async function openPluginTask(
 
 type WorkerSessionRow = Pick<typeof sessions.$inferSelect,
   'createdAt' | 'activeTurnStartedAt' | 'lastTurnEndedAt' | 'totalTokenUsage' | 'totalCostCurrency' |
-  'totalCostAmount' | 'totalCostIsApproximate' | 'permissionMode' | 'providerId' | 'fastMode'> & {
-  clearedAt?: number | null;
-};
+  'totalCostAmount' | 'totalCostIsApproximate' | 'permissionMode' | 'providerId' | 'fastMode'>;
 
 type SessionCostRow = Pick<typeof sessions.$inferSelect,
   'totalCostCurrency' | 'totalCostAmount' | 'totalCostIsApproximate'>;
@@ -129,6 +127,7 @@ function turnUsageDetailsTokens(details: Record<string, unknown>): number {
 function fallbackReferenceMoneyForTurnDetails(
   details: Record<string, unknown>,
   registry: ModelRegistry | null | undefined,
+  at: Date,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const rawPerModel = Array.isArray(details.perModelTokens) ? details.perModelTokens : [];
   const entries = rawPerModel.length > 0
@@ -153,10 +152,14 @@ function fallbackReferenceMoneyForTurnDetails(
         cacheCreate: nonNegativeFinite(details.cacheCreateTokens),
       }];
   const rows: UsageCostMoney[] = [];
-  let unpriced = false;
+  let unpriced = entries.reduce((sum, entry) =>
+    sum + entry.input + entry.output + entry.cacheRead + entry.cacheCreate, 0) !== turnUsageDetailsTokens(details);
   for (const entry of entries) {
     if (entry.input + entry.output + entry.cacheRead + entry.cacheCreate <= 0) continue;
-    const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry) : undefined;
+    const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry, {
+      at,
+      aggregateInputTokens: entry.input + entry.cacheRead + entry.cacheCreate,
+    }) : undefined;
     const money = price
       ? computeReferencePriceTokensMoney(price, [entry.input, entry.output, entry.cacheRead, entry.cacheCreate])
       : undefined;
@@ -176,7 +179,6 @@ function fallbackReferenceMoneyForTurnDetails(
 
 export function summarizePluginSessionMessages(
   rows: readonly PluginSessionMessageRow[],
-  clearedAt?: number | null,
   options: { registry?: ModelRegistry | null; usdToCny?: number } = {},
 ): PluginSessionMessageUsageSummary {
   const registry = options.registry !== undefined ? options.registry : getActiveCatalog().modelRegistry;
@@ -193,7 +195,6 @@ export function summarizePluginSessionMessages(
   let hasUnpricedTurn = false;
 
   for (const row of rows) {
-    if (clearedAt != null && row.createdAt <= clearedAt) continue;
     const meta = parseMetaObject(row.agentMeta);
     const detailsRaw = meta.turnUsageDetails;
     const details = detailsRaw && typeof detailsRaw === 'object' && !Array.isArray(detailsRaw)
@@ -203,8 +204,10 @@ export function summarizePluginSessionMessages(
     if (turnTokens > 0) tokens += turnTokens;
 
     let monies: UsageCostMoney[] = messageUsageCostRows(meta, row.role).map(entry => entry.money);
-    if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
-      const fallback = fallbackReferenceMoneyForTurnDetails(details, registry);
+    if (row.role === 'assistant' && details?.hasUnpricedUsage === true) {
+      hasUnpricedTurn = true;
+    } else if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+      const fallback = fallbackReferenceMoneyForTurnDetails(details, registry, new Date(row.createdAt));
       monies = fallback.rows;
       if (fallback.unpriced) hasUnpricedTurn = true;
     }
@@ -407,7 +410,6 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
       .orderBy(asc(messages.createdAt)).limit(1);
     const msgSummary = summarizePluginSessionMessages(
       messageRowsBySession.get(worker.session_id) ?? [],
-      row?.clearedAt,
     );
     const cost = resolvePluginSessionCostUsage(row, msgSummary);
     return {
@@ -445,11 +447,9 @@ export async function getPluginTaskTeam<Workspace extends WorkspaceView>(
     totalCostCurrency: sessions.totalCostCurrency,
     totalCostAmount: sessions.totalCostAmount,
     totalCostIsApproximate: sessions.totalCostIsApproximate,
-    clearedAt: sessions.clearedAt,
   }).from(sessions).where(eq(sessions.id, taskId)).limit(1);
   const leadSummary = summarizePluginSessionMessages(
     messageRowsBySession.get(taskId) ?? [],
-    leadRow?.clearedAt,
   );
   const leadCost = resolvePluginSessionCostUsage(leadRow, leadSummary);
   const reservations = team.workflow ? await db.select({ id: orcaWorkerCreationReservations.id }).from(orcaWorkerCreationReservations)

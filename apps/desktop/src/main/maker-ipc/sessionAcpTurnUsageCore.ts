@@ -26,7 +26,7 @@ function isTokenCount(value: unknown): value is number {
 function positiveDuration(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
-function usageDelta(raw: unknown) {
+function usageDelta(raw: unknown, at: Date) {
   if (!raw || typeof raw !== 'object') return;
   const data = raw as { usage?: Record<string, unknown>; usageModel?: unknown; usagePrice?: unknown };
   if (!data.usage) return;
@@ -38,7 +38,10 @@ function usageDelta(raw: unknown) {
     data.usagePrice !== undefined
       ? data.usagePrice
       : model
-        ? resolveCatalogModelReferencePrice(model, getActiveCatalog().modelRegistry)
+        ? resolveCatalogModelReferencePrice(model, getActiveCatalog().modelRegistry, {
+            at,
+            aggregateInputTokens: inputTokens + cacheReadTokens + cacheCreationTokens,
+          })
         : undefined;
   return {
     model: model || 'unknown',
@@ -74,11 +77,13 @@ export function recordSessionAcpTurnUsage(
     event.turnScope !== 'background' &&
     data?.type === 'acp/prompt_end';
   if (!isCompactReceipt && !isPromptEnd) return;
-  const total = usageDelta(data);
+  const recordedAt = Date.now();
+  const at = new Date(recordedAt);
+  const total = usageDelta(data, at);
   if (!total) return;
   let deltas = [total];
   if (Array.isArray(data.usageParts) && data.usageParts.length >= 2) {
-    const parsed = data.usageParts.map(usageDelta);
+    const parsed = data.usageParts.map(part => usageDelta(part, at));
     if (
       parsed.every((part): part is NonNullable<typeof part> => Boolean(part)) &&
       (['inputTokensDelta', 'outputTokensDelta', 'cacheReadTokensDelta', 'cacheCreateTokensDelta'] as const).every(
@@ -86,6 +91,8 @@ export function recordSessionAcpTurnUsage(
       )
     ) {
       deltas = parsed;
+    } else {
+      deltas = [{ ...total, model: 'unknown', money: undefined }];
     }
   }
 
@@ -97,7 +104,6 @@ export function recordSessionAcpTurnUsage(
 
   const scope = captureDataOwnerBroadcastScope();
   if (!mayRecordTurnUsage()) return;
-  const recordedAt = Date.now();
   const recordCompanyUsage = isPromptEnd && !session.agentDeviceId ? takeCompanyTurn(session, generation) : undefined;
   recordCompanyUsage?.(deltas.filter(delta => delta.model !== 'unknown').map(delta => ({
     model: delta.model,
@@ -135,7 +141,17 @@ export function recordSessionAcpTurnUsage(
   }
 
   if (!isPromptEnd || !turnAssistantPersistId) return;
-  const models = deltas.map(delta => delta.model).filter(model => model !== 'unknown');
+  const perModelTokens = deltas.map(delta => ({
+    model: delta.model,
+    inputTokens: delta.inputTokensDelta,
+    outputTokens: delta.outputTokensDelta,
+    cacheReadTokens: delta.cacheReadTokensDelta,
+    cacheCreateTokens: delta.cacheCreateTokensDelta,
+  }));
+  const models = [...new Set(perModelTokens.map(part => part.model))];
+  const hasUnpricedUsage = deltas.some(delta => !delta.money && (
+    delta.inputTokensDelta + delta.outputTokensDelta + delta.cacheReadTokensDelta + delta.cacheCreateTokensDelta > 0
+  ));
   const acpProviderId = pluginEngine?.providerId ?? getSessionProvider(session.id) ?? undefined;
   const acpProviderName = pluginEngine?.engineName?.trim() || undefined;
   const acpBilling = {
@@ -148,13 +164,15 @@ export function recordSessionAcpTurnUsage(
     .map(delta => ({ model: delta.model, money: delta.money!, ...acpBilling }));
   const turnUsageDetails = buildTurnUsageDetails({
     ...acpBilling,
+    hasUnpricedUsage,
     inputTokens: total.inputTokensDelta,
     outputTokens: total.outputTokensDelta,
     cacheReadTokens: total.cacheReadTokensDelta,
     cacheCreateTokens: total.cacheCreateTokensDelta,
     model: models.length === 1 ? models[0] : undefined,
     models: models.length > 0 ? models : undefined,
-    ...(perModelCost.length > 0 ? { perModelCost } : {}),
+    perModelTokens,
+    ...(perModelCost.length > 0 && !hasUnpricedUsage ? { perModelCost } : {}),
     durationMs: positiveDuration(data.durationMs),
     turnDurationMs: positiveDuration(data.turnDurationMs),
     trace: data.generationTrace,
@@ -166,10 +184,10 @@ export function recordSessionAcpTurnUsage(
     turnUsageDetails,
     ...(event.turnOrigin?.kind === 'scheduler' ? { turnOrigin: event.turnOrigin } : {}),
   };
-  const estimatedAmounts = sumMoneyByCurrency(deltas.flatMap(delta => delta.money ? [delta.money] : []))
+  const estimatedAmounts = sumMoneyByCurrency(perModelCost.map(part => part.money))
     .filter(money => money.amount >= 1e-10);
   const [money] = estimatedAmounts;
-  if (money) {
+  if (money && !hasUnpricedUsage) {
     void recordSchedulerTurnCost({
       ...message,
       money,
