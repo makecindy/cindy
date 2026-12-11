@@ -217,7 +217,7 @@ vi.mock('../fbotTitle', () => ({
   generateAndPersistFbotTitle: mocks.generateAndPersistFbotTitle,
 }));
 
-import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { getActiveInteractionRoute, installDesktopInteractionHandler } from '../../../maker-ipc/interactionRouter';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
@@ -8806,9 +8806,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
-    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap'] as const)(
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
+        const desktopDecision = deferred<InteractionDecision>();
+        if (mode === 'continued') installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
         if (mode === 'remote') {
           mocks.findActiveSession.mockResolvedValue({
             ...await mocks.findActiveSession(), remoteHostId: 'remote-test-host',
@@ -8819,7 +8821,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         const conversion = deferred<string>();
         const materialize = vi.fn(async () => {
           if (mode === 'failed') throw new Error('conversion unavailable');
-          if (mode === 'overlap') return conversion.promise;
+          if (mode === 'overlap' || mode === 'continued') return conversion.promise;
           return mode === 'allowed' ? managed : source;
         });
         const previousPorts = readImRuntimePorts();
@@ -8847,6 +8849,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             kind: 'permission', requestId: 'private-image-permission', toolName: 'Read', input: { path: 'report.txt' },
           });
           let overlapping: Promise<InteractionDecision> | undefined;
+          if (mode === 'continued') {
+            await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
+            desktopDecision.resolve({ kind: 'permission', behavior: 'allow' });
+            await expect(permission).resolves.toMatchObject({ behavior: 'allow' });
+            expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+            h.emit({ type: 'text', data: { text: 'After approval', isFinal: false } });
+            conversion.resolve(managed);
+          }
           if (mode === 'overlap') {
             await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
             overlapping = h.dispatchInteraction({
@@ -8860,6 +8870,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           expect(body).not.toContain('/Users/alice/private');
           expect(body).toContain('Preview:');
           if (mode === 'allowed' || mode === 'overlap') expect(body).toBe(managed);
+          if (mode === 'continued') {
+            expect(body).toContain('![preview](xdt-image://preview.png)');
+            expect(body).toContain('After approval');
+          }
           if (mode === 'remote') expect(materialize).not.toHaveBeenCalled();
           else if (mode === 'overlap') expect(materialize).toHaveBeenCalledTimes(2);
           else expect(materialize).toHaveBeenCalledExactlyOnceWith('feishu-session', source);

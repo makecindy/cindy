@@ -5605,12 +5605,16 @@ export function createTurnRunner(
     isCurrent: () => boolean = () => true,
   ): Promise<void> {
     if (turn.allowedFileRoots.length === 0) return;
-    const projectedBody = composeOutboundBody(turn.presenter.wholeText(), true);
+    const sourceBody = turn.presenter.wholeText();
+    const projectedBody = composeOutboundBody(sourceBody, true);
     if (!projectedBody.includes('![')) return;
     try {
       if (output.kind === 'rich-card') {
         const materialized = await materializeLocalMarkdownImageRefs({ text: projectedBody, sessionId: state.makerSession.id });
-        if (isCurrent()) turn.presenter.replaceBody(materialized);
+        const currentBody = turn.presenter.wholeText();
+        if (isCurrent() && currentBody.startsWith(sourceBody)) {
+          turn.presenter.replaceBody(materialized + currentBody.slice(sourceBody.length));
+        }
         return;
       }
       const materialized = await materializeLocalMarkdownImages({
