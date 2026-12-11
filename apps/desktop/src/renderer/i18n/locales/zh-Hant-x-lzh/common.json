@@ -2593,7 +2593,14 @@
         "previewSamples": {
           "ui": "字型先覽，筆畫清峻 ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"終端字型先覽\"\n終端字型先覽\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "覽本機字型",
+        "browseLocalSearch": "索本機字型",
+        "browseLocalLoading": "正讀本機字型…",
+        "browseLocalUnavailable": "未能讀取本機字型之目，猶可手書其名",
+        "browseLocalEmpty": "未有相合之字型",
+        "notInstalledHint": "本機之目未載此字型，或用後備字型",
+        "missingGlyphHint": "此字型無可用之字形（或現方框符號），不可選用"
       },
       "singleVariant": {
         "lightOnly": "唯晝色",

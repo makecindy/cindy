@@ -2593,7 +2593,14 @@
         "previewSamples": {
           "ui": "中文字型預覽，清晰銳利 ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"終端字型預覽\"\n終端字型預覽\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "瀏覽本機字型",
+        "browseLocalSearch": "搜尋本機字型",
+        "browseLocalLoading": "正在讀取本機字型…",
+        "browseLocalUnavailable": "無法讀取本機字型清單，仍可手動輸入字型名稱",
+        "browseLocalEmpty": "沒有符合的字型",
+        "notInstalledHint": "未在本機清單中找到該字型，可能會改用後備字型",
+        "missingGlyphHint": "該字型缺少可用的基礎字形（會顯示為方塊或符號），無法選用"
       },
       "singleVariant": {
         "lightOnly": "僅淺色",

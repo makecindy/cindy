@@ -226,6 +226,10 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.appearance.font.uiFamily.label',
     sectionKey: 'settings.appearance.font.title',
     descriptionKey: 'settings.appearance.font.uiFamily.description',
+    keywordKeys: [
+      'settings.appearance.font.notInstalledHint',
+      'settings.appearance.font.missingGlyphHint',
+    ],
     options: UI_FONT_PRESETS.map(({ id, labelKey }) => ({ value: id, labelKey })),
   },
   fontUiSizeLabel: {

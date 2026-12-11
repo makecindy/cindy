@@ -2593,7 +2593,14 @@
         "previewSamples": {
           "ui": "日本語フォントは読みやすく美しい ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"ターミナルのフォントプレビュー\"\nターミナルのフォントプレビュー\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "ローカルフォントを参照",
+        "browseLocalSearch": "インストール済みフォントを検索",
+        "browseLocalLoading": "ローカルフォントを読み込み中…",
+        "browseLocalUnavailable": "インストール済みフォントの一覧を読み取れません。名前は手入力できます。",
+        "browseLocalEmpty": "一致するフォントがありません",
+        "notInstalledHint": "インストール済みフォントに見つかりません。代替フォントが使われる可能性があります。",
+        "missingGlyphHint": "このフォントには使用可能な基本字形がないため（□や記号になるため）、選択できません。"
       },
       "singleVariant": {
         "lightOnly": "ライトのみ",

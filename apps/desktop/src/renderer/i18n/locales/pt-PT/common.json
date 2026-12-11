@@ -2679,7 +2679,14 @@
         "previewSamples": {
           "ui": "A rápida raposa castanha salta sobre o cão preguiçoso ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"Pré-visualização do tipo de letra do terminal\"\nPré-visualização do tipo de letra do terminal\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "Explorar tipos de letra locais",
+        "browseLocalSearch": "Pesquisar tipos de letra instalados",
+        "browseLocalLoading": "A ler tipos de letra locais…",
+        "browseLocalUnavailable": "Não foi possível ler a lista de tipos de letra instalados. Pode continuar a escrever o nome.",
+        "browseLocalEmpty": "Nenhum tipo de letra correspondente",
+        "notInstalledHint": "Não encontrado na lista de tipos de letra instalados; pode ser usado um tipo de letra alternativo.",
+        "missingGlyphHint": "Este tipo de letra não tem glifos básicos utilizáveis (aparece como quadrados ou símbolos) e não pode ser selecionado."
       },
       "singleVariant": {
         "lightOnly": "Apenas claro",

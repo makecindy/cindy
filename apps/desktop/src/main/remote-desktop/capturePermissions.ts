@@ -3,6 +3,8 @@ import { isTrustedAppRendererWindow, isTrustedCindyRendererWindow } from '../sec
 
 const playbackFullscreenWindows = new WeakSet<BrowserWindow>();
 
+const LOCAL_FONTS_PERMISSION = 'local-fonts';
+
 export function markPlaybackFullscreenWindow(window: BrowserWindow): void {
   playbackFullscreenWindows.add(window);
 }
@@ -26,6 +28,7 @@ export function denyAppDesktopCapture(
     if (!trusted(owner, details, permission)) return false;
     if (permission === 'media')
       return details.mediaType === 'audio' || details.mediaType === 'video';
+    if ((permission as string) === LOCAL_FONTS_PERMISSION) return true;
     return permission === 'clipboard-sanitized-write' || permission === 'fullscreen';
   });
   ses.setPermissionRequestHandler((owner, permission, callback, details) => {
@@ -36,6 +39,10 @@ export function denyAppDesktopCapture(
         Boolean(types?.length && types.every((type) => type === 'audio' || type === 'video')),
       );
     }
-    callback(permission === 'clipboard-sanitized-write' || permission === 'fullscreen');
+    callback(
+      permission === 'clipboard-sanitized-write' ||
+        permission === 'fullscreen' ||
+        (permission as string) === LOCAL_FONTS_PERMISSION,
+    );
   });
 }

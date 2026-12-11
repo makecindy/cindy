@@ -332,6 +332,19 @@ it('denies app display/legacy capture while preserving physical microphone and c
   expect(check(voice, 'fullscreen', '', details)).toBe(false);
   request(voice, 'fullscreen', reply, details);
   expect(reply).toHaveBeenLastCalledWith(false);
+  expect(check(owner, 'local-fonts', '', details)).toBe(true);
+  request(owner, 'local-fonts', reply, details);
+  expect(reply).toHaveBeenLastCalledWith(true);
+  for (const [candidate, requestDetails] of [
+    [null, details],
+    [{ ...owner, kind: 'foreign' }, details],
+    [owner, { ...details, isMainFrame: false }],
+    [owner, { ...details, requestingUrl: 'https://evil.example/' }],
+  ]) {
+    expect(check(candidate, 'local-fonts', '', requestDetails)).toBe(false);
+    request(candidate, 'local-fonts', reply, requestDetails);
+    expect(reply).toHaveBeenLastCalledWith(false);
+  }
   for (const permission of ['automatic-fullscreen', 'notifications', 'geolocation', 'midi', 'hid', 'display-capture', 'unknown']) {
     expect(check(owner, permission, '', details)).toBe(false);
     request(owner, permission, reply, details);

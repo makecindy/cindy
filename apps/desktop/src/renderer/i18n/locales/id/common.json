@@ -2628,7 +2628,14 @@
         "previewSamples": {
           "ui": "Pratinjau font, tajam dan jelas ABC xyz · a/b/c/d · a,b · 0123456789 !?@&",
           "terminal": "$ echo \"Pratinjau font terminal\"\nPratinjau font terminal\n0123456789 0O 1lI"
-        }
+        },
+        "browseLocal": "Jelajahi font lokal",
+        "browseLocalSearch": "Cari font terpasang",
+        "browseLocalLoading": "Membaca font lokal…",
+        "browseLocalUnavailable": "Daftar font terpasang tidak dapat dibaca. Anda tetap bisa mengetik nama font.",
+        "browseLocalEmpty": "Tidak ada font yang cocok",
+        "notInstalledHint": "Tidak ditemukan di daftar font terpasang; font pengganti mungkin dipakai.",
+        "missingGlyphHint": "Font ini tidak memiliki glif dasar yang dapat digunakan (tampil sebagai kotak atau simbol) dan tidak dapat dipilih."
       },
       "singleVariant": {
         "lightOnly": "Hanya terang",
