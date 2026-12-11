@@ -192,9 +192,11 @@ export function useWorkerTeamFavorites({
     }));
   };
 
-  const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeSaveFailures = true): FavoriteMemberField[] =>
-    (favoriteProjectIssues ?? []).filter(({ field, value, source }) => (includeSaveFailures || source !== 'save')
-      && favoriteFieldValue(values, field) === value).map(({ field }) => field);
+  // After the favorite is removed, saving is how the retained draft can retry its project checks.
+  const canRetryOnSave = ({ source }: WorkerFavoriteProjectIssue) => activeId === null || source === 'save';
+  const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeRetryable = true): FavoriteMemberField[] =>
+    (favoriteProjectIssues ?? []).filter((issue) => (includeRetryable || !canRetryOnSave(issue))
+      && favoriteFieldValue(values, issue.field) === issue.value).map(({ field }) => field);
 
   const canSave = (target: Members) => target.every((member) =>
     validateMember(member) && memberAvailable(member) && getIssues(member, false).length === 0);
@@ -284,8 +286,8 @@ export function useWorkerTeamFavorites({
           const checked = byId.get(member.id);
           if (!checked) return member;
           const previous = member.favoriteProjectIssues ?? [];
-          const remaining = previous.filter(({ field, source, value }) =>
-            source !== 'save' || favoriteFieldValue(checked.values, field) !== value);
+          const remaining = previous.filter((issue) =>
+            !canRetryOnSave(issue) || favoriteFieldValue(checked.values, issue.field) !== issue.value);
           const added: WorkerFavoriteProjectIssue[] = checked.fields.flatMap((field) => {
             const value = favoriteFieldValue(checked.values, field);
             return favoriteFieldValue(member.values, field) === value ? [{ field, value, source: 'save' }] : [];

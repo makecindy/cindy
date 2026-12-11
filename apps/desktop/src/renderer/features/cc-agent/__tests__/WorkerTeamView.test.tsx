@@ -1000,6 +1000,45 @@ describe('team favorites', () => {
     expect(submit.mock.calls[0][0].map(({ values }) => values.selectedRole)).toEqual(['tester']);
   });
 
+  it.each(['this window', 'another window'])('retries the directory check after removing a favorite from %s', async (source) => {
+    const directory = '/repo/service';
+    const projectContext = setUpFavoriteStorage();
+    const readProject = projectContext.getMockImplementation()!;
+    let directoryAvailable = false;
+    projectContext.mockImplementation(async (lead, path) => {
+      if (path === directory && !directoryAvailable) throw new Error('Directory check unavailable');
+      return readProject(lead, path);
+    });
+    const favorite = await makeFavorite('Release review', directory, { projectPath: '/repo' });
+    const { submit } = openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+    const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.save' });
+
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: favorite.name })));
+    expect(start().disabled).toBe(true);
+    await act(async () => {
+      if (source === 'this window') fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
+      else expect((await removeOrcaTeamFavorite(ownerId, favorite.id)).ok).toBe(true);
+    });
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
+    expect(start().disabled).toBe(true);
+    expect(save().disabled).toBe(false);
+
+    projectContext.mockClear();
+    await act(async () => fireEvent.click(save()));
+    expect(projectContext).toHaveBeenCalledWith('lead', directory);
+    expect(listOrcaTeamFavorites(ownerId)).toEqual([]);
+    expect(start().disabled).toBe(true);
+    expect(save().disabled).toBe(false);
+
+    directoryAvailable = true;
+    await act(async () => fireEvent.click(save()));
+    expect(listOrcaTeamFavorites(ownerId)[0]?.members[0]).toMatchObject({ workingDir: directory, projectPath: '/repo' });
+    fireEvent.click(start());
+    expect(submit.mock.calls[0]?.[0][0]?.values.project.target).toEqual({ directory });
+  });
+
   it('keeps unsent tasks when the active favorite disappears from the storage subscription', async () => {
     setUpFavoriteStorage();
     const favorite = await makeFavorite('Release review', undefined, { role: 'tester' });
