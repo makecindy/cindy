@@ -17,8 +17,8 @@ import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
 import { legacyCodexAccountHome } from './codex-account-path.js';
 
-function regularFileIdentity(stat: fs.BigIntStats): string | false {
-  return stat.isFile() && stat.nlink === 1n ? `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}` : false;
+function regularFileIdentity(stat: fs.BigIntStats, allowHardLinks = false): string | false {
+  return stat.isFile() && (allowHardLinks || stat.nlink === 1n) ? `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}` : false;
 }
 
 type CredentialSnapshot = { identity: string; bytes: Buffer };
@@ -36,9 +36,9 @@ function snapshotCredentialFile(file: string): CredentialSnapshot | null | false
   }
 }
 
-function credentialFileIdentity(file: string): string | null | false {
+function credentialFileIdentity(file: string, allowHardLinks = false): string | null | false {
   try {
-    return regularFileIdentity(fs.lstatSync(file, { bigint: true }));
+    return regularFileIdentity(fs.lstatSync(file, { bigint: true }), allowHardLinks);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
@@ -428,13 +428,19 @@ async function loginCodexAccount(
       published.set(file, written);
     };
     const ownsPublication = () => [...published].every(([file, identity]) => credentialFileIdentity(path.join(home, file)) === identity);
-    const restorePublication = () => {
+    const restorePublication = (phase: 'interrupted' | 'completed') => {
       if (!published.size && !cacheRemoved) return true;
-      const credentialFiles = published.has('config.toml') ? ['auth.json', 'account.json', 'config.toml'] : ['auth.json', 'account.json'];
+      const identityFiles = ['auth.json', 'account.json'];
+      const interrupted = phase === 'interrupted';
       try {
-        for (const file of credentialFiles) {
+        for (const file of identityFiles) {
+          const target = path.join(home, file);
           const expected = published.get(file) ?? before.get(file)?.identity ?? null;
-          if (credentialFileIdentity(path.join(home, file)) !== expected) return false;
+          if (credentialFileIdentity(target, interrupted) === expected) continue;
+          if (!interrupted || published.has(file)) return false;
+          const previous = before.get(file);
+          const snapshot = snapshotCredentialFile(target);
+          if (!previous || !snapshot || !snapshot.bytes.equals(previous.bytes)) return false;
         }
       } catch {
         return false;
@@ -444,11 +450,16 @@ async function loginCodexAccount(
         const previous = before.get(file);
         if (!previous && identity === null) continue;
         const target = path.join(home, file);
+        const replaceEntry = interrupted && identityFiles.includes(file);
         try {
-          if (credentialFileIdentity(target) !== identity) restored = false;
-          else if (previous) {
-            if (!writeCredentialBytes(target, previous.bytes, identity)) restored = false;
-          } else fs.rmSync(target);
+          if (credentialFileIdentity(target, replaceEntry) !== identity) restored = false;
+          else if (!previous) fs.rmSync(target);
+          else if (replaceEntry) {
+            const staged = path.join(staging, 'restore-' + file);
+            fs.writeFileSync(staged, previous.bytes, { flag: 'wx', mode: 0o600 });
+            if (credentialFileIdentity(target, true) === identity) fs.renameSync(staged, target);
+            else restored = false;
+          } else if (!writeCredentialBytes(target, previous.bytes, identity)) restored = false;
         } catch {
           restored = false;
         }
@@ -458,7 +469,7 @@ async function loginCodexAccount(
     };
     const rollbackCredentials = () => {
       try {
-        if (!ownsPublication() || !restorePublication()) return false;
+        if (!ownsPublication() || !restorePublication('completed')) return false;
         if (getActiveAppSession().generation === owner.generation) {
           broadcastCodexAccountAuthStarted(providerId);
           broadcastCodexAccountAuthReady(providerId);
@@ -481,7 +492,7 @@ async function loginCodexAccount(
       publish('invalidated');
       if (!ownsPublication()) throw new Error('Codex credential publication no longer owns the files');
     } catch (error) {
-      if (!restorePublication()) throw new Error('Codex credential publication failed and could not be fully restored', { cause: error });
+      if (!restorePublication('interrupted')) throw new Error('Codex credential publication failed and could not be fully restored', { cause: error });
       throw error;
     }
     broadcastCodexAccountAuthReady(providerId);

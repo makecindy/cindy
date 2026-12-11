@@ -547,6 +547,45 @@ describe('native Codex account credentials', () => {
     expect(statesAtReady.mock.results[0]?.value).toMatchObject({ authenticated: true, identity: 'person-b@example.test' });
     expect(fs.existsSync(cache)).toBe(false);
   });
+  it.each(['config changed', 'previous auth replaced', 'staged account linked'] as const)('restores the prior account after an interrupted publication: %s', async (interruption) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const auth = path.join(home, 'auth.json');
+    const account = path.join(home, 'account.json');
+    const config = path.join(home, 'config.toml');
+    const shared = path.join(state.root, 'shared-account');
+    const originalAuth = fs.readFileSync(auth);
+    const originalAccount = fs.readFileSync(account);
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{}');
+    const rename = fs.renameSync.bind(fs);
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, target) => {
+      if (target === auth) {
+        if (interruption === 'config changed') fs.writeFileSync(config, 'cli_auth_credentials_store = "file"\nprofile = "test"\n');
+        throw new Error('auth publication interrupted');
+      }
+      rename(source, target);
+      if (target === account && path.basename(source.toString()) === 'publish-account.json') {
+        if (interruption === 'previous auth replaced') {
+          const replacement = path.join(state.root, 'previous-auth');
+          fs.writeFileSync(replacement, originalAuth);
+          rename(replacement, auth);
+        }
+        if (interruption === 'staged account linked') fs.linkSync(account, shared);
+      }
+    });
+    state.raw = credential('person-b');
+    const statesAtReady = vi.fn(() => codexAccountState('account-a'));
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(statesAtReady);
+    await expect(loginCodexAccount('account-a', () => true)).rejects.toThrow(/publication/);
+    expect(fs.readFileSync(auth)).toEqual(originalAuth);
+    expect(fs.readFileSync(account)).toEqual(originalAccount);
+    expect(statesAtReady).toHaveBeenCalledOnce();
+    expect(statesAtReady.mock.results[0]?.value).toMatchObject({ authenticated: true, identity: 'person-a@example.test' });
+    expect(fs.readFileSync(cache, 'utf8')).toBe('{}');
+    if (interruption === 'config changed') expect(fs.readFileSync(config, 'utf8')).toContain('profile = "test"');
+    if (interruption === 'staged account linked') expect(JSON.parse(fs.readFileSync(shared, 'utf8')).label).toBe('person-b@example.test');
+  });
   it('keeps a later login of the same account with identical credentials', async () => {
     const stale = await loginCodexAccount('account-a', () => true);
     const latest = await loginCodexAccount('account-a', () => true);
