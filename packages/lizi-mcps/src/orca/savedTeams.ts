@@ -53,7 +53,7 @@ function toToolTeam({ id, name, revision, members }: OrcaSavedTeam) {
   };
 }
 
-type Members = readonly OrcaTeamFavoriteMember[] | 'current';
+type Members = readonly OrcaTeamFavoriteMember[] | { source: 'current'; workerIds?: readonly string[] };
 export type SavedTeamsToolRequest =
   | { kind: 'list'; id?: string }
   | { kind: 'add'; name: string; members: Members }
@@ -61,13 +61,14 @@ export type SavedTeamsToolRequest =
   | { kind: 'overwrite'; id: string; expectedRevision: number; members: Members }
   | { kind: 'delete'; id: string; expectedRevision: number };
 
-export type SavedTeamsToolErrorCode = 'PERMISSION_DENIED' | 'OWNER_CHANGED' | 'UNSUPPORTED_CAPABILITY' |
+export type SavedTeamsToolErrorCode = 'PERMISSION_DENIED' | 'OWNER_SCOPE_CHANGED' | 'UNSUPPORTED_CAPABILITY' |
   'STORAGE_UNAVAILABLE' | 'NOT_FOUND' | 'INVALID_PARAMS' | 'CONFLICT' | 'LIMIT_REACHED' |
   'MEMBER_CONFIG_UNAVAILABLE' | 'USER_CANCELLED';
 
 export type SavedTeamsToolPort = (
   context: LiziMcpSessionContext & { sessionId: string },
   request: SavedTeamsToolRequest,
+  signal?: AbortSignal,
 ) => Promise<
   | { ok: true; teams: readonly OrcaSavedTeam[] }
   | { ok: false; errorCode: SavedTeamsToolErrorCode; message: string }
@@ -78,12 +79,13 @@ export function registerSavedTeamsTools(
   call: SavedTeamsToolPort,
   getContext: () => LiziMcpSessionContext,
 ): void {
-  const invoke = async (request: SavedTeamsToolRequest) => {
+  const invoke = async (request: SavedTeamsToolRequest, signal?: AbortSignal) => {
     const context = getContext();
-    if (!context.sessionId || context.vendorOptions?.orcaRole === 'worker') {
+    if (!context.sessionId) return errorPayload('CAPABILITY_NOT_AVAILABLE', '无法识别调用任务。');
+    if (context.vendorOptions?.orcaRole === 'worker') {
       return errorPayload('PERMISSION_DENIED', '只有账号持有者的任务可以使用常用团队。');
     }
-    const result = await call({ ...context, sessionId: context.sessionId }, request);
+    const result = await call({ ...context, sessionId: context.sessionId }, request, signal);
     if (!result.ok) return errorPayload(result.errorCode, result.message);
     if (request.kind === 'delete') return okPayload({ saved_team_id: request.id });
     return request.kind === 'list'
@@ -92,42 +94,44 @@ export function registerSavedTeamsTools(
   };
   registry.register({
     name: 'list_saved_teams', category: 'control',
-    description: '列出当前账号在这台任务宿主上的常用团队，包括 ID、revision 和成员设置。\n失败码: NOT_FOUND / PERMISSION_DENIED / OWNER_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 按 ID 选择；有同名条目时，先问用户选哪一条。',
+    description: '列出当前账号在这台任务宿主上的常用团队，包括 ID、revision 和成员设置。\n失败码: NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 按 ID 选择；有同名条目时，先问用户选哪一条。',
     inputShape: { saved_team_id: nonBlank.optional().describe('只读取这个确切 ID；省略则列出全部。') },
-    handler: ({ saved_team_id }) => invoke({ kind: 'list', ...(saved_team_id ? { id: saved_team_id } : {}) }),
+    handler: ({ saved_team_id }, signal) => invoke({ kind: 'list', ...(saved_team_id ? { id: saved_team_id } : {}) }, signal),
   });
   registry.register({
     name: 'save_team', category: 'control',
-    description: '保存或更新当前账号在这台任务宿主上的常用团队。\n失败码: CONFLICT / LIMIT_REACHED / INVALID_PARAMS / MEMBER_CONFIG_UNAVAILABLE / NOT_FOUND / PERMISSION_DENIED / OWNER_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户要求保存或更新常用团队时调用。只保存成员配置，不保存任务、附件或对话；保存当前团队时，成员权限一律记为「跟随默认」。改名和覆盖必须提供确切 ID 与 expected_revision，不按名称匹配。保存不会开启团队、创建成员或派活。',
+    description: '保存或更新当前账号在这台任务宿主上的常用团队。\n失败码: CONFLICT / LIMIT_REACHED / INVALID_PARAMS / MEMBER_CONFIG_UNAVAILABLE / NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户要求保存或更新常用团队时调用。只保存成员配置，不保存任务、附件或对话；保存当前团队时，成员权限一律记为「跟随默认」。改名和覆盖必须提供确切 ID 与 expected_revision，不按名称匹配。保存不会开启团队、创建成员或派活。',
     inputShape: {
       name: name.optional().describe('新增或改名时的名称；覆盖成员时省略。'),
       saved_team_id: nonBlank.optional().describe('改名或覆盖时的确切 ID。'),
       expected_revision: revision.optional().describe('读取该条目时看到的 revision。'),
       members: z.array(member).min(1).max(MAX_ORCA_TEAM_FAVORITE_MEMBERS).optional().describe('要保存的成员配置。'),
       use_current_team: z.literal(true).optional().describe('保存当前团队成员时传 true，不与 members 同用。'),
+      worker_ids: z.array(nonBlank).min(1).max(MAX_ORCA_TEAM_FAVORITE_MEMBERS).optional()
+        .describe('只保存当前团队中的这些 Worker，按给定 ID 顺序；不与 members 同用。'),
     },
-    handler: async ({ name: requestedName, saved_team_id, expected_revision, members, use_current_team }) => {
+    handler: async ({ name: requestedName, saved_team_id, expected_revision, members, use_current_team, worker_ids }, signal) => {
       const invalid = () => errorPayload('INVALID_PARAMS', '新增需要名称和成员；改名或覆盖须同时提供 ID 和 revision，并且每次只改名称或成员。');
-      if (members && use_current_team) return invalid();
-      const source = use_current_team ? 'current' : members?.map(toMember);
+      if ((members && (use_current_team || worker_ids)) || (worker_ids && new Set(worker_ids).size !== worker_ids.length)) return invalid();
+      const source = use_current_team || worker_ids ? { source: 'current' as const, workerIds: worker_ids } : members?.map(toMember);
       if (saved_team_id === undefined && expected_revision === undefined) {
-        return requestedName && source ? invoke({ kind: 'add', name: requestedName, members: source }) : invalid();
+        return requestedName && source ? invoke({ kind: 'add', name: requestedName, members: source }, signal) : invalid();
       }
       if (saved_team_id === undefined || expected_revision === undefined || Boolean(requestedName) === Boolean(source)) return invalid();
       const target = { id: saved_team_id, expectedRevision: expected_revision };
       return requestedName
-        ? invoke({ kind: 'rename', ...target, name: requestedName })
-        : invoke({ kind: 'overwrite', ...target, members: source! });
+        ? invoke({ kind: 'rename', ...target, name: requestedName }, signal)
+        : invoke({ kind: 'overwrite', ...target, members: source! }, signal);
     },
   });
   registry.register({
     name: 'delete_saved_team', category: 'control',
-    description: '删除当前账号在这台任务宿主上的一条常用团队。\n失败码: CONFLICT / NOT_FOUND / USER_CANCELLED / PERMISSION_DENIED / OWNER_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户明确要求删除某一条时调用。必须提供确切 ID 与 expected_revision，不按名称匹配；revision 变化时，重新读取并确认目标。删除不影响正在运行的团队、成员或文件。',
+    description: '删除当前账号在这台任务宿主上的一条常用团队。\n失败码: CONFLICT / NOT_FOUND / USER_CANCELLED / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户明确要求删除某一条时调用。必须提供确切 ID 与 expected_revision，不按名称匹配；revision 变化时，重新读取并确认目标。删除不影响正在运行的团队、成员或文件。',
     inputShape: {
       saved_team_id: nonBlank.describe('要删除的确切 ID。'),
       expected_revision: revision.describe('读取该条目时看到的 revision。'),
     },
-    handler: ({ saved_team_id, expected_revision }) =>
-      invoke({ kind: 'delete', id: saved_team_id, expectedRevision: expected_revision }),
+    handler: ({ saved_team_id, expected_revision }, signal) =>
+      invoke({ kind: 'delete', id: saved_team_id, expectedRevision: expected_revision }, signal),
   });
 }

@@ -300,18 +300,18 @@ class DirectToolSink extends XdtHelperToolRegistry {
       name: string,
       description: string,
       paramsSchema: z.ZodRawShape,
-      cb: XdtHelperToolHandler,
+      cb: (args: Record<string, unknown>, extra?: { signal: AbortSignal }) => ReturnType<XdtHelperToolHandler>,
     ) => void;
     directTool(
       def.name,
       def.description,
       def.inputShape,
-      ((args: Record<string, unknown>) => {
+      (args, extra) => {
         const invoke = () => withToolCallAuthority(this.authorize,
           { sessionId: this.sessionId(), server: 'cindy_orca', tool: def.name, args },
-          () => (def.handler as unknown as XdtHelperToolHandler)(args));
+          () => (def.handler as unknown as XdtHelperToolHandler)(args, extra?.signal));
         return this.withInputAttempt ? this.withInputAttempt(invoke) : invoke();
-      }) as XdtHelperToolHandler,
+      },
     );
   }
 }

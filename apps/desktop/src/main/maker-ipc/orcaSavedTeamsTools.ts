@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { matchDialogueWorkspacePath } from '../localDb/dialogueWorkdirSelfHeal.js';
 import type { SavedTeamsToolErrorCode, SavedTeamsToolPort } from '@cindy/mcps';
 import type { OrcaSavedTeam, OrcaSavedTeamsFailure, OrcaTeamFavoriteMember } from '@cindy/maker-shared/orca-saved-teams';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
@@ -6,7 +8,7 @@ import type { OrcaSavedTeamsService } from './orcaSavedTeamsCore.js';
 
 const errors = {
   PERMISSION_DENIED: '只有账号持有者的任务可以使用常用团队。',
-  OWNER_CHANGED: '账号或任务输入已切换，请重新读取常用团队。',
+  OWNER_SCOPE_CHANGED: '账号或任务输入已切换，请重新读取常用团队。',
   UNSUPPORTED_CAPABILITY: '当前任务宿主不支持常用团队工具。',
   STORAGE_UNAVAILABLE: '无法读取或保存常用团队。',
   NOT_FOUND: '找不到这个 ID 对应的常用团队。',
@@ -22,7 +24,7 @@ const result = (teams: readonly OrcaSavedTeam[]) => ({ ok: true as const, teams 
 
 function storageFailure(reason: OrcaSavedTeamsFailure) {
   switch (reason) {
-    case 'owner-changed': return failure('OWNER_CHANGED');
+    case 'owner-changed': return failure('OWNER_SCOPE_CHANGED');
     case 'not-found': return failure('NOT_FOUND');
     case 'conflict': return failure('CONFLICT');
     case 'limit': return failure('LIMIT_REACHED');
@@ -31,13 +33,35 @@ function storageFailure(reason: OrcaSavedTeamsFailure) {
   }
 }
 
-export function savedTeamMember(worker: OrcaWorkerRecord): OrcaTeamFavoriteMember | undefined {
+type WorkerPlacement = { workerDialogue?: true; workingDir?: string };
+
+export function createSavedTeamWorkerPlacementReader(options: {
+  readSession(id: string): Promise<SessionRowSnapshot | null>;
+  dialogueRoots(): readonly string[];
+}) {
+  return async (worker: OrcaWorkerRecord): Promise<WorkerPlacement | undefined> => {
+    const row = await options.readSession(worker.sessionId);
+    if (row?.status !== 'active') return;
+    if (worker.executionDevice) return worker.executionDevice.workingDir ? { workingDir: worker.executionDevice.workingDir } : {};
+    if (worker.worktreeBranch) return {};
+    const { workingDir, workspaceKind } = row;
+    if (!workingDir || !path.isAbsolute(workingDir)) return;
+    if (workspaceKind === 'project') return { workingDir };
+    if (workspaceKind !== 'dialogue') return;
+    if (options.dialogueRoots().some(root => matchDialogueWorkspacePath(workingDir, root)?.sessionIdSegment === worker.sessionId))
+      return { workerDialogue: true };
+    const lead = await options.readSession(worker.leadSessionId);
+    if (lead?.workspaceKind === 'dialogue' && lead.workingDir && path.relative(lead.workingDir, workingDir) === '') return {};
+    return undefined;
+  };
+}
+
+function savedTeamMember(worker: OrcaWorkerRecord, placement: WorkerPlacement): OrcaTeamFavoriteMember | undefined {
   const { session, executionDevice, modelIdentity } = worker;
   if (executionDevice && !modelIdentity) return;
   const agent = modelIdentity?.agentKind ?? session.agentKind;
   if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'pi' && agent !== 'acp') return;
   const effort = executionDevice ? modelIdentity?.effort : session.effort;
-  const workingDir = executionDevice ? executionDevice.workingDir : worker.worktreeBranch ? undefined : session.workingDir;
   const modelGroup = executionDevice ? modelIdentity?.modelGroupRouteName : session.modelGroupRouteName;
   const agentDeviceId = executionDevice ? modelIdentity?.agentDeviceId : session.agentDeviceId;
   return {
@@ -49,7 +73,7 @@ export function savedTeamMember(worker: OrcaWorkerRecord): OrcaTeamFavoriteMembe
     ...(executionDevice ? { executionDeviceId: executionDevice.deviceId } : { fast: session.fastMode }),
     ...(modelGroup ? { modelGroup } : {}),
     ...(agentDeviceId ? { agentDeviceId } : {}),
-    ...(workingDir ? { workingDir } : {}),
+    ...placement,
   };
 }
 
@@ -58,15 +82,19 @@ export async function admitOrcaSavedTeamsTask(options: {
   readTask(): Promise<SessionRowSnapshot | null>;
   assertOwner(): void;
   assertTaskAllowed?(check: () => void): Promise<void>;
+  captureGroupAccess?(): Promise<{ assertCurrent(): void } | null>;
 }): Promise<(() => void) | undefined> {
   if (!options.isAccountInputCurrent()) return;
+  let groupAccess: Awaited<ReturnType<NonNullable<typeof options.captureGroupAccess>>> = null;
   const check = () => {
     options.assertOwner();
+    if (groupAccess) groupAccess.assertCurrent();
     if (!options.isAccountInputCurrent()) throw new Error('Saved teams caller changed');
   };
   check();
   const row = await options.readTask();
   if (!row || row.status !== 'active' || row.orcaRole === 'worker' || row.orcaRemoteLead || row.remoteHostId) return;
+  groupAccess = await options.captureGroupAccess?.() ?? null;
   await options.assertTaskAllowed?.(check);
   check();
   return check;
@@ -76,14 +104,20 @@ export function createOrcaSavedTeamsToolPort(options: {
   admit(context: Parameters<SavedTeamsToolPort>[0]): Promise<(() => void) | undefined>;
   service(): OrcaSavedTeamsService | undefined;
   readWorkers(id: string): Promise<readonly OrcaWorkerRecord[]>;
-  confirmDelete(id: string, target: OrcaSavedTeam): Promise<boolean>;
+  readWorkerPlacement(worker: OrcaWorkerRecord): Promise<WorkerPlacement | undefined>;
+  confirmDelete(id: string, target: OrcaSavedTeam, signal?: AbortSignal): Promise<boolean>;
 }): SavedTeamsToolPort {
-  return async (context, request) => {
+  return async (context, request, signal) => {
     const id = context.sessionId;
     let check: (() => void) | undefined;
     try {
-      check = await options.admit(context);
-      if (!check) return failure('PERMISSION_DENIED');
+      signal?.throwIfAborted();
+      const checkAdmission = await options.admit(context);
+      if (!checkAdmission) return failure('PERMISSION_DENIED');
+      check = () => {
+        signal?.throwIfAborted();
+        checkAdmission();
+      };
       check();
       const service = options.service();
       if (!service) return failure('UNSUPPORTED_CAPABILITY');
@@ -98,7 +132,7 @@ export function createOrcaSavedTeamsToolPort(options: {
         }
         if (!selected) return failure('NOT_FOUND');
         if (selected.revision !== request.expectedRevision) return failure('CONFLICT');
-        const approved = await options.confirmDelete(id, selected).catch(() => false);
+        const approved = await options.confirmDelete(id, selected, signal).catch(() => false);
         check();
         if (!approved) return failure('USER_CANCELLED');
         const applied = await service.apply(request, check);
@@ -107,10 +141,21 @@ export function createOrcaSavedTeamsToolPort(options: {
       }
 
       let operation;
-      if (request.kind !== 'rename' && request.members === 'current') {
-        const members = (await options.readWorkers(id)).map(savedTeamMember);
+      if (request.kind !== 'rename' && 'source' in request.members) {
+        const workers = (await options.readWorkers(id)).filter(worker => worker.leadSessionId === id);
         check();
-        if (!members.length || members.some(member => !member)) return failure('MEMBER_CONFIG_UNAVAILABLE');
+        const byId = new Map(workers.map(worker => [worker.id, worker]));
+        const selected = request.members.workerIds ? request.members.workerIds.map(workerId => byId.get(workerId)) : workers;
+        if (!selected.length || selected.some(worker => !worker)) return failure('MEMBER_CONFIG_UNAVAILABLE');
+        const members: OrcaTeamFavoriteMember[] = [];
+        for (const worker of selected) {
+          if (!worker) return failure('MEMBER_CONFIG_UNAVAILABLE');
+          const placement = await options.readWorkerPlacement(worker);
+          check();
+          const member = placement && savedTeamMember(worker, placement);
+          if (!member) return failure('MEMBER_CONFIG_UNAVAILABLE');
+          members.push(member);
+        }
         operation = { ...request, members };
       } else {
         operation = request;
@@ -121,8 +166,9 @@ export function createOrcaSavedTeamsToolPort(options: {
       const selected = applied.snapshot.favorites.find(team => team.id === applied.valueId);
       return selected ? result([selected]) : failure('STORAGE_UNAVAILABLE');
     } catch {
+      if (signal?.aborted) return failure('USER_CANCELLED');
       if (!check) return failure('PERMISSION_DENIED');
-      try { check(); } catch { return failure('OWNER_CHANGED'); }
+      try { check(); } catch { return failure('OWNER_SCOPE_CHANGED'); }
       return failure('STORAGE_UNAVAILABLE');
     }
   };

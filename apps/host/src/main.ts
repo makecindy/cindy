@@ -134,7 +134,7 @@ import { DEFAULT_APPEARANCE_SETTINGS } from '../../desktop/src/shared/appearance
 import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { hostRuntimeLayout } from './runtime-layout.mjs';
+import { hostRuntimeLayout, hostSavedTeamsToolsEnabled } from './runtime-layout.mjs';
 import { createHostServerApi, requestAccountDeviceDirectory, type DeviceDirectoryReadGuard } from './server-api.js';
 import { createHostEnterpriseQuotaReader, HOST_USAGE_CLAUDE_ACCOUNT_CHANGED } from './agent/enterprise-quota.js';
 import {
@@ -1424,7 +1424,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
     approval: orcaWorkerApproval,
-    ...(process.env.VITE_CINDY_ORCA_TEAM_MODE === '1' ? { savedTeams: {
+    ...(hostSavedTeamsToolsEnabled(layout, process.env.VITE_CINDY_ORCA_TEAM_MODE) ? { savedTeams: {
       service: () => getHostOrcaSavedTeamsService(hostAssemblyContext),
       captureAccountInput(id: string, instance: string) {
         const inputId = inputQueue.acceptedInputProvenance(id)?.clientId;
@@ -1436,10 +1436,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           (!groupInput || Boolean(hostGroupTools.readOwnerSource(id, groupInput))) &&
           inputQueue.isActiveInputAccountScoped(id) && agentGraph?.maker.getSession(id)?.instanceId === instance;
       },
-      confirmDelete: (id: string, target: { id: string; name: string; revision: number }) =>
+      confirmDelete: (id: string, target: { id: string; name: string; revision: number }, signal?: AbortSignal) =>
         createTaskActionConfirmation({ getSession: sessionId => agentGraph?.maker.getSession(sessionId), t: i18n.t })(
           id, 'delete_saved_team', { saved_team_id: target.id, name: target.name, expected_revision: target.revision },
-          { server: 'cindy_orca' }),
+          { server: 'cindy_orca' }, signal),
     } } : {}),
     readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },

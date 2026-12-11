@@ -1,4 +1,5 @@
-import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort } from '../maker-ipc/orcaSavedTeamsTools.js';
+import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
+import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../maker-ipc/orcaSavedTeamsTools.js';
 import { getDesktopOrcaSavedTeamsService, supportsDesktopOrcaSavedTeamsTools } from '../maker-ipc/orcaSavedTeamsIpc.desktop.js';
 import { listWorkersByLead, orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
@@ -2666,8 +2667,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       savedTeams: createOrcaSavedTeamsToolPort({
         service: getDesktopOrcaSavedTeamsService,
         readWorkers: listWorkersByLead,
-        confirmDelete: (id, target) => confirmTaskAction(id, 'delete_saved_team',
-          { saved_team_id: target.id, name: target.name, expected_revision: target.revision }, { server: 'cindy_orca' }),
+        readWorkerPlacement: createSavedTeamWorkerPlacementReader({ readSession: getSessionRowSnapshotStrict, dialogueRoots: dialogueWorkspaceRoots }),
+        confirmDelete: (id, target, signal) => confirmTaskAction(id, 'delete_saved_team',
+          { saved_team_id: target.id, name: target.name, expected_revision: target.revision }, { server: 'cindy_orca' }, signal),
         async admit(context) {
           const id = context.sessionId;
           const db = tryGetDbClient();
@@ -2687,6 +2689,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 throw new Error('Saved teams owner changed');
             },
             readTask: () => getSessionRowSnapshotStrict(id),
+            captureGroupAccess: () => sharedTaskCallerAccess.captureGroupAccess(context),
             async assertTaskAllowed() {
               if (await resolveHelperSurface(db, id) === 'restricted') throw new Error('Task cannot access account data');
             },

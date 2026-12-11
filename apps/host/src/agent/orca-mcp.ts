@@ -20,7 +20,8 @@ import {
   type OrcaDiagnosticsDeps,
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
-import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsTools.js';
+import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
+import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamWorkerPlacementReader } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsTools.js';
 import type { OrcaSavedTeamsService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsCore.js';
 import { readOrcaReportRecord } from '../../../desktop/src/main/maker-ipc/orcaReportRecord.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
@@ -42,7 +43,7 @@ interface OrcaMcpPorts {
   savedTeams?: {
     service(): OrcaSavedTeamsService | undefined;
     captureAccountInput(id: string, instance: string): (() => boolean) | undefined;
-    confirmDelete(id: string, target: { id: string; name: string; revision: number }): Promise<boolean>;
+    confirmDelete(id: string, target: { id: string; name: string; revision: number }, signal?: AbortSignal): Promise<boolean>;
   };
   getMaker(): Maker;
   readProviderViews(): Promise<ProviderView[]>;
@@ -98,6 +99,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     ...(savedTeams ? { savedTeams: createOrcaSavedTeamsToolPort({
       service: savedTeams.service,
       readWorkers: store.listWorkersByLead,
+      readWorkerPlacement: createSavedTeamWorkerPlacementReader({ readSession: getSessionRowSnapshotStrict, dialogueRoots: dialogueWorkspaceRoots }),
       confirmDelete: savedTeams.confirmDelete,
       async admit(context) {
         if (!context.sessionInstanceId) return;

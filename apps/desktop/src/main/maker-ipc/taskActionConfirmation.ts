@@ -7,11 +7,12 @@ export function createTaskActionConfirmation(deps: {
   getSession(id: string): Session | undefined;
   t(key: string): string;
 }) {
-  return async (sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation): Promise<boolean> => {
+  return async (sessionId: string, tool: string, args: unknown, context?: TaskActionConfirmation, requestSignal?: AbortSignal): Promise<boolean> => {
     const session = deps.getSession(sessionId);
-    if (!session) return false;
+    if (!session || requestSignal?.aborted) return false;
     const controller = new AbortController();
     const unsubscribe = session.onStatusChange(status => { if (status !== 'active') controller.abort(); });
+    const signal = requestSignal ? AbortSignal.any([controller.signal, requestSignal]) : controller.signal;
     const input = structuredClone(args) as Record<string, unknown>;
     const request: Extract<InteractionRequest, { kind: 'permission' }> = {
       kind: 'permission', requestId: randomUUID(), title: deps.t('taskActionConfirmation.title'),
@@ -21,8 +22,8 @@ export function createTaskActionConfirmation(deps: {
     };
     try {
       const result = await session.runHostInteraction(request,
-        () => requestHostInteraction(session, request, controller.signal));
-      return result.kind === 'permission' && result.behavior === 'allow';
+        () => requestHostInteraction(session, request, signal));
+      return !signal.aborted && result.kind === 'permission' && result.behavior === 'allow';
     } finally { unsubscribe(); }
   };
 }
