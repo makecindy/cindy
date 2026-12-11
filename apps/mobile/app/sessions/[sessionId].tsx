@@ -7187,17 +7187,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {
-            const saved = record;
-            await mobileDurableOutbox.add(saved, handoff ? () => handoff.release(true, {
-              adopt: (localId) => {
-                const slot = item.slotByLocalId[localId];
-                if (slot === undefined) return null;
-                return {
-                  key: outboxUploadAdoptionKey(saved, slot),
-                  prefix: outboxUploadAdoptionPrefix(saved),
-                };
-              },
-            }) : undefined);
+            if (handoff && pendingSources.length > 0) {
+              const saved = record;
+              await mobileDurableOutbox.add(saved, () => handoff.release(true, {
+                adopt: (localId) => {
+                  const slot = item.slotByLocalId[localId];
+                  if (slot === undefined) return null;
+                  return {
+                    key: outboxUploadAdoptionKey(saved, slot),
+                    prefix: outboxUploadAdoptionPrefix(saved),
+                  };
+                },
+              }));
+            } else {
+              await mobileDurableOutbox.add(record);
+            }
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
