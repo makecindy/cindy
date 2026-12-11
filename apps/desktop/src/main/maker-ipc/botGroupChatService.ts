@@ -183,8 +183,6 @@ export interface BotGroupChatServiceDeps {
   onChatGroupAttention?: (groupId: string, input: import('../agent-island/groupChat.js').AgentIslandGroupChatInput | null, current: () => boolean) => void;
   onAccountPreferenceChanged?: (key: string) => void;
   onAccountChangesResumed?: (missed: boolean) => void;
-  readGroupFailureAcknowledgements?: () => Readonly<Record<string, number>>;
-  onGroupFailureAcknowledged?: (listener: (groupIds: readonly string[]) => void) => () => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -208,6 +206,7 @@ export interface BotGroupStepSettledEvent {
   memberBotIds: string[];
   planId: string;
   position: number;
+  botId?: string;
   botName: string;
   task: string;
   outcome: 'done' | 'failed';
@@ -1423,6 +1422,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
           memberBotIds: members.map((member) => member.botId),
           planId,
           position,
+          botId: step.botId,
           botName: authorName,
           task: step.task,
           outcome: outcome.kind,

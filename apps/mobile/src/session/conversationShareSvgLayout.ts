@@ -523,6 +523,7 @@ function markdownBlockParts(
     case "code":
     case "math":
     case "mermaid":
+    case "svg":
       return [{ text: block.text }];
   }
 }

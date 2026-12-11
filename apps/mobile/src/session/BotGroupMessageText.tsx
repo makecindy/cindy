@@ -14,6 +14,7 @@ import { HighlightedCodeText } from './HighlightedCodeText';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
+import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import type { BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
 import { Text } from '@/components/AppText';
@@ -250,6 +251,12 @@ function renderBlock(block: MobileMarkdownBlock, styles: Styles, options: BodyOp
           onPress={event => { event?.stopPropagation?.(); options.onOpenDiagram?.(block.text); }} testID="botGroup.openDiagram" /> : null}
       </View>;
       return renderSourceBlock(block, styles, selectable);
+    case 'svg': {
+      const sourceBlock = { type: 'code', key: block.key, language: 'svg', text: block.text } as const;
+      if (!options.richContent) return renderBlock(sourceBlock, styles, options, diagramLabel, context);
+      return <SvgFenceBlock key={block.key} text={block.text} interactive={options.interactive !== false}
+        source={renderBlock({ ...sourceBlock, key: `${block.key}:source` }, styles, options, diagramLabel, context)} />;
+    }
     case 'math':
       if (options.richContent) return <MathFormulaWebView active={options.active} key={block.key} source={block.text} testID="botGroup.mathFormula" />;
       return renderSourceBlock(block, styles, selectable);

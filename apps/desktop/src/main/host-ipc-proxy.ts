@@ -76,6 +76,7 @@ interface CallerScope {
 interface CallerDocument extends CallerScope { readonly id: string }
 
 export interface HostIpcProxy {
+  supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
   captureEvent(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): () => Promise<void>;
   invalidate(): void;
@@ -500,9 +501,23 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (reply.status !== 200) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
   }, stream => { if (deps.modelConnection?.() === stream) deps.reconnectModelStream?.(); });
   return {
+    async supports(entry) {
+      try {
+        const instance = instanceId ?? await attach();
+        if (!instance) return null;
+        const generation = connectionGeneration;
+        const { entries } = await negotiated(instance);
+        if (instance !== instanceId || generation !== connectionGeneration) return null;
+        return !mismatched.has(entry.channel) && entries.get(entry.channel) === hostIpcFingerprint(entry);
+      } catch (error) {
+        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
+        return null;
+      }
+    },
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: { ...deps.readOwner() } };
+      if (entry.channel === 'maker:review:start' && (args[0] as { step?: string } | null)?.step === 'observe') manifest = null;
       if (isModelPageChannel(entry.channel)) {
         const stream = deps.modelConnection?.();
         if (!document?.id || !stream || !matchesHostIpcOwnerStamp(before.owner, stream.owner)
@@ -633,7 +648,7 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: HostIpcProxy;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate'>;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;

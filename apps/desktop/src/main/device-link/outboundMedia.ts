@@ -14,6 +14,7 @@ export function withPeerAttachmentUpload<T>(upload: PeerUpload, operation: () =>
 }
 
 import { createLogger } from '../logger';
+import { recordMediaUploadDiagnostic } from '../log-upload/diagnosticSink';
 import * as imageCacheStore from '../imageCacheStore.desktop';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop';
 import { uploadLocalFile, uploadBuffer, removeRemote, mimeOf, type UploadResult } from './mediaTransfer.desktop';
@@ -231,9 +232,24 @@ async function uploadAttachmentOnce(
   const key = sourceRefKey(src);
   const cached = key ? refMap.get(key) : undefined;
   if (cached) return cached;
-  const ref = await uploadAttachment(src);
+  let ref: string;
+  try {
+    ref = await uploadAttachment(src);
+  } catch (error) {
+    recordMediaUploadDiagnostic({
+      error,
+      mediaType: (src as { type?: unknown }).type === 'image' ? 'image' : 'file',
+      sizeBytes: attachmentSizeHint(src),
+    });
+    throw error;
+  }
   if (key) refMap.set(key, ref);
   return ref;
+}
+
+function attachmentSizeHint(src: AttachmentSource): number | undefined {
+  if (typeof src.base64 !== 'string' || !src.base64) return undefined;
+  return Math.floor((src.base64.length * 3) / 4);
 }
 
 async function rewriteMessage(
