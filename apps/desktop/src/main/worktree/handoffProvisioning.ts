@@ -91,6 +91,7 @@ interface ActiveAttempt {
   handedOffToBackground: boolean;
   cancelled: boolean;
   yieldedToOtherOwner?: boolean;
+  bound?: boolean;
   assertCurrent?: () => void;
   progress?: WorktreeProvisioningProgress;
   lastProgressEmitAt?: number;
@@ -369,6 +370,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       entries.delete(sessionId);
       foreignEntries.delete(sessionId);
       persistToDisk();
+      attempt.bound = true;
       ports.onWorktreeBound?.(sessionId, result.meta);
       emitChange(sessionId, null);
       ports.setProvisioningLock(sessionId, false);
@@ -691,6 +693,9 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           }
           throw error;
         }
+        if (attempt.bound) return { ok: true };
+        if (entry.error) return { ok: false, errorCode: 'INTERNAL', message: entry.error };
+        return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '账号或任务状态已变化。' };
       }
       return { ok: true, snapshot };
     },

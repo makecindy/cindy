@@ -8,6 +8,7 @@ export interface TidyTurnResources {
   archive(sessionId: string): Promise<unknown>;
   warn(message: string, fields: Record<string, unknown>): void;
   assertCurrent?(): void;
+  assertCleanupCurrent(): void;
 }
 
 const TIDY_TURN_MIN_TIMEOUT_MS = 6 * 60 * 1000;
@@ -31,7 +32,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
 
   const ephemeralId = `global-memory-tidy-${randomUUID()}`;
   resources.assertCurrent?.();
-  const session = await maker.createSession({
+  const sessionOptions: Parameters<Maker['createSession']>[0] = {
     id: ephemeralId,
     agentKind: route.agentKind,
     model: route.model,
@@ -44,9 +45,12 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     makerMemoryEnabled: false,
     makerMemorySwitchOwned: true,
     title: 'Global Memory & Skill Tidy',
-  });
+  };
+  const session = resources.assertCurrent
+    ? await maker.createSession(sessionOptions, undefined, { assertStartCurrent: () => resources.assertCurrent?.(), onCreated() {} })
+    : await maker.createSession(sessionOptions);
   try {
-    resources.assertCurrent?.();
+    resources.assertCleanupCurrent();
     await resources.hide(session.id);
   } catch (error) {
     resources.warn('failed to hide ephemeral global tidy session', { sessionId: session.id, error: String(error) });
@@ -110,7 +114,10 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
     }, turnTimeoutMs);
 
     resources.assertCurrent?.();
-    const sendOutcome = await session.send({ type: 'user', content: input.prompt });
+    const sendAdmission: [{ onDispatching(): void }] | [] = resources.assertCurrent
+      ? [{ onDispatching: () => resources.assertCurrent?.() }]
+      : [];
+    const sendOutcome = await session.send({ type: 'user', content: input.prompt }, ...sendAdmission);
     assertSendDispatched(sendOutcome, 'global-memory-tidy');
 
     await turnFinished;
@@ -132,7 +139,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
       resources.warn('failed to close ephemeral global tidy session', { sessionId: session.id, error: String(error) });
     });
     try {
-      resources.assertCurrent?.();
+      resources.assertCleanupCurrent();
       await resources.archive(session.id);
     } catch (error) {
       resources.warn('failed to auto-archive ephemeral global tidy session', { sessionId: session.id, error: String(error) });

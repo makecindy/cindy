@@ -63,6 +63,7 @@ export function createScheduleWebhooksCore(admission: DomainAdmission | undefine
         ...resources.options,
         remote: remote && {
           ...remote, isAdmitted,
+          runInReceiverContext: work => active.exit(work),
           getAccessToken: () => { assertCurrent(); return remote.getAccessToken(); },
           refreshAccessToken: () => { assertCurrent(); return remote.refreshAccessToken(); },
           fetch: (...args) => { assertCurrent(); return remote.fetch(...args); },

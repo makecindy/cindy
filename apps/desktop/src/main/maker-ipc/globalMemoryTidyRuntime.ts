@@ -248,21 +248,26 @@ export function getGlobalMemoryTidyCoordinator(): GlobalMemoryTidyCoordinator {
     return activeCoordinator.coordinator;
   }
   activeCoordinator?.coordinator.stop();
+  const assertCurrent = (expectedOwnerRoot: string) => {
+    if (activeOwnerScopeKey() !== scope || ownerScopedUserDataPath() !== expectedOwnerRoot) {
+      throw new Error('OWNER_CHANGED');
+    }
+  };
   const coordinator = createGlobalMemoryTidyCoordinator({
     readOwnerRoot: () => ownerScopedUserDataPath(),
-    assertCurrent: (expectedOwnerRoot: string) => {
-      if (activeOwnerScopeKey() !== scope || ownerScopedUserDataPath() !== expectedOwnerRoot) {
-        throw new Error('OWNER_CHANGED');
-      }
-    },
+    assertCurrent,
     listLocalTeammates: () => listLocalTeammatesForTidy(ownerScopedUserDataPath(), {
       demotedBotIds: () => companionHomes.snapshot().demotedBotIds, readProfile: readBotSettingsProfile,
     }),
     countHumanMessages: countHumanMessagesSince,
-    executeTidyPrompt: input => executeGlobalTidyPrompt({
-      getMaker: getMakerIfReady, resolveRoute: resolveTidyRoute, hide: hideTidySessionInDb, archive: archiveSessionInDb,
-      warn: (message, fields) => log.warn(message, fields),
-    }, input),
+    executeTidyPrompt: input => {
+      const root = ownerScopedUserDataPath();
+      return executeGlobalTidyPrompt({
+        getMaker: getMakerIfReady, resolveRoute: resolveTidyRoute, hide: hideTidySessionInDb, archive: archiveSessionInDb,
+        warn: (message, fields) => log.warn(message, fields),
+        assertCleanupCurrent: () => assertCurrent(root),
+      }, input);
+    },
     hasConcurrentActivity: hasConcurrentTeammateActivity,
     globalSkillsDir: path.join(app.getPath('home'), '.agents', 'skills'),
     async snapshotTeammate(botId: string, workspace: string, label: string): Promise<void> {

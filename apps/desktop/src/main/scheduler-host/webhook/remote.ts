@@ -49,6 +49,7 @@ export interface RemoteWebhookQuota {
 
 export interface ScheduleWebhookRemoteDeps {
   isAdmitted?(): boolean;
+  runInReceiverContext?<Result>(work: () => Result): Result;
   onGithubAuthorized?(grant: GithubUserGrant): Promise<void>;
   onGithubDisconnected?(): Promise<void>;
   onGithubBatch?(batch: RemoteWebhookBatch, isCurrent: () => boolean): Promise<void>;
@@ -870,10 +871,10 @@ export class ScheduleWebhookRemote {
       ? connectionBackoffDelayMs(this.reconcileFailures - 1, { baseMs: RECONCILE_RETRY_MS, maxMs: RECONCILE_RETRY_MAX_MS })
       : RECONCILE_RETRY_MS;
     const delayMs = Math.max(backoffMs, this.rateLimitedUntil - Date.now());
-    this.retryTimer = setTimeout(() => {
+    this.retryTimer = this.runInReceiverContext(() => setTimeout(() => {
       this.retryTimer = null;
       void this.enqueueReconcile().catch(() => undefined);
-    }, delayMs);
+    }, delayMs));
     this.retryTimer.unref?.();
   }
 
@@ -882,8 +883,13 @@ export class ScheduleWebhookRemote {
   }
 
   private updateConnection(): void {
-    if (this.running && (this.wanted.size > 0 || (this.github.login && (this.githubPrs.length > 0 || this.githubAutomations.size > 0))) && !this.suspended && !this.replaced) void this.connect();
-    else this.closeSocket();
+    if (this.running && (this.wanted.size > 0 || (this.github.login && (this.githubPrs.length > 0 || this.githubAutomations.size > 0))) && !this.suspended && !this.replaced) {
+      void this.runInReceiverContext(() => this.connect());
+    } else this.closeSocket();
+  }
+
+  private runInReceiverContext<Result>(work: () => Result): Result {
+    return this.deps.runInReceiverContext ? this.deps.runInReceiverContext(work) : work();
   }
 
   private async connect(): Promise<void> {
@@ -968,10 +974,10 @@ export class ScheduleWebhookRemote {
 
   private scheduleReconnect(): void {
     if (!this.running || this.replaced || this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => {
+    this.reconnectTimer = this.runInReceiverContext(() => setTimeout(() => {
       this.reconnectTimer = null;
       this.updateConnection();
-    }, connectionBackoffDelayMs(this.attempt));
+    }, connectionBackoffDelayMs(this.attempt)));
     this.reconnectTimer.unref?.();
     this.attempt += 1;
   }

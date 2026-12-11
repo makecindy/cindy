@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { ClaudeCodeAgent, Maker } from '@cindy/maker-core';
+import { ClaudeCodeAgent, Maker, type Session } from '@cindy/maker-core';
 import { OwnerSessionStorage } from '../../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { Scheduler } from '@cindy/maker-scheduler';
 import Database from 'better-sqlite3';
@@ -22,6 +22,7 @@ import { createHandoffProvisioningService } from '../../../../desktop/src/main/w
 import { newRecycleRecord, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
 import { GLOBAL_MEMORY_TIDY_STATE_FILE } from '../../../../desktop/src/main/maker-ipc/globalMemoryTidy.js';
 import { countHumanMessagesSince } from '../../../../desktop/src/main/maker-ipc/memoryTidyQueriesCore.js';
+import { executeGlobalTidyPrompt } from '../../../../desktop/src/main/maker-ipc/memoryTidyTurnCore.js';
 
 function fixture(t: test.TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'domain-maintenance-'));
@@ -156,6 +157,37 @@ test('tidy uses the account database and only publishes prepared state while its
   assert.deepEqual(await ops['maker:memory:reset']('codex'), { removedEntries: 1 });
 });
 
+test('tidy checks admission at dispatch and cleans up the created session without the retired request lease', async () => {
+  const preparation = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let current = true;
+  const lifecycle: string[] = [];
+  const session = {
+    id: 'tidy-fixture',
+    onEvent: () => () => {},
+    send: async (_message: unknown, opts?: Parameters<Session['send']>[1]) => {
+      preparation.resolve();
+      await resume.promise;
+      opts?.onDispatching?.();
+      assert.fail('provider dispatch after retirement');
+    },
+  } as Pick<Session, 'id' | 'onEvent' | 'send'> as Session;
+  const turn = executeGlobalTidyPrompt({
+    getMaker: () => ({ createSession: async () => session, closeSession: async () => { lifecycle.push('close'); } }),
+    resolveRoute: async () => ({ agentKind: 'codex', model: 'fixture' }),
+    hide: async () => { lifecycle.push('hide'); },
+    archive: async () => { lifecycle.push('archive'); },
+    warn: message => assert.fail(message),
+    assertCurrent() { if (!current) throw new Error('retired request'); },
+    assertCleanupCurrent() {},
+  }, { prompt: 'tidy', workingDir: os.tmpdir(), extraDirs: [], writableDirs: [] });
+  await preparation.promise;
+  current = false;
+  resume.resolve();
+  assert.deepEqual(await turn, { ok: false, output: 'retired request', sessionId: session.id });
+  assert.deepEqual(lifecycle, ['hide', 'close', 'archive']);
+});
+
 test('a lease retired during provisioning lookup cannot delete a pending retry record', async t => {
   const { root, options, controls } = fixture(t);
   const file = path.join(root, 'worktree-provisioning.json');
@@ -216,6 +248,53 @@ test('a cloud release checks the request lease after token lookup before sending
   current = true;
   await service.operations['maker:schedule:webhook-release']('whk_endpoint');
   assert.deepEqual(requests, ['DELETE /api/v1/account/endpoints/whk_endpoint']);
+});
+
+test('webhook reconciliation retries with the receiver lease after the management request lease ends', { timeout: 5_000 }, async t => {
+  const { options } = fixture(t);
+  let requestCurrent = true;
+  let failNext = false;
+  const calls: string[] = [];
+  const service = assembleWorktreeAutomation({
+    ...options,
+    admission: { withLease: (key, work) => work({ assertCurrent() {
+      if (key === 'maker:schedule:webhook-release' && !requestCurrent) throw new Error('retired release request');
+    } }) },
+    webhooks: { ...options.webhooks, options: { remote: {
+      baseUrl: () => 'http://127.0.0.1:1', isSignedIn: () => true, logger: {},
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        calls.push(new URL(url).pathname);
+        if (failNext) {
+          failNext = false;
+          return new Response(null, { status: 503 });
+        }
+        return Response.json(url.endsWith('/released') ? { released: [] } : { endpoints: [] });
+      },
+      getAccessToken: async () => 'fixture', refreshAccessToken: async () => false, socketOptions: async () => ({}),
+    } } },
+  });
+  t.after(() => service.stopWebhookReceiver());
+  await service.startWebhookReceiver();
+  const retried = Promise.withResolvers<void>();
+  const setRealTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay?: number) => {
+    if (delay === undefined || delay < 48_000 || delay > 60_000) return setRealTimeout(callback, delay);
+    const timer = setRealTimeout(() => {
+      callback();
+      setImmediate(retried.resolve);
+    });
+    timer.unref = () => timer;
+    return timer;
+  });
+  calls.length = 0;
+  failNext = true;
+  await service.operations['maker:schedule:webhook-release']('whk_endpoint');
+  assert.equal(calls.length, 1);
+  requestCurrent = false;
+  await retried.promise;
+  assert.deepEqual(calls.slice(0, 2), ['/api/v1/endpoints', '/api/v1/endpoints']);
 });
 
 test('retiring the startup lease during the schedule scan prevents cloud requests and preserves orphan secrets', async t => {

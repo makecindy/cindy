@@ -9,7 +9,7 @@ import { admittedOperation, type AdmissionLease, type DomainAdmission } from './
 export interface MemoryMaintenanceResources {
   getMaker(): Pick<Maker, 'resetAgentMemory'>;
   profiles: TidyProfileResources;
-  turn: Omit<TidyTurnResources, 'assertCurrent'>;
+  turn: Omit<TidyTurnResources, 'assertCurrent' | 'assertCleanupCurrent'>;
   tidy: Pick<GlobalMemoryTidyCoordinatorDeps, 'readOwnerRoot' | 'assertCurrent' | 'globalSkillsDir' | 'snapshotTeammate' | 'log'>;
 }
 
@@ -24,7 +24,17 @@ export function createMemoryMaintenanceCore(admission: DomainAdmission | undefin
     },
     countHumanMessages: countHumanMessagesSince,
     hasConcurrentActivity: hasConcurrentTeammateActivity,
-    executeTidyPrompt: input => executeGlobalTidyPrompt({ ...resources.turn, assertCurrent: () => active.getStore()?.assertCurrent() }, input),
+    executeTidyPrompt: input => {
+      const root = resources.tidy.readOwnerRoot();
+      if (!root) throw new Error('Account not ready');
+      const lease = active.getStore();
+      const assertCleanupCurrent = () => resources.tidy.assertCurrent(root);
+      return executeGlobalTidyPrompt({
+        ...resources.turn,
+        assertCurrent: () => { lease?.assertCurrent(); assertCleanupCurrent(); },
+        assertCleanupCurrent,
+      }, input);
+    },
     assertCurrent(root) {
       active.getStore()?.assertCurrent();
       resources.tidy.assertCurrent(root);
