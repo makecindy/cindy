@@ -127,6 +127,34 @@ it.each([
   ).rejects.toMatchObject({ message: `[PRECONDITION_FAILED] ${message}` });
   expect(await readdir(root)).toEqual(['keep']);
 });
+it('retains the partial clone when its process tree exit was not confirmed', async () => {
+  const d = deps();
+  d.git.mockImplementationOnce(async (args) => {
+    await writeFile(path.join(args[args.length - 1]!, 'partial'), 'incomplete');
+    throw new GitRunError({ args, timeoutMs: 300_000, cloneStalled: true,
+      cloneCleanupSafe: false, exitCode: null, stdout: '', stderr: '' });
+  });
+  await expect(prepareNewProject({ name: 'stalled', repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d))
+    .rejects.toThrow('Git reported no clone progress for 5 minutes');
+  expect(await readFile(path.join(root, 'stalled', 'partial'), 'utf8')).toBe('incomplete');
+});
+it.each(['selected', 'replaced'] as const)('preserves a %s directory after confirmed clone termination', async (kind) => {
+  const folder = path.join(root, 'stalled');
+  if (kind === 'selected') await mkdir(folder);
+  const d = deps();
+  d.git.mockImplementationOnce(async () => {
+    if (kind === 'replaced') {
+      await fs.rename(folder, path.join(root, 'original'));
+      await mkdir(folder);
+    }
+    await writeFile(path.join(folder, 'keep'), 'belongs to another owner');
+    throw new GitRunError({ args: ['clone'], cloneCleanupSafe: true, timeoutMs: 300_000,
+      exitCode: null, stdout: '', stderr: '' });
+  });
+  await expect(prepareNewProject({ name: 'stalled', directory: kind === 'selected' ? folder : undefined,
+    repositoryUrl: 'https://gitlab.com/g/repo' }, () => {}, d)).rejects.toThrow('timed out');
+  expect(await readFile(path.join(folder, 'keep'), 'utf8')).toBe('belongs to another owner');
+});
 it('preserves the clone timeout without retrying a busy directory by path', async () => {
   const d = deps();
   d.git.mockImplementationOnce(async (args) => {

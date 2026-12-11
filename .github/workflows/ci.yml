@@ -1336,6 +1336,10 @@ jobs:
         if: needs.changes.outputs.windows_git_checks == 'true'
         run: pnpm --dir apps/desktop exec vitest run src/main/maker-ipc/__tests__/botGroupWorkDir.git-integration.test.ts --maxWorkers=1
 
+      - name: Run Windows project clone cleanup regression
+        if: needs.changes.outputs.windows_git_checks == 'true'
+        run: pnpm --dir apps/desktop exec vitest run --project git-integration src/main/__tests__/projectCloneCleanup.git-integration.test.ts --maxWorkers=1
+
       # localDb suites are outside the unit tier; exercise these DB boundaries on both OSes.
       - name: Run companion database regressions
         if: needs.changes.outputs.desktop_companion_db == 'true'

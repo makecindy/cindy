@@ -1,6 +1,6 @@
 import { observeCloneProgress } from './cloneProgress.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 
 export interface GitRunResult {
@@ -23,6 +23,7 @@ export class GitRunError extends Error {
   readonly stderr: string;
   readonly timeoutMs?: number;
   readonly cloneStalled?: boolean;
+  readonly cloneCleanupSafe?: boolean;
   readonly cause?: Error;
 
   constructor(opts: {
@@ -33,6 +34,7 @@ export class GitRunError extends Error {
     stderr: string;
     timeoutMs?: number;
     cloneStalled?: boolean;
+    cloneCleanupSafe?: boolean;
     cause?: Error;
     message?: string;
   }) {
@@ -50,6 +52,7 @@ export class GitRunError extends Error {
     this.stderr = opts.stderr;
     this.timeoutMs = opts.timeoutMs;
     this.cloneStalled = opts.cloneStalled;
+    this.cloneCleanupSafe = opts.cloneCleanupSafe;
     this.cause = opts.cause;
   }
 }
@@ -88,6 +91,43 @@ function stopChild(child: ChildProcess, group: boolean) {
     try { process.kill(-child.pid, 'SIGTERM'); return; } catch { }
   }
   child.kill();
+}
+
+function stopWindowsClone(child: ChildProcess): Promise<boolean> {
+  if (child.pid === undefined || child.exitCode != null || child.signalCode != null) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let done = false;
+    let closed = false;
+    let treeStopped = false;
+    const finish = (safe: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(deadline);
+      child.removeListener('close', onClose);
+      resolve(safe);
+    };
+    const onClose = () => {
+      closed = true;
+      if (treeStopped) finish(true);
+    };
+    const deadline = setTimeout(() => {
+      child.kill();
+      finish(false);
+    }, 5_000);
+    child.once('close', onClose);
+    execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+      windowsHide: true, timeout: 5_000,
+    }, (error) => {
+      if (done) return;
+      if (error) {
+        child.kill();
+        finish(false);
+        return;
+      }
+      treeStopped = true;
+      if (closed) finish(true);
+    });
+  });
 }
 
 function buildEnv(extraEnv?: Record<string, string | undefined>): NodeJS.ProcessEnv {
@@ -147,25 +187,32 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
       fn();
     };
 
-    const abort = () => {
-      stopChild(child, group);
+    const rejectStopped = (details: ConstructorParameters<typeof GitRunError>[0]) => {
       finish(() => {
-        reject(
-          new GitRunError({
-            args,
-            cwd: opts.cwd,
-            exitCode: null,
-            stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-            stderr: Buffer.concat(stderrChunks).toString('utf8'),
-            message: `git ${args.join(' ')} aborted`,
-          }),
-        );
+        if (process.platform === 'win32' && opts.killProcessGroup && opts.cloneIdleTimeoutMs !== undefined) {
+          void stopWindowsClone(child).then((cloneCleanupSafe) => {
+            reject(new GitRunError({ ...details, cloneCleanupSafe }));
+          });
+        } else {
+          stopChild(child, group);
+          reject(new GitRunError(details));
+        }
+      });
+    };
+
+    const abort = () => {
+      rejectStopped({
+        args,
+        cwd: opts.cwd,
+        exitCode: null,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+        message: `git ${args.join(' ')} aborted`,
       });
     };
 
     const expire = (budget: number, cloneStalled = false) => {
-      stopChild(child, group);
-      finish(() => reject(new GitRunError({
+      rejectStopped({
         args,
         cwd: opts.cwd,
         exitCode: null,
@@ -174,7 +221,7 @@ async function runGitOnce(args: readonly string[], opts: GitTextRunOptions = {})
         timeoutMs: budget,
         cloneStalled,
         message: `git ${args.join(' ')} timed out after ${budget}ms`,
-      })));
+      });
     };
     timer = setTimeout(() => expire(timeoutMs), timeoutMs);
     const idleMs = opts.cloneIdleTimeoutMs;

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend } from '../g
 
 vi.mock('node:child_process', () => ({
   spawn: vi.fn(),
+  execFile: vi.fn(),
 }));
 
 const dubiousStderr = [
@@ -162,5 +163,71 @@ describe('git-review gitRunner', () => {
     expect(backend.run).toHaveBeenCalledWith(['status'], { cwd: '/remote/repo' });
     expect(backend.runBuffer).toHaveBeenCalledOnce();
     expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('Windows clone termination', () => {
+  beforeEach(() => {
+    vi.mocked(spawn).mockReset();
+    vi.mocked(execFile).mockReset();
+  });
+
+  it.each(['idle', 'absolute', 'abort'] as const)('waits for both tree termination and closed pipes on %s', async (reason) => {
+    vi.useFakeTimers();
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+        stdin: { end: vi.fn() }, kill: vi.fn(), pid: 4242, exitCode: null, signalCode: null });
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const controller = new AbortController();
+      const result = runGit(['clone', '--progress'], { killProcessGroup: true,
+        timeoutMs: reason === 'absolute' ? 100 : 1000, cloneIdleTimeoutMs: 200, signal: controller.signal });
+      let returned = false;
+      const outcome = result.catch((error: GitRunError) => { returned = true; return error; });
+      await vi.advanceTimersByTimeAsync(0);
+      if (reason === 'abort') controller.abort();
+      else await vi.advanceTimersByTimeAsync(reason === 'idle' ? 200 : 100);
+      expect(execFile).toHaveBeenCalledWith('taskkill.exe', ['/PID', '4242', '/T', '/F'],
+        { windowsHide: true, timeout: 5000 }, expect.any(Function));
+      expect(child.kill).not.toHaveBeenCalled();
+      child.emit('close', 1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(returned).toBe(false);
+      const callback = vi.mocked(execFile).mock.calls[0]![3] as (error: Error | null) => void;
+      callback(null);
+      expect(await outcome).toMatchObject({ cloneCleanupSafe: true,
+        ...(reason === 'abort' ? { message: 'git clone --progress aborted' }
+          : { timeoutMs: reason === 'idle' ? 200 : 100, cloneStalled: reason === 'idle' }) });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['failed', 'open-pipes', 'hung', 'exited'] as const)('retains the directory when termination is %s', async (failure) => {
+    vi.useFakeTimers();
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+        stdin: { end: vi.fn() }, kill: vi.fn(), pid: 4242,
+        exitCode: failure === 'exited' ? 1 : null, signalCode: null });
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const outcome = runGit(['clone'], { killProcessGroup: true, timeoutMs: 1000, cloneIdleTimeoutMs: 100 })
+        .catch((error: GitRunError) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      if (failure === 'exited') expect(execFile).not.toHaveBeenCalled();
+      else {
+        const callback = vi.mocked(execFile).mock.calls[0]![3] as (error: Error | null) => void;
+        if (failure !== 'hung') callback(failure === 'failed' ? new Error('denied') : null);
+      }
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await outcome).toMatchObject({ timeoutMs: 100, cloneStalled: true, cloneCleanupSafe: false });
+      expect(child.kill).toHaveBeenCalledTimes(failure === 'exited' ? 0 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });

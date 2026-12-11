@@ -675,6 +675,10 @@ test("client CI owns the complete Desktop Git integration tier", () => {
 		windowsChecks[1],
 		/^\s{6}- name: Run Desktop to Host Git snapshot chain\n\s{8}if: needs\.changes\.outputs\.windows_git_checks == 'true'\n\s{8}run: pnpm --dir apps\/desktop exec vitest run --project git-integration src\/main\/maker-host\/__tests__\/hostGitSnapshotChain\.git-integration\.test\.ts --maxWorkers=1$/m,
 	);
+	assert.match(
+		windowsChecks[1],
+		/^\s{6}- name: Run Windows project clone cleanup regression\n\s{8}if: needs\.changes\.outputs\.windows_git_checks == 'true'\n\s{8}run: pnpm --dir apps\/desktop exec vitest run --project git-integration src\/main\/__tests__\/projectCloneCleanup\.git-integration\.test\.ts --maxWorkers=1$/m,
+	);
 });
 
 test("client CI no longer builds model-access protocol for consumers", () => {
