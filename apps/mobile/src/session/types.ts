@@ -288,6 +288,8 @@ export interface InputProjection {
   queueAbortPending: boolean;
   error: string | null;
   errorReason?: string | null;
+  errorInstanceId?: string | null;
+  errorPersistId?: string | null;
   reconnectHandoff?: 'disabled' | 'exhausted';
   toolLoop?: MobileToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
