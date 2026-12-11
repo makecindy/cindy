@@ -430,6 +430,7 @@ test('a pending dispatcher call makes the plugin busy', bounded, async t => {
 test('restoring the running revision cancels periodic scans and coalesces queued checks', bounded, async t => {
   const f = await fixture(t);
   const v1 = await f.started();
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
   const release = f.engineTurn();
   await f.update('2.0.0');
   await f.runtime.reconcile();

@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "Tersisa {{remaining}} / {{total}} kredit"
     },
+    "minimax": {
+      "title": "Kuota paket MiniMax",
+      "currentWindow": "Periode saat ini",
+      "thirdPartyTitle": "Kuota paket pihak ketiga"
+    },
     "mimo": {
       "usage": "Lihat penggunaan MiMo Token Plan",
       "period": "Siklus saat ini",

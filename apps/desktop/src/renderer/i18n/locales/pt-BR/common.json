@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
+    "minimax": {
+      "title": "Cota do plano MiniMax",
+      "currentWindow": "Janela atual",
+      "thirdPartyTitle": "Cotas de planos de terceiros"
+    },
     "mimo": {
       "usage": "Ver uso do MiMo Token Plan",
       "period": "Ciclo atual",

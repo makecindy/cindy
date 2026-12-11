@@ -62,6 +62,16 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+test('loads the real endpoint adapter without manifest bootstrap configuration', async () => {
+  const endpoints = fileURLToPath(new URL('../../src/shared/endpoints.ts', import.meta.url));
+  const file = await entry('manifest-env', `
+import { ENDPOINT_MANIFEST_BASE_URL, ENDPOINT_MANIFEST_PEER_BASE_URL } from ${JSON.stringify(endpoints)};
+if (ENDPOINT_MANIFEST_BASE_URL !== '' || ENDPOINT_MANIFEST_PEER_BASE_URL !== '') throw new Error('Fixture endpoints must remain unset');
+mountPage({ render: () => <div>Endpoint adapter ready</div> });`);
+  const result = await run(['--entry', file, '--theme', 'light', '--json']);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
+});
+
 test('bundles a real worker and tracks its transitive sources for compare and changed scans', async () => {
   const value = path.join(dir, 'worker-value.ts');
   const worker = path.join(dir, 'sample.worker.ts');

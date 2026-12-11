@@ -1,3 +1,5 @@
+import { isMiniMaxPlanProvider } from '../../shared/minimaxPlanUsage';
+import { useWindowShown } from './useWindowVisible';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCopilotUsageProvider } from '../../shared/copilotUsage';
@@ -122,11 +124,14 @@ export function useProviderAccountUsage(
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
   const mimo = !reader && !deviceId && isMimoTokenPlanProviderView(provider, agent);
   const copilot = !reader && !deviceId && provider?.connected === true && isCopilotUsageProvider(provider, agent);
+  const minimax = !reader && !deviceId && isMiniMaxPlanProvider(provider, agent);
+  const windowShown = useWindowShown(minimax);
+  const observing = active && (!minimax || windowShown);
   const supported =
     !!provider && !provider.removed && !provider.suspended && (!structuredQuota || provider.connected) &&
     (!deviceId?.startsWith('share:')) &&
     (copilot || structuredQuota
-      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
+      || (!deviceId && provider.auth?.method !== 'oauth' && (bailian || qianfan || stepFun || mimo || minimax || deepSeek || isZhipuCodingPlanProviderView(provider) || (commandCode && provider.connected))));
   const queryIdentity = JSON.stringify([
     owner,
     deviceId,
@@ -152,7 +157,7 @@ export function useProviderAccountUsage(
   const watchDeepSeek = supported && !deviceId && !reader
     && (usageKind === undefined || usageKind === 'deepseek-balance')
     && (!agent || !provider?.routing[agent]?.disabled) && hasDeepSeekOfficialRouteView(provider, agent);
-  const watchProviderChanges = copilot || structuredQuota || stepFun || mimo || bailian || qianfan
+  const watchProviderChanges = copilot || minimax || structuredQuota || stepFun || mimo || bailian || qianfan
     || (commandCode && !deviceId) || watchDeepSeek;
   const requestId = useRef(0);
   const lifecycle = useMemo(() => ({
@@ -269,7 +274,7 @@ export function useProviderAccountUsage(
   }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
 
   useEffect(() => {
-    if (!supported || !active) return;
+    if (!supported || !observing) return;
     const recovery = {};
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
@@ -282,7 +287,7 @@ export function useProviderAccountUsage(
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
       if (!live) requestId.current += 1;
     };
-  }, [supported, provider?.id, load, live, active, refreshEpoch, lifecycle]);
+  }, [supported, provider?.id, load, live, observing, refreshEpoch, lifecycle]);
 
   return {
     supported: supported && active,

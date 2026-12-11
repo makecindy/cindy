@@ -1,3 +1,4 @@
+import type { MiniMaxPlanUsageSnapshot, MiniMaxPlanWindow } from '../../../shared/minimaxPlanUsage';
 import { currentCopilotUsage, type CopilotUsageSnapshot } from '../../../shared/copilotUsage';
 import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { QianfanPersonalUsageSnapshot } from '../../../shared/qianfanPersonalUsage';
@@ -409,6 +410,27 @@ export function buildXaiUsageCard(
     details,
     updatedAt: usage?.updatedAt,
     emptyText: windows.length ? undefined : t('todaySpend.xai.noQuotaDetail'),
+  };
+}
+
+export function miniMaxPlanWindowTitle(window: MiniMaxPlanWindow, t: TFunction): string {
+  return t(window.id === 'weekly' ? 'providerAccountUsage.kimi.limit_7d'
+    : window.durationMs === 5 * 60 * 60_000 ? 'providerAccountUsage.kimi.limit_5h'
+    : 'providerAccountUsage.minimax.currentWindow');
+}
+
+export function buildMiniMaxPlanUsageCard(snapshot: MiniMaxPlanUsageSnapshot | null, t: TFunction, nowMs: number): UsageCardAccount {
+  const windows = snapshot?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs) ?? [];
+  return {
+    title: t('providerAccountUsage.minimax.title'),
+    windows: windows.map(window => ({
+      key: `minimax-${window.id}`,
+      title: miniMaxPlanWindowTitle(window, t),
+      showRemaining: true,
+      window: { utilization: 100 - window.remainingPercent, resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000 },
+    })),
+    updatedAt: snapshot?.fetchedAt,
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }
 

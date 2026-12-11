@@ -68,10 +68,14 @@ export function isWindowShown(): boolean {
   return isDocumentVisible() && !isWindowHidden();
 }
 
-export function useWindowShown(): boolean {
-  const [shown, setShown] = useState(() => typeof document === 'undefined' || isWindowShown());
+export function useWindowShown(enabled = true): boolean {
+  const [shown, setShown] = useState(() => enabled && (typeof document === 'undefined' || isWindowShown()));
 
   useEffect(() => {
+    if (!enabled) {
+      setShown(false);
+      return;
+    }
     let windowHidden = isWindowHidden();
     const update = () => setShown(isDocumentVisible() && !windowHidden);
     const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
@@ -84,7 +88,7 @@ export function useWindowShown(): boolean {
       offHidden?.();
       document.removeEventListener('visibilitychange', update);
     };
-  }, []);
+  }, [enabled]);
 
   return shown;
 }

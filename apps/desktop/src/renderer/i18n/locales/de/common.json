@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} Credits übrig"
     },
+    "minimax": {
+      "title": "MiniMax-Tarifkontingent",
+      "currentWindow": "Aktuelles Zeitfenster",
+      "thirdPartyTitle": "Kontingente externer Anbieter"
+    },
     "mimo": {
       "usage": "MiMo Token Plan-Nutzung anzeigen",
       "period": "Aktueller Zyklus",

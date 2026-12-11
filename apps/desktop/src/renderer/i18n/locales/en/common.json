@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} credits remaining"
     },
+    "minimax": {
+      "title": "MiniMax plan quota",
+      "currentWindow": "Current window",
+      "thirdPartyTitle": "Third-party plan quota"
+    },
     "mimo": {
       "usage": "View MiMo Token Plan usage",
       "period": "Current cycle",

@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "남은 credits {{remaining}} / {{total}}"
     },
+    "minimax": {
+      "title": "MiniMax 요금제 잔여량",
+      "currentWindow": "현재 기간",
+      "thirdPartyTitle": "외부 서비스 요금제 잔여량"
+    },
     "mimo": {
       "usage": "MiMo Token Plan 사용량 보기",
       "period": "현재 주기",

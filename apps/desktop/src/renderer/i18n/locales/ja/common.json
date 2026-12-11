@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "残り {{remaining}} / {{total}} credits"
     },
+    "minimax": {
+      "title": "MiniMax プランのクォータ",
+      "currentWindow": "現在の期間",
+      "thirdPartyTitle": "外部サービスのプランクォータ"
+    },
     "mimo": {
       "usage": "MiMo Token Plan の使用量を表示",
       "period": "現在の周期",

@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} crédits restants"
     },
+    "minimax": {
+      "title": "Quota du forfait MiniMax",
+      "currentWindow": "Fenêtre actuelle",
+      "thirdPartyTitle": "Quotas des forfaits tiers"
+    },
     "mimo": {
       "usage": "Voir la consommation MiMo Token Plan",
       "period": "Cycle en cours",

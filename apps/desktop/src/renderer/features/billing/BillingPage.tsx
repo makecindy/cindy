@@ -1,3 +1,6 @@
+import { isMiniMaxPlanProvider } from '../../../shared/minimaxPlanUsage';
+import { useProviders } from '@/hooks/useProviders';
+import { ProviderAccountUsageModule } from '@/components/settings/ProviderAccountUsageModule';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
@@ -306,6 +309,20 @@ function balanceIssue(error: unknown): Exclude<BalanceIssue, null> {
 }
 
 export const PURCHASED_CARDS_RETRY_DELAYS_MS = [0, 2_000, 4_000, 8_000, 16_000] as const;
+
+function ThirdPartyPlanUsage() {
+  const { t } = useTranslation();
+  const { providers } = useProviders();
+  const miniMaxProviders = providers.filter(provider => isMiniMaxPlanProvider(provider));
+  if (miniMaxProviders.length === 0) return null;
+  return (
+    <div className="hidden has-[[data-slot=provider-account-usage]]:block">
+      <BillingGroup titleId="billing-third-party-plan-title" title={t('providerAccountUsage.minimax.thirdPartyTitle')}>
+        {miniMaxProviders.map(provider => <ProviderAccountUsageModule key={provider.id} provider={provider} showProviderName />)}
+      </BillingGroup>
+    </div>
+  );
+}
 
 export function BillingPage() {
   const { dataOwnerId, user } = useAuth();
@@ -1217,6 +1234,7 @@ export function BillingSettingsSection({
         />
 
         <div className="mt-6 flex flex-col gap-8">
+          <ThirdPartyPlanUsage />
           <BillingGroup title={t('billing.settings.subscriptionCard.title')}>
             <SubscriptionOverviewCard
               facts={currentPlanFacts}

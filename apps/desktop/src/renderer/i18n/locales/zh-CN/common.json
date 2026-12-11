@@ -140,6 +140,11 @@
     "commandCode": {
       "creditsLine": "剩余 {{remaining}} / {{total}} credits"
     },
+    "minimax": {
+      "title": "MiniMax 套餐余量",
+      "currentWindow": "当前窗口",
+      "thirdPartyTitle": "第三方套餐余量"
+    },
     "mimo": {
       "usage": "查看 MiMo Token Plan 用量",
       "period": "当前周期",

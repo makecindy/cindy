@@ -43,6 +43,43 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each(['document', 'main'] as const)('pauses MiniMax reads while hidden by %s and silently resumes', async (signal) => {
+  const mini = { ...provider, id: 'mini', routing: { pi: { upstream: 'https://api.minimax.io/v1' } } } as ProviderView;
+  let hiddenChanged: ((hidden: boolean) => void) | undefined;
+  const offHidden = vi.fn();
+  Object.assign(window.electronAPI, { onWindowHiddenChange: (listener: (hidden: boolean) => void) => {
+    hiddenChanged = listener;
+    return offHidden;
+  } });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  fetchUsage.mockResolvedValue(ready);
+  const hook = renderHook(() => useProviderAccountUsage(mini, 'pi'));
+  await act(async () => {});
+  expect(fetchUsage).toHaveBeenCalledTimes(1);
+  const setHidden = (hidden: boolean) => act(() => {
+    if (signal === 'main') hiddenChanged?.(hidden);
+    else {
+      visibility.mockReturnValue(hidden ? 'hidden' : 'visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  setHidden(true);
+  await act(async () => { vi.advanceTimersByTime(120_000); });
+  expect(fetchUsage).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.result).toEqual(ready);
+  setHidden(false);
+  await act(async () => {});
+  expect(fetchUsage).toHaveBeenCalledTimes(2);
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'mini', agent: 'pi', forceRefresh: false });
+  await act(async () => { vi.advanceTimersByTime(60_000); });
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  hook.unmount();
+  await act(async () => { vi.advanceTimersByTime(120_000); });
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  expect(offHidden).toHaveBeenCalledOnce();
+  visibility.mockRestore();
+});
+
 it.each([
   { name: 'engine', nextProvider: provider, nextAgent: 'pi' as AgentKind },
   {
