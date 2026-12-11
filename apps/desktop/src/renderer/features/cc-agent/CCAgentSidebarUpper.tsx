@@ -6,7 +6,9 @@ import { isBotGroupUnread } from '@/features/bots/botReadState';
 import { getRemoteBotsSnapshot } from '@/features/bots/remoteBotsSnapshot';
 import { readHiddenRemoteBotKeys, readPinnedBotGroups } from '@/features/bots/teammatesSectionPrefs';
 import { resetBotGlanceToOverview } from '@/features/right-sidebar/lib/openBotGlanceTab';
-import { localTaskAttentionSignals, nextAttentionTarget } from './lib/nextAttentionTarget';
+import { localTaskAttentionSignals, nextAttentionTarget, unpromotedLocalWorkerAttentionIds } from './lib/nextAttentionTarget';
+import { listRetainedWorkerProjections } from './hooks/workerProjectionStore';
+import { localOrcaWorkerSessionIds } from './lib/orcaWorkerTaskAttention';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { mergeAttentionSessionRows, dispatchNextAttentionTarget, consumeSidebarSessionAttention, openSidebarSession } from './lib/attentionNavigation';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
@@ -131,6 +133,7 @@ import { useAttachedSessionIds } from '@/hooks/useAttachedSessionIds';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   clearSystemSessionAttention,
+  getSessionAttentionKinds,
   releaseManualUnreadHold,
   useSessionAttentionSnapshot,
 } from '@/lib/sessionAttentionStore';
@@ -3334,6 +3337,12 @@ function ExpandedView({
               sessions,
               ...localAttentionSourcesRef.current,
               islandActivity: getAgentIslandActivitySnapshot(),
+            }),
+            unpromotedWorkerAttentionIds: unpromotedLocalWorkerAttentionIds({
+              sessions,
+              retainedLocalWorkerSessionIds: new Set(listRetainedWorkerProjections().flatMap(([leadId, snapshot]) => localOrcaWorkerSessionIds(snapshot.workers, leadId))),
+              attentionKinds: getSessionAttentionKinds(),
+              statuses: makerChatStore.getRunningSnapshot(),
             }),
             attachedAttentionSessionIds: attachedAttentionSessionIdsRef.current,
             stickyDeviceBySessionId: new Map([...new Set(sessions.map(session => session.id))].map(id => [id, getStickySessionDeviceId(id)])),
