@@ -216,12 +216,40 @@ describe('Linux three-state global shortcuts settings UI', () => {
 
     expect(screen.getByText('settings.voiceInput.shortcut.waylandPortalAvailable')).toBeTruthy();
     expect(screen.queryByText('settings.voiceInput.shortcut.linuxUnsupported')).toBeNull();
-    expect(screen.getByText('Alt+Space')).toBeTruthy();
+    expect(screen.getByText('Alt + Space')).toBeTruthy();
     const configureBtn = screen.getByRole('button', { name: 'settings.shortcuts.waylandPortalConfigure' });
     await act(async () => {
       fireEvent.click(configureBtn);
     });
     expect(mocks.configureWaylandGlobalShortcuts).toHaveBeenCalledOnce();
+  });
+
+  it('formats GNOME GTK trigger descriptions into consistent key labels and keeps unrecognized text verbatim', async () => {
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: true,
+      triggers: { 'voice-input': 'Press <Control><Alt>space' },
+    };
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    expect(screen.getByText('Ctrl + Alt + Space')).toBeTruthy();
+    expect(screen.queryByText('Press <Control><Alt>space')).toBeNull();
+
+    cleanup();
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: true,
+      triggers: { 'voice-input': 'Custom Gesture' },
+    };
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    expect(screen.getByText('Custom Gesture')).toBeTruthy();
   });
 
   it('shows honest unavailable copy and zero dead buttons in VoiceInputSection when Wayland portal is unavailable', async () => {

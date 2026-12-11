@@ -576,6 +576,7 @@ export class WaylandGlobalShortcutsService {
     if (!available || !this.child) {
       return { ok: false, status: this.getStatus() };
     }
+    this.interruptActiveShortcuts('rebind');
     const reply = await this.sendRequest(
       {
         op: 'bind',
@@ -599,6 +600,14 @@ export class WaylandGlobalShortcutsService {
       ...(reply.cancelled === true ? { cancelled: true } : {}),
       status: this.getStatus(),
     };
+  }
+
+  clearActiveShortcuts(reason?: string): void {
+    if (reason) {
+      this.interruptActiveShortcuts(reason);
+      return;
+    }
+    this.activeShortcuts.clear();
   }
 
   stop(): void {
@@ -792,14 +801,19 @@ export class WaylandGlobalShortcutsService {
     }
 
     if (type === 'shortcuts-changed') {
+      this.interruptActiveShortcuts('shortcuts-changed');
       this.updateStatus(this.buildStatus(true, parseShortcutState(message.shortcuts)));
       return;
     }
 
     if (type === 'activated' || type === 'deactivated') {
       if (!isPortalShortcutId(message.id)) return;
-      if (type === 'activated') this.activeShortcuts.add(message.id);
-      else this.activeShortcuts.delete(message.id);
+      if (type === 'activated') {
+        if (this.activeShortcuts.has(message.id)) return;
+        this.activeShortcuts.add(message.id);
+      } else if (!this.activeShortcuts.delete(message.id)) {
+        return;
+      }
       const timestamp = typeof message.timestamp === 'number' ? message.timestamp : 0;
       const handlers = this.shortcutHandlers.get(message.id);
       if (!handlers) return;

@@ -263,6 +263,7 @@ class GlobalShortcutsClient:
         self.queue = []
         self.known_shortcut_ids = set()
         self.current_shortcuts = []
+        self.last_bound_specs = []
         self.bind_attempted_in_session = False
 
     def _next_token(self, prefix):
@@ -417,6 +418,8 @@ class GlobalShortcutsClient:
             finish(2, err_results)
 
     def _call_bind_shortcuts(self, specs, on_done, timeout_ms=REQUEST_TIMEOUT_MS):
+        self.bind_attempted_in_session = True
+
         def build_bind(token):
             entries = []
             for spec in specs:
@@ -595,7 +598,22 @@ class GlobalShortcutsClient:
             timeout_ms=STARTUP_REQUEST_TIMEOUT_MS,
         )
 
-    def _execute_bind(self, req_id, specs, retried=False):
+    def _build_restore_specs(self, shortcuts):
+        if self.last_bound_specs:
+            return [dict(spec) for spec in self.last_bound_specs]
+        restored = []
+        for item in shortcuts:
+            desc = item.get("description", "").strip() or self.startup_description
+            restored.append(
+                {
+                    "id": item["id"],
+                    "description": desc,
+                    "preferredTrigger": self.startup_preferred_trigger,
+                }
+            )
+        return restored
+
+    def _execute_bind(self, req_id, specs):
         requested_ids = {spec["id"] for spec in specs}
         if self.version >= 2 and requested_ids.issubset(self.known_shortcut_ids):
             try:
@@ -620,20 +638,72 @@ class GlobalShortcutsClient:
                 self._pump_queue()
                 return
             except Exception:
-                if self.bind_attempted_in_session:
+                pass
+
+        previous_shortcuts = [dict(item) for item in self.current_shortcuts]
+        previous_specs = self._build_restore_specs(previous_shortcuts)
+        had_active_shortcuts = bool(previous_shortcuts and previous_specs)
+
+        def finish_failed_bind(fail_reply):
+            if not had_active_shortcuts:
+                self.in_flight = False
+                emit(fail_reply)
+                self._pump_queue()
+                return
+
+            def after_restore_bind(restore_code, restore_results):
+                if self.closed:
                     self.in_flight = False
-                    emit({"id": req_id, "ok": False, "code": 2})
-                    self._pump_queue()
                     return
+                if restore_code == 0:
+                    restored = normalize_portal_shortcuts(restore_results.get("shortcuts", []))
+                    self._record_shortcuts(restored)
+                    self.last_bound_specs = [dict(spec) for spec in previous_specs]
+                    if restored != previous_shortcuts:
+                        emit({"type": "shortcuts-changed", "shortcuts": restored})
+                else:
+                    self._record_shortcuts([])
+                    self.last_bound_specs = []
+                    emit({"type": "shortcuts-changed", "shortcuts": []})
+                self.in_flight = False
+                emit(fail_reply)
+                self._pump_queue()
+
+            def after_restore_recreate(recreated, fail_reason):
+                if self.closed:
+                    self.in_flight = False
+                    return
+                if not recreated:
+                    self._record_shortcuts([])
+                    self.last_bound_specs = []
+                    emit({"type": "shortcuts-changed", "shortcuts": []})
+                    self.in_flight = False
+                    emit(fail_reply)
+                    emit(
+                        {
+                            "type": "status",
+                            "available": False,
+                            "reason": fail_reason or "session-failed",
+                        }
+                    )
+                    self.shutdown(close_session=False)
+                    return
+                self._call_bind_shortcuts(
+                    previous_specs,
+                    after_restore_bind,
+                    timeout_ms=STARTUP_REQUEST_TIMEOUT_MS,
+                )
+
+            self._recreate_session(after_restore_recreate)
 
         def done_bind(code, results):
             if self.closed:
                 self.in_flight = False
                 return
             if code == 0:
-                self.bind_attempted_in_session = True
                 shortcuts = normalize_portal_shortcuts(results.get("shortcuts", []))
                 self._record_shortcuts(shortcuts)
+                self.last_bound_specs = [dict(spec) for spec in specs]
                 self.in_flight = False
                 emit(
                     {
@@ -644,30 +714,36 @@ class GlobalShortcutsClient:
                 )
                 self._pump_queue()
                 return
-            if code == 1:
-                self.in_flight = False
-                emit({"id": req_id, "ok": False, "cancelled": True})
-                self._pump_queue()
-                return
-            if self.version < 2 and self.bind_attempted_in_session and not retried:
-                def after_recreate(recreated, fail_reason):
-                    if self.closed:
-                        self.in_flight = False
-                        return
-                    if not recreated:
-                        self.in_flight = False
-                        emit({"id": req_id, "ok": False, "code": code})
-                        emit({"type": "status", "available": False, "reason": fail_reason or "session-failed"})
-                        self.shutdown(close_session=False)
-                        return
-                    self._execute_bind(req_id, specs, retried=True)
+            fail_reply = (
+                {"id": req_id, "ok": False, "cancelled": True}
+                if code == 1
+                else {"id": req_id, "ok": False, "code": code}
+            )
+            finish_failed_bind(fail_reply)
 
-                self._recreate_session(after_recreate)
-                return
+        if self.bind_attempted_in_session:
+            def after_recreate(recreated, fail_reason):
+                if self.closed:
+                    self.in_flight = False
+                    return
+                if not recreated:
+                    self._record_shortcuts([])
+                    self.last_bound_specs = []
+                    self.in_flight = False
+                    emit({"id": req_id, "ok": False, "code": 2})
+                    emit(
+                        {
+                            "type": "status",
+                            "available": False,
+                            "reason": fail_reason or "session-failed",
+                        }
+                    )
+                    self.shutdown(close_session=False)
+                    return
+                self._call_bind_shortcuts(specs, done_bind)
 
-            self.in_flight = False
-            emit({"id": req_id, "ok": False, "code": code})
-            self._pump_queue()
+            self._recreate_session(after_recreate)
+            return
 
         self._call_bind_shortcuts(specs, done_bind)
 
@@ -973,7 +1049,7 @@ class GlobalShortcutsClient:
                 if self.closed:
                     return
                 if bind_code == 0:
-                    self.bind_attempted_in_session = True
+                    self.last_bound_specs = [dict(auto_spec)]
                     bound_shortcuts = normalize_portal_shortcuts(
                         bind_results.get("shortcuts", [])
                     )

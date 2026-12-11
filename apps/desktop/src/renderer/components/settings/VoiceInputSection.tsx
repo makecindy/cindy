@@ -51,6 +51,7 @@ import {
 } from '@/lib/appShortcutStore';
 import {
   EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  formatWaylandTriggerDescription,
   type WaylandGlobalShortcutsStatus,
 } from '../../../shared/waylandGlobalShortcuts';
 import { providerDisplayName } from '@/lib/providerDisplayName';
@@ -1061,7 +1062,9 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     window.electronAPI.platform === 'linux' &&
     waylandGlobalShortcuts.isWayland;
   const waylandPortalAvailable = isLinuxWaylandShortcut && waylandGlobalShortcuts.portalAvailable;
-  const waylandVoiceTrigger = waylandGlobalShortcuts.triggers['voice-input'];
+  const waylandVoiceTrigger = formatWaylandTriggerDescription(
+    waylandGlobalShortcuts.triggers['voice-input'],
+  );
   const waylandVoiceBound =
     Boolean(waylandVoiceTrigger) ||
     waylandGlobalShortcuts.boundShortcuts?.['voice-input'] === true;
