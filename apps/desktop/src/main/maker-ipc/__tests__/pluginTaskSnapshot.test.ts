@@ -691,9 +691,9 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
   else expect((await result).leadWorking).toBe(state === 'pending');
 });
 
-it('getTeam batches daily_session_usage and message costs for worker and coordinator totals', async () => {
+it('getTeam batches daily_session_usage and message costs for lifetime totals after clearing context', async () => {
   const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: 1000 }] };
-  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false, clearedAt: null }] };
+  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false, clearedAt: 1600 }] };
   const groupBy = vi.fn(async () => [
     { sessionId: 'lead-task', tokens: 2653171 },
     { sessionId: 'worker-acp-sess', tokens: 11126624 },
@@ -743,7 +743,7 @@ it('getTeam batches daily_session_usage and message costs for worker and coordin
         totalCostCurrency: null,
         totalCostAmount: 0,
         totalCostIsApproximate: false,
-        clearedAt: null,
+        clearedAt: Date.parse('2026-11-22T00:00:00Z'),
         permissionMode: 'bypassPermissions',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         fastMode: false,

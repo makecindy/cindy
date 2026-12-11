@@ -1,7 +1,7 @@
 import { and, asc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { messageUsageCostRows, type UsageCostMoney } from '@cindy/maker-shared/usage-cost-details';
 import type { ModelRegistry } from '@cindy/model-providers';
-import { computeReferencePriceTokensMoney, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
+import { catalogReferenceModelKey, computeReferencePriceTokensMoney, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
 import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import type { CurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { dailySessionUsage, messages, orcaWorkerCreationReservations, sessions } from '../localDb/schema.js';
@@ -154,11 +154,17 @@ function fallbackReferenceMoneyForTurnDetails(
   const rows: UsageCostMoney[] = [];
   let unpriced = entries.reduce((sum, entry) =>
     sum + entry.input + entry.output + entry.cacheRead + entry.cacheCreate, 0) !== turnUsageDetailsTokens(details);
-  for (const entry of entries) {
+  const modelKeys = entries.map(entry => catalogReferenceModelKey(entry.model, registry));
+  const inputByModel = new Map<string, number>();
+  for (const [index, entry] of entries.entries()) {
+    const key = modelKeys[index]!;
+    inputByModel.set(key, (inputByModel.get(key) ?? 0) + entry.input + entry.cacheRead + entry.cacheCreate);
+  }
+  for (const [index, entry] of entries.entries()) {
     if (entry.input + entry.output + entry.cacheRead + entry.cacheCreate <= 0) continue;
     const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry, {
       at,
-      aggregateInputTokens: entry.input + entry.cacheRead + entry.cacheCreate,
+      aggregateInputTokens: inputByModel.get(modelKeys[index]!) ?? 0,
     }) : undefined;
     const money = price
       ? computeReferencePriceTokensMoney(price, [entry.input, entry.output, entry.cacheRead, entry.cacheCreate])

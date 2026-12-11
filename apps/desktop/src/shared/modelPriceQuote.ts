@@ -1,4 +1,5 @@
 import {
+  findBaseModel,
   resolveBaseModelReferencePrice,
   resolveModelReferencePrice,
   type AgentKind,
@@ -491,12 +492,21 @@ export function gatewayLedgerCurrency(
   return currencies.size === 1 ? (currencies.values().next().value ?? null) : null;
 }
 
+function normalizeCatalogReferenceModelId(modelId: string): string {
+  return modelId.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
+}
+
+export function catalogReferenceModelKey(modelId: string, registry: ModelRegistry | null | undefined): string {
+  const normalized = normalizeCatalogReferenceModelId(modelId);
+  return findBaseModel(registry ?? undefined, normalized)?.id ?? normalized;
+}
+
 export function resolveCatalogModelReferencePrice(
   modelId: string,
   registry: ModelRegistry | null | undefined,
   options: { at: Date; aggregateInputTokens: number },
 ): ModelReferencePrice | undefined {
-  const normalized = modelId.trim().replace(/\[[^\]]*\]\s*$/, '').trim();
+  const normalized = normalizeCatalogReferenceModelId(modelId);
   if (!normalized || normalized === 'unknown') return undefined;
   const { at, aggregateInputTokens } = options;
   if (!Number.isFinite(at.getTime())) return undefined;

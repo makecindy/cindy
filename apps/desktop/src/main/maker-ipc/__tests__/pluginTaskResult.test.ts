@@ -214,4 +214,21 @@ describe('collaboration results across the plugin task pipe', () => {
     expect(summary.tokens).toBe(4000);
     expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBeNull();
   });
+
+  it('does not independently price historical rows for aliases of the same banded model', () => {
+    const summary = summarizePluginSessionMessages([{
+      sessionId: 'history', role: 'assistant', createdAt: Date.parse('2026-11-30'),
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          inputTokens: 200_000,
+          cacheReadTokens: 20_000,
+          perModelTokens: ['gemini-3.1-pro-preview', 'google/gemini-3.1-pro-preview'].map(model => ({
+            model, inputTokens: 100_000, cacheReadTokens: 10_000,
+          })),
+        },
+      }),
+    }], { registry: BUNDLED_CATALOG.modelRegistry });
+    expect(summary.tokens).toBe(220_000);
+    expect(resolvePluginSessionCostUsage(null, summary).costUSD).toBeNull();
+  });
 });

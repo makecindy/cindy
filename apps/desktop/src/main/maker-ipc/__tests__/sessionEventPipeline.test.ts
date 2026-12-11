@@ -2985,6 +2985,37 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it.each([
+    { name: 'same model across aliases crosses a tariff band', otherModel: 'google/gemini-3.1-pro-preview', invalid: false, expected: undefined },
+    { name: 'another model has its own tariff bound', otherModel: 'gemini-4-neon', invalid: false, expected: 0.202 },
+    { name: 'mismatched parts keep the explicit aggregate quote', otherModel: 'gemini-4-neon', invalid: true, expected: 1.1 },
+  ])('uses the correct ACP prompt bound when $name', async ({ otherModel, invalid, expected }) => {
+    const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
+    const h = harness(undefined, 'acp');
+    effects.fn('getActiveCatalog').mockReturnValue(BUNDLED_CATALOG);
+    const model = 'gemini-3.1-pro-preview';
+    const usage = { inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 10_000, cacheCreationTokens: 0 };
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        usageModel: model,
+        usage: { ...usage, inputTokens: invalid ? 210_000 : 200_000, cacheReadTokens: 20_000 },
+        ...(invalid ? { usagePrice: { currency: 'USD', inputPerMtok: 5, cacheReadPerMtok: 2.5 } } : {}),
+        usageParts: [{ usage, usageModel: model }, { usage, usageModel: otherModel }],
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      const booked = effects.fn('recordModelTurnUsage').mock.calls;
+      expect(booked).toHaveLength(invalid ? 1 : 2);
+      expect(booked[0]?.[0]).toMatchObject({
+        model,
+        money: expected === undefined ? undefined : expect.objectContaining({ amount: expect.closeTo(expected, 10) }),
+      });
+      if (otherModel.includes('/')) expect(booked[1]?.[0]).toMatchObject({ money: undefined });
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('falls back to bundled model registry reference pricing for unquoted ACP turns while preserving explicit usagePrice', async () => {
     const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
     const h = harness(undefined, 'acp');

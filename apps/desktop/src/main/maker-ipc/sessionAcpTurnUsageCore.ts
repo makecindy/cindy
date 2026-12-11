@@ -1,5 +1,5 @@
 import { acpHostProviderIdFromProviderId, isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
-import { computeReferencePriceTokensMoney, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
+import { catalogReferenceModelKey, computeReferencePriceTokensMoney, resolveCatalogModelReferencePrice } from '../../shared/modelPriceQuote.js';
 import { sumMoneyByCurrency } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
@@ -26,7 +26,7 @@ function isTokenCount(value: unknown): value is number {
 function positiveDuration(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
-function usageDelta(raw: unknown, at: Date) {
+function readUsageDelta(raw: unknown) {
   if (!raw || typeof raw !== 'object') return;
   const data = raw as { usage?: Record<string, unknown>; usageModel?: unknown; usagePrice?: unknown };
   if (!data.usage) return;
@@ -34,20 +34,9 @@ function usageDelta(raw: unknown, at: Date) {
   if (!isTokenCount(inputTokens) || !isTokenCount(outputTokens) ||
       !isTokenCount(cacheReadTokens) || !isTokenCount(cacheCreationTokens)) return;
   const model = typeof data.usageModel === 'string' ? data.usageModel.trim() : '';
-  const priceSource =
-    data.usagePrice !== undefined
-      ? data.usagePrice
-      : model
-        ? resolveCatalogModelReferencePrice(model, getActiveCatalog().modelRegistry, {
-            at,
-            aggregateInputTokens: inputTokens + cacheReadTokens + cacheCreationTokens,
-          })
-        : undefined;
   return {
     model: model || 'unknown',
-    money: model
-      ? computeReferencePriceTokensMoney(priceSource, [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens])
-      : undefined,
+    explicitPrice: data.usagePrice,
     inputTokensDelta: inputTokens,
     outputTokensDelta: outputTokens,
     cacheReadTokensDelta: cacheReadTokens,
@@ -79,22 +68,44 @@ export function recordSessionAcpTurnUsage(
   if (!isCompactReceipt && !isPromptEnd) return;
   const recordedAt = Date.now();
   const at = new Date(recordedAt);
-  const total = usageDelta(data, at);
+  const total = readUsageDelta(data);
   if (!total) return;
-  let deltas = [total];
-  if (Array.isArray(data.usageParts) && data.usageParts.length >= 2) {
-    const parsed = data.usageParts.map(part => usageDelta(part, at));
+  let usageDeltas = [total];
+  if (Array.isArray(data.usageParts) && data.usageParts.length > 0) {
+    const parsed = data.usageParts.map(readUsageDelta);
     if (
       parsed.every((part): part is NonNullable<typeof part> => Boolean(part)) &&
       (['inputTokensDelta', 'outputTokensDelta', 'cacheReadTokensDelta', 'cacheCreateTokensDelta'] as const).every(
         key => parsed.reduce((sum, part) => sum + part[key], 0) === total[key],
       )
     ) {
-      deltas = parsed;
-    } else {
-      deltas = [{ ...total, model: 'unknown', money: undefined }];
+      usageDeltas = parsed;
+    } else if (total.explicitPrice === undefined) {
+      usageDeltas = [{ ...total, model: 'unknown' }];
     }
   }
+  const registry = usageDeltas.some(delta => delta.model !== 'unknown' && delta.explicitPrice === undefined)
+    ? getActiveCatalog().modelRegistry
+    : undefined;
+  const modelKeys = usageDeltas.map(delta => catalogReferenceModelKey(delta.model, registry));
+  const inputByModel = new Map<string, number>();
+  for (const [index, delta] of usageDeltas.entries()) {
+    const key = modelKeys[index]!;
+    const promptTokens = delta.inputTokensDelta + delta.cacheReadTokensDelta + delta.cacheCreateTokensDelta;
+    inputByModel.set(key, (inputByModel.get(key) ?? 0) + promptTokens);
+  }
+  const deltas = usageDeltas.map(({ explicitPrice, ...delta }, index) => {
+    const price = explicitPrice === undefined ? resolveCatalogModelReferencePrice(delta.model, registry, {
+      at,
+      aggregateInputTokens: (inputByModel.get(modelKeys[index]!) ?? 0) + (delta.model === 'unknown' ? 0 : inputByModel.get('unknown') ?? 0),
+    }) : explicitPrice;
+    return {
+      ...delta,
+      money: delta.model === 'unknown' ? undefined : computeReferencePriceTokensMoney(price, [
+        delta.inputTokensDelta, delta.outputTokensDelta, delta.cacheReadTokensDelta, delta.cacheCreateTokensDelta,
+      ]),
+    };
+  });
 
   const generation = event.sessionTurnGeneration ?? session.getTurnGeneration();
   if (isPromptEnd) {
