@@ -81,7 +81,7 @@
       "connect": "Connect Bailian",
       "disconnect": "Disconnect Bailian",
       "cliMissing": "Install the official Bailian CLI (bl) to connect.",
-      "note": "Shows the signed-in Bailian account's quota, not a verified model-key match. Authorization is for this app session.",
+      "note": "Shows the quota of the Bailian account you authorize for this connection. Cindy does not verify which account owns the model key. Authorize again after quitting the app.",
       "error": {
         "no-credentials": "Connect a Bailian account to see its quota.",
         "auth": "Bailian could not authorize the official CLI session. Connect again.",

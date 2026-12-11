@@ -24,11 +24,7 @@ import { createGitUnavailableCheck, isGitSpawnEnoent } from './gitAvailability';
 import { gitExec, GitExecError } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
-import {
-  CONSECUTIVE_STATUS_TIMEOUT_LIMIT,
-  createConsecutiveTimeoutBreaker,
-  type ConsecutiveTimeoutBreaker,
-} from './gitProbeBreaker';
+import { createGitProbeCircuit, type GitProbeCircuit } from './gitProbeBreaker';
 import {
   hasLiveSessionReference,
   loadLiveSessionPathKeys,
@@ -627,7 +623,7 @@ async function readCleanupDirtyFiles(
   checkActiveGitOp: (worktreePath: string) => Promise<boolean>,
   managed: boolean,
   protectUninspectable = false,
-  timeoutBreaker?: ConsecutiveTimeoutBreaker,
+  probeCircuit?: GitProbeCircuit,
 ): Promise<number | null> {
   const inspect = async (): Promise<number> => {
     const statusRes = await exec(
@@ -644,8 +640,8 @@ async function readCleanupDirtyFiles(
     return 0;
   };
   try {
-    if (!timeoutBreaker) return await inspect();
-    const outcome = await timeoutBreaker.run(inspect);
+    if (!probeCircuit) return await inspect();
+    const outcome = await probeCircuit.run('status', inspect);
     if (outcome.skipped) return protectUninspectable ? null : 1;
     return outcome.value;
   } catch {
@@ -759,6 +755,9 @@ async function inspectCleanupCandidates(
 ): Promise<WorktreeCleanupCandidatesResponse> {
   const targetKey = options?.targetKey;
   const exec = options?.gitExecOverride ?? deps?.gitExec ?? gitExec;
+  const probeCircuit = targetKey === undefined ? createGitProbeCircuit() : undefined;
+  const probeExec = probeCircuit ? probeCircuit.guard(exec) : exec;
+  const historyExec = probeCircuit ? probeCircuit.track(exec) : exec;
   const realpathFn = deps?.realpath ?? ((p: string) => fs.realpath(p));
   const checkKeep = deps?.hasKeepSentinel ?? hasKeepSentinel;
   const checkActiveGitOp =
@@ -769,7 +768,7 @@ async function inspectCleanupCandidates(
           hasActiveGitOperation(
             wtPath,
             { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
-            exec,
+            probeExec,
           ));
   const estimateDisk = deps?.estimateDiskBytes ?? estimateDirectoryDiskBytes;
   const nowMs = deps?.now?.() ?? Date.now();
@@ -898,10 +897,6 @@ async function inspectCleanupCandidates(
     defaultRefPromise ??= resolveFallbackDefaultRef(exec, physicalRepo, deps?.readDefaultRef);
     return defaultRefPromise;
   };
-  const dirtyProbeBreaker =
-    targetKey === undefined
-      ? createConsecutiveTimeoutBreaker(CONSECUTIVE_STATUS_TIMEOUT_LIMIT)
-      : undefined;
 
   const items = await mapBounded(deduped, probeConcurrency, async (entry): Promise<WorktreeCleanupCandidate> => {
     let dirExists = false;
@@ -1008,27 +1003,27 @@ async function inspectCleanupCandidates(
       if (statIdleDays < autoCleanupMinIdleDays) {
         return buildCandidate({ category: 'caution', sizeEst: null, idleDays: statIdleDays });
       }
-      if (dirtyProbeBreaker?.trySkip()) {
+      if (probeCircuit?.trySkip()) {
         return buildCandidate({ category: 'caution', sizeEst: null, dirtyFiles: 1 });
       }
-      const idleDays = await computeIdleDays(entry.physical, exec, nowMs, statMtimeMs);
+      const idleDays = await computeIdleDays(entry.physical, historyExec, nowMs, statMtimeMs);
       if (idleDays < autoCleanupMinIdleDays) {
         return buildCandidate({ category: 'caution', sizeEst: null, idleDays });
       }
       const dirtyFiles = await readCleanupDirtyFiles(
         entry.physical,
-        exec,
+        probeExec,
         checkActiveGitOp,
         managed,
         false,
-        dirtyProbeBreaker,
+        probeCircuit,
       );
       if (dirtyFiles === null || dirtyFiles > 0) {
         return buildCandidate({ category: 'caution', sizeEst: null, dirtyFiles: dirtyFiles ?? 0, idleDays });
       }
       const { merged, unpushedCommits } = await inspectMergeAndUnpushed(
         entry.physical,
-        exec,
+        historyExec,
         await getDefaultRef(),
       );
       const category = merged || unpushedCommits === 0 ? 'safe' : 'caution';
@@ -1048,11 +1043,11 @@ async function inspectCleanupCandidates(
     if (dirExists && !missingGitLink) {
       const inspectedDirtyFiles = await readCleanupDirtyFiles(
         entry.physical,
-        exec,
+        probeExec,
         checkActiveGitOp,
         managed,
         deps?.protectUninspectable,
-        dirtyProbeBreaker,
+        probeCircuit,
       );
       if (inspectedDirtyFiles === null) {
         const sizeEst = targetKey !== undefined || skipAllDiskSize || skipProtectedDiskSize
@@ -1061,7 +1056,7 @@ async function inspectCleanupCandidates(
       }
       dirtyFiles = inspectedDirtyFiles;
       if (!(skipCautionDetails && dirtyFiles > 0)) {
-        const refState = await inspectMergeAndUnpushed(entry.physical, exec, await getDefaultRef());
+        const refState = await inspectMergeAndUnpushed(entry.physical, historyExec, await getDefaultRef());
         merged = refState.merged;
         unpushedCommits = refState.unpushedCommits;
       }
@@ -1078,7 +1073,7 @@ async function inspectCleanupCandidates(
           ? readWorktreeStatMtimeMs(entry.physical).then((statMtimeMs) =>
               statMtimeMs > 0 ? Math.max(0, Math.floor((nowMs - statMtimeMs) / MS_PER_DAY)) : 0,
             )
-          : computeIdleDays(entry.physical, exec, nowMs)
+          : computeIdleDays(entry.physical, historyExec, nowMs)
         : Promise.resolve(0),
     ]);
 
@@ -1114,10 +1109,11 @@ async function inspectCleanupCandidates(
     });
   });
 
-  if (dirtyProbeBreaker && dirtyProbeBreaker.skippedCount > 0) {
-    log.info('idle worktree status probe circuit tripped for scan; failing closed for remaining entries', {
-      timeoutCount: dirtyProbeBreaker.timeoutCount,
-      skippedCount: dirtyProbeBreaker.skippedCount,
+  if (probeCircuit && probeCircuit.skippedCount > 0) {
+    log.info('idle worktree git probe circuit tripped for scan; failing closed for remaining entries', {
+      timeoutCount: probeCircuit.timeoutCount,
+      skippedCount: probeCircuit.skippedCount,
+      trippedProbes: probeCircuit.trippedProbes,
     });
   }
 
