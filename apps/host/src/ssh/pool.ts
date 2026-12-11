@@ -207,6 +207,12 @@ export function createHostSshPool(ports: HostSshTrustPorts & {
   const explicitConnections = new Map<string, SharedAction<RemoteHost>>();
   return {
     get: (id: string) => pool.get(id),
+    directory: {
+      list: () => pool.list(),
+      hydrate: (configs: HostConfig[], check: () => void) => pool.hydrate(configs, check),
+      reloadTrust: () => trust.reload(),
+      pinned: async (alias: string) => (await trust.get(alias)) !== null,
+    },
     captureAdmission: captureDialAdmission,
     assertReplyIdentity,
     async assertConfigured(config: HostConfig) {

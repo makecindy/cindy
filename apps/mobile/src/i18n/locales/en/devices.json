@@ -1245,7 +1245,7 @@
     "switchFailed": "Can’t change the main computer right now. Try again later.",
     "skillTargetOutdated": "“{{device}}” can’t receive Skills with a body larger than 64 KB. {{name}} is still running on the original computer. Choose another computer.",
     "skillTargetOutdated_skill": "“{{device}}” can’t receive the Skill “{{slug}}”. Its body is {{bodyBytes, number}} bytes, over the 64 KB limit. {{name}} is still running on the original computer. Choose another computer.",
-    "unknownDevice": "another computer",
+    "unknownDevice": "Unnamed computer",
     "runsOn": "Runs on “{{device}}”",
     "homeTitle": "Main Computer",
     "moveTo": "Move to “{{device}}”",
