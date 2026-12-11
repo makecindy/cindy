@@ -920,6 +920,22 @@ describe('model-disable:set handler', () => {
     },
   );
 
+  it('writes a disable override for a BYOK model that has no built-in engine', async () => {
+    const harness = new IpcHarness();
+    const provider = {
+      ...catalogView('byok-fixture', {}),
+      byokPluginModels: [{ id: 'droid-only', name: 'Droid model', contextWindow: 0, efforts: [], defaultEffort: null }],
+    };
+    const deps = makeDeps({ listProviders: async () => [provider] });
+    registerProviderHandlers(harness, deps);
+
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'model', providerId: provider.id, modelIds: ['droid-only'], disabled: true,
+    })).resolves.toEqual({ ok: true });
+    expect(deps.setModelsDisabled).toHaveBeenCalledExactlyOnceWith(provider.id, ['droid-only'], true);
+    expect(deps.broadcastChanged).toHaveBeenCalledOnce();
+  });
+
   it('停用按目录成员校验:未知 providerId / 未知 modelId → INVALID_PARAMS,不写', async () => {
     const harness = new IpcHarness();
     const deps = makeDeps({ listProviders: async () => xdCatalog() });

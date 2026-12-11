@@ -10301,6 +10301,8 @@
         "libraryPersist": "可用持久作品庫(大量檔案與資料庫)",
         "libraryPersistDetail": "其將得一 Cindy 所管之獨立儲存區，用以存君之作品資料(如畫布、圖、資料庫)，不受一般法器資料配額所限。檔案與資料庫之操作全由主機代行，法器僅能用庫內相對路徑，不能觸君之他檔案。其亦可請 Cindy 於系統資料夾中顯示庫內檔案，或彈系統另存為視窗由君擇拷貝之處；罷之則不拷出任何檔案。其亦可將 PNG 點陣圖寫入系統剪貼簿；無確認框，將覆蓋當前剪貼簿內容。卸除法器不刪此等資料；刪除須於 Cindy 規制中另行確認。",
         "networkHost": "存取網路位址 {{host}}",
+        "downloadHost": "自 {{host}} 下載",
+        "downloadHostApproval": "下載之前將詢問",
         "networkHosts": "存取網路位址",
         "networkSecret": "須君提供憑證「{{name}}」",
         "networkSecretGhostInputDetail": "憑證由此法器自身之設定介面收集，錄入時經法器頁面；隨即一次交主機加密保管，存入後法器不能讀回，主機僅於請求其所宣告之網域時注入。",
@@ -10788,6 +10790,16 @@
         "incomplete": "尚有必填之項未填",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "法器「{{name}}」請君填寫"
+      },
+      "downloadConsent": {
+        "unavailable": "未能啟下載確認。請啟 Cindy 之窗而後重試。",
+        "title": "允此次下載乎？",
+        "host": "來處網域：{{host}}",
+        "filename": "檔案名：{{filename}}",
+        "size": "檔案大小：{{size}}",
+        "unknown": "未詳",
+        "pluginNote": "法器說明：{{note}}",
+        "download": "下載"
       },
       "confirm": {
         "dialogTitle": "法器「{{name}}」請君確認"
@@ -17924,6 +17936,18 @@
       "switchToQueue": "默改排隊"
     },
     "pluginEngines": {
+      "byokManaged": "由 BYOK 供應商 {{name}} 管理",
+      "byokManagedInstallation": "隨企業設定安裝",
+      "byokPermissionsBlocked": "此法器另求權限，未可用。",
+      "byokEnterpriseManaged": "企業所管",
+      "byokBindingRequired": "此帳號暫無可用之 BYOK 綁定。可請企業管理員查驗供應商綁定及模型使用權限。",
+      "byokInstalling": "安裝中",
+      "byokInstallFailed": "安裝未成",
+      "byokUnsupported": "此機不支援",
+      "byokBindingUnconfirmed": "暫不能確認綁定，稍後再試。",
+      "byokConfirmationRequired": "須確認安裝",
+      "byokReviewInstall": "審閱並安裝",
+      "byokRetryInstall": "再試安裝",
       "group": "法器引擎",
       "genericName": "法器引擎",
       "defaultModel": "預設模型",
@@ -18536,6 +18560,8 @@
       "sharedTurnStopped": "此信未發：行 Agent 之機於發前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
+      "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
+      "chooseAnotherModel": "另擇模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
       "retryTitle": "再遣末一訊",

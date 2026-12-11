@@ -6,6 +6,7 @@ export { remoteInvocationModels, withEffectiveModelContextWindows } from './remo
 
 export {
   BYOK_CREDENTIALS_PATH,
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
   BYOK_PROVIDERS_PATH,
   BYOK_PROVIDERS_PATHS,
   BYOK_PROVIDERS_V1_PATH,
@@ -17,6 +18,7 @@ export {
 } from './byok.js';
 export type {
   ByokCredential,
+  ByokPluginEngineBinding,
   ByokModel,
   ByokProvider,
   ByokProvidersResponse,

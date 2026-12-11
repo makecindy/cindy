@@ -10382,6 +10382,8 @@
         "libraryPersist": "Bisa memakai pustaka karya permanen (banyak berkas dan basis data)",
         "libraryPersistDetail": "Ia mendapat area penyimpanan terpisah yang dikelola Cindy untuk menyimpan data karyamu (misalnya kanvas, gambar, basis data), tanpa batas kuota data Plugin biasa. Semua operasi berkas dan basis data dijalankan host; Plugin hanya memakai path relatif di dalam pustakanya dan tidak bisa menyentuh berkas lain milikmu. Ia juga bisa meminta Cindy menampilkan berkas pustaka di folder sistem, atau memunculkan dialog Simpan sebagai milik sistem agar kamu memilih lokasi salinannya; bila dibatalkan, tidak ada berkas yang disalin keluar. Ia juga bisa menulis bitmap PNG ke clipboard sistem; tanpa dialog konfirmasi, dan ini menimpa isi clipboard saat ini. Mencopot Plugin tidak menghapus data ini; penghapusan harus dikonfirmasi terpisah di pengaturan Cindy.",
         "networkHost": "Mengakses alamat jaringan {{host}}",
+        "downloadHost": "Unduh dari {{host}}",
+        "downloadHostApproval": "Cindy akan meminta izin sebelum mengunduh.",
         "networkHosts": "Target jaringan",
         "networkSecret": "Butuh kredensial darimu: “{{name}}”",
         "networkSecretGhostInputDetail": "Kredensial dikumpulkan lewat antarmuka pengaturan Plugin ini sendiri, dan halaman Plugin melihat nilainya saat diisi; setelah itu nilainya diserahkan sekali ke host untuk disimpan dalam bentuk terenkripsi, dan setelah tersimpan Plugin tidak bisa membacanya kembali—host hanya menyuntikkannya saat domain yang dideklarasikannya diminta.",
@@ -10850,6 +10852,16 @@
         "incomplete": "Beberapa kolom wajib masih kosong",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Plugin “{{name}}” meminta kamu mengisi formulir ini"
+      },
+      "downloadConsent": {
+        "unavailable": "Konfirmasi unduhan tidak dapat dibuka. Buka jendela Cindy dan coba lagi.",
+        "title": "Izinkan unduhan ini?",
+        "host": "Sumber: {{host}}",
+        "filename": "File: {{filename}}",
+        "size": "Ukuran: {{size}}",
+        "unknown": "Tidak diketahui",
+        "pluginNote": "Catatan plugin: {{note}}",
+        "download": "Unduh"
       },
       "confirm": {
         "dialogTitle": "Plugin “{{name}}” meminta konfirmasimu"
@@ -18001,6 +18013,18 @@
       "switchToQueue": "Antrekan sebagai bawaan"
     },
     "pluginEngines": {
+      "byokManaged": "Dikelola penyedia BYOK {{name}}",
+      "byokManagedInstallation": "Diinstal oleh organisasi Anda",
+      "byokPermissionsBlocked": "Tidak tersedia: plugin ini meminta izin tambahan.",
+      "byokEnterpriseManaged": "Dikelola perusahaan",
+      "byokBindingRequired": "Tidak ada penautan BYOK yang tersedia untuk akun ini. Minta admin perusahaan memeriksa penautan penyedia dan akses Anda ke model.",
+      "byokInstalling": "Menginstal",
+      "byokInstallFailed": "Instalasi gagal",
+      "byokUnsupported": "Tidak didukung di perangkat ini",
+      "byokBindingUnconfirmed": "Penautan penyedia belum dapat dikonfirmasi. Coba lagi nanti.",
+      "byokConfirmationRequired": "Instalasi memerlukan persetujuan",
+      "byokReviewInstall": "Tinjau dan instal",
+      "byokRetryInstall": "Ulangi instalasi",
       "group": "Mesin plugin",
       "genericName": "Mesin plugin",
       "defaultModel": "Model bawaan",
@@ -18629,6 +18653,8 @@
       "sharedTurnStopped": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent menghentikannya sebelum dikirim.",
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
+      "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
+      "chooseAnotherModel": "Pilih model lain",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",
