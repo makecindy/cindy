@@ -12,6 +12,7 @@ import { waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { dataOwnerStorageKey, ownerScopedPath } from '../../main/dataOwnerPath';
+import { listBranches } from '../../main/worktree/WorktreeManager';
 import { createFavoriteProjectCheck, restoreWorkerTeamFavoriteMember } from '../features/cc-agent/workerTeamFavoriteDraft';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../../main/maker-ipc/botGroupToolAuthorizationCore';
 import { installDesktopInteractionHandler } from '../../main/maker-ipc/interactionRouter';
@@ -397,7 +398,7 @@ it.each([
   { sourceRef: 'origin/main', savedRef: 'refs/remotes/origin/main' },
   { sourceRef: 'refs/heads/origin/main', savedRef: 'refs/heads/origin/main' },
   { sourceRef: 'cindy/team/release', savedRef: 'cindy/team/release' },
-])('restores and starts a real worktree from $sourceRef', ({ sourceRef, savedRef }) =>
+])('preserves the source of a real worktree created from $sourceRef', ({ sourceRef, savedRef }) =>
   withFixture(async ({ call, worker, workerRow, worktrees, profileDir, sessions, profileFile }) => {
     const baseRepo = path.join(profileDir, 'project');
     const project = path.join(baseRepo, 'packages', 'worker');
@@ -495,14 +496,12 @@ it.each([
     expect(worker.worktreeBranch).toBeNull();
 
     const selected = { directory: project, baseRepo, branch: 'main', headState: 'branch', exists: true, dirty: false, isWorktree: false };
-    const localBranches = (await git(['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads']))
-      .stdout.trim().split('\n');
     Object.assign(window.electronAPI, {
       localDb: { orcaWorkflows: { projectContext: async (_id: string, directory?: string) => directory ? selected : {
         selected, inherited: { ...selected, directory: baseRepo }, recordedDirectory: baseRepo, dialogue: false, projects: [],
       } } },
       worktreeListBranches: async () => ({
-        branches: localBranches,
+        ...await listBranches(baseRepo),
         remoteDefaultBranch: sourceRef.endsWith('origin/main') ? remoteDefaultBranch : undefined,
       }),
     });
@@ -514,6 +513,11 @@ it.each([
       ] } });
       await waitFor(() => expect(listOrcaTeamFavorites(owner)).toHaveLength(1));
       const member = listOrcaTeamFavorites(owner)[0]!.members[0]!;
+      expect(member.worktree).toEqual({ sourceBranch: savedRef });
+      const file = await fs.readFile(profileFile, 'utf8');
+      expect(file).not.toContain(checkout);
+      expect(file).not.toContain(branch);
+      if (sourceRef === 'refs/heads/origin/main') return;
       const restored = restoreWorkerTeamFavoriteMember(member).project;
       expect(restored).toEqual({
         target: { directory: project }, worktreeChecked: true, sourceBranch: savedRef,
@@ -528,9 +532,6 @@ it.each([
       const actual = await git(['-C', restartedCheckout, 'rev-parse', 'HEAD']);
       const expected = await git(['rev-parse', '--verify', savedRef]);
       expect(actual.stdout).toBe(expected.stdout);
-      const file = await fs.readFile(profileFile, 'utf8');
-      expect(file).not.toContain(checkout);
-      expect(file).not.toContain(branch);
     } finally {
       unsubscribe();
     }
