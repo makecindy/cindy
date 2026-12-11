@@ -15115,6 +15115,8 @@
       "desktopSkillTargetOutdated_skill": "「{{device}}」不能接收技藝「{{slug}}」，其正文 {{bodyBytes, number}} 位元組，逾 64 KB。「{{name}}」仍行於原機。請先更新彼機之 Cindy，或另擇一機。",
       "shadowTitle": "此同伴已於「{{device}}」行事",
       "shadowHint": "此機舊談，僅可觀覽。後續消息，請至主機查看。",
+      "localRestorePendingTitle": "此同伴本機復原未竟",
+      "localRestorePendingHint": "此機舊談，僅可觀覽。可點右側之鈕，續於此機復原。",
       "openOnHome": "啟「{{device}}」上之同伴",
       "runsOn": "行於「{{device}}」",
       "runsHere": "行於此機",
@@ -23956,6 +23958,17 @@
       "team": "團隊",
       "newHint": "新用：一舉布眾員於數機"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "致 Lead",
+      "createTogether": "首言既發，差事與團隊同建",
+      "recheckTeam": "差事之機已更，先核團隊成員之設。",
+      "recheckMember": "請核此成員在差事之機上的設定。",
+      "teamCount_other": "團隊 · {{count}} 人",
+      "members": "已備成員：{{names}}",
+      "sendAndEnable": "發言並啟協同",
+      "firstMessageSent": "首言已達 Lead"
+    },
     "teamProgress": {
       "title": "組隊之進",
       "summary": "共 {{total}} 員，已置 {{created}} 員",
@@ -27181,6 +27194,8 @@
       "only": "今唯彼可用",
       "soonest": "諸源限額皆盡，彼最先復",
       "soonestUntil": "諸源限額皆盡，彼最先復（{{reset}}）",
+      "creditsFallback": "訂閱之額皆盡，改以 credits 續之",
+      "creditsFallbackSource": "訂閱之額皆盡，以 {{source}} 之 credits 續之",
       "standby": "此番未及",
       "standbyQuota": "限額尚餘 {{left}}%，{{reset}} 方重設，姑留之",
       "off": "已於此路停用",
@@ -27406,6 +27421,7 @@
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",
       "sourceDisabled": "君於智慧路由閉 {{source}}，已自易他源",
+      "sourceDisabledCredits": "君於智慧路由閉 {{source}}，已自易他源，今用 credits",
       "imageInput": "此輪夾圖，自易善觀圖之源",
       "cacheExpired": "久置復續，依路法重擇其源"
     },

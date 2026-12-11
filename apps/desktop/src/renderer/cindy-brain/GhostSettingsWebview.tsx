@@ -16,6 +16,7 @@ import {
   isDataOwnerPushCurrent,
 } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
+import { invokeWebviewAsync } from '@/lib/webviewCall';
 import { GHOST_SCHEME, ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost';
 import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
 import { GithubPluginReleaseSettings } from './GithubPluginReleaseSettings';
@@ -191,8 +192,7 @@ function SettingsWebviewBody({
     };
     const measure = () => {
       if (disposed || fixedHeight !== undefined) return;
-      void webview
-        .executeJavaScript(AUTO_HEIGHT_MEASURE_SCRIPT)
+      void invokeWebviewAsync(() => webview.executeJavaScript(AUTO_HEIGHT_MEASURE_SCRIPT))
         .then((h: unknown) => {
           if (disposed || typeof h !== 'number' || !Number.isFinite(h)) return;
           const clamped = Math.max(AUTO_HEIGHT_MIN, Math.min(AUTO_HEIGHT_MAX, Math.ceil(h)));
@@ -215,32 +215,35 @@ function SettingsWebviewBody({
     const onDomReady = () => {
       injector.onDomReady();
       if (fixedHeight !== undefined) {
-        void webview.executeJavaScript('void 0').then(reveal, reveal);
+        void invokeWebviewAsync(() => webview.executeJavaScript('void 0')).then(reveal, reveal);
         return;
       }
-      const prepareResponsiveLayout = webview
-        .executeJavaScript(RESPONSIVE_STYLE_SCRIPT)
+      const prepareResponsiveLayout = invokeWebviewAsync(() =>
+        webview.executeJavaScript(RESPONSIVE_STYLE_SCRIPT),
+      )
         .then(() => {
           if (!hostAccount || manifest.id !== 'cindy-github') return;
-          return webview.executeJavaScript(`(() => {
+          return invokeWebviewAsync(() =>
+            webview.executeJavaScript(`(() => {
             const style = document.createElement('style');
             style.textContent = '#legacy-account,#host-account,body>.label-row,body>.hint,#test{display:none!important} #other-methods>summary{display:none!important}';
             document.head.appendChild(style);
             const methods = document.getElementById('other-methods');
             if (methods) methods.open = true;
-          })()`);
+          })()`),
+          );
         })
         .catch(() => {});
       void prepareResponsiveLayout
-        .then(() => webview.executeJavaScript(AUTO_HEIGHT_STYLE_SCRIPT))
+        .then(() => invokeWebviewAsync(() => webview.executeJavaScript(AUTO_HEIGHT_STYLE_SCRIPT)))
         .catch(() => {})
         .then(measure);
       measureTimers.push(setTimeout(measure, 250), setTimeout(measure, 1000));
-      void webview
-        .executeJavaScript(
+      void invokeWebviewAsync(() =>
+        webview.executeJavaScript(
           `(function(){if(window.__xdtGhostResizeObserver)return;try{var o=new ResizeObserver(function(){console.log(${JSON.stringify(GHOST_SETTINGS_RESIZE_PING)})});o.observe(document.body);window.__xdtGhostResizeObserver=o}catch(e){}})()`,
-        )
-        .catch(() => {});
+        ),
+      ).catch(() => {});
     };
     const onGone = (event: Electron.RenderProcessGoneEvent) => {
       if (disposed) return;
