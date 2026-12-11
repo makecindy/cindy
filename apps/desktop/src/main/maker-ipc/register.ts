@@ -1384,6 +1384,7 @@ import {
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService } from '../agent-island/service.js';
+import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
 import { createOrcaTeamEnd } from './orcaTeamEnd.js';
 import { registerOrcaTeamUiHandlers } from './orcaTeamUiHandlers.js';
 import { createOrcaLifecycleService, ORCA_WORKER_READY_MESSAGE } from './orcaLifecycleService.js';
@@ -1531,7 +1532,13 @@ import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSo
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
 import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
-import type { SessionHandoffSendParams, SessionHandoffSendResult } from './sessionHandoffCore.js';
+import {
+  attemptHandoffSteer,
+  type SessionHandoffDelivery,
+  type SessionHandoffSendParams,
+  type SessionHandoffSendResult,
+  type SessionHandoffSteerFallbackReason,
+} from './sessionHandoffCore.js';
 import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
@@ -4089,10 +4096,11 @@ type SendToSessionInternalResult =
       ok: true;
       targetSessionId: string;
       agentKind: EngineKind;
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'provisioning' | 'queued';
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'provisioning' | 'queued' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       queuedMessageId?: string;
+      steerFallbackReason?: SessionHandoffSteerFallbackReason;
       worktreePath?: string | null;
       worktreeBaseRef?: string;
       worktreeBaseStaleReason?: string;
@@ -4126,6 +4134,7 @@ type SendToSessionInternalResult =
         | 'PROVIDER_ROUTE_UNAVAILABLE'
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
+        | 'PERMISSION_DENIED'
         | 'INTERNAL';
       message: string;
     };
@@ -4314,6 +4323,7 @@ interface OrcaCollabService {
     sourceFiles?: string[];
     targetSessionId?: string;
     message: string;
+    delivery?: SessionHandoffDelivery;
     dispatcherSessionId?: string;
     title?: string;
     useWorktree?: boolean;
@@ -14060,6 +14070,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId?: string;
     message: string;
+    delivery?: SessionHandoffDelivery;
     persistedContent?: string;
     pastedTextRanges?: AgentInputQueuedMessage['chatMessage']['pastedTextRanges'];
     files?: AgentInputQueuedMessage['files'];
@@ -15050,6 +15061,89 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         params.files = await prepareTaskFileHandoff({ sourceSessionId: params.dispatcherSessionId!,
           sourceRoot: source.workingDir, targetSessionId, paths: params.sourceFiles, assertCurrent: assertFileScopeCurrent });
       }
+      let steerFallbackReason: SessionHandoffSteerFallbackReason | undefined;
+      if (params.delivery === 'steer') {
+        const steerClientId = explicitClientId ?? createId();
+        const hasPluginReply = Boolean(
+          params.pluginReply || (queuedOrigin?.kind === 'session' && queuedOrigin.pluginReply),
+        );
+        const beforeSteer = async () => {
+          await assertTaskActionCurrent();
+          await params.taskActionDeliveryGuard?.();
+          await params.authorizationGuard?.validate();
+          params.authorizationGuard?.assertCurrent();
+          params.assertDispatchCurrent?.();
+        };
+        const steerOutcome = await attemptHandoffSteer({
+          delivery: params.delivery,
+          silent: params.silent === true,
+          pluginReply: hasPluginReply,
+          expired: params.expiresAtMs !== undefined && Date.now() >= params.expiresAtMs,
+          deferredUntilIdle: Boolean(
+            deferredRouteUntilIdle
+            || agentSwitchPending.get(targetSessionId)
+            || handoffProvisioningHolder?.isBlocked(targetSessionId),
+          ),
+          getLiveSession: () => maker.getSession(targetSessionId),
+          buildItem: () => buildSessionControlInputItem({
+            targetSessionId,
+            clientId: steerClientId,
+            expiresAtMs: params.expiresAtMs,
+            message,
+            persistedContent: persistedContent ?? message,
+            pastedTextRanges: params.pastedTextRanges,
+            files: params.files,
+            contextFiles: params.contextFiles,
+            meta,
+            origin: queuedOrigin,
+            sourcePlugin,
+            autoReviewUserText: params.autoReviewUserText,
+            botTaskCoordination: params.botTaskCoordination,
+            feishuGuestScope: params.feishuGuestScope,
+            feishuCardReply: params.feishuCardReply,
+            inheritTargetPlanMode: params.inheritTargetPlanMode,
+            taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+          }),
+          beforeSteer,
+          steerControlInput: (item, expectedTurn) =>
+            inputCoordinator.steerControlInput(targetSessionId, { item }, expectedTurn),
+        });
+        if (steerOutcome.kind === 'steered') {
+          if (params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+          return {
+            ok: true as const,
+            targetSessionId,
+            agentKind: targetAgentKind,
+            wakeKind: 'steered' as const,
+            queuedMessageId: steerClientId,
+            targetTitle: dbRow.title,
+            targetLastUserSendAt:
+              dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
+          };
+        }
+        if (steerOutcome.kind === 'queued') {
+          await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+          return {
+            ok: true as const,
+            targetSessionId,
+            agentKind: targetAgentKind,
+            wakeKind: 'queued' as const,
+            queuedMessageId: steerClientId,
+            steerFallbackReason: steerOutcome.steerFallbackReason,
+            targetTitle: dbRow.title,
+            targetLastUserSendAt:
+              dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
+          };
+        }
+        if (steerOutcome.kind === 'rejected') {
+          return {
+            ok: false as const,
+            errorCode: 'PERMISSION_DENIED' as const,
+            message: steerOutcome.message,
+          };
+        }
+        steerFallbackReason = steerOutcome.steerFallbackReason;
+      }
       const reconnectTarget = localSessionTool ? maker.getSession(targetSessionId) : undefined;
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
@@ -15111,6 +15205,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentKind: targetAgentKind,
           wakeKind: 'queued' as const,
           queuedMessageId: qClientId,
+          ...(steerFallbackReason ? { steerFallbackReason } : {}),
           targetTitle: dbRow.title,
           targetLastUserSendAt:
             dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
@@ -15181,6 +15276,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentKind: targetAgentKind,
             wakeKind: 'queued' as const,
             queuedMessageId: clientId,
+            ...(steerFallbackReason
+              ? { steerFallbackReason }
+              : params.delivery === 'steer'
+                ? { steerFallbackReason: 'INPUT_BOUNDARY_BUSY' as const }
+                : {}),
             targetTitle: dbRow.title,
             targetLastUserSendAt:
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
@@ -15300,6 +15400,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               agentKind: targetAgentKind,
               wakeKind: 'queued' as const,
               queuedMessageId: clientId,
+              ...(steerFallbackReason
+                ? { steerFallbackReason }
+                : params.delivery === 'steer'
+                  ? { steerFallbackReason: 'INPUT_BOUNDARY_BUSY' as const }
+                  : {}),
               targetTitle: dbRow.title,
               targetLastUserSendAt:
                 dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
@@ -18330,7 +18435,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           resumeWithStoredPermissionMode: true,
         });
         if (!r.ok) return { ok: false, errorCode: r.errorCode, message: r.message };
-        return { ok: true, wakeKind: r.wakeKind };
+        return { ok: true, wakeKind: r.wakeKind === 'steered' ? 'already-active' : r.wakeKind };
       },
       getObservableSession: (sessionId) => maker.getSession(sessionId) ?? null,
       onSilentStopSettled,
@@ -18511,7 +18616,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
   }): Promise<void> {
     const queued = await buildSessionControlInputItem(params);
-    if (params.expiresAtMs !== undefined) queued.expiresAtMs = params.expiresAtMs;
     await inputCoordinator.ensureQueueRestored(params.targetSessionId).catch(() => undefined);
     await assertTaskActionCurrent();
     const enqueue = () => {
@@ -18543,6 +18647,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function buildSessionControlInputItem(params: {
+    expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
     feishuCardReply?: AgentInputQueuedMessage['feishuCardReply'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
@@ -18600,6 +18705,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && params.persistedContent !== `${UI_ACTION_TRIGGER_PREFIX}${params.message}`;
     const queued: AgentInputQueuedMessage = {
       clientId: params.clientId,
+      ...(params.expiresAtMs !== undefined ? { expiresAtMs: params.expiresAtMs } : {}),
       text: modelOnlyEnvelope ? params.persistedContent
         : hiddenTriggerForAgent ? `${UI_ACTION_TRIGGER_PREFIX}${params.message}` : params.message,
       ...(modelOnlyEnvelope ? { [HOST_ONLY_AGENT_PREFIX]: params.message.slice(0, params.message.length - params.persistedContent.slice(UI_ACTION_TRIGGER_PREFIX.length).length) } : {}),
@@ -26071,6 +26177,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
           ...(typeof activity?.startedAt === 'number' ? { activityStartedAtMs: activity.startedAt } : {}),
           ...(typeof activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs } : {}),
+          ...(!prov && activity ? { activityCurrentActionSummary: safeSessionActionSummary(activity) } : {}),
         } : {}),
         ...(prov ? {
           worktreeProvisioningStatus: prov.status,
