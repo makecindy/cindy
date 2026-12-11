@@ -1101,6 +1101,7 @@ describe('model group session bindings', () => {
     const writeSwitchNote = vi.fn(async () => {});
 
     const result = await runModelGroupBeforeSend({
+      commitRoutePick: () => {},
       readSession: async () => ({ ...row }),
       evaluateTurnRouting,
       applySameEngineRoute,

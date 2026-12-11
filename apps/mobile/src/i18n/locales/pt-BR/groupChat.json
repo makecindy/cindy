@@ -814,11 +814,7 @@
     "title": "Respostas com falha",
     "one": "{{name}} falhou ao responder",
     "oneAnonymous": "1 resposta com falha",
-    "many_one": "{{count}} resposta com falha",
-    "many_many": "{{count}} respostas com falha",
-    "many_other": "{{count}} respostas com falha",
-    "inlineMany": "{{names}} e {{count}} amigos falharam ao responder",
-    "dismissAll": "Limpar tudo"
+    "inlineMany": "{{names}} e {{count}} amigos falharam ao responder"
   },
   "topicCard": {
     "replyTopic": "Responder ao tópico",

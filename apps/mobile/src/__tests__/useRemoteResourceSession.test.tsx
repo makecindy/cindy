@@ -334,6 +334,7 @@ it('keeps the composer document when cancellation begins during the native input
     sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => handoff,
     composerInputRef: { current: input }, queueEditingRef: { current: null },
+    params: {}, readRouteParam: () => undefined,
     outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' },
   };
   const send = new Function(...Object.keys(scope), `${code}; return send;`)(...Object.values(scope));
@@ -367,7 +368,8 @@ it('does not save or clear a follow-up when cancellation starts during message r
     sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
     composerInputRef: { current: { blur: vi.fn() } }, queueEditingRef: { current: null },
-    outboxSessionAliveRef: { current: 'task' }, slashCommandsRef: { current: [] },
+    outboxSessionAliveRef: { current: 'task' }, deviceIdRef: { current: 'host' }, slashCommandsRef: { current: [] },
+    params: {}, readRouteParam: () => undefined,
     composerDocumentProjectedText: () => 'Keep this quoted follow-up',
     serializeComposerDocument: () => ({ text: 'Keep this quoted follow-up' }),
     voiceDictationScope: () => 'scope', voiceDictationMarks: { has: () => false }, canUseComposer: true,

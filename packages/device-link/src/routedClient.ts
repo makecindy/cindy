@@ -61,9 +61,12 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private readonly legacyOptions?: LegacyPeerConnectionOptions;
   private legacyRunning = false;
   private readonly legacyRoutes = new Set<string>();
+  private readonly legacyOutboundPeers = new Set<string>();
   private readonly legacyPrefersPrimary = new Map<string, 'primary' | 'capability-only'>();
   private readonly legacyReplies = new Set<string>();
+  private readonly primaryReplies = new Set<string>();
   private readonly observedLegacyFrames = new WeakSet<Envelope>();
+  private readonly observedPrimaryFrames = new WeakSet<Envelope>();
   private readonly blockedLegacyFrames = new WeakSet<Envelope>();
   private readonly scopedConnections = new Map<string, ScopedConnection>();
   private readonly scopedObservers = new Set<{ subscribe(connection: DeviceLinkClient): () => void; off: Map<DeviceLinkClient, () => void> }>();
@@ -149,7 +152,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     if (legacyActive !== this.legacyRunning) {
       this.legacyRunning = legacyActive;
       if (legacyActive) this.legacy?.start();
-      else { this.legacy?.stop(); this.legacyRoutes.clear(); this.legacyPrefersPrimary.clear(); this.legacyReplies.clear(); }
+      else { this.legacy?.stop(); this.legacyRoutes.clear(); this.legacyOutboundPeers.clear(); this.legacyPrefersPrimary.clear(); this.legacyReplies.clear(); }
     }
     const connection = this.crossAccount;
     if (!connection) return;
@@ -230,6 +233,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
 
   override stop(options?: Parameters<DeviceLinkClient['stop']>[0]): void {
     this.started = false;
+    this.primaryReplies.clear();
     super.stop(options);
     this.syncCrossAccount();
     for (const connection of this.extraScopedConnections()) connection.stop();
@@ -347,9 +351,33 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     }
   }
 
+  private recordPrimaryReply(peer: string, requestId: string): void {
+    const key = peer + '\0' + requestId;
+    this.legacyReplies.delete(key);
+    this.primaryReplies.delete(key);
+    if (this.primaryReplies.size >= 10_000) {
+      const oldest = this.primaryReplies.values().next().value;
+      if (oldest !== undefined) this.primaryReplies.delete(oldest);
+    }
+    this.primaryReplies.add(key);
+  }
+
   override onFrame(cb: InboundFrameHandler): () => void {
     return this.both(super.onFrame(frame => {
-      if (!frame.src || this.acceptsScopedEvent(this, frame.src)) cb(frame);
+      if (frame.src && !this.acceptsScopedEvent(this, frame.src)) return;
+      if (frame.src && !isScopedPeer(frame.src) && !this.observedPrimaryFrames.has(frame)) {
+        this.observedPrimaryFrames.add(frame);
+        if (frame.kind === 'link-open' || frame.kind === 'invoke') {
+          if (frame.id) this.recordPrimaryReply(frame.src, frame.id);
+          if (this.legacyRunning) {
+            const routeChanged = this.legacyRoutes.delete(frame.src)
+              || this.legacyPrefersPrimary.get(frame.src) !== 'primary';
+            this.legacyPrefersPrimary.set(frame.src, 'primary');
+            if (routeChanged) this.routePresence(frame.src);
+          }
+        }
+      }
+      cb(frame);
     }), (connection) => connection.onFrame((frame) => {
       if (frame.src ? !this.acceptsScopedEvent(connection, frame.src) : this.extraScopedConnections().includes(connection)) return;
       if (connection === this.legacy && this.blockedLegacyFrames.has(frame)) return;
@@ -368,6 +396,14 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
           return;
         }
         if (frame.kind === 'push' && this.legacyPrefersPrimary.has(frame.src)) { this.blockedLegacyFrames.add(frame); return; }
+        if (frame.kind === 'link-close') {
+          const reason = (frame.payload as LinkClosePayload | undefined)?.reason;
+          if (this.legacyPrefersPrimary.has(frame.src) && (reason === 'user' || reason === 'transport-timeout') && !this.legacyOutboundPeers.has(frame.src)) {
+            this.blockedLegacyFrames.add(frame);
+            return;
+          }
+          if (reason !== 'transport-timeout') this.legacyOutboundPeers.delete(frame.src);
+        }
         if (frame.id && (frame.kind === 'link-open' || frame.kind === 'invoke')) {
           if (this.legacyReplies.size >= 10_000) {
             this.blockedLegacyFrames.add(frame);
@@ -375,7 +411,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
             else connection.closeLink(frame.src, 'transport-timeout');
             return;
           }
-          this.legacyReplies.add(frame.src + '\0' + frame.id);
+          const key = frame.src + '\0' + frame.id;
+          this.primaryReplies.delete(key);
+          this.legacyReplies.add(key);
         }
         if (!this.legacyPrefersPrimary.has(frame.src) && !this.legacyRoutes.has(frame.src)) {
           this.legacyRoutes.add(frame.src);
@@ -391,14 +429,25 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       connection => connection.onPeerStreamAccepted((peer, streamId) => { if (this.acceptsScopedEvent(connection, peer)) cb(peer, streamId); }));
   }
 
+  private isSupersededLegacyEvent(connection: DeviceLinkClient, deviceId: string): boolean {
+    return connection === this.legacy
+      && !isScopedPeer(deviceId)
+      && this.legacyPrefersPrimary.has(deviceId)
+      && !this.legacyOutboundPeers.has(deviceId);
+  }
+
   override onPeerRouteStateChanged(cb: (change: DeviceLinkPeerRouteStateChanged) => void): () => void {
     return this.both(super.onPeerRouteStateChanged(change => { if (this.acceptsScopedEvent(this, change.deviceId)) cb(change); }),
-      connection => connection.onPeerRouteStateChanged(change => { if (this.acceptsScopedEvent(connection, change.deviceId)) cb(change); }));
+      connection => connection.onPeerRouteStateChanged(change => {
+        if (this.acceptsScopedEvent(connection, change.deviceId) && !this.isSupersededLegacyEvent(connection, change.deviceId)) cb(change);
+      }));
   }
 
   override onPeerTransportReset(cb: (change: DeviceLinkPeerTransportReset) => void): () => void {
     return this.both(super.onPeerTransportReset(change => { if (this.acceptsScopedEvent(this, change.deviceId)) cb(change); }),
-      connection => connection.onPeerTransportReset(change => { if (this.acceptsScopedEvent(connection, change.deviceId)) cb(change); }));
+      connection => connection.onPeerTransportReset(change => {
+        if (this.acceptsScopedEvent(connection, change.deviceId) && !this.isSupersededLegacyEvent(connection, change.deviceId)) cb(change);
+      }));
   }
 
   override onTransportAttestationRejected(cb: (event: DeviceLinkTransportAttestationRejected) => void): () => void {
@@ -501,7 +550,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       return this.legacy.openLink(dst, payload, timeoutMs, options).then((accepted) => {
         options?.preSend?.();
         if (this.legacyAcceptPrefersPrimary(accepted)) {
-          this.legacyRoutes.delete(dst); this.notePrimaryPreference(dst, accepted);
+          this.legacyRoutes.delete(dst); this.legacyOutboundPeers.delete(dst); this.notePrimaryPreference(dst, accepted);
           this.routePresence(dst);
           this.legacy?.closeLink(dst, 'user');
           options?.preSend?.();
@@ -513,7 +562,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
             ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary, options)
             : primary();
         }
-        this.legacyPrefersPrimary.delete(dst); this.legacyRoutes.add(dst);
+        this.legacyPrefersPrimary.delete(dst); this.legacyRoutes.add(dst); this.legacyOutboundPeers.add(dst);
         this.routePresence(dst);
         return accepted;
       });
@@ -522,6 +571,7 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   override closeLink(dst: string, reason: LinkClosePayload['reason'], direction?: 'outbound' | 'inbound'): void {
+    if (direction !== 'inbound') this.legacyOutboundPeers.delete(dst);
     const connection = this.routed(dst);
     if (connection) connection.closeLink(dst, reason, direction);
     else super.closeLink(dst, reason, direction);
@@ -543,14 +593,27 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     sendGuard?: OutboundSendGuard,
     allowClosedLegacyResponse?: boolean,
   ): void {
-    const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
+    const replyKey = dst + '\0' + requestId;
+    const useLegacy = this.legacyReplies.has(replyKey);
+    const usePrimary = !useLegacy && this.primaryReplies.has(replyKey);
+    const connection = useLegacy ? this.legacy : usePrimary ? null : this.routed(dst);
     if (connection) connection.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
     else super.sendInvokeResult(dst, requestId, payload, sendGuard, allowClosedLegacyResponse);
+    if (useLegacy) this.legacyReplies.delete(replyKey);
+    else if (usePrimary) this.primaryReplies.delete(replyKey);
   }
 
   override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
-    const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
+    const replyKey = dst + '\0' + requestId;
+    const useLegacy = this.legacyReplies.has(replyKey);
+    const usePrimary = !useLegacy && this.primaryReplies.has(replyKey);
+    const connection = useLegacy ? this.legacy : usePrimary ? null : this.routed(dst);
+    const sent = connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
+    if (sent) {
+      if (useLegacy) this.legacyReplies.delete(replyKey);
+      else if (usePrimary) this.primaryReplies.delete(replyKey);
+    }
+    return sent;
   }
 
   override sendPush(
