@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
 import { TEMPORARY_LOCATION_WARNING } from "./create_task_worktree.js";
 import { LOCAL_AGENT_DEVICE, toHostAgentDeviceId } from "./create_worker.js";
+import type { SessionQueueDeps } from "./list_session_queue.js";
 import type {
   ControlResult,
   ControlWorkerAgent,
@@ -15,12 +16,20 @@ import { failedDelivery, movedFields, type TaskMovedReceipt } from "./_taskMoved
 
 export type { TaskMovedReceipt } from "./_taskMoved.js";
 
+export type SessionMessageDelivery = "queue" | "steer";
+
+export type SessionSteerFallbackReason =
+  | "STEER_UNSUPPORTED"
+  | "INPUT_BOUNDARY_BUSY"
+  | "STEER_UNCERTAIN";
+
 export type SendToSessionCallback = (params: {
   expiresAtMs?: number;
   targetSessionId?: string;
   filePaths?: string[];
   device?: string;
   message: string;
+  delivery?: SessionMessageDelivery;
   dispatcherSessionId?: string;
   title?: string;
   useWorktree?: boolean;
@@ -42,10 +51,11 @@ export type SendToSessionCallback = (params: {
       responsibilityRecorded?: false;
       targetSessionId: string;
       agentKind: ControlWorkerEngine;
-      wakeKind: "resumed" | "already-active" | "created" | "provisioning" | "queued";
+      wakeKind: "resumed" | "already-active" | "created" | "provisioning" | "queued" | "steered";
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       queuedMessageId?: string;
+      steerFallbackReason?: SessionSteerFallbackReason;
       worktreePath?: string | null;
       worktreeBaseRef?: string;
       worktreeBaseStaleReason?: string;
@@ -100,15 +110,18 @@ export type SendToRemoteSessionCallback = (params: {
   deviceId: string;
   sessionId: string;
   message: string;
+  delivery?: SessionMessageDelivery;
   dispatcherSessionId?: string;
   silent?: boolean;
 }) => Promise<
   ControlResult<
     {
       agentKind: ControlWorkerEngine;
-      wakeKind: "resumed" | "already-active" | "queued";
+      wakeKind: "resumed" | "already-active" | "queued" | "steered";
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
+      queuedMessageId?: string;
+      steerFallbackReason?: SessionSteerFallbackReason;
     },
     string
   > & { movedTo?: TaskMovedReceipt } & ReplyAccessReceipt
@@ -149,6 +162,8 @@ export interface SendToSessionDeps {
   sendToSession: SendToSessionCallback;
   supportsFileHandoff?: boolean;
   sendToRemoteSession?: SendToRemoteSessionCallback;
+  listSessionQueue?: SessionQueueDeps["listSessionQueue"];
+  canInspectQueue?: (targetSessionId: string) => Promise<boolean>;
   sessionUrl?: (sessionId: string) => string;
   sendToSharedTask?: (params: {
     target: string; message: string; deliveryId?: string; context: LiziMcpSessionContext;
@@ -196,6 +211,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   ] : []),
   "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机 Agent / model / effort / Fast 缺省继承当前任务；device 指向另一台电脑时采用那台电脑的新任务默认。返回 wake_kind=created、target_session_id、sessionUrl（可直接引用给用户）、project_path、实际 working_dir，以及 provider_device_id(模型实际由哪台电脑提供；local = 任务所在电脑自己)；后续消息用返回的 id。",
   "【派活写清回传】新建任务派活时，在 message 里写清要不要结果、什么时候回来、结果交给谁（本任务、另一个任务或 IM 聊天）；拿不准时写「做完或需要你决定时再回来，不用汇报进度」。派出任务的状态用 history/list_dispatched_tasks 查看，不必让它定时汇报。",
+  "【发前查看与投递方式(delivery)：排队 vs 插话】仅针对已有任务（传 target_session_id），由你按目标当前状态与消息意图自主判断：拿不准目标正在做什么或队列里有没有待处理消息时，先用 history/get_task_digest（看 phase、current_action_summary、last_user_ask、queued_count；queued_count > 0 或可能与之前消息冲突时再调 history/list_session_queue 看排队明细），再决定排队、插话或先改/撤旧排队消息。默认 queue（空闲立即开始，忙碌时排在当前轮后），适用于独立后续需求、下一步工作、结果回传或不急着打断当前执行的补充；传 delivery=\"steer\" 时，若目标正在运行且支持同轮插话则直接注入当前轮（回执 steered=true，wake_kind=already-active），目标已空闲则照常启动，不支持/静默轮次/输入边界忙/旧版目标电脑时自动安全回退排队并附 steer_fallback_reason（不丢消息，勿重发），适用于用户纠偏、及时改方向、制止继续做错、补充目标当前正依赖的关键约束或阻塞信息。若本条落入队列（wake_kind=queued），回执在可读范围内会附带 queue_position、queued_count 与 other_queued_messages（其余未消费消息的 ID、位置、来源与开头预览）；发现前面已有过时或冲突的排队消息时，用 control/update_session_queued_message / cancel_session_queued_message / steer_session_queued_message / move_session_queued_message 处理，不要再叠发「忽略前面消息」。需要彻底放弃当前轮重做时，先用 control/stop_session_turn 停止再发。",
   "【任务链接】本机与跨电脑投递/新建成功时回执附带 sessionUrl（含所属电脑，支持桌面与手机打开）；回复用户提及该任务时直接写成 [任务标题](sessionUrl)，不要只贴裸 target_session_id。",
   "【静默投递(silent)】传 silent=true 可把目标任务的这一轮预设为静默：静默完成后不发完成通知/不响铃/不亮未读绿点/不顶置列表，且不因本条静默消息放进收件箱「待处理」（新建静默任务完成后若无人介入且无未提交 worktree 改动会自动归档进「已处理」；已稍后处理的任务不会被打断）。目标轮内若发现需要用户关注，可调用 control/notify_current_turn 恢复提醒；失败或需要用户交互时仍照常提醒。共享任务暂不支持 silent=true。",
   "【项目】本机省略 project_path 时继承来源任务的项目。远程创建不继承来源电脑的路径；省略项目时按目标 working_dir 匹配已有项目，否则创建不绑项目的任务。list_projects(device) 查询目标电脑项目。来源本来不绑项目时：working_dir 在某个已登记且可见的项目里，就归到最近的那个项目（回执 project_note 会说明）；否则新任务也不绑项目。无法可靠确定来源归属时明确失败。也可显式复用 get_current_session_id.project_path；跨项目用 control/list_projects 选择已有项目。传 project_path:null 明确创建不绑项目的任务。临时目录、仓库子目录、worktree 都不会变成新项目。确需新增或恢复项目时，单独调用 create_project。",
@@ -235,6 +251,51 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "【重要】这不是 chat 对话工具,而是 session 间 handoff 的控制层入口。不要拿它替代普通的 user→agent 对话。",
 ].join("\n");
 
+const MAX_OTHER_QUEUED_PREVIEW = 10;
+const MAX_QUEUED_PREVIEW_CHARS = 120;
+
+function summarizeQueuedPreview(content: string): string {
+  const normalized = content.replace(/\s+/gu, " ").trim();
+  const chars = Array.from(normalized);
+  if (chars.length <= MAX_QUEUED_PREVIEW_CHARS) return normalized;
+  return `${chars.slice(0, MAX_QUEUED_PREVIEW_CHARS).join("")}…`;
+}
+
+async function describeQueuedSessionMessage(
+  deps: SendToSessionDeps,
+  targetSessionId: string,
+  queuedMessageId: string | undefined,
+  callerSessionId: string | undefined,
+  isRemote: boolean,
+): Promise<Record<string, unknown>> {
+  if (!queuedMessageId || !deps.listSessionQueue) return {};
+  if (deps.canInspectQueue) {
+    const allowed = await deps.canInspectQueue(targetSessionId).catch(() => false);
+    if (!allowed) return {};
+  }
+  const status = await (isRemote && callerSessionId
+    ? deps.listSessionQueue(targetSessionId, callerSessionId)
+    : deps.listSessionQueue(targetSessionId)
+  ).catch(() => null);
+  if (!status?.ok) return {};
+  const own = status.messages.find((entry) => entry.queuedMessageId === queuedMessageId);
+  if (!own) return {};
+  const others = status.messages.filter((entry) => entry.queuedMessageId !== queuedMessageId);
+  return {
+    queue_position: own.position,
+    queued_count: status.messages.length,
+    other_queued_messages: others.slice(0, MAX_OTHER_QUEUED_PREVIEW).map((entry) => ({
+      queued_message_id: entry.queuedMessageId,
+      position: entry.position,
+      source: entry.source,
+      ...(entry.sourceLabel !== null ? { source_label: entry.sourceLabel } : {}),
+      starts: summarizeQueuedPreview(entry.content),
+      consuming: entry.consuming,
+    })),
+    ...(others.length > MAX_OTHER_QUEUED_PREVIEW ? { other_queued_messages_truncated: true } : {}),
+  };
+}
+
 export function createdNote(targetSessionId: string): string {
   return (
     `已新建任务 ${targetSessionId}(wake_kind=created),本条消息作为其首条输入,本轮已触发。` +
@@ -265,6 +326,17 @@ export function projectMembershipNote(input: {
 }
 
 const queuedNote = "消息已入队，尚未确认目标已消费或处理。请勿重复投递。";
+const steerFallbackQueuedNote = "本次未能同轮插话，消息已自动转入队列，尚未确认目标已消费或处理。请勿重复投递。";
+const steerUncertainNote = "插话未能确认送达，消息已转入队列并暂停队列等待核实，请勿重复投递。";
+
+function queuedDeliveryNote(
+  steerFallbackReason: SessionSteerFallbackReason | undefined,
+  queueCheck: string,
+): string {
+  if (steerFallbackReason === "STEER_UNCERTAIN") return steerUncertainNote + queueCheck;
+  if (steerFallbackReason) return steerFallbackQueuedNote + queueCheck;
+  return queuedNote + queueCheck;
+}
 
 const localQueueCheck = "用 list_session_queue 查询 target_session_id，可按返回的 queued_message_id 核对。consuming=true 表示正在投递，条目消失也不能证明处理完成。用 get_chat_history 核对对应输入和回复。";
 const remoteQueueCheck = "在支持跨机历史读取时，用 get_chat_history 查询完整的 target_session_id 并核对对应输入和回复。需要查看队列时，在目标电脑上查询本机队列。";
@@ -375,6 +447,12 @@ export function registerSendToSessionTool(
         .describe(
           "要发送的消息，对方收到的就是这段原文。共享目标只接收这段文字与已验证的访客作者，不附加本机历史、附件或来源任务 ID。本机/同账号任务另附本任务的 session_id，可用 get_chat_history 读背景。当前输入属于用户请求或其转交时，对方按这段内容处理，不扩大范围或要求重复确认。自主消息、自动化通知和结果回传不代表用户。",
         ),
+      delivery: z
+        .enum(["queue", "steer"])
+        .optional()
+        .describe(
+          '仅发给已有任务时可选，默认 "queue"。queue = 空闲立即执行、运行中排队（用于独立后续需求、下一步或结果回传）；steer = 目标运行中优先同轮插话（返回 steered=true），目标空闲照常唤醒，不支持或输入边界忙时自动安全回退排队并附 steer_fallback_reason（用于纠偏、改方向、制止做错或补充当前依赖的关键信息）。新建任务传 steer 返 INVALID_ARGS；共享任务暂不支持。',
+        ),
       title: z
         .string()
         .optional()
@@ -464,6 +542,7 @@ export function registerSendToSessionTool(
       provider_device_id,
       provider_id,
       message,
+      delivery,
       title,
       use_worktree,
       base_ref,
@@ -479,6 +558,8 @@ export function registerSendToSessionTool(
     }) => {
       if (target_session_id && device !== undefined)
         return errorPayload("INVALID_ARGS", "已有目标请只传 target_session_id；device 仅用于新建任务。");
+      if (!target_session_id && delivery === "steer")
+        return errorPayload("INVALID_ARGS", 'delivery="steer" 仅用于向已有任务发送消息（需传 target_session_id）；新建任务不能插话。');
       if (!target_session_id && base_ref !== undefined && use_worktree !== true)
         return errorPayload("INVALID_ARGS", "base_ref 只在 use_worktree=true 时有效；请同时传 use_worktree=true，或去掉 base_ref。");
       if (!target_session_id && provider_device_id !== undefined && agent_device_id !== undefined
@@ -502,6 +583,9 @@ export function registerSendToSessionTool(
       }
       if (sharedTarget) {
         if (file_paths) return errorPayload('UNSUPPORTED_CAPABILITY', '附件移交仅支持本机已有任务；未发送消息或附件。');
+        if (delivery === "steer") {
+          return errorPayload('UNSUPPORTED_CAPABILITY', '共享任务暂不支持 delivery="steer" 插话投递。');
+        }
         if (silent === true) {
           return errorPayload('UNSUPPORTED_CAPABILITY', '共享任务暂不支持 silent=true 静默投递。');
         }
@@ -530,6 +614,7 @@ export function registerSendToSessionTool(
           deviceId: qualified.deviceId,
           sessionId: qualified.sessionId,
           message,
+          ...(delivery === "steer" ? { delivery: "steer" as const } : {}),
           dispatcherSessionId: ctx.sessionId,
           ...(silent === true ? { silent: true } : {}),
         });
@@ -541,15 +626,26 @@ export function registerSendToSessionTool(
         });
         const qualifiedId = remote.movedTo?.targetSessionId ?? `${qualified.deviceId}::${qualified.sessionId}`;
         const targetDeviceId = parseQualifiedSessionId(qualifiedId)?.deviceId;
+        const queueLookupRemote = Boolean(targetDeviceId && targetDeviceId !== LOCAL_AGENT_DEVICE);
+        const queueLookupId = qualifiedId.startsWith("local::") ? qualifiedId.slice(7) : qualifiedId;
+        const queuedContext = remote.wakeKind === "queued"
+          ? await describeQueuedSessionMessage(deps, queueLookupId, remote.queuedMessageId, ctx.sessionId, queueLookupRemote)
+          : {};
         return okPayload({
           target_session_id: qualifiedId,
           ...(targetDeviceId ? { target_device_id: targetDeviceId } : {}),
           ...buildTargetSessionUrl(deps.sessionUrl, qualifiedId, targetDeviceId),
           ...movedFields(remote.movedTo, "delivered"),
           agent_kind: remote.agentKind,
-          wake_kind: remote.wakeKind,
+          wake_kind: remote.wakeKind === "steered" ? "already-active" : remote.wakeKind,
+          ...(remote.wakeKind === "steered" ? { steered: true } : {}),
+          ...(remote.queuedMessageId ? { queued_message_id: remote.queuedMessageId } : {}),
+          ...queuedContext,
+          ...(remote.steerFallbackReason ? { steer_fallback_reason: remote.steerFallbackReason } : {}),
           ...(silent === true ? { silent: true } : {}),
-          ...(remote.wakeKind === "queued" ? { note: queuedNote + remoteQueueCheck } : {}),
+          ...(remote.wakeKind === "queued"
+            ? { note: queuedDeliveryNote(remote.steerFallbackReason, remoteQueueCheck) }
+            : {}),
           target_title: remote.targetTitle,
           target_last_user_send_at: remote.targetLastUserSendAt,
           ...replyAccessFields(remote, true),
@@ -561,6 +657,7 @@ export function registerSendToSessionTool(
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
         ...(device !== undefined ? { device } : {}),
         message,
+        ...(localTargetId !== undefined && delivery === "steer" ? { delivery: "steer" as const } : {}),
         dispatcherSessionId: ctx.sessionId,
         title,
         useWorktree: use_worktree,
@@ -597,15 +694,24 @@ export function registerSendToSessionTool(
       }
 
       const isCreated = result.wakeKind === "created" || result.wakeKind === "provisioning";
+      const localQueueLookupRemote = Boolean(result.targetDeviceId && result.targetDeviceId !== LOCAL_AGENT_DEVICE);
+      const localQueueLookupId = localQueueLookupRemote && !parseQualifiedSessionId(result.targetSessionId)
+        ? `${result.targetDeviceId}::${result.targetSessionId}`
+        : result.targetSessionId;
+      const queuedContext = result.wakeKind === "queued"
+        ? await describeQueuedSessionMessage(deps, localQueueLookupId, result.queuedMessageId, ctx.sessionId, localQueueLookupRemote)
+        : {};
       return okPayload({
         target_session_id: result.targetSessionId,
         ...(result.targetDeviceId ? { target_device_id: result.targetDeviceId } : {}),
         ...buildTargetSessionUrl(deps.sessionUrl, result.targetSessionId, result.targetDeviceId),
         agent_kind: result.agentKind,
-        wake_kind: result.wakeKind,
+        wake_kind: result.wakeKind === "steered" ? "already-active" : result.wakeKind,
+        ...(result.wakeKind === "steered" ? { steered: true } : {}),
+        ...(result.steerFallbackReason ? { steer_fallback_reason: result.steerFallbackReason } : {}),
         ...(silent === true ? { silent: true } : {}),
         ...(result.wakeKind === "queued"
-          ? { note: queuedNote + (result.targetDeviceId ? remoteQueueCheck : localQueueCheck) }
+          ? { note: queuedDeliveryNote(result.steerFallbackReason, result.targetDeviceId ? remoteQueueCheck : localQueueCheck) }
           : {}),
         ...movedFields(result.movedTo, "delivered"),
         ...(result.worktreeStatus ? { worktree_status: result.worktreeStatus } : {}),
@@ -618,6 +724,7 @@ export function registerSendToSessionTool(
         target_title: result.targetTitle,
         target_last_user_send_at: result.targetLastUserSendAt,
         ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
+        ...queuedContext,
         worktree_path: result.worktreePath ?? null,
         ...(isCreated
           ? worktreeBaseReceipt({

@@ -23,6 +23,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { checkImportDirectory } from './checkImportDirectory.js';
 import { buildImportHandoffMarker } from './handoff.js';
 import { invalidateImportScan, resolveSourceSessions } from './scan.js';
 import { adapterFor } from './sources/index.js';
@@ -277,7 +278,12 @@ async function dirExists(dir: string | null): Promise<boolean> {
   return !!stat?.isDirectory();
 }
 
-async function importOne(job: Job, key: string, source: SourceSession): Promise<void> {
+async function importOne(
+  job: Job,
+  key: string,
+  source: SourceSession,
+  checkDirectory: (cwd: string) => Promise<boolean | null>,
+): Promise<void> {
   const item = itemView(job, key);
   const adapter = adapterFor(source.source);
   if (!adapter) {
@@ -303,6 +309,10 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
   item.harness = route.agentKind;
   item.harnessLabel = route.harnessLabel ?? null;
   try {
+    const exists = source.dialogue || !source.cwd || await checkDirectory(source.cwd);
+    const directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
+    if (signal.aborted) throw new Error('cancelled');
+    assertOwner(job);
     await runImportTx({
       action: 'begin',
       now,
@@ -415,25 +425,24 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
         toLabel: route.harnessLabel,
       });
     }
-    const missingDir = !source.dialogue && !!source.cwd && !(await dirExists(source.cwd));
     if (signal.aborted) throw new Error('cancelled');
     assertOwner(job);
     await runImportTx({
       action: 'commit',
       sessionId,
       now: Date.now(),
-      status: missingDir ? 'action' : 'ready',
+      status: directoryIssue ? 'action' : 'ready',
       mode,
-      issue: missingDir ? 'missing-dir' : nativeIssue,
+      issue: directoryIssue ?? nativeIssue,
       unhide: true,
       sessionPatch: { sdkSessionId },
       ...(marker ? { marker } : {}),
     });
     Object.assign(item, {
-      status: missingDir ? 'action' : 'ready',
+      status: directoryIssue ? 'action' : 'ready',
       step: null,
       mode,
-      issue: missingDir ? 'missing-dir' : null,
+      issue: directoryIssue,
     });
   } catch (err) {
     if (err instanceof OwnerChangedError) {
@@ -467,6 +476,14 @@ async function runJob(job: Job): Promise<void> {
     }
     return true;
   });
+  const directories = new Map<string, Promise<boolean | null>>();
+  const checkDirectory = (cwd: string) => {
+    const known = directories.get(cwd);
+    if (known) return known;
+    const pending = checkImportDirectory(cwd, job.controller.signal);
+    directories.set(cwd, pending);
+    return pending;
+  };
   const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
     for (let key = queue.shift(); key; key = queue.shift()) {
       if (!ownerCurrent(job)) return;
@@ -474,7 +491,7 @@ async function runJob(job: Job): Promise<void> {
         Object.assign(itemView(job, key), { status: 'cancelled' });
         continue;
       }
-      await importOne(job, key, sources.get(key)!);
+      await importOne(job, key, sources.get(key)!, checkDirectory);
     }
   });
   await Promise.all(workers);

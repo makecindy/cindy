@@ -1289,6 +1289,7 @@
     "emptyDescription": "Cindy 可納下列諸器中之差事。君用過此等器後，歸而再察即可。",
     "noMatch": "無合式之差事",
     "dialogue": "言談",
+    "folderUnconfirmed": "目錄存否未明",
     "folderMissing": "原卷匣已不存",
     "groupTasks_one": "差事 {{count}}",
     "groupTasks_other": "差事 {{count}}",

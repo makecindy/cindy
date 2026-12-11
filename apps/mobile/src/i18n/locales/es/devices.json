@@ -1302,6 +1302,7 @@
       "disk-full": "No se pudo importar: no hay suficiente espacio en disco",
       "native-unloadable": "No se pudo importar: el historial original no se puede cargar"
     },
+    "folderUnconfirmed": "Estado de la carpeta sin confirmar",
     "folderMissing": "Falta la carpeta",
     "retry": "Reintentar",
     "done": "Listo",

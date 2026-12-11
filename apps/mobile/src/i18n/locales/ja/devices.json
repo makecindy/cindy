@@ -1289,6 +1289,7 @@
     "emptyDescription": "Cindy は以下のツールのタスクをインポートできます。ツールを使ったあとで、もう一度スキャンしてください。",
     "noMatch": "条件に合うタスクはありません",
     "dialogue": "会話",
+    "folderUnconfirmed": "フォルダーの状態は未確認です",
     "folderMissing": "元のフォルダなし",
     "groupTasks_one": "{{count}} 件",
     "groupTasks_other": "{{count}} 件",

@@ -33,10 +33,12 @@ export function recordSyncDiagnostic(input: {
   peerId?: string;
 }): void {
   if (!recorder) return;
+  const code = classifySyncErrorCode(input.rawError, input.code);
+  if (input.operation === 'unsubscribe' && code === 'SYNC_OFFLINE') return;
   recordStructuredDiagnostic({
     level: 'warn',
     category: 'sync-error',
-    code: classifySyncErrorCode(input.rawError, input.code),
+    code,
     message: 'device link operation failed',
     ...(input.peerId ? { peerId: input.peerId } : {}),
     meta: { service: 'device-link', action: input.operation, channel: input.channel, source: 'main' },
