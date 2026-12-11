@@ -3,7 +3,7 @@ import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
 import fixPath from 'fix-path';
 import { ensureMacPackageManagerPath } from './agentToolPath.js';
-import { app, utilityProcess } from 'electron';
+import { app, dialog, utilityProcess } from 'electron';
 import { configureGhostSnapshotProcess } from './cindy-brain/ghostSnapshotCapability.js';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -18,6 +18,7 @@ import { createLogger, initLogger } from './logger.js';
 import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
+import { enterLegacyWriter, AdmissionError } from '@cindy/maker-core/handover-gate';
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
 import { ensureSystemBinPathForMachineId } from './deviceId.js';
 import { initializeInstanceConfig } from './instance-runtime/config.js';
@@ -84,7 +85,44 @@ if (isPackagedNativeAbiSmoke()) {
     ...Object.values(BRAND_IDENTITY.userDataDirNameByRegion),
     ...BRAND_IDENTITY.legacyUserDataDirNames,
   ]) ? app.getPath('userData') : null;
-  prepareCindyVersionStartup();
+  const occupied = new Set<string>();
+  function acquireStartupProfile(directory: string): void {
+    if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
+    try {
+      const occupancy = enterLegacyWriter(directory);
+      occupied.add(directory);
+      process.once('exit', occupancy.release);
+    } catch (error) {
+      if (!(error instanceof AdmissionError)) throw error;
+      stderr.write(`[cindy] ${error.message}\n`);
+      dialog.showErrorBox('Cindy', error.message);
+      exit(1);
+    }
+  }
+  prepareCindyVersionStartup(acquireStartupProfile);
+
+  const devFlags = resolveDevCliFlags({
+    argv: process.argv,
+    isPackaged: app.isPackaged,
+    envUserDataDir: process.env.XDT_USER_DATA_DIR,
+    defaultUserDataDir: app.getPath('userData'),
+    appDataDir: app.getPath('appData'),
+    envIsolated: process.env.XDT_ISOLATED,
+    envIsolationName: process.env.XDT_ISOLATED_NAME,
+    envUserDataDirEpoch: process.env.XDT_USER_DATA_DIR_EPOCH,
+    envDeviceIdOverride: process.env.XDT_DEVICE_ID_OVERRIDE,
+    envSchedulerPassive: process.env.XDT_SCHEDULER_PASSIVE,
+    envEndpointsCdn: process.env.XDT_ENDPOINTS_CDN,
+  });
+  if (devFlags.isolatedOnProductionProfile) {
+    const targetDir = devFlags.userDataDirOverride ?? app.getPath('userData');
+    stderr.write(
+      `[cindy] FATAL: --isolated cannot use the official Cindy profile (${targetDir}). ` +
+        'Use the default sandbox, --isolated=<name>, or a directory that is not an official userData.\n',
+    );
+    exit(1);
+  }
+  acquireStartupProfile(devFlags.userDataDirOverride ?? app.getPath('userData'));
 
   setDefaultAutoSelectFamilyAttemptTimeout(2500);
 
@@ -120,27 +158,6 @@ if (isPackagedNativeAbiSmoke()) {
 
   installInvokeCapture();
 
-  const devFlags = resolveDevCliFlags({
-    argv: process.argv,
-    isPackaged: app.isPackaged,
-    envUserDataDir: process.env.XDT_USER_DATA_DIR,
-    defaultUserDataDir: app.getPath('userData'),
-    appDataDir: app.getPath('appData'),
-    envIsolated: process.env.XDT_ISOLATED,
-    envIsolationName: process.env.XDT_ISOLATED_NAME,
-    envUserDataDirEpoch: process.env.XDT_USER_DATA_DIR_EPOCH,
-    envDeviceIdOverride: process.env.XDT_DEVICE_ID_OVERRIDE,
-    envSchedulerPassive: process.env.XDT_SCHEDULER_PASSIVE,
-    envEndpointsCdn: process.env.XDT_ENDPOINTS_CDN,
-  });
-  if (devFlags.isolatedOnProductionProfile) {
-    const targetDir = devFlags.userDataDirOverride ?? app.getPath('userData');
-    stderr.write(
-      `[cindy] FATAL: --isolated cannot use the official Cindy profile (${targetDir}). ` +
-        'Use the default sandbox, --isolated=<name>, or a directory that is not an official userData.\n',
-    );
-    exit(1);
-  }
   if (!app.isPackaged && devFlags.profileKind === 'production-shared') {
     process.env.XDT_OFFICIAL_SHARED_PROFILE = '1';
   } else {
