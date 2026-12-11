@@ -2036,6 +2036,18 @@ describe('installation guard', () => {
     await vi.waitFor(() => expect(t.state.isDemoted('bot_mia')).toBe(false));
     expect(t.runtime.isShadowed('bot_mia')).toBe(false);
   });
+
+  it('treats a disk-cloned installationId whose cloud record belongs to another deviceId as handed and updates deviceId', async () => {
+    const t = guarded({ installationId: 'install-a', deviceId: 'old-mac' });
+    t.local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+    t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await vi.waitFor(() => expect(t.runtime.installConfirmed('bot_mia')).toBe(true));
+    await vi.waitFor(() => expect(t.local.host.updateProfile).toHaveBeenCalledOnce());
+    expect(t.calls.some(call => call.method === 'POST'
+      && (call.data as { key?: string; value?: unknown }).key === 'companion.install.v1'
+      && JSON.stringify((call.data as { value: unknown }).value) === JSON.stringify({ installationId: 'install-a', deviceId: 'desk' }))).toBe(true);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+  });
 });
 
 describe('merging copies of Cindy', () => {

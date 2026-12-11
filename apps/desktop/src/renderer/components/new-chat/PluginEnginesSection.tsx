@@ -96,6 +96,7 @@ export interface PluginEngineSessionPickerProps {
   effort?: string | null;
   readCatalogue?(): void;
   catalogueUnknown?: boolean;
+  bindingRemoved?: boolean;
   onSelectModel(modelId: string, effort?: PluginEngineEffort): void | boolean | Promise<void | boolean>;
   onSelectEffort?(effort: PluginEngineEffort): void | boolean | Promise<void | boolean>;
 }
