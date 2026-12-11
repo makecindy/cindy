@@ -2975,6 +2975,29 @@ export class Scheduler extends EventEmitter {
     }));
   }
 
+  hasInflightRunForSession(sessionId: string, excludeRunId?: string): boolean {
+    if (this.manualContinuations.has(sessionId)) {
+      const excluded = excludeRunId ? this.inflightAttempts.get(excludeRunId) : undefined;
+      if (!excluded || excluded.targetSessionId !== sessionId) return true;
+    }
+    for (const attempt of this.inflightAttempts.values()) {
+      if (excludeRunId && attempt.runId === excludeRunId) continue;
+      if (attempt.phase === 'finalizing') continue;
+      if (
+        attempt.targetSessionId === sessionId ||
+        this.runIdToSessionId.get(attempt.runId) === sessionId ||
+        this.runIdToBoundSessionId.get(attempt.runId) === sessionId
+      ) {
+        return true;
+      }
+      if (!attempt.scheduleAttributed && !attempt.targetSessionId) {
+        const snapshot = this.currentScheduleSnapshot(attempt.scheduleId);
+        if (!snapshot || snapshot.targetSessionId === sessionId) return true;
+      }
+    }
+    return false;
+  }
+
   async withWorkingDirFence<T>(fence: WorktreeWorkingDirFence, run: () => Promise<T>): Promise<T> {
     this.workingDirFences.add(fence);
     try {
