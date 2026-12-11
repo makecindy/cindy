@@ -97,7 +97,9 @@ export function createOwnedProxy(ports: {
       for (const [id, host] of deferred) {
         if (host.getStatus() !== 'ready' || ports.live(id)) continue;
         deferred.delete(id);
-        retries.push(ports.capture(host).then(check => proxy.reconcile(host, check, ports.retirement)));
+        retries.push(ports.capture(host).then(check => proxy.reconcile(host, check, ports.retirement)).catch(() => {
+          if (!ports.retirement.aborted && !deferred.has(id)) deferred.set(id, host);
+        }));
       }
       await Promise.allSettled(retries);
     },
@@ -128,17 +130,25 @@ export function createOwnedProxy(ports: {
       const key = JSON.stringify(pref);
       const resume = resumable.get(host.id);
       const resuming = !previous && resume?.host === host && resume.key === key;
-      if ((markerChanged || (wantsTunnel && !previous && !resuming) || (previous && previous.key !== key)) && ports.live(host.id)) {
+      const deferForLiveTurn = () => {
         deferred.set(host.id, host);
         if (states.get(host.id)?.phase === 'active') {
           states.set(host.id, { ...states.get(host.id), phase: 'paused' });
           ports.changed(host);
         }
         return { markerChanged: false, daemonRestarted: false, deferredForLiveTurn: true };
+      };
+      if ((markerChanged || (wantsTunnel && !previous && !resuming) || (previous && previous.key !== key)) && ports.live(host.id)) {
+        return deferForLiveTurn();
       }
       deferred.delete(host.id);
       if (markerChanged) {
         await writeRemoteMarker(io, desired);
+        check();
+        if (ports.live(host.id)) {
+          await writeRemoteMarker(io, original);
+          return deferForLiveTurn();
+        }
         const stopped = await stopProxyCodexDaemon(io).catch(async error => {
           await writeRemoteMarker(io, original).catch(() => {});
           throw error;

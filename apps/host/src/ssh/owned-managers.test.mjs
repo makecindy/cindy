@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -27,7 +27,15 @@ async function remoteHome(t) {
       return child;
     },
     managerArgs: [path.join(dir, 'cc-mgr.mjs'), '--socket', path.join(dir, 'cc-mgr.sock')],
-    exec: stop => run('bash', ['-c', ccManagerProcessScript(stop)], { env: { ...process.env, HOME: home }, timeout: 5_000 }),
+    exec: (stop, env = {}) => run('bash', ['-c', ccManagerProcessScript(stop)], { env: { ...process.env, HOME: home, ...env }, timeout: 5_000 }),
+    async psReusedAfter(calls) {
+      const bin = path.join(home, 'bin');
+      await mkdir(bin);
+      const shim = path.join(bin, 'ps');
+      await writeFile(shim, `#!/bin/bash\nn=$(cat "$HOME/ps-calls" 2>/dev/null || echo 0)\necho $((n + 1)) > "$HOME/ps-calls"\n[ "$n" -lt ${calls} ] && exec "$REAL_PS" "$@"\necho /usr/sbin/foreign-service\n`);
+      await chmod(shim, 0o755);
+      return { PATH: `${bin}${path.delimiter}${process.env.PATH}`, REAL_PS: execFileSync('sh', ['-c', 'command -v ps'], { encoding: 'utf8' }).trim() };
+    },
   };
 }
 
@@ -55,4 +63,14 @@ test('CC manager stop escalates to SIGKILL when the daemon ignores SIGTERM', pos
   await home.exec(true);
 
   assert.equal(await exited, 'SIGKILL');
+});
+
+test('CC manager stop never sends SIGKILL once the PID belongs to another process', posix, async t => {
+  const home = await remoteHome(t);
+  const daemon = await home.daemon(home.managerArgs, { ignoreTerm: true });
+
+  const stop = await home.exec(true, await home.psReusedAfter(2));
+
+  assert.equal(stop.stdout, '');
+  assert.equal(alive(daemon), true);
 });

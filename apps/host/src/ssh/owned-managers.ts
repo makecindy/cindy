@@ -22,10 +22,9 @@ type ManagerHost = ReturnType<typeof managedSshTransport>;
 export function ccManagerProcessScript(stop: boolean) {
   return `PID=$(cat "${REMOTE_CC_MGR_PID_PATH}" 2>/dev/null || true)
 case "$PID" in *[!0-9]*|"") exit 0;; esac
-CMD=$(ps -p "$PID" -o command= 2>/dev/null || true)
-[ -n "$CMD" ] || exit 0
-case "$CMD" in *"${REMOTE_CC_MGR_BUNDLE_PATH}"*"--socket ${REMOTE_CC_MGR_SOCK_PATH}"*) ;; *) exit 0;; esac
-${stop ? 'kill "$PID" 2>/dev/null; i=0; while kill -0 "$PID" 2>/dev/null; do [ "$i" -ne 25 ] || kill -9 "$PID" 2>/dev/null; [ "$i" -lt 40 ] || exit 1; sleep 0.1; i=$((i+1)); done' : 'echo ALIVE'}`;
+ours() { case "$(ps -p "$PID" -o command= 2>/dev/null || true)" in *"${REMOTE_CC_MGR_BUNDLE_PATH}"*"--socket ${REMOTE_CC_MGR_SOCK_PATH}"*) return 0;; *) return 1;; esac; }
+ours || exit 0
+${stop ? 'kill "$PID" 2>/dev/null; i=0; while ours; do if [ "$i" -eq 25 ]; then ours || exit 0; kill -9 "$PID" 2>/dev/null; fi; [ "$i" -lt 40 ] || exit 1; sleep 0.1; i=$((i+1)); done' : 'echo ALIVE'}`;
 }
 
 async function ccProcess(io: ManagerHost, stop = false) {
