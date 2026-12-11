@@ -253,6 +253,24 @@ describe('mapServerMessages auto-resume 分隔线', () => {
     expect(row('question-reply:q1:digest')?.isSyntheticTrigger).toBeUndefined();
   });
 
+  it('displays native Codex answers when loading imported history', async () => {
+    const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
+    const ordinary = `格式示例：\n${reply}`;
+    const history = [
+      serverMessage({ clientId: `import:${SID}:2`, role: 'user', content: reply }),
+      serverMessage({ clientId: 'codex-import:synthetic-thread:3', role: 'user', content: reply }),
+      serverMessage({ clientId: `import:${SID}:4`, role: 'user', content: ordinary }),
+      serverMessage({ clientId: 'ordinary-message', role: 'user', content: reply }),
+    ];
+    vi.mocked(messageService.list).mockResolvedValueOnce(JSON.parse(JSON.stringify(history)));
+    makerChatStore.ensureInitialMessages(SID);
+    await vi.waitFor(() => expect(makerChatStore.getSnapshot(SID).historyLoaded).toBe(true));
+
+    const rows = makerChatStore.getSnapshot(SID).messages;
+    expect(history.map(({ clientId }) => rows.find((row) => row.clientId === clientId)?.content))
+      .toEqual(['> 继续吗？\n\n继续', '> 继续吗？\n\n继续', ordinary, reply]);
+  });
+
   it('shows a standalone Feishu startup error in the open task and keeps one row after reload', async () => {
     const incoming = serverMessage({ sessionId: SID, clientId: 'mention', role: 'user', content: '@Cindy' });
     const history = [incoming];

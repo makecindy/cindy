@@ -8,7 +8,10 @@ import { utilityProcess } from 'electron';
 import { decodeDashedPath } from '../importDirectoryProcess';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { userMessageQuestionReplyDisplayText } from '@cindy/maker-shared/interaction';
 
+import * as dbClient from '../../localDb/client/current';
+import { runSessionImportTransaction } from '../../localDb/worker/opHandlers/sessionImportTx';
 import * as codexSessions from '../../maker-host/codex-local-sessions';
 import { defaultClassifyEnv, groupFor } from '../classify';
 import { mergeScannedSessions, readExistingKeysFromDb, sdkKeysFor, type HistoricalSdkCacheState } from '../scan';
@@ -34,6 +37,7 @@ import { t3Adapter } from '../sources/t3';
 import { workbuddyAdapter } from '../sources/workbuddy';
 import { repairImportedSessionTitles } from '../titleRepair';
 import type { NormalizedMessage, SourceAdapter, SourceSession } from '../types';
+import { createMessageSink } from '../writer';
 
 let home: string;
 const project = () => path.join(home, 'work', 'my-app');
@@ -79,6 +83,47 @@ afterAll(async () => {
 });
 
 describe('foreign source adapters', () => {
+  it('reads native question replies through the Codex importer and formats them when read from history', async () => {
+    const threadId = '019dcd5a-6e54-7960-95e0-000000000099';
+    const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
+    const ordinary = '请检查当前进度。';
+    const rollout = await put(`codex-questions/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: ordinary }] } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'request_user_input_async', call_id: 'synthetic-call',
+        arguments: JSON.stringify({ questions: [{ title: '继续吗？', options: ['继续', '暂停'] }] }) } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: reply }] } },
+    ]);
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
+    `);
+    const client = vi.spyOn(dbClient, 'getDbClient').mockReturnValue({
+      tx: async (_name: string, args: unknown) => runSessionImportTransaction(db, args),
+    } as ReturnType<typeof dbClient.getDbClient>);
+    const discovery = vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([path.dirname(path.dirname(rollout))]);
+    try {
+      const { sessions } = await codexAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      const sink = createMessageSink({ sessionId: 'synthetic-session', agentKind: 'codex' });
+      for await (const m of codexAdapter.read(sessions.find((s) => s.sourceSessionId === threadId)!, { cindySessionId: 'synthetic-session' })) {
+        await sink.push(m);
+      }
+      await sink.flush();
+
+      const rows = db.prepare("SELECT client_id AS clientId, content FROM messages WHERE role = 'user' ORDER BY created_at").all() as
+        Array<{ clientId: string; content: string }>;
+      expect(rows.map(({ content }) => JSON.parse(content))).toEqual([ordinary, reply]);
+      expect(rows.map(({ content, clientId }) => userMessageQuestionReplyDisplayText(JSON.parse(content), clientId)))
+        .toEqual([ordinary, '> 继续吗？\n\n继续']);
+    } finally {
+      discovery.mockRestore();
+      client.mockRestore();
+      db.close();
+    }
+  });
+
   it('Codex fills missing state metadata from rollouts without inventing a home directory or listing subagents', async () => {
     const codexHome = path.join(home, '.codex');
     await mkdir(codexHome, { recursive: true });
