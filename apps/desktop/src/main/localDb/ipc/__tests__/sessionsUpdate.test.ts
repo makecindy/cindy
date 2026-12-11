@@ -136,6 +136,7 @@ vi.mock('../../client/current', () => ({
   getDbClient: () => h.client,
   tryGetDbClient: () => h.client,
   getCurrentDbClientUserId: () => 'test-user',
+  isDbClientNotReadyError: () => false,
 }));
 vi.mock('../../botProfileDeletionStore.js', () => ({
   commitBotProfileDeletion: h.commitBotProfileDeletion,
@@ -181,7 +182,10 @@ vi.mock('../../agentIslandSessionPatch', async (importOriginal) => ({
 vi.mock('../../../messagePersistBroadcaster.desktop', () => ({
   noteSessionClearBoundary: vi.fn(),
   backgroundTurnPredatesSessionClear: vi.fn(() => false),
+  whenTurnErrorPersisted: vi.fn(async () => undefined),
 }));
+vi.mock('../../../scheduler-host/index.desktop.js', () => ({ getScheduleStorageIfInitialized: () => null }));
+vi.mock('../../../maker-ipc/schedule.js', () => ({ broadcastSchedulerChanged: vi.fn() }));
 vi.mock('../../toolResultCompaction.js', () => ({
   compactSessionToolResultsBestEffort: h.compactSessionToolResultsBestEffort,
 }));
@@ -255,7 +259,9 @@ import { retireDeletedPiSubagentState } from '../piSubagentDeletion';
 import { setSessionRouteLockImplementation } from '../../sessionRouteLock';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
-import { createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
+import { createRemoteSessionsCompleter, createRemoteSessionsStatusSetter } from '../../../mcp-integrations/sessionStatusRemote.js';
+import { completeSessionsOnDesktop } from '../../completeSessions.desktop.js';
+import { runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../archiveBusyGuard.js';
 import * as sessionQueries from '../../sessionQueries';
 import { getDbClient } from '../../client/current';
@@ -1988,6 +1994,42 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({ status: 'active' });
     expect(invoke).toHaveBeenCalledOnce();
     expect(h.closeSharedTask).not.toHaveBeenCalled();
+  });
+
+  it('completes a pinned task on the account device and dismisses its persisted error', async () => {
+    const sessionId = 'codex-local';
+    h.captureOwnerScope = true;
+    h.sqlite!.exec('CREATE TABLE schedules (status TEXT, target_session_id TEXT); ALTER TABLE messages ADD COLUMN agent_kind TEXT');
+    registerSessionIpc(undefined, { completeInbox: id => completeSessionsOnDesktop([id], () => false) });
+    h.sqlite!.prepare('UPDATE sessions SET pinned_at = ? WHERE id = ?').run(1, sessionId);
+    h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('error-message', 'error-client', sessionId, 'error', JSON.stringify({ message: 'test error' }), Date.now());
+    await expect(invokePatchMeta(sessionId, { completeInbox: true })).rejects.toThrow('[PERMISSION_DENIED]');
+    const complete = createRemoteSessionsCompleter({ captureAccess: () => () => {}, invoke: async (deviceId, channel, args) => ({
+      ok: true,
+      result: await runDeviceLinkInvokeContext({ controllerDeviceId: deviceId, channel }, () =>
+        invokePatchMeta(args[0] as string, args[1] as Record<string, unknown>)),
+    }) });
+
+    const result = await complete('studio', [sessionId]);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, changed: [{ sessionId, mode: 'handled' }] });
+    expect(h.sqlite!.prepare('SELECT status, inbox_handled_at IS NOT NULL AS handled FROM sessions WHERE id = ?').get(sessionId))
+      .toEqual({ status: 'active', handled: 1 });
+    expect(h.sqlite!.prepare("SELECT json_extract(content, '$.dismissed') AS dismissed FROM messages WHERE id = ?").get('error-message'))
+      .toEqual({ dismissed: 1 });
+  });
+
+  it('reports the exact rejected task and all unexecuted tasks after batch preflight fails', async () => {
+    h.sqlite!.exec('CREATE TABLE schedules (status TEXT, target_session_id TEXT)');
+    expect(await completeSessionsOnDesktop(['codex-local', 'missing-task', 'cc-local'], () => false)).toMatchObject({
+      ok: false,
+      errorCode: 'NOT_FOUND',
+      failedSessionId: 'missing-task',
+      remainingSessionIds: ['codex-local', 'cc-local'],
+      changed: [],
+    });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id IN (?, ?) ORDER BY id').all('cc-local', 'codex-local'))
+      .toEqual([{ status: 'active' }, { status: 'active' }]);
   });
 
   it('reports an unknown remote result when the receipt query overloads after the status write', async () => {
