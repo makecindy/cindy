@@ -154,6 +154,83 @@ it("restores the prior leased connection when saving new credentials fails, then
   }
 });
 
+it.each(["opening", "saving", "stale without abort", "both leases revoked", "account changed", "replaced"])(
+  "rolls back a WeCom replacement interrupted while %s",
+  async (phase) => {
+    const { host, secrets } = createHost();
+    const previous = new AbortController();
+    const candidate = new AbortController();
+    const replacement = new AbortController();
+    const revoked = new Error("candidate revoked");
+    const clients: FakeClient[] = [];
+    let account = "original";
+    let stale = false;
+    host.accountScope = {
+      capture: () => account,
+      isCurrent: token => token === account,
+      run: (_token, operation) => operation(),
+    };
+    const write = host.secrets.write;
+    host.secrets.write = (name, value) => {
+      if (value === "bot-2" && phase === "stale without abort") {
+        stale = true;
+        return write(name, value);
+      }
+      if (value !== "secret-2") return write(name, value);
+      if (phase === "account changed") {
+        account = "replacement";
+        secrets.set("wecom-bot-id", "other-bot");
+        secrets.set("wecom-bot-secret", "other-secret");
+      }
+      if (phase === "both leases revoked") previous.abort();
+      candidate.abort(revoked);
+      return false;
+    };
+    const im = new WecomIM(host, {
+      clientFactory: ({ botId }) => {
+        const client = new FakeClient();
+        if (botId === "bot-2" && (phase === "opening" || phase === "replaced")) {
+          client.connect = () => {
+            client.isConnected = true;
+            if (phase === "opening") candidate.abort(revoked);
+            return client;
+          };
+        }
+        clients.push(client);
+        return client as never;
+      },
+      captureOwnership(botId) {
+        const { signal } = botId === "bot-1" ? previous : botId === "bot-2" ? candidate : replacement;
+        return { signal, assertCurrent: () => {
+          if (botId === "bot-2" && stale) throw revoked;
+          signal.throwIfAborted();
+        } };
+      },
+    });
+    try {
+      await im.init();
+      const saving = im.setConfig({ botId: "bot-2", secret: "secret-2" });
+      const rejected = expect(saving).rejects.toThrow(
+        phase === "opening" || phase === "replaced" ? "WECOM_OWNERSHIP_CHANGED" : revoked.message,
+      );
+      if (phase === "replaced") {
+        await im.setConfig({ botId: "bot-3", secret: "secret-3" });
+        candidate.abort(revoked);
+      }
+      await rejected;
+      const restorePrevious = phase !== "both leases revoked" && phase !== "account changed";
+      expect(clients.map(client => client.isConnected)).toEqual(restorePrevious ? [false, false, true] : [false, false]);
+      const expectedBot = phase === "replaced" ? "bot-3" : "bot-1";
+      expect(im.getStatus()).toEqual(restorePrevious ? { kind: "connected", appId: expectedBot } : { kind: "idle" });
+      expect(secrets.get("wecom-bot-id")).toBe(phase === "account changed" ? "other-bot" : expectedBot);
+      const expectedSecret = phase === "replaced" ? "secret-3" : "secret-1";
+      expect(secrets.get("wecom-bot-secret")).toBe(phase === "account changed" ? "other-secret" : expectedSecret);
+    } finally {
+      await im.dispose();
+    }
+  },
+);
+
 function message(args: {
   id: string;
   sender: string;

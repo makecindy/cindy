@@ -189,7 +189,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   private readonly seenMessageIds = new Set<string>();
   private readonly now: () => number;
   private client: WSClient | null = null;
-  private connectionLease?: WecomRuntimeLease;
+  private connectionOwnership?: { botId: string; lease: WecomRuntimeLease };
   private releaseLeaseListener?: () => void;
   private status: IMStatus = { kind: "idle" };
   private botId = "";
@@ -295,21 +295,22 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     lease?.assertCurrent();
     const previousBotId = this.host.secrets.read(this.key(BOT_ID_SECRET_KEY));
     const previousSecret = this.host.secrets.read(this.key(BOT_SECRET_SECRET_KEY));
-    const previousOwner = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY));
-    const previousLease = this.client ? this.connectionLease : undefined;
+    const previousLease = this.client && this.connectionOwnership?.botId === previousBotId?.trim()
+      ? this.connectionOwnership?.lease : undefined;
+    const accountScope = this.host.accountScope;
+    const accountToken = accountScope?.capture();
+    const isSameAccount = () => !accountScope || (accountToken !== null && accountScope.isCurrent(accountToken));
     const attemptGeneration = this.generation + 1;
+    const canRollback = () => isSameAccount() && (!lease || this.generation === attemptGeneration);
+    const assertSaveCurrent = () => {
+      lease?.assertCurrent();
+      if (lease && !canRollback()) throw new Error("WECOM_CONNECTION_REPLACED");
+    };
     const restoreConnection = () => {
       if (!lease || this.generation !== attemptGeneration) return;
-      this.releaseLeaseListener?.();
-      this.releaseLeaseListener = undefined;
-      this.connectionLease = undefined;
-      const client = this.client;
-      this.client = null;
-      client?.disconnect();
+      this.closeConnection();
       try {
-        lease.assertCurrent();
-        previousLease?.assertCurrent();
-        if (previousLease && previousBotId?.trim() && previousSecret?.trim()) {
+        if (isSameAccount() && previousLease && previousBotId?.trim() && previousSecret?.trim()) {
           this.connect(previousBotId.trim(), previousSecret.trim(), { announceOnline: false }, previousLease);
           return;
         }
@@ -321,34 +322,45 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     const botChanged = Boolean(
       previousBotId?.trim() && previousBotId.trim() !== botId,
     );
-    if (lease) {
-      try {
+    const botIdKey = this.key(BOT_ID_SECRET_KEY);
+    const botSecretKey = this.key(BOT_SECRET_SECRET_KEY);
+    let writingCredentials = false;
+    let writingSecret = false;
+    let saved = false;
+    try {
+      if (lease) {
         const opened = await this.openForSave(botId, secret, lease);
         registrationLease?.assertCurrent();
-        lease.assertCurrent();
+        assertSaveCurrent();
         if (this.client !== opened) throw new Error("WECOM_CONNECTION_REPLACED");
-      } catch (error) {
-        restoreConnection();
-        throw error;
+      }
+      writingCredentials = true;
+      const wroteBotId = this.host.secrets.write(botIdKey, botId);
+      assertSaveCurrent();
+      if (wroteBotId) {
+        writingSecret = true;
+        const wroteSecret = this.host.secrets.write(botSecretKey, secret);
+        assertSaveCurrent();
+        saved = wroteSecret;
+      }
+    } finally {
+      if (!saved) {
+        try {
+          if (writingCredentials && canRollback()) this.restoreSecret(botIdKey, botId, previousBotId);
+          if (writingSecret && canRollback()) this.restoreSecret(botSecretKey, secret, previousSecret);
+        } finally {
+          restoreConnection();
+        }
       }
     }
-    const saved =
-      this.host.secrets.write(this.key(BOT_ID_SECRET_KEY), botId) &&
-      this.storeBotSecret(secret, lease);
     if (!saved) {
-      lease?.assertCurrent();
-      this.restoreSecret(this.key(BOT_ID_SECRET_KEY), previousBotId, lease);
-      this.restoreSecret(this.key(BOT_SECRET_SECRET_KEY), previousSecret, lease);
-      this.restoreSecret(this.key(OWNER_USER_ID_SECRET_KEY), previousOwner, lease);
       const failed: IMStatus = {
         kind: "error",
         reason: secretWriteFailedReason(),
       };
-      restoreConnection();
       if (!this.client || !lease) this.setStatus(failed);
       return this.getConfigState(failed);
     }
-    lease?.assertCurrent();
     if (botChanged) {
       this.host.secrets.remove(this.key(OWNER_USER_ID_SECRET_KEY));
       this.ownerUserId = "";
@@ -356,11 +368,6 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.botId = botId;
     if (!lease) this.connect(botId, secret, { announceOnline: false });
     return this.getConfigState();
-  }
-
-  private storeBotSecret(secret: string, lease?: WecomRuntimeLease): boolean {
-    lease?.assertCurrent();
-    return this.host.secrets.write(this.key(BOT_SECRET_SECRET_KEY), secret);
   }
 
   async clearCredentials(): Promise<WecomConfigState> {
@@ -1188,10 +1195,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
         lease.signal.removeEventListener("abort", revoked);
         client?.off("connected", connected);
         client?.off("error", failed);
-        if (error || !client) {
-          if (client && this.client === client) { this.client = null; client.disconnect(); }
-          reject(error ?? new Error("WECOM_CONNECTION_REPLACED"));
-        } else resolve(client);
+        if (error || !client) reject(error ?? new Error("WECOM_CONNECTION_REPLACED"));
+        else resolve(client);
       };
       const connected = () => finish();
       const failed = () => finish(new Error("WECOM_CONNECTION_FAILED"));
@@ -1209,6 +1214,16 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     });
   }
 
+  private closeConnection(): void {
+    this.releaseLeaseListener?.();
+    this.releaseLeaseListener = undefined;
+    this.connectionOwnership = undefined;
+    const client = this.client;
+    this.client = null;
+    client?.disconnect();
+    this.clearTransientRuntimeState();
+  }
+
   private connect(
     botId: string,
     secret: string,
@@ -1221,9 +1236,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.accountToken = this.host.accountScope
       ? this.host.accountScope.capture()
       : NO_ACCOUNT_SCOPE;
-    this.releaseLeaseListener?.();
-    this.client?.disconnect();
-    this.clearTransientRuntimeState();
+    this.closeConnection();
     this.lastAuthFailureReason = "";
     this.announceNextOnline = opts?.announceOnline === true;
     this.announcedOnline = false;
@@ -1243,16 +1256,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       logger: createSdkLogger(this.log, botId, secret),
     });
     this.client = client;
-    this.connectionLease = lease;
+    this.connectionOwnership = lease ? { botId, lease } : undefined;
     const closeRevoked = () => {
       if (this.client !== client) return;
-      this.client = null;
-      this.generation += 1;
-      this.releaseLeaseListener?.();
-      this.releaseLeaseListener = undefined;
-      this.connectionLease = undefined;
-      client.disconnect();
-      this.clearTransientRuntimeState();
+      this.closeConnection();
       this.setStatus({ kind: "idle" });
     };
     lease?.signal.addEventListener("abort", closeRevoked, { once: true });
@@ -2263,7 +2270,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   }
 
   private isCurrent(client: WSClient, generation: number): boolean {
-    if (this.client !== client || this.generation !== generation || !this.leaseCurrent(this.connectionLease)) return false;
+    if (this.client !== client || this.generation !== generation || !this.leaseCurrent(this.connectionOwnership?.lease)) return false;
     const accountScope = this.host.accountScope;
     if (!accountScope) return true;
     return (
@@ -2290,8 +2297,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     this.broadcastStatus();
   }
 
-  private restoreSecret(key: string, previous: string | null, lease?: WecomRuntimeLease): void {
-    lease?.assertCurrent();
+  private restoreSecret(key: string, attempted: string, previous: string | null): void {
+    if (attempted === previous || this.host.secrets.read(key) !== attempted) return;
     if (previous === null) this.host.secrets.remove(key);
     else this.host.secrets.write(key, previous);
   }
