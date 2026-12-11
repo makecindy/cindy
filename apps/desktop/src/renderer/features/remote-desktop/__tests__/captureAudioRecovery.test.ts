@@ -299,10 +299,10 @@ function nativeSound() {
 }
 
 it.each([
-  [undefined, 60, 'balanced', 60, 20_000_000, 'detail'],
-  ['auto', 60, 'balanced', 60, 20_000_000, 'detail'],
-  ['saver', 60, 'maintain-framerate', 60, 2_000_000, ''],
-  ['saver', 30, 'maintain-framerate', 30, 2_000_000, ''],
+  [undefined, 60, 'balanced', 60, 20_000_000, 'motion'],
+  ['auto', 60, 'balanced', 60, 20_000_000, 'motion'],
+  ['saver', 60, 'maintain-framerate', 60, 2_000_000, 'motion'],
+  ['saver', 30, 'maintain-framerate', 30, 2_000_000, 'motion'],
   ['hd', 60, 'maintain-resolution', 60, 20_000_000, 'text'],
   ['hd', 30, 'maintain-resolution', 30, 20_000_000, 'text'],
 ] as const)(
@@ -320,6 +320,25 @@ it.each([
     expect(h.peers).toHaveLength(1);
     expect(h.reply).toHaveBeenCalledWith('offer', 'answer');
     expect(h.nativeStop).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  ['auto', 1.5],
+  ['saver', 2],
+  ['hd', undefined],
+] as const)(
+  'scales 4K display capture according to %s tier captureMaxEdge',
+  async (quality, expectedScale) => {
+    const h = setup();
+    (h.video.video as unknown as { getSettings: () => { width: number; height: number } }).getSettings =
+      () => ({ width: 3840, height: 2160 });
+    h.offer(false, false, false, quality, 60);
+    await flush();
+    const lastCall = h.peers[0].video.setParameters.mock.calls.at(-1)?.[0] as {
+      encodings: Array<{ scaleResolutionDownBy?: number }>;
+    };
+    expect(lastCall.encodings[0].scaleResolutionDownBy).toBe(expectedScale);
   },
 );
 

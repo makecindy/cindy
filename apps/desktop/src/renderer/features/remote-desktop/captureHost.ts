@@ -202,7 +202,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
   let applyEncoder: (() => Promise<boolean>) | null = null;
   let senderUpdates = Promise.resolve();
   const updateVideoSenders = (
-    update: (parameters: RTCRtpSendParameters) => boolean,
+    update: (parameters: RTCRtpSendParameters, track: MediaStreamTrack) => boolean,
   ): Promise<boolean> => {
     const rtc = peer,
       current = generation;
@@ -210,7 +210,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
       for (const sender of rtc?.getSenders() ?? []) {
         if (current !== generation || sender.track?.kind !== 'video') continue;
         const parameters = sender.getParameters();
-        if (parameters.encodings?.length && update(parameters))
+        if (parameters.encodings?.length && update(parameters, sender.track))
           await sender.setParameters(parameters);
       }
     });
@@ -400,18 +400,40 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         const fps = desktopVideoFramerate(command.settings);
         let moving = true;
         const tune = () =>
-          updateVideoSenders((parameters) => {
+          updateVideoSenders((parameters, track) => {
             const limits = desktopEncoderLimits(command.settings!, background);
+            const activeProfile = desktopVideoProfile(
+              background ? { ...command.settings!, quality: 'saver' } : command.settings!,
+            );
             const degradation =
               moving || !limits.sharpWhenStill ? limits.degradation : 'maintain-resolution';
             let changed = parameters.degradationPreference !== degradation;
             parameters.degradationPreference = degradation;
+            const trackSettings =
+              typeof track.getSettings === 'function' ? track.getSettings() : undefined;
+            const maxEdge = Math.max(trackSettings?.width ?? 0, trackSettings?.height ?? 0);
+            const targetScale =
+              activeProfile.captureMaxEdge > 0 && maxEdge > activeProfile.captureMaxEdge
+                ? maxEdge / activeProfile.captureMaxEdge
+                : undefined;
             for (const encoding of parameters.encodings) {
               changed ||=
                 encoding.maxBitrate !== limits.maxBitrate ||
                 encoding.maxFramerate !== limits.maxFramerate;
               encoding.maxBitrate = limits.maxBitrate;
               encoding.maxFramerate = limits.maxFramerate;
+              if (targetScale !== undefined) {
+                if (encoding.scaleResolutionDownBy !== targetScale) {
+                  encoding.scaleResolutionDownBy = targetScale;
+                  changed = true;
+                }
+              } else if (
+                encoding.scaleResolutionDownBy !== undefined &&
+                encoding.scaleResolutionDownBy !== 1
+              ) {
+                encoding.scaleResolutionDownBy = 1;
+                changed = true;
+              }
             }
             return changed;
           });
