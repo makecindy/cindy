@@ -368,7 +368,7 @@ function BoundByokUnavailableEngineRow({ engine }: { engine: PluginEngineChoice 
         <span className="min-w-0 [overflow-wrap:anywhere]">{engine.name}</span>
       </button>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[22px]">
-        <p id={reasonId} className="min-w-0 grow basis-44 text-12 leading-4 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+        <p id={reasonId} className="min-w-0 grow basis-44 text-12 leading-[1.33333] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
           {message || t('newChat.pluginEngines.unavailable')}
         </p>
         {ghost?.manifest.settingsHtml && <BoundByokPluginSettingsButton instanceId={engine.ghostId} />}
