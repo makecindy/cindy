@@ -24,9 +24,10 @@ export function createBotImConnectionRuntimeCore(warn: (message: string) => void
   }
 
   async function releaseInstance(live: LiveInstance, requireClosed = false): Promise<void> {
-    live.offStatus();
+    if (!requireClosed) live.offStatus();
     const closed = await closeBotTransport(live);
     if (requireClosed && !closed) return;
+    if (requireClosed) live.offStatus();
     live.transport.orchestrator.unregister();
     if (instances.get(live.record.id) === live) instances.delete(live.record.id);
   }

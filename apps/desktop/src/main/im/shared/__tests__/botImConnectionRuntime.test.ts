@@ -133,6 +133,7 @@ function fakeTelegram(prefix: string, opts: { connect: boolean }) {
     }),
     dispose: vi.fn(async () => undefined),
     getStatus: () => status,
+    setStatus: set,
     onStatusChange: (handler: StatusHandler) => {
       handlers.add(handler);
       return () => handlers.delete(handler);
@@ -945,21 +946,35 @@ describe('bot im connection runtime', () => {
     expect(retrying!.orchestrator.unregister).not.toHaveBeenCalled();
     expect(closed!.orchestrator.unregister).toHaveBeenCalledOnce();
 
+    h.sent = [];
+    retrying!.im.setStatus({ kind: 'connected', appId: '778' });
+    expect(h.sent.map(entry => entry.channel)).toEqual(['botImConnection:changed']);
+    await vi.waitFor(() => expect(connectionStore.readBotImConnection(first.connection.id)?.botContextId).toBe('778'));
+
     await stopBotImConnections(true);
     expect(retrying!.im.dispose).toHaveBeenCalledTimes(2);
     expect(closed!.im.dispose).toHaveBeenCalledOnce();
     expect(__testing.instances.size).toBe(0);
+    h.sent = [];
+    retrying!.im.setStatus({ kind: 'connected', appId: '779' });
+    expect(h.sent).toEqual([]);
+    expect(connectionStore.readBotImConnection(first.connection.id)?.botContextId).toBe('778');
   });
 
   it('keeps an unconfirmed bot close retryable after best-effort stop removes it from routing', async () => {
     await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
     const { im, orchestrator } = created[0]!;
     const closeError = new Error('socket still active');
-    im.dispose.mockRejectedValueOnce(closeError).mockRejectedValueOnce(closeError);
+    im.dispose.mockImplementationOnce(async () => {
+      im.setStatus({ kind: 'connected', appId: '778' });
+      throw closeError;
+    }).mockRejectedValueOnce(closeError);
 
+    h.sent = [];
     await stopBotImConnections();
     expect(__testing.instances.size).toBe(0);
     expect(orchestrator.unregister).toHaveBeenCalledOnce();
+    expect(h.sent).toEqual([]);
     await expect(stopBotImConnections(true)).rejects.toThrow('IM_TRANSPORT_CLOSE_UNCONFIRMED');
     await stopBotImConnections(true);
     expect(im.dispose).toHaveBeenCalledTimes(3);
