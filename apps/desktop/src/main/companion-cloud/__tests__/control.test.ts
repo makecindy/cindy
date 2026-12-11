@@ -77,6 +77,54 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   return { runtime, actors, calls, local, state, files, refresh, publish, onShadowChanged, host, log };
 }
 
+it('keeps restored cloud memory when an older upload resumes after a failed manual takeover', async () => {
+  const key = 'companion.memory.v1:user_restored.md';
+  const memory = { filename: 'user_restored.md', content: 'cloud memory' };
+  let cloudMemory: unknown = memory;
+  const seeding = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let holdSeed = true;
+  const t = setup({ home: 'desk', readValues: async () => [], handler: async (route, method, data) => {
+    if (route === '/preferences' && method === 'GET') {
+      if (holdSeed) {
+        holdSeed = false;
+        seeding.resolve();
+        await release.promise;
+      }
+      return [{ key: 'companion.profile.v1', value: MIA, revision: 1 }, { key, value: cloudMemory, revision: 2 }];
+    }
+    if (route === '/preferences' && method === 'POST') {
+      const row = data as { key: string; value: unknown };
+      if (row.key === key) cloudMemory = row.value;
+      return { revision: 3 };
+    }
+    if (route === '/conversations') return { id: ROOM };
+    if (method === 'PATCH') return {};
+    throw new Error(`unexpected ${method} ${route}`);
+  } });
+  vi.spyOn(t.local.host, 'ensureCanonicalSession').mockRejectedValue(new Error('SESSION_MODEL_UNAVAILABLE'));
+  const syncing = t.runtime.syncNow();
+  await seeding.promise;
+  t.actors[0]!.homeDeviceId = 'laptop';
+  t.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
+  const taking = t.runtime.takeOver('bot_mia');
+  try {
+    await vi.waitFor(() => expect(t.calls.some(call => call.method === 'PATCH')).toBe(true));
+    await new Promise<void>(resolve => setImmediate(resolve));
+  } finally {
+    release.resolve();
+  }
+  await syncing;
+  expect((await taking).ok).toBe(false);
+  expect(cloudMemory).toEqual(memory);
+  expect(t.local.memories.get(memory.filename)).toBe(memory.content);
+  const persisted = memoryState(t.files.get('state.json')).state.bot('bot_mia');
+  expect(persisted?.demoted).toBe(true);
+  expect(persisted?.prefs[key]).toMatchObject({ local: true, hash: valueHash(memory) });
+  await t.runtime.syncNow();
+  expect(cloudMemory).toEqual(memory);
+});
+
 it('retries the same pending mirror batch after the account cooldown without advancing the cursor early', async () => {
   vi.useFakeTimers();
   try {
