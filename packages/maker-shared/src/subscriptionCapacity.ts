@@ -48,7 +48,13 @@ export interface SubscriptionCapacityPoolRecord {
   updatedAtMs: number;
 }
 
+export interface GoogleCapacityPlan {
+  fingerprint: string;
+  changedAtMs: number;
+}
+
 export interface SubscriptionCapacityFile {
+  googlePlans?: Record<string, GoogleCapacityPlan>;
   codexAccountFingerprints?: Record<string, string>;
   version: 1;
   pools: Record<string, SubscriptionCapacityPoolRecord>;
@@ -847,7 +853,22 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
   const bindings = obj.codexAccountFingerprints;
   const fingerprints = Object.fromEntries(Object.entries(bindings && typeof bindings === 'object' ? bindings : {})
     .filter(([key, value]) => key.startsWith('openai:') && typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)));
-  return { version: 1, pools, ...(Object.keys(fingerprints).length > 0 && { codexAccountFingerprints: fingerprints }) };
+  const googlePlans: Record<string, GoogleCapacityPlan> = {};
+  if (obj.googlePlans && typeof obj.googlePlans === 'object' && !Array.isArray(obj.googlePlans)) {
+    for (const [key, value] of Object.entries(obj.googlePlans)) {
+      if (!key.startsWith('plugin:') || !value || typeof value !== 'object') continue;
+      const { fingerprint, changedAtMs } = value as Record<string, unknown>;
+      if (typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint)
+        && typeof changedAtMs === 'number' && Number.isSafeInteger(changedAtMs) && changedAtMs >= 0) {
+        googlePlans[key] = { fingerprint, changedAtMs };
+      }
+    }
+  }
+  return {
+    version: 1, pools,
+    ...(Object.keys(fingerprints).length > 0 && { codexAccountFingerprints: fingerprints }),
+    ...(Object.keys(googlePlans).length > 0 && { googlePlans }),
+  };
 }
 
 export interface NormalizedCapacityPlanTier {

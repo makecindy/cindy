@@ -78,6 +78,28 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('keeps an unlabelled v1 account until a known plan changes and persists its new sampling boundary', () => {
+    const file = path.join(tmpDir, 'capacity.json');
+    const store = new SubscriptionCapacityStore(() => file, 0);
+    const accountScopeKey = 'plugin:antigravity:agy:default';
+    for (const [poolKey, windowMinutes] of [['weekly', 10_080], ['5h', 300]] as const) {
+      store.observeQuota({ accountScopeKey, poolKey, windowMinutes, usedPercent: 40, resetsAtMs: null, atMs: 100 });
+    }
+    store.resetMemoryCache();
+    const old = store.readPoolRecords(accountScopeKey);
+    expect(old).toHaveLength(2);
+    store.reconcileGooglePlan(accountScopeKey, 'user@example.test', 'pro', 200);
+    store.resetMemoryCache();
+    expect(store.readPoolRecords(accountScopeKey)).toEqual(old);
+    store.reconcileGooglePlan(accountScopeKey, 'USER@example.test', 'pro', 300);
+    expect(store.readPoolRecords(accountScopeKey)).toEqual(old);
+    store.reconcileGooglePlan(accountScopeKey, 'user@example.test', 'ultra', 400);
+    store.resetMemoryCache();
+    expect(store.googlePlan(accountScopeKey)?.changedAtMs).toBe(400);
+    expect(store.readPoolRecords(accountScopeKey)).toEqual([]);
+    expect(fs.readFileSync(file, 'utf8')).not.toContain('example.test');
+  });
+
   it('persists samples atomically, isolates by owner file path, and contains no PII fields', () => {
     let activeOwner = 'owner-a';
     const fileFor = () => path.join(tmpDir, activeOwner, 'subscription-capacity-samples.json');

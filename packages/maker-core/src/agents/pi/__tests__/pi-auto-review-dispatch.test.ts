@@ -4013,7 +4013,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     rmSync(replacementWritableDir, { recursive: true, force: true });
   });
 
-  it('sends extra dir full paths in the startup append and per-turn prefix, refreshing after mid-session additions (#8812)', async () => {
+  it('sends full paths at startup and on directory changes, not on unchanged steers (#8812)', async () => {
     const referenceDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-reference-'));
     const writableDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-writable-'));
     const addedDir = mkdtempSync(path.join(tmpdir(), 'pi-dispatch-added-'));
@@ -4039,7 +4039,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       captured.onEvent?.({ type: 'agent_start' });
       await handle.steer({ type: 'user', content: 'steer' });
       expect(String(captured.requests.findLast((r) => r.type === 'steer')?.message ?? ''))
-        .toContain(`- ${addedDir}`);
+        .toBe('steer');
 
       await handle.close();
     } finally {
