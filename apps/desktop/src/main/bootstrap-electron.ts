@@ -9593,7 +9593,7 @@ const registerIpcHandlers = () => {
     };
 
     ipcMain.on('cindy-media:report-draft-urls', (event, urls: string[]) => {
-      registerWindowDraftUrls(event.sender, urls);
+      registerWindowDraftUrls(event.sender, urls, event.senderFrame);
     });
 
     const storageHandlers = createStorageIpcHandlers({

@@ -3,6 +3,7 @@ import { constants, promises as fs, renameSync } from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
+import { cleanupStagedAttachments, stagePinnedAttachment } from '../cindy-media/stagedAttachmentCore.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { chatAttachmentCacheRoot, chatAttachmentOwnerCacheRoot } from '../cindy-media/profileCachePaths.js';
 import { createLogger } from '../logger.js';
@@ -115,43 +116,12 @@ export function getChatAttachmentCacheRoot(): string {
   return chatAttachmentCacheRoot(app.getPath('userData'));
 }
 
-function normalizePathForComparison(filePath: string): string {
-  const resolved = path.resolve(filePath);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
 export async function cleanupOwnedUnpersistedStagedChatAttachments(params: {
-  ownerId: string;
-  filePaths: readonly string[];
-  canRemove?: () => boolean;
+  ownerId: string; filePaths: readonly string[]; canRemove?: () => boolean;
 }): Promise<void> {
-  const ownerDir = normalizePathForComparison(chatAttachmentOwnerCacheDir(params.ownerId));
-  await Promise.all(
-    params.filePaths.map(async (filePath) => {
-      if (
-        typeof filePath !== 'string' ||
-        !path.isAbsolute(filePath) ||
-        path.extname(filePath).toLowerCase() !== '.bin' ||
-        normalizePathForComparison(path.dirname(filePath)) !== ownerDir
-      ) {
-        return;
-      }
-      try {
-        const stat = await fs.lstat(filePath);
-        if (!stat.isFile() && !stat.isSymbolicLink()) return;
-        if (params.canRemove && !params.canRemove()) return;
-        await fs.unlink(filePath);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if (code !== 'ENOENT') {
-          log.warn('owned staged chat attachment cleanup failed', {
-            filePath,
-            error: String(err),
-          });
-        }
-      }
-    }),
-  );
+  const profile = app.getPath('userData');
+  await cleanupStagedAttachments(profile, chatAttachmentOwnerCacheRoot(profile, params.ownerId),
+    params.filePaths, params.canRemove ?? (() => true));
 }
 
 function prefixHashFor(
@@ -408,28 +378,13 @@ export async function stageLocalFileToCache(params: {
   suggestedName: string;
   expectedSize: bigint;
   copyTo(targetPath: string): Promise<void>;
+  assertWritable?: () => void;
 }): Promise<string> {
-  const ownerDir = chatAttachmentOwnerCacheDir(params.ownerId);
-  await fs.mkdir(ownerDir, { recursive: true });
-  const base = shortenKeepExt(
-    sanitizeBaseName(path.basename(params.suggestedName)) || 'attachment',
-    80,
-  );
-  const dest = path.join(ownerDir, `${randomUUID()}-${base}.bin`);
-  const tmp = `${dest}.part`;
-  try {
-    await params.copyTo(tmp);
-    const got = await fs.stat(tmp, { bigint: true });
-    if (!got.isFile() || got.size !== params.expectedSize) {
-      throw new Error(
-        `staged size mismatch: got ${got.size.toString()}, expect ${params.expectedSize.toString()}`,
-      );
-    }
-    await fs.rename(tmp, dest);
-    return dest;
-  } finally {
-    await fs.rm(tmp, { force: true }).catch(() => undefined);
-  }
+  const profile = app.getPath('userData');
+  params.assertWritable?.();
+  await fs.mkdir(profile, { recursive: true });
+  const name = shortenKeepExt(sanitizeBaseName(path.basename(params.suggestedName)) || 'attachment', 80);
+  return stagePinnedAttachment(profile, chatAttachmentOwnerCacheRoot(profile, params.ownerId), name, params);
 }
 
 async function evictLru(protectPath?: string, limitBytes = MAX_CACHE_BYTES): Promise<void> {

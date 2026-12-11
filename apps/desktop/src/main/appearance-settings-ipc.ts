@@ -1,3 +1,4 @@
+import { parseCompanionWallpaperPatch, wallpaperRequests } from './companionWallpaperCommandsCore.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { extractIpcError } from '../shared/ipcError.js';
 
@@ -38,7 +39,6 @@ import {
   COMPANION_WALLPAPERS_CHANGED_CHANNEL,
   isValidCompanionWallpaperKey,
   type CompanionWallpaperMap,
-  type CompanionWallpaperPatch,
 } from '../shared/companionWallpapers.js';
 import {
   patchCompanionWallpaper,
@@ -46,12 +46,12 @@ import {
   resetCompanionWallpaper,
 } from './companion-wallpaper-settings.js';
 import {
-  deleteCompanionWallpaper,
   importCompanionCustomWallpaper,
   advanceAutomaticWallpaper,
   changeWallpaperPlaylist,
   importCustomWallpaper,
   removeCompanionCustomWallpaper,
+  deleteCompanionWallpaper,
   removeCustomWallpaper,
 } from './custom-wallpaper.js';
 import type { PlaylistAction } from '../shared/wallpaperPlaylist.js';
@@ -68,6 +68,27 @@ export { writeAppearanceSettingsPatch } from './appearance-settings-store.js';
 export const APPEARANCE_SETTINGS_CHANGED_CHANNEL = 'appearance-settings:changed';
 
 let registered = false;
+
+const wallpaperDocuments = new WeakMap<Electron.WebContents, object>();
+function wallpaperRequest(event: Electron.IpcMainInvokeEvent) {
+  const frame = event.senderFrame;
+  const sender = event.sender;
+  if (sender && typeof sender.on === 'function' && !wallpaperDocuments.has(sender)) {
+    wallpaperDocuments.set(sender, {});
+    const revoke = () => wallpaperDocuments.set(sender, {});
+    sender.on('did-start-navigation', (details, _url, sameDocument, mainFrame) => {
+      if ((details.isMainFrame ?? mainFrame) && !(details.isSameDocument ?? sameDocument)) revoke();
+    });
+    sender.on('render-process-gone', revoke);
+    sender.once('destroyed', revoke);
+  }
+  const original = wallpaperDocuments.get(sender);
+  return () => {
+    assertTrustedAppRendererEvent(event);
+    if (event.senderFrame !== frame || original !== wallpaperDocuments.get(sender))
+      throwIpcError('PERMISSION_DENIED', 'Wallpaper request expired');
+  };
+}
 
 export function registerAppearanceSettingsIpc(): void {
   if (registered) return;
@@ -133,19 +154,21 @@ export function registerAppearanceSettingsIpc(): void {
 
   ipcMain.handle('appearance-settings:ensure-wallpaper-video', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
+    const check = wallpaperRequest(event);
     const { ensureWallpaperVideo } = await import('./wallpaper-video.js');
     const result = await ensureWallpaperVideo(id, (progress) => {
       event.senderFrame?.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress);
-    });
+    }, check);
     return result;
   });
 
   ipcMain.handle('appearance-settings:ensure-wallpaper-image', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
+    const check = wallpaperRequest(event);
     const { ensureWallpaperImage } = await import('./wallpaper-video.js');
     return ensureWallpaperImage(id, (progress) => {
       event.senderFrame?.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, progress);
-    });
+    }, check);
   });
 
   ipcMain.handle('appearance-settings:import-wallpaper', async (event) => {
@@ -168,9 +191,16 @@ export function registerAppearanceSettingsIpc(): void {
   ipcMain.handle('appearance-settings:remove-wallpaper', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      const clearSelection = !wallpaperPlaylist.read().current && readAppearanceSettings().wallpaperId === 'custom';
-      await removeCustomWallpaper();
-      if (clearSelection) await writeAppearanceSettingsPatch({ wallpaperId: 'none' });
+      const check = wallpaperRequest(event);
+      await removeCustomWallpaper(check, async () => {
+        if (!wallpaperPlaylist.read().current && readAppearanceSettings().wallpaperId === 'custom') {
+          await updateAppearanceSettingsAtomic(() => {
+            check();
+            return wallpaperPlaylist.read().current ? {} : { wallpaperId: 'none' };
+          });
+        }
+      });
+      check();
       const settings = readAppearanceSettings();
       broadcast(settings);
       return settings;
@@ -222,26 +252,26 @@ export function registerAppearanceSettingsIpc(): void {
     return readCompanionWallpapers();
   });
 
-  ipcMain.handle('companion-wallpapers:set-patch', async (event, key: unknown, rawPatch: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    const patch = parseCompanionWallpaperPatch(rawPatch);
-    const map = await patchCompanionWallpaper(key, patch);
-    broadcastCompanionWallpapers(map);
-    return map;
-  });
-
-  ipcMain.handle('companion-wallpapers:reset', async (event, key: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    const map = await resetCompanionWallpaper(key);
-    broadcastCompanionWallpapers(map);
-    return map;
-  });
+  function companionCommand(action: 'set-patch' | 'reset' | 'remove-wallpaper' | 'delete-entry') {
+    return async (event: Electron.IpcMainInvokeEvent, key: unknown, raw?: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (!isValidCompanionWallpaperKey(key)) throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+      const check = wallpaperRequest(event);
+      const map = await wallpaperRequests.run(check, () => {
+        if (action === 'set-patch') return patchCompanionWallpaper(key, parseCompanionWallpaperPatch(raw));
+        if (action === 'reset') return resetCompanionWallpaper(key);
+        if (action === 'remove-wallpaper') return removeCompanionCustomWallpaper(key);
+        return deleteCompanionWallpaper(key);
+      });
+      check();
+      broadcastCompanionWallpapers(map);
+      return action === 'delete-entry' ? undefined : map;
+    };
+  }
+  ipcMain.handle('companion-wallpapers:set-patch', companionCommand('set-patch'));
+  ipcMain.handle('companion-wallpapers:reset', companionCommand('reset'));
+  ipcMain.handle('companion-wallpapers:remove-wallpaper', companionCommand('remove-wallpaper'));
+  ipcMain.handle('companion-wallpapers:delete-entry', companionCommand('delete-entry'));
 
   ipcMain.handle('companion-wallpapers:import-wallpaper', async (event, key: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -263,32 +293,7 @@ export function registerAppearanceSettingsIpc(): void {
     }
   });
 
-  ipcMain.handle('companion-wallpapers:remove-wallpaper', async (event, key: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    try {
-      const map = await removeCompanionCustomWallpaper(key);
-      broadcastCompanionWallpapers(map);
-      return map;
-    } catch {
-      throwIpcError('INTERNAL', 'Unable to remove wallpaper image');
-    }
-  });
 
-  ipcMain.handle('companion-wallpapers:delete-entry', async (event, key: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    if (!isValidCompanionWallpaperKey(key)) {
-      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
-    }
-    try {
-      const map = await deleteCompanionWallpaper(key);
-      broadcastCompanionWallpapers(map);
-    } catch {
-      throwIpcError('INTERNAL', 'Unable to delete buddy wallpaper');
-    }
-  });
 }
 
 export function applyAppearanceToWindow(
@@ -515,85 +520,6 @@ export function broadcastCompanionWallpapers(map: CompanionWallpaperMap): void {
     } catch {
     }
   }
-}
-
-function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpaperPatch {
-  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
-    throwIpcError('INVALID_PARAMS', 'buddy wallpaper patch must be an object');
-  }
-  const raw = rawPatch as Record<string, unknown>;
-  const allowed = new Set([
-    'wallpaperId',
-    'wallpaperOverlay',
-    'wallpaperVisibility',
-    'desktopVisibility',
-    'wallpaperBlur',
-    'wallpaperMotion',
-  ]);
-  for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) throwIpcError('INVALID_PARAMS', `unknown buddy wallpaper field: ${key}`);
-  }
-  const patch: CompanionWallpaperPatch = {};
-  if ('wallpaperId' in raw) {
-    if (raw.wallpaperId === null) {
-      patch.wallpaperId = null;
-    } else if (
-      typeof raw.wallpaperId === 'string' &&
-      (WALLPAPER_IDS as readonly string[]).includes(raw.wallpaperId)
-    ) {
-      patch.wallpaperId = raw.wallpaperId as WallpaperId;
-    } else {
-      throwIpcError('INVALID_PARAMS', 'wallpaperId is not supported');
-    }
-  }
-  if ('wallpaperOverlay' in raw) {
-    patch.wallpaperOverlay = parseNumber(
-      raw.wallpaperOverlay,
-      'wallpaperOverlay',
-      clampAppearanceWallpaperOverlay,
-      APPEARANCE_LIMITS.wallpaperOverlay,
-    );
-  }
-  if ('wallpaperMotion' in raw) {
-    if (raw.wallpaperMotion !== 'static' && raw.wallpaperMotion !== 'dynamic') {
-      throwIpcError('INVALID_PARAMS', 'wallpaperMotion is not supported');
-    }
-    patch.wallpaperMotion = raw.wallpaperMotion;
-  }
-  if ('wallpaperVisibility' in raw) {
-    patch.wallpaperVisibility =
-      raw.wallpaperVisibility === null
-        ? null
-        : parseNumber(
-            raw.wallpaperVisibility,
-            'wallpaperVisibility',
-            clampAppearanceWallpaperVisibility,
-            APPEARANCE_LIMITS.wallpaperVisibility,
-          );
-  }
-  if ('desktopVisibility' in raw) {
-    patch.desktopVisibility =
-      raw.desktopVisibility === null
-        ? null
-        : parseNumber(
-            raw.desktopVisibility,
-            'desktopVisibility',
-            clampAppearanceWallpaperVisibility,
-            APPEARANCE_LIMITS.wallpaperVisibility,
-          );
-  }
-  if ('wallpaperBlur' in raw) {
-    patch.wallpaperBlur =
-      raw.wallpaperBlur === null
-        ? null
-        : parseNumber(
-            raw.wallpaperBlur,
-            'wallpaperBlur',
-            clampAppearanceWallpaperBlur,
-            APPEARANCE_LIMITS.wallpaperBlur,
-          );
-  }
-  return patch;
 }
 
 export const __testing = { parsePatch, parseCompanionWallpaperPatch };

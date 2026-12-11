@@ -1,3 +1,5 @@
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from './appSessionState.js';
+import { captureAttachmentOwner } from './cindy-media/stagedAttachmentCore.js';
 import path from 'node:path';
 
 import { isDangerousAttachmentName } from '../shared/attachmentSafety.js';
@@ -28,12 +30,14 @@ export interface ChatAttachmentStageOpenedSource {
 }
 
 export interface ChatAttachmentStageDeps {
+  capture?: () => () => void;
   isPathAllowed(filePath: string): boolean;
   realpath(filePath: string): Promise<string>;
   stat(filePath: string): Promise<ChatAttachmentStageSourceStat>;
   openSource(filePath: string): Promise<ChatAttachmentStageOpenedSource>;
   stageCopy(params: {
     suggestedName: string;
+    assertWritable?: () => void;
     expectedSize: bigint;
     copyTo(targetPath: string): Promise<void>;
   }): Promise<string>;
@@ -51,6 +55,7 @@ export function createChatAttachmentStageHandler(deps: ChatAttachmentStageDeps) 
     sourcePath?: unknown;
     suggestedName?: unknown;
   }): Promise<ChatAttachmentStageResult> {
+    const assertWritable = deps.capture ? deps.capture() : captureAttachmentOwner(activeOwnerScopeKey, isAppSessionBoundaryPending);
     const sourcePath = typeof params?.sourcePath === 'string' ? params.sourcePath : '';
     const suggestedName = typeof params?.suggestedName === 'string' ? params.suggestedName : '';
     if (!sourcePath || !path.isAbsolute(sourcePath)) {
@@ -94,11 +99,14 @@ export function createChatAttachmentStageHandler(deps: ChatAttachmentStageDeps) 
       if (!isSameFileObject(validatedSourceStat, openedStat)) {
         return { success: false, code: 'forbidden' };
       }
+      assertWritable?.();
       const stagedPath = await deps.stageCopy({
         suggestedName,
+        assertWritable,
         expectedSize: openedStat.size,
         copyTo: (targetPath) => openedSource!.copyTo(targetPath),
       });
+      assertWritable?.();
       if (!path.isAbsolute(stagedPath) || path.extname(stagedPath).toLowerCase() !== '.bin') {
         return { success: false, code: 'copy_failed' };
       }

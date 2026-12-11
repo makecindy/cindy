@@ -1,3 +1,4 @@
+import { removeMediaCandidates } from './storageMaintenanceCore.js';
 import { createLogger } from '../logger';
 import * as blobStore from './blobStore.desktop';
 import * as ledger from './ledger';
@@ -8,14 +9,15 @@ export type { ReconcileReport } from './storageReadCore';
 
 const log = createLogger('cindy-media-recycler');
 
-export async function recycleClientWallpapers(keepUrls: string[], ext: '.webp' | '.mp4'): Promise<void> {
+export async function recycleClientWallpapers(keepUrls: string[], ext: '.webp' | '.mp4', assertWritable?: () => void): Promise<void> {
   const keep = new Set(keepUrls.map((url) => blobStore.parseClientWallpaperUrl(url)?.hash).filter(Boolean));
   const { entries } = await blobStore.listBlobFiles('client-wallpaper');
   for (const entry of entries) {
     if (entry.ext === ext && !keep.has(entry.hash))
-      await blobStore.deleteBlobFile(entry.hash, entry.ext, 'client-wallpaper');
+      await blobStore.deleteBlobFile(entry.hash, entry.ext, 'client-wallpaper', assertWritable);
   }
-  await blobStore.cleanupTmpFiles(TMP_FILE_MAX_AGE_MS, 'client-wallpaper');
+  assertWritable?.();
+  await blobStore.cleanupTmpFiles(TMP_FILE_MAX_AGE_MS, 'client-wallpaper', assertWritable);
 }
 
 export async function recycleOrgSplashFiles(keepUrls: string[]): Promise<void> {
@@ -66,24 +68,7 @@ export interface ZeroRefScan {
   protectedCount: number;
 }
 
-export async function scanZeroRef(
-  params: { live: Set<string>; bufferMs?: number },
-  db?: LedgerDb,
-): Promise<ZeroRefScan> {
-  const cutoff = Date.now() - (params.bufferMs ?? ZERO_REF_BUFFER_MS);
-  const rows = await ledger.listZeroRefBlobs(cutoff, db);
-  const scan: ZeroRefScan = { count: 0, bytes: 0, hashes: [], protectedCount: 0 };
-  for (const row of rows) {
-    if (params.live.has(row.hash)) {
-      scan.protectedCount++;
-      continue;
-    }
-    scan.count++;
-    scan.bytes += row.bytes;
-    scan.hashes.push(row.hash);
-  }
-  return scan;
-}
+export { scanZeroRef } from './storageMaintenanceCore.js';
 
 export interface DeleteResult {
   deleted: number;
@@ -106,40 +91,10 @@ export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise
 async function deleteZeroRefBefore(
   hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb,
 ): Promise<DeleteResult> {
-  const result: DeleteResult = { deleted: 0, freedBytes: 0, skipped: 0 };
-  const protectedCount = await filterOutboxCandidates(hashes, async hash => {
-    try {
-      if (live.has(hash)) {
-        result.skipped++;
-        return;
-      }
-      const info = await ledger.getBlobInfo(hash, db);
-      if (!info) {
-        result.skipped++;
-        return;
-      }
-      const removed = await ledger.deleteZeroRefBlobRecord(hash, cutoff, db);
-      if (!removed) {
-        result.skipped++;
-        return;
-      }
-      if (await ledger.getBlobInfo(hash, db)) {
-        result.skipped++;
-        return;
-      }
-      await blobStore.deleteBlobFile(hash, info.ext);
-      result.deleted++;
-      result.freedBytes += info.bytes;
-    } catch (err) {
-      result.skipped++;
-      log.warn('zero-ref delete failed for one blob', {
-        hash,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  });
-  result.skipped += protectedCount;
-  return result;
+  return removeMediaCandidates({
+    records: ledger, database: db, withUnprotected: filterOutboxCandidates,
+    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
+  }, hashes, live, { cutoff }, () => {});
 }
 
 export interface CacheScan {
@@ -150,77 +105,16 @@ export interface CacheScan {
   evictable: Array<{ hash: string; ext: string; bytes: number }>;
 }
 
-export async function scanCache(
-  params: { live: Set<string>; limitBytes?: number; integration?: string },
-  db?: LedgerDb,
-): Promise<CacheScan> {
-  const limitBytes = params.limitBytes ?? CACHE_LIMIT_BYTES;
-  const rows = await ledger.listCacheBlobsByLru(db, params.integration);
-  const { cacheBytes: totalBytes, cacheCount: count } = params.integration
-    ? await ledger.getStorageStats(db)
-    : { cacheBytes: rows.reduce((sum, r) => sum + r.bytes, 0), cacheCount: rows.length };
-  const scan: CacheScan = {
-    totalBytes,
-    count,
-    limitBytes,
-    excessBytes: totalBytes - limitBytes,
-    evictable: [],
-  };
-  if (scan.excessBytes <= 0) return scan;
-  let planned = 0;
-  for (const row of rows) {
-    if (planned >= scan.excessBytes) break;
-    if (params.live.has(row.hash)) continue;
-    scan.evictable.push({ hash: row.hash, ext: row.ext, bytes: row.bytes });
-    planned += row.bytes;
-  }
-  return scan;
-}
+export { scanCache } from './storageMaintenanceCore.js';
 
 export async function evictCacheBlobs(
   params: { hashes: string[]; live: Set<string>; integration?: string; assertStillValid?: () => void },
   db?: LedgerDb,
 ): Promise<DeleteResult> {
-  const result: DeleteResult = { deleted: 0, freedBytes: 0, skipped: 0 };
-  const protectedCount = await filterOutboxCandidates(params.hashes, async hash => {
-    try {
-      params.assertStillValid?.();
-      if (params.live.has(hash)) {
-        result.skipped++;
-        return;
-      }
-      const info = await ledger.getBlobInfo(hash, db);
-      if (!info) {
-        result.skipped++;
-        return;
-      }
-      const removed = await ledger.deleteCacheBlobRecord(hash, db, params.integration);
-      if (!removed) {
-        if (params.integration === 'remote-media') {
-          params.assertStillValid?.();
-          await ledger.removeIntegrationCacheRefs(hash, params.integration, db);
-        }
-        result.skipped++;
-        return;
-      }
-      if (await ledger.getBlobInfo(hash, db)) {
-        result.skipped++;
-        return;
-      }
-      params.assertStillValid?.();
-      await blobStore.deleteBlobFile(hash, info.ext);
-      result.deleted++;
-      result.freedBytes += info.bytes;
-    } catch (err) {
-      result.skipped++;
-      log.warn('cache evict failed for one blob', {
-        hash,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  });
-  result.skipped += protectedCount;
-  return result;
+  return removeMediaCandidates({
+    records: ledger, database: db, withUnprotected: filterOutboxCandidates,
+    deleteFile: (hash, ext, check) => blobStore.deleteBlobFile(hash, ext, 'blobs', check),
+  }, params.hashes, params.live, { integration: params.integration }, params.assertStillValid ?? (() => {}));
 }
 
 export function reconcile(db?: LedgerDb): Promise<ReconcileReport> {

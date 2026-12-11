@@ -1,3 +1,4 @@
+import { createStorageMaintenance } from './storageMaintenanceCore.js';
 import { app } from 'electron';
 import { createLogger } from '../logger';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -10,7 +11,7 @@ import type { LiveHashSources } from './recycler';
 import { readStorageStats, summarizeReconciliation, type StorageStatsResult, type StorageReconcileResult } from './storageReadCore';
 export type { StorageStatsResult, StorageReconcileResult } from './storageReadCore';
 import { getDbClient } from '../localDb/client/current';
-import { beginRemoteMediaCacheCleanup, captureRemoteMediaOwner, REMOTE_MEDIA_INTEGRATION } from '../device-link/remoteMediaPersistentCache';
+import { beginRemoteMediaCacheCleanup, captureRemoteMediaOwner } from '../device-link/remoteMediaPersistentCache';
 
 const log = createLogger('cindy-media-storage-ipc');
 
@@ -70,26 +71,7 @@ const EMPTY_STATS: ledger.MediaStorageStats = {
   cacheBytes: 0,
 };
 
-const EMPTY_ZERO_REF: recycler.ZeroRefScan = { count: 0, bytes: 0, hashes: [], protectedCount: 0 };
-
-const EMPTY_CACHE: recycler.CacheScan = {
-  totalBytes: 0,
-  count: 0,
-  limitBytes: recycler.CACHE_LIMIT_BYTES,
-  excessBytes: 0,
-  evictable: [],
-};
-
-interface LiveProtection {
-  live: Set<string>;
-  complete: boolean;
-}
-
-function emptyDeletes(count: number): recycler.DeleteResult {
-  return { deleted: 0, freedBytes: 0, skipped: count };
-}
-
-async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<LiveProtection> {
+async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<{ live: Set<string>; complete: boolean }> {
   let registered: string[] = [];
   let complete = true;
   try {
@@ -105,7 +87,8 @@ async function collectLive(deps: StorageIpcDeps, draftUrls: string[]): Promise<L
     inMemoryQueueTexts: deps.getQueueScanTexts,
     snapshotPayloads: deps.loadSnapshotPayloads,
   };
-  return { live: await recycler.collectLiveHashes(sources), complete };
+  try { return { live: await recycler.collectLiveHashes(sources), complete }; }
+  catch { return { live: new Set(), complete: false }; }
 }
 
 export function createStorageIpcHandlers(deps: StorageIpcDeps) {
@@ -192,119 +175,11 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
       }
     },
 
-    async scan(params: StorageScanParams): Promise<StorageScanResult> {
-      try {
-        if (params?.scope === 'remote-media') {
-          const assertCurrent = captureRemoteMediaOwner();
-          const db = deps.db ?? getDbClient().drizzle;
-          const { live, complete } = await collectLive(deps, params.draftUrls ?? []);
-          assertCurrent();
-          const cache = await recycler.scanCache({ live, limitBytes: 0, integration: REMOTE_MEDIA_INTEGRATION }, db);
-          assertCurrent();
-          return { success: true, protectionComplete: complete, zeroRef: EMPTY_ZERO_REF, cache, tmpFileCount: 0, deadDirs: [] };
-        }
-        const { live, complete } = await collectLive(deps, params?.draftUrls ?? []);
-        const [zeroRef, cache, staleTmp, deadDirs] = await Promise.all([
-          recycler.scanZeroRef({ live }, deps.db),
-          recycler.scanCache({ live }, deps.db),
-          blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS),
-          legacyDeadDirs.scanDeadDirs(legacyRoot()),
-        ]);
-        const zeroRefSet = new Set(zeroRef.hashes);
-        const cacheDeduped: recycler.CacheScan = {
-          ...cache,
-          evictable: cache.evictable.filter((e) => !zeroRefSet.has(e.hash)),
-        };
-        return {
-          success: true,
-          protectionComplete: complete,
-          zeroRef,
-          cache: cacheDeduped,
-          tmpFileCount: staleTmp.length,
-          deadDirs,
-        };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        log.warn('storage scan failed', { error: message });
-        return {
-          success: false,
-          error: message,
-          zeroRef: EMPTY_ZERO_REF,
-          cache: EMPTY_CACHE,
-          tmpFileCount: 0,
-          deadDirs: [],
-        };
-      }
-    },
-
-    async cleanup(params: StorageCleanupParams): Promise<StorageCleanupResult> {
-      if (!params || typeof params !== 'object') {
-        throwIpcError('INVALID_PARAMS', 'cindy-media storage cleanup: params required');
-      }
-      try {
-        if (params.scope === 'remote-media') {
-          const assertCurrent = captureRemoteMediaOwner();
-          const db = deps.db ?? getDbClient().drizzle;
-          const finishCleanup = beginRemoteMediaCacheCleanup();
-          try {
-            deps.clearRemoteMediaMemory?.();
-            const { live, complete } = await collectLive(deps, params.draftUrls ?? []);
-            assertCurrent();
-            const cacheEvicted = complete ? await recycler.evictCacheBlobs({
-              hashes: params.evictCacheHashes ?? [], live,
-              integration: REMOTE_MEDIA_INTEGRATION, assertStillValid: assertCurrent,
-            }, db) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
-            assertCurrent();
-            return { protectionComplete: complete, zeroRef: { deleted: 0, freedBytes: 0, skipped: 0 }, cacheEvicted,
-              deadDirs: { removed: [], skipped: [], freedBytes: 0 }, tmpFilesRemoved: 0, tmpFilesSkipped: 0,
-              freedBytes: cacheEvicted.freedBytes };
-          } finally {
-            finishCleanup();
-            deps.clearRemoteMediaMemory?.();
-          }
-        }
-        const { live, complete } = await collectLive(deps, params.draftUrls ?? []);
-        const zeroRef = complete ? await recycler.deleteZeroRefBlobs(
-          { hashes: params.zeroRefHashes ?? [], live },
-          deps.db,
-        ) : emptyDeletes(params.zeroRefHashes?.length ?? 0);
-        const cacheEvicted = complete ? await recycler.evictCacheBlobs(
-          { hashes: params.evictCacheHashes ?? [], live },
-          deps.db,
-        ) : emptyDeletes(params.evictCacheHashes?.length ?? 0);
-        const deadDirs = complete
-          ? await legacyDeadDirs.cleanDeadDirs(params.deadDirNames ?? [], legacyRoot())
-          : { removed: [], skipped: params.deadDirNames ?? [], freedBytes: 0 };
-        const tmpFilesRemoved = complete && params.cleanTmpFiles
-          ? await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)
-          : 0;
-        const tmpFilesSkipped = !complete && params.cleanTmpFiles
-          ? (await blobStore.listStaleTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).length
-          : 0;
-        const result: StorageCleanupResult = {
-          protectionComplete: complete,
-          zeroRef,
-          cacheEvicted,
-          deadDirs,
-          tmpFilesRemoved,
-          tmpFilesSkipped,
-          freedBytes: zeroRef.freedBytes + cacheEvicted.freedBytes + deadDirs.freedBytes,
-        };
-        log.info('storage cleanup done', {
-          zeroRefDeleted: zeroRef.deleted,
-          zeroRefSkipped: zeroRef.skipped,
-          cacheEvicted: cacheEvicted.deleted,
-          deadDirsRemoved: deadDirs.removed,
-          tmpFilesRemoved,
-          freedBytes: result.freedBytes,
-        });
-        return result;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        log.error('storage cleanup failed', { error: message });
-        throwIpcError('INTERNAL', `storage cleanup failed: ${message}`);
-      }
-    },
+    ...createStorageMaintenance({
+      database: () => deps.db ?? getDbClient().drizzle,
+      protection: urls => collectLive(deps, urls), legacyRoot, recycler, blobStore, legacyDeadDirs, log,
+      captureRemoteMediaOwner, beginRemoteMediaCacheCleanup, clearRemoteMediaMemory: deps.clearRemoteMediaMemory,
+    }),
 
     async reconcile(): Promise<StorageReconcileResult> {
       try {

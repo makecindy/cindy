@@ -1,3 +1,4 @@
+import { wallpaperRequests } from './companionWallpaperCommandsCore.js';
 import { dialog, type BrowserWindow } from 'electron';
 import path from 'node:path';
 import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
@@ -94,11 +95,13 @@ export async function importCustomWallpaper(parent: BrowserWindow): Promise<bool
   });
 }
 
-export async function removeCustomWallpaper(): Promise<void> {
+export async function removeCustomWallpaper(assertWritable?: () => void, updateSelection?: () => Promise<void>): Promise<void> {
   return withClientWallpaperLock(async () => {
-    await customWallpaperStore.resetAtomic();
-    await recycleUnusedWallpapers();
-  });
+    assertWritable?.();
+    await updateSelection?.();
+    await customWallpaperStore.resetAtomic({ assertWritable });
+    await recycleUnusedWallpapers(assertWritable);
+  }, assertWritable);
 }
 
 export async function importCompanionCustomWallpaper(
@@ -122,19 +125,21 @@ export async function importCompanionCustomWallpaper(
 }
 
 export async function removeCompanionCustomWallpaper(key: string): Promise<CompanionWallpaperMap> {
+  const check = wallpaperRequests.getStore();
   return withClientWallpaperLock(async () => {
-    const next = await clearCompanionCustomWallpaperUrl(key);
-    await recycleUnusedWallpapers();
+    const next = await clearCompanionCustomWallpaperUrl(key, check);
+    await recycleUnusedWallpapers(check);
     return next;
-  });
+  }, check);
 }
 
 export async function deleteCompanionWallpaper(key: string): Promise<CompanionWallpaperMap> {
+  const check = wallpaperRequests.getStore();
   return withClientWallpaperLock(async () => {
-    const next = await deleteCompanionWallpaperEntry(key);
-    await recycleUnusedWallpapers();
+    const next = await deleteCompanionWallpaperEntry(key, check);
+    await recycleUnusedWallpapers(check);
     return next;
-  });
+  }, check);
 }
 
 export async function savePluginWallpaper(bytes: Buffer, options: {
@@ -180,11 +185,11 @@ export async function revokePluginWallpaper(isCurrent: (source: PluginAppearance
   });
 }
 
-async function recycleUnusedWallpapers(): Promise<void> {
+export async function recycleUnusedWallpapers(assertWritable?: () => void): Promise<void> {
   try {
     const keep = readReferencedClientWallpaperUrls();
-    await recycleClientWallpapers(keep, '.webp');
-    await recycleClientWallpapers(keep, '.mp4');
+    await recycleClientWallpapers(keep, '.webp', assertWritable);
+    await recycleClientWallpapers(keep, '.mp4', assertWritable);
   } catch {
     log.warn('Unused client wallpaper cleanup deferred');
   }
