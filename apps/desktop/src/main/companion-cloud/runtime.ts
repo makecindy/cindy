@@ -87,7 +87,7 @@ export interface CompanionCloudBot { botId: string; actorId: string; name: strin
 export interface CompanionRuntimeActor {
   id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null;
   disabled?: boolean;
-  deletionDisposition?: CompanionDeletionDisposition | null;
+  deleteDisposition?: CompanionDeletionDisposition | null;
 }
 
 export interface CompanionCloudRuntime {
@@ -276,6 +276,7 @@ export function startCompanionCloud(input: {
   drainActorRegistration?: () => Promise<void>;
   media?: { upload: CompanionMediaUpload; download: CompanionRoomDownload };
   store?: { enabled: () => boolean; transfer?: CompanionStoreTransfer };
+  deleteDisposition?: () => boolean;
   log?: CompanionLog;
   uploadIntervalMs?: number;
   onRetiredCopy?: (actor: CompanionRuntimeActor) => void;
@@ -831,6 +832,29 @@ export function startCompanionCloud(input: {
     await retireActor(actor, mode, false, disposition);
   }
 
+  async function patchDisableActor(
+    api: CompanionApi,
+    actorId: string,
+    disposition: CompanionDeletionDisposition,
+    expectedHomeDeviceId?: string | null,
+  ) {
+    const base = {
+      disabled: true,
+      homeDeviceId: null,
+      ...(expectedHomeDeviceId !== undefined ? { expectedHomeDeviceId } : {}),
+    };
+    if (input.deleteDisposition?.() !== true) {
+      await api(`/actors/${actorId}`, 'PATCH', base);
+      return;
+    }
+    try {
+      await api(`/actors/${actorId}`, 'PATCH', { ...base, deleteDisposition: disposition });
+    } catch (error) {
+      if (!chatRejection(error, 400, 'INVALID_INPUT')) throw error;
+      await api(`/actors/${actorId}`, 'PATCH', base);
+    }
+  }
+
   async function retireActor(
     actor: CompanionRuntimeActor,
     mode: 'foreground' | 'background',
@@ -841,7 +865,7 @@ export function startCompanionCloud(input: {
     await writeCompanionDeletionMarker(api, actor.id, disposition);
     fence.assertCurrent();
     try {
-      await api(`/actors/${actor.id}`, 'PATCH', { disabled: true, homeDeviceId: null, expectedHomeDeviceId: input.selfDeviceId });
+      await patchDisableActor(api, actor.id, disposition, input.selfDeviceId);
     } catch (error) {
       const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
       if (!conflict) throw error;
@@ -853,6 +877,7 @@ export function startCompanionCloud(input: {
     }
     actor.disabled = true;
     actor.homeDeviceId = null;
+    actor.deleteDisposition = disposition;
     state.update(actor.externalId, actor.id, entry => {
       delete entry.retirePending;
       delete entry.retireDisposition;
@@ -1027,6 +1052,7 @@ export function startCompanionCloud(input: {
         }
         fence.assertCurrent();
         actor.disabled = disabled;
+        if (!disabled) actor.deleteDisposition = null;
         actor.homeDeviceId = self;
       };
       const finishDisable = async (request: CompanionApi) => {
@@ -1554,7 +1580,7 @@ export function startCompanionCloud(input: {
       try {
         await writeCompanionDeletionMarker(input.api, actor.id, disposition);
         fence.assertCurrent();
-        await input.api(`/actors/${actor.id}`, 'PATCH', { disabled: true, homeDeviceId: null });
+        await patchDisableActor(input.api, actor.id, disposition);
         fence.assertCurrent();
       } catch (error) {
         if (chatRejection(error, 404, 'ACTOR_NOT_FOUND')) {
@@ -1566,10 +1592,12 @@ export function startCompanionCloud(input: {
       }
       actor.disabled = true;
       actor.homeDeviceId = null;
+      actor.deleteDisposition = disposition;
       const known = actorOf(botId);
       if (known && known.id === actor.id) {
         known.disabled = true;
         known.homeDeviceId = null;
+        known.deleteDisposition = disposition;
       }
       if (state.bot(actor.externalId)?.actorId === actor.id) {
         state.update(actor.externalId, actor.id, entry => {
@@ -1687,6 +1715,7 @@ export function startCompanionCloud(input: {
           await input.api(`/actors/${currentActor.id}`, 'PATCH', { disabled: false, expectedHomeDeviceId: currentActor.homeDeviceId ?? null });
           fence.assertCurrent();
           currentActor.disabled = false;
+          currentActor.deleteDisposition = null;
         }
         const at = Date.now();
         await write(botId, true, at, fence.assertCurrent);

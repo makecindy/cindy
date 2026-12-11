@@ -134,6 +134,12 @@ describe('Chat Server client for companions', () => {
     const client = createChatServerClient(request as never);
     await expect(client.capabilities()).resolves.toEqual({ companionHome: true });
     await expect(client.actors()).resolves.toEqual([{ id: id(1), kind: 'bot', externalId: 'cindy', name: 'Cindy', avatar: null, homeDeviceId: 'mac-a' }]);
+    request.mockResolvedValueOnce({
+      actor: { id: id(9), kind: 'human' },
+      deviceId: 'phone',
+      capabilities: { companionHome: true, companionDeleteDisposition: 1 },
+    });
+    await expect(client.capabilities()).resolves.toEqual({ companionHome: true, companionDeleteDisposition: true });
     request.mockResolvedValueOnce({ actor: { id: id(9), kind: 'human' } });
     await expect(client.capabilities()).resolves.toEqual({ companionHome: false });
   });

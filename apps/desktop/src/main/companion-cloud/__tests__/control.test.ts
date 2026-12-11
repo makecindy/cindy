@@ -42,7 +42,8 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   readValues?: CompanionCloudHost['readValues']; syncProfile?: (botId: string) => Promise<void>;
   turnActive?: () => boolean; homeLink?: CompanionCloudHost['homeLink']; stopBotTurns?: CompanionCloudHost['stopBotTurns'];
   canonicalSession?: CompanionCloudHost['canonicalSession']; paused?: (botId: string) => boolean; refreshForeground?: () => Promise<void>;
-  retireLocalCopy?: CompanionCloudHost['retireLocalCopy']; store?: Parameters<typeof startCompanionCloud>[0]['store']; savedState?: string; upgradeArrived?: CompanionCloudHost['upgradeArrived']; current?: () => boolean }) {
+  retireLocalCopy?: CompanionCloudHost['retireLocalCopy']; store?: Parameters<typeof startCompanionCloud>[0]['store'];
+  deleteDisposition?: () => boolean; savedState?: string; upgradeArrived?: CompanionCloudHost['upgradeArrived']; current?: () => boolean }) {
   const actors: CompanionRuntimeActor[] = [{ id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: options.home }];
   const handler: ApiHandler = options.handler ?? ((route, method) => {
     if (route === '/preferences') return method === 'GET' ? [{ key: 'companion.profile.v1', value: MIA, revision: 1 }] : { revision: 1 };
@@ -76,7 +77,9 @@ function setup(options: { home: string | null; selfDeviceId?: string; handler?: 
   };
   runtime = startCompanionCloud({ api, ...(options.backgroundIdentityApi ? { backgroundIdentity: {
     api: options.backgroundIdentityApi, isDeferred: options.identityDeferred ?? (() => false) } } : {}),
-    backgroundMirror: options.backgroundMirror, store: options.store, host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: options.selfDeviceId ?? 'desk', current: options.current ?? (() => true),
+    backgroundMirror: options.backgroundMirror, store: options.store,
+    ...(options.deleteDisposition ? { deleteDisposition: options.deleteDisposition } : {}),
+    host, endpoint: 'https://chat', humanActorId: 'human', selfDeviceId: options.selfDeviceId ?? 'desk', current: options.current ?? (() => true),
     bots: () => actors.filter(a => a.homeDeviceId === (options.selfDeviceId ?? 'desk') && !state.isDemoted(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
     actors: () => actors, refresh, refreshForeground: options.refreshForeground, publish, onShadowChanged, log, ...(options.syncProfile ? { syncProfile: options.syncProfile } : {}),
     ...(options.paused ? { paused: options.paused } : {}) });
@@ -2246,6 +2249,87 @@ describe('offline companion deletion and disposition convergence', () => {
     await runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
     expect(retired).toEqual([actors[0]]);
     expect(await readCompanionDeletionMarker(api.api, retired[0]!.id)).toEqual({
+      actorId: 'actor-1',
+      disposition: 'keep_project',
+    });
+  });
+
+  it('sends deleteDisposition on PATCH when supported and falls back on 400 INVALID_INPUT from older replicas', async () => {
+    const writes: Array<{ route: string; method: string; body: unknown }> = [];
+    const supportedRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      deleteDisposition: () => true,
+      handler: (route, method, body) => {
+        if (method !== 'GET') writes.push({ route, method, body });
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await supportedRun.runtime.deleteCompanion('bot_mia', { keepLocalProject: true })).toEqual({ ok: true });
+    expect(writes.find(call => call.method === 'PATCH')).toEqual({
+      route: '/actors/actor-1',
+      method: 'PATCH',
+      body: { disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project' },
+    });
+    expect(supportedRun.actors[0]?.deleteDisposition).toBe('keep_project');
+    runtime?.dispose();
+
+    writes.length = 0;
+    let patchAttempts = 0;
+    const rollingFallbackRun = setup({
+      home: 'laptop',
+      selfDeviceId: 'desk',
+      deleteDisposition: () => true,
+      handler: (route, method, body) => {
+        if (method !== 'GET') writes.push({ route, method, body });
+        if (route === '/actors/actor-1' && method === 'PATCH') {
+          patchAttempts += 1;
+          if (patchAttempts === 1) throw rejection(400, 'INVALID_INPUT');
+        }
+        if (route === '/preferences' && method === 'GET') return [];
+        return { revision: 1 };
+      },
+    });
+    expect(await rollingFallbackRun.runtime.deleteCompanion('bot_mia')).toEqual({ ok: true });
+    expect(writes.filter(call => call.method === 'PATCH')).toEqual([
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null, deleteDisposition: 'purge' } },
+      { route: '/actors/actor-1', method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+  });
+
+  it('reads actor.deleteDisposition directly on reconnect without querying preferences', async () => {
+    const retired: CompanionRuntimeActor[] = [];
+    const actors: CompanionRuntimeActor[] = [
+      { id: 'actor-1', kind: 'bot', externalId: 'bot_mia', name: 'Mia', avatar: null, homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' },
+    ];
+    const api = fakeApi(() => { throw new Error('unexpected network call'); });
+    const local = fakeLocal();
+    const host: CompanionCloudHost = {
+      homes: createCompanionHomeRegistry(),
+      openState: () => memoryState().state,
+      readValues: async () => [],
+      canonicalSession: async () => 's1',
+      rowsAfter: async () => [],
+      latestRows: async () => [],
+      deliverToCanonical: async () => ({ ok: true as const }),
+      materializer: local.host,
+    };
+    runtime = startCompanionCloud({
+      api: api.api,
+      endpoint: 'http://cloud.local',
+      humanActorId: 'owner-1',
+      selfDeviceId: 'laptop',
+      current: () => true,
+      actors: () => actors,
+      bots: () => [],
+      initialKick: false,
+      host,
+      onRetiredCopy: (actor) => { retired.push(actor); },
+    });
+    await runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    expect(retired).toEqual([actors[0]]);
+    expect(await readCompanionDeletionMarker(api.api, retired[0]!.id, retired[0]!.deleteDisposition)).toEqual({
       actorId: 'actor-1',
       disposition: 'keep_project',
     });

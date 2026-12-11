@@ -1996,22 +1996,25 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(30)}`, 'DELETE', { operationId: 'op-4' }, undefined);
   });
 
-  it('deletes a companion via cloud with purge or keep_project disposition markers', async () => {
+  it('deletes a companion via cloud with purge or keep_project disposition markers and capability-gated PATCH', async () => {
     const actorId = id(50);
+    const humanId = id(51);
     const calls: Array<{ route: string; method: string; body: unknown }> = [];
+    let caps: Record<string, unknown> = { companionHome: true };
     const request = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: humanId, kind: 'human' }, capabilities: caps };
       calls.push({ route, method, body });
       return { ok: true };
     });
-    const client = createChatServerClient(request as never);
-    await client.deleteCompanion(actorId, 'purge');
+    const legacyClient = createChatServerClient(request as never);
+    await legacyClient.deleteCompanion(actorId, 'purge');
     expect(calls).toEqual([
       { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v1:${actorId}`, value: actorId }) },
       { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
     ]);
 
     calls.length = 0;
-    await client.deleteCompanion(actorId, 'keep_project');
+    await legacyClient.deleteCompanion(actorId, 'keep_project');
     expect(calls).toEqual([
       {
         route: '/preferences',
@@ -2022,6 +2025,36 @@ describe('topic mode projection, optional title send, and delete capability', ()
         }),
       },
       { route: '/preferences', method: 'POST', body: expect.objectContaining({ key: `companion.deleted.v1:${actorId}`, value: actorId }) },
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
+    ]);
+
+    calls.length = 0;
+    caps = { companionHome: true, companionDeleteDisposition: 1 };
+    const modernClient = createChatServerClient(request as never);
+    await modernClient.capabilities();
+    await modernClient.deleteCompanion(actorId, 'keep_project');
+    expect(calls.find(call => call.method === 'PATCH')).toEqual({
+      route: `/actors/${actorId}`,
+      method: 'PATCH',
+      body: { disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project' },
+    });
+
+    calls.length = 0;
+    let patchCount = 0;
+    const fallbackRequest = vi.fn(async (route: string, method = 'GET', body?: unknown) => {
+      if (route === '/me') return { actor: { id: humanId, kind: 'human' }, capabilities: { companionHome: true, companionDeleteDisposition: 1 } };
+      calls.push({ route, method, body });
+      if (route === `/actors/${actorId}` && method === 'PATCH') {
+        patchCount += 1;
+        if (patchCount === 1) throw Object.assign(new Error('INVALID_INPUT'), { status: 400, code: 'INVALID_INPUT' });
+      }
+      return { ok: true };
+    });
+    const fallbackClient = createChatServerClient(fallbackRequest as never);
+    await fallbackClient.capabilities();
+    await fallbackClient.deleteCompanion(actorId, 'purge');
+    expect(calls.filter(call => call.method === 'PATCH')).toEqual([
+      { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null, deleteDisposition: 'purge' } },
       { route: `/actors/${actorId}`, method: 'PATCH', body: { disabled: true, homeDeviceId: null } },
     ]);
   });

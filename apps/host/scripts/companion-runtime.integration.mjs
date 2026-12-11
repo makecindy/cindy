@@ -187,7 +187,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     if (route === '/me') {
       meReads++;
       return { actor: { id: 'fixture-owner' }, deviceId: deviceMismatch ? 'different-device' : 'node-fixture',
-        capabilities: { companionHome: true, directRoomClaim: true } };
+        capabilities: { companionHome: true, directRoomClaim: true, companionDeleteDisposition: 1 } };
     }
     if (route === '/actors') {
       if (rejectDate) throw transientRead();
@@ -202,6 +202,12 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       const moved = Object.hasOwn(body, 'homeDeviceId') && actor.homeDeviceId !== body.homeDeviceId;
       if (moved) actor.homeDeviceId = body.homeDeviceId;
       if (body.disabled === true) actor.disabled = true;
+      if (body.disabled === false) {
+        actor.disabled = false;
+        actor.deleteDisposition = null;
+      } else if (body.deleteDisposition === 'purge' || body.deleteDisposition === 'keep_project') {
+        actor.deleteDisposition = body.deleteDisposition;
+      }
       if (body.disabled === true) await pushDuringRetirement('patch');
       if (moved) {
         patchCount++;
@@ -1265,6 +1271,19 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'active', source: 'bot' });
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
     await lstat(fixture.definitionPath);
+  });
+
+  await t.test('converges an offline-deleted Host companion using actor.deleteDisposition without preference lookup', async () => {
+    const id = 'offline-keep-project';
+    const fixture = await installDeletionFixture(id);
+    const markerReadsBefore = accountPreferenceReads.length;
+    await request(`/actors/${actor.id}`, undefined, 'PATCH', {
+      disabled: true, homeDeviceId: null, deleteDisposition: 'keep_project',
+    });
+    changed([{ type: 'actor.changed', entityId: actor.id, data: { homeDeviceId: null, disabled: true, deleteDisposition: 'keep_project' } }]);
+    await until(() => !profileRow(id), 'Host did not converge offline-deleted companion using actor.deleteDisposition');
+    assert.equal(accountPreferenceReads.length, markerReadsBefore, 'actor.deleteDisposition avoids querying preference markers');
+    assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId), 'keep_project preserves project automation schedule');
   });
 }
 

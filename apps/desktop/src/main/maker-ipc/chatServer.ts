@@ -6,7 +6,7 @@ import { createGroupAssistantSessionIdsLookup } from './groupAssistantSessionIds
 import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
-  attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatOperationId as operationId, chatMediaNames, createChatGroupProjection, displayText,
+  applyActorChangedEvent, attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatOperationId as operationId, chatMediaNames, createChatGroupProjection, displayText,
   createChatGroupManagement, groupActionInput,
   isGroupRoom, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
   readChatMessages, readChatRooms, readChatSnapshot, type Actor, type Member, type Message, type Room, type Snapshot,
@@ -474,6 +474,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let selfDeviceId: string | null = null;
   let companionHome = false;
   let companionStore = false;
+  let companionDeleteDisposition = false;
   let directRoomClaims = false;
   let workAvailability = false;
   let workNotifications = false;
@@ -1138,6 +1139,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       selfDeviceId = typeof me.deviceId === 'string' && me.deviceId ? me.deviceId : null;
       companionHome = !!deps.companionCloud && me.capabilities?.companionHome === true && !!selfDeviceId;
       companionStore = (me.capabilities as { companionStore?: number } | undefined)?.companionStore === 1;
+      companionDeleteDisposition = companionHome && (me.capabilities as { companionDeleteDisposition?: number } | undefined)?.companionDeleteDisposition === 1;
       directRoomClaims = companionHome && me.capabilities?.directRoomClaim === true;
       if (Date.now() - profileRefreshedAt > PROFILE_REFRESH_MS) {
         await request('/profile/refresh', 'POST').then(() => { profileRefreshedAt = Date.now(); }).catch(() => undefined);
@@ -1197,7 +1199,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     };
     const task = (async () => {
       assertRetired();
-      const marker = await readCompanionDeletionMarker(workApi, actor.id, actor.deletionDisposition);
+      const marker = await readCompanionDeletionMarker(workApi, actor.id, actor.deleteDisposition);
       if (!marker) {
         retiredRetryAt.set(actor.id, Date.now() + RETIRED_CLEANUP_RETRY_MS);
         return;
@@ -1269,6 +1271,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         for (const file of files) if (file.path && (await fsp.stat(file.path)).size > MIRROR_ATTACHMENT_MAX_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
         return media.upload(room, source, files, author);
       }, download: (room, mediaId) => media.download(room, mediaId) },
+      deleteDisposition: () => companionDeleteDisposition,
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
     const runtime = companion;
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
@@ -1528,7 +1531,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
               if (!await cache?.readState(roomId, reads)) cache?.invalidate(roomId, true);
               changed(roomId, true);
             }
-            if ((event.changes ?? []).some((change: { type?: unknown }) => change?.type === 'actor.changed')) void refreshHomes('background');
+            const actorChanges = (event.changes ?? []).filter((change: { type?: unknown }) => change?.type === 'actor.changed');
+            if (actorChanges.length) {
+              for (const change of actorChanges) applyActorChangedEvent(actors, change);
+              void refreshHomes('background');
+            }
             changed('');
             actorCursor = event.cursor;
           }

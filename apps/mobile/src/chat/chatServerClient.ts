@@ -129,7 +129,7 @@ export interface ChatLoadOptions {
 }
 export type ChatRequest = <T>(path: string, method?: 'GET' | 'POST' | 'PATCH' | 'DELETE', body?: unknown, actorId?: string, signal?: AbortSignal) => Promise<T>;
 export interface ChatActor { id: string; kind: string; externalId: string; name: string; avatar: string | null; homeDeviceId: string | null }
-export interface ChatCapabilities { companionHome: boolean }
+export interface ChatCapabilities { companionHome: boolean; companionDeleteDisposition?: boolean }
 export type ChatSetHomeResult = { ok: true; homeDeviceId: string } | { ok: false; homeDeviceId: string | null };
 export interface ChatHistoryPage { messages: ChatMessage[]; before: string | null; historyRevision?: string; messageUpdates?: ChatMessage[] }
 export type ChatGroupSettingsAction =
@@ -796,7 +796,7 @@ export function chatGroupView(
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupTopicMode?: number; groupMessageDelete?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { companionHome?: boolean; companionDeleteDisposition?: number; groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number; groupThreadIndex?: number; groupTopicMode?: number; groupMessageDelete?: number } };
 
 export interface ChatThreadListOptions {
   chatMode?: BotGroupChatMode;
@@ -962,6 +962,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let supportsGroupThreadIndex = false;
   let supportsTopicMode = false;
   let supportsMessageDelete = false;
+  let supportsCompanionDeleteDisposition = false;
+  let capabilitiesKnown = !!account.known;
   function adopt(capabilities: ChatMe['capabilities']) {
     supportsDissolve = capabilities?.groupLifecycleVersion === 1;
     supportsListRemoval = capabilities?.conversationListStateVersion === 1;
@@ -979,6 +981,8 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     supportsGroupThreadIndex = capabilities?.groupThreadIndex === 1;
     supportsTopicMode = capabilities?.groupTopicMode === 1;
     supportsMessageDelete = capabilities?.groupMessageDelete === 1;
+    supportsCompanionDeleteDisposition = capabilities?.companionDeleteDisposition === 1;
+    capabilitiesKnown = true;
   }
   if (account.known) adopt(account.known.capabilities);
   async function identity(options?: { allowStale?: boolean; signal?: AbortSignal }) {
@@ -1250,8 +1254,14 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       return identity(options);
     },
     async capabilities(): Promise<ChatCapabilities> {
-      const me = await request<{ actor?: { kind?: string }; capabilities?: { companionHome?: unknown } }>('/me');
-      return { companionHome: me?.actor?.kind === 'human' && me.capabilities?.companionHome === true };
+      const me = await request<{ actor?: { kind?: string }; capabilities?: ChatMe['capabilities'] }>('/me');
+      const human = me?.actor?.kind === 'human';
+      if (human) adopt(me.capabilities);
+      const companionHome = human && me.capabilities?.companionHome === true;
+      return {
+        companionHome,
+        ...(companionHome && me.capabilities?.companionDeleteDisposition === 1 ? { companionDeleteDisposition: true } : {}),
+      };
     },
     async actors(): Promise<ChatActor[]> {
       const rows = await request<Array<ChatActor & { disabled?: unknown }>>('/actors');
@@ -1298,6 +1308,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     },
     async deleteCompanion(actorId: string, disposition: 'purge' | 'keep_project' = 'purge'): Promise<void> {
       const id = chatId(actorId);
+      if (!capabilitiesKnown) await identity({ allowStale: true }).catch(() => undefined);
       if (disposition === 'keep_project') {
         const dispositionKey = `companion.deletion-disposition.v1:${id}`;
         await request('/preferences', 'POST', {
@@ -1318,9 +1329,24 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       }).catch(error => {
         if (!chatRejection(error, 409, 'REVISION_CONFLICT')) throw error;
       });
-      await request(`/actors/${id}`, 'PATCH', { disabled: true, homeDeviceId: null }).catch(error => {
+      const patchBase = { disabled: true, homeDeviceId: null };
+      if (!supportsCompanionDeleteDisposition) {
+        await request(`/actors/${id}`, 'PATCH', patchBase).catch(error => {
+          if (!chatRejection(error, 404, 'ACTOR_NOT_FOUND')) throw error;
+        });
+        return;
+      }
+      try {
+        await request(`/actors/${id}`, 'PATCH', { ...patchBase, deleteDisposition: disposition });
+      } catch (error) {
+        if (chatRejection(error, 400, 'INVALID_INPUT')) {
+          await request(`/actors/${id}`, 'PATCH', patchBase).catch(fallbackError => {
+            if (!chatRejection(fallbackError, 404, 'ACTOR_NOT_FOUND')) throw fallbackError;
+          });
+          return;
+        }
         if (!chatRejection(error, 404, 'ACTOR_NOT_FOUND')) throw error;
-      });
+      }
     },
     async companionRoom(actorId: string, name: string, hash: (text: string) => Promise<string>): Promise<string> {
       const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [chatId(actorId)], sourceId: actorId };

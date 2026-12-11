@@ -483,7 +483,7 @@ export function startHostCompanionRuntime(ports: {
     };
     const cleanup = actionAccess.exit(() => Promise.resolve().then(async () => {
       assertRetired();
-      const marker = await readCompanionDeletionMarker(api, actorId, actor.deletionDisposition);
+      const marker = await readCompanionDeletionMarker(api, actorId, actor.deleteDisposition);
       if (!marker) {
         retirementRetryAt.set(actorId, Date.now() + RETIREMENT_RETRY_MS);
         return false;
@@ -605,6 +605,7 @@ export function startHostCompanionRuntime(ports: {
           await ports.syncProfile!(actor!, api, assertCurrent);
         }),
         media,
+        deleteDisposition: () => registry?.companionDeleteDisposition === true,
         store: { enabled: () => registry?.companionStore === true, transfer: media.companionTransfer },
         log: ports.log,
       });
