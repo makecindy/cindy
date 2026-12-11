@@ -113,10 +113,10 @@ export function useAgentIslandActivity(sessionId: string): AgentIslandSessionAct
 }
 
 export function useAgentIslandActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
-  return useSyncExternalStore(subscribe, getActivityMap, getActivityMap);
+  return useSyncExternalStore(subscribe, getAgentIslandActivitySnapshot, getAgentIslandActivitySnapshot);
 }
 
-function getActivityMap(): ReadonlyMap<string, AgentIslandSessionActivity> {
+export function getAgentIslandActivitySnapshot(): ReadonlyMap<string, AgentIslandSessionActivity> {
   return activityMap;
 }
 

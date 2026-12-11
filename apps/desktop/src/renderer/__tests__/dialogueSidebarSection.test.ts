@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import type { Session } from '@/lib/ccAgent.types';
+import { consumeSidebarSessionAttention } from '../features/cc-agent/lib/attentionNavigation';
 
 const sidebarSource = readFileSync(
   resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSidebarUpper.tsx'),
@@ -63,14 +65,23 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     expect(projectsSectionSource).toContain('customProjectOrder && !deviceGroupingActive');
   });
 
-  it('holds the current priority rank before click-path attention clear', () => {
-    const clickHandler = extractHandlerBlock(sidebarSource, 'handleSessionClick');
-    expect(clickHandler).toContain('const target = sessionsByIdRef.current.get(id)');
-    expect(clickHandler).toContain('target ? [target] : []');
-    expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeGreaterThan(-1);
-    expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeLessThan(
-      clickHandler.indexOf('clearNotification(id)'),
-    );
+  it('holds the selected device priority before clearing its attention', () => {
+    const clickHandler = sidebarSource.slice(sidebarSource.indexOf('  const handleSessionClick ='), sidebarSource.indexOf('  const sessionSwitchEnabled ='));
+    expect(clickHandler).toContain('consumeSidebarSessionAttention(target, {');
+    expect(clickHandler).toContain('hold: (selected) => holdSidebarViewedPriority(');
+    expect(clickHandler).toContain('selected ? [selected] : []');
+    expect(clickHandler).toContain('clear: (selected) => {');
+    expect(clickHandler).toContain('clearNotification(id)');
+    expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeLessThan(clickHandler.indexOf('clearNotification(id)'));
+    const target = { id: 'task', deviceLinkDeviceId: 'mac' } as Session;
+    const consumed: Array<[string, Session | undefined]> = [];
+    consumeSidebarSessionAttention(target, {
+      hold: (session) => consumed.push(['hold', session]),
+      clear: (session) => consumed.push(['clear', session]),
+    });
+    expect(consumed).toEqual([['hold', target], ['clear', target]]);
+    expect(consumed[0]?.[1]).toBe(target);
+    expect(consumed[1]?.[1]).toBe(target);
   });
 
   it('offers the dialogue group as an opt-in toggle, not a fixed section', () => {
