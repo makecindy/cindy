@@ -11270,3 +11270,62 @@ test('maintenance refuses an input prepared before the fence even if admission r
   assert.equal(h.persisted.length, 0);
   assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
 });
+
+test('handoff with delivery="steer" steers an active Host turn and falls back to queue when unsupported', { timeout: 10000 }, async t => {
+  const id = 'handoff-steer-host';
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  await enqueue(h, id, { clientId: 'initial', text: 'start working' });
+  await waitFor(() => h.queue.orcaCoordinator().hasActiveDispatchedTurn(id));
+  const session = h.maker.getSession(id);
+  assert.equal(session.isTurnRunning(), true);
+
+  const steered = await h.queue.enqueue(id, { clientId: 'steer-1', text: 'correct course now' }, {
+    delivery: 'steer',
+    autoReviewUserText: 'correct course now',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(steered, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'steered',
+    queuedMessageId: 'steer-1',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.ok(session.sent.some(entry => entry.includes('correct course now')));
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+
+  session.capabilities.sameTurnSteer = { supported: false };
+  const fallback = await h.queue.enqueue(id, { clientId: 'steer-2', text: 'fallback when unsupported' }, {
+    delivery: 'steer',
+    autoReviewUserText: 'fallback when unsupported',
+    resumeWithStoredPermissionMode: true,
+    validateTarget: async () => ({
+      ok: true,
+      agentKind: 'claude-code',
+      wakeKind: 'queued',
+      targetTitle: 'Active',
+      targetLastUserSendAt: null,
+    }),
+    taskActionDeliveryGuard: async () => {},
+  });
+  assert.deepEqual(fallback, {
+    ok: true,
+    agentKind: 'claude-code',
+    wakeKind: 'queued',
+    queuedMessageId: 'steer-2',
+    steerFallbackReason: 'STEER_UNSUPPORTED',
+    targetTitle: 'Active',
+    targetLastUserSendAt: null,
+  });
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['steer-2']);
+});

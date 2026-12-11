@@ -1530,7 +1530,13 @@ import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSo
 import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
 import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
-import type { SessionHandoffSendParams, SessionHandoffSendResult } from './sessionHandoffCore.js';
+import {
+  attemptHandoffSteer,
+  type SessionHandoffDelivery,
+  type SessionHandoffSendParams,
+  type SessionHandoffSendResult,
+  type SessionHandoffSteerFallbackReason,
+} from './sessionHandoffCore.js';
 import { registerSessionHandoffIpc, type SessionHandoffControlDeps } from './sessionHandoffIpc.js';
 import { verifyTaskActionReceiptRemotely } from './remoteTaskActionReceipt.js';
 import {
@@ -4088,10 +4094,11 @@ type SendToSessionInternalResult =
       ok: true;
       targetSessionId: string;
       agentKind: EngineKind;
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'provisioning' | 'queued';
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'provisioning' | 'queued' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       queuedMessageId?: string;
+      steerFallbackReason?: SessionHandoffSteerFallbackReason;
       worktreePath?: string | null;
       worktreeBaseRef?: string;
       worktreeBaseStaleReason?: string;
@@ -4125,6 +4132,7 @@ type SendToSessionInternalResult =
         | 'PROVIDER_ROUTE_UNAVAILABLE'
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
+        | 'PERMISSION_DENIED'
         | 'INTERNAL';
       message: string;
     };
@@ -4313,6 +4321,7 @@ interface OrcaCollabService {
     sourceFiles?: string[];
     targetSessionId?: string;
     message: string;
+    delivery?: SessionHandoffDelivery;
     dispatcherSessionId?: string;
     title?: string;
     useWorktree?: boolean;
@@ -14055,6 +14064,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId?: string;
     message: string;
+    delivery?: SessionHandoffDelivery;
     persistedContent?: string;
     pastedTextRanges?: AgentInputQueuedMessage['chatMessage']['pastedTextRanges'];
     files?: AgentInputQueuedMessage['files'];
@@ -15045,6 +15055,88 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         params.files = await prepareTaskFileHandoff({ sourceSessionId: params.dispatcherSessionId!,
           sourceRoot: source.workingDir, targetSessionId, paths: params.sourceFiles, assertCurrent: assertFileScopeCurrent });
       }
+      let steerFallbackReason: SessionHandoffSteerFallbackReason | undefined;
+      if (params.delivery === 'steer') {
+        const steerClientId = explicitClientId ?? createId();
+        const hasPluginReply = Boolean(
+          params.pluginReply || (queuedOrigin?.kind === 'session' && queuedOrigin.pluginReply),
+        );
+        const beforeSteer = async () => {
+          await assertTaskActionCurrent();
+          await params.taskActionDeliveryGuard?.();
+          await params.authorizationGuard?.validate();
+          params.authorizationGuard?.assertCurrent();
+          params.assertDispatchCurrent?.();
+        };
+        const steerOutcome = await attemptHandoffSteer({
+          delivery: params.delivery,
+          silent: params.silent === true,
+          pluginReply: hasPluginReply,
+          expired: params.expiresAtMs !== undefined && Date.now() >= params.expiresAtMs,
+          deferredUntilIdle: Boolean(
+            deferredRouteUntilIdle
+            || agentSwitchPending.get(targetSessionId)
+            || handoffProvisioningHolder?.isBlocked(targetSessionId),
+          ),
+          getLiveSession: () => maker.getSession(targetSessionId),
+          buildItem: () => buildSessionControlInputItem({
+            targetSessionId,
+            clientId: steerClientId,
+            message,
+            persistedContent: persistedContent ?? message,
+            pastedTextRanges: params.pastedTextRanges,
+            files: params.files,
+            contextFiles: params.contextFiles,
+            meta,
+            origin: queuedOrigin,
+            sourcePlugin,
+            autoReviewUserText: params.autoReviewUserText,
+            botTaskCoordination: params.botTaskCoordination,
+            feishuGuestScope: params.feishuGuestScope,
+            feishuCardReply: params.feishuCardReply,
+            inheritTargetPlanMode: params.inheritTargetPlanMode,
+            taskActionDeliveryGuard: params.taskActionDeliveryGuard,
+          }),
+          beforeSteer,
+          steerControlInput: (item, expectedTurn) =>
+            inputCoordinator.steerControlInput(targetSessionId, { item }, expectedTurn),
+        });
+        if (steerOutcome.kind === 'steered') {
+          if (params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+          return {
+            ok: true as const,
+            targetSessionId,
+            agentKind: targetAgentKind,
+            wakeKind: 'steered' as const,
+            queuedMessageId: steerClientId,
+            targetTitle: dbRow.title,
+            targetLastUserSendAt:
+              dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
+          };
+        }
+        if (steerOutcome.kind === 'queued') {
+          await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+          return {
+            ok: true as const,
+            targetSessionId,
+            agentKind: targetAgentKind,
+            wakeKind: 'queued' as const,
+            queuedMessageId: steerClientId,
+            steerFallbackReason: steerOutcome.steerFallbackReason,
+            targetTitle: dbRow.title,
+            targetLastUserSendAt:
+              dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
+          };
+        }
+        if (steerOutcome.kind === 'rejected') {
+          return {
+            ok: false as const,
+            errorCode: 'PERMISSION_DENIED' as const,
+            message: steerOutcome.message,
+          };
+        }
+        steerFallbackReason = steerOutcome.steerFallbackReason;
+      }
       const reconnectTarget = localSessionTool ? maker.getSession(targetSessionId) : undefined;
       const sharedReconnectTarget = targetAgentKind === 'claude-code' && reconnectTarget?.agentKind === 'claude-code'
         && reconnectTarget.hasReclaimedSharedRun() && !reconnectTarget.isTurnRunning() ? reconnectTarget : undefined;
@@ -15106,6 +15198,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentKind: targetAgentKind,
           wakeKind: 'queued' as const,
           queuedMessageId: qClientId,
+          ...(steerFallbackReason ? { steerFallbackReason } : {}),
           targetTitle: dbRow.title,
           targetLastUserSendAt:
             dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
@@ -15176,6 +15269,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             agentKind: targetAgentKind,
             wakeKind: 'queued' as const,
             queuedMessageId: clientId,
+            ...(steerFallbackReason
+              ? { steerFallbackReason }
+              : params.delivery === 'steer'
+                ? { steerFallbackReason: 'INPUT_BOUNDARY_BUSY' as const }
+                : {}),
             targetTitle: dbRow.title,
             targetLastUserSendAt:
               dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
@@ -15295,6 +15393,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               agentKind: targetAgentKind,
               wakeKind: 'queued' as const,
               queuedMessageId: clientId,
+              ...(steerFallbackReason
+                ? { steerFallbackReason }
+                : params.delivery === 'steer'
+                  ? { steerFallbackReason: 'INPUT_BOUNDARY_BUSY' as const }
+                  : {}),
               targetTitle: dbRow.title,
               targetLastUserSendAt:
                 dbRow.userSendAt !== null ? new Date(dbRow.userSendAt).toISOString() : null,
@@ -16922,7 +17025,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
     }),
     readPluginName: getInstalledGhostName,
-    send: sendToSessionInternal,
+    send: async (input) => {
+      const r = await sendToSessionInternal(input);
+      return r.ok ? { ...r, wakeKind: r.wakeKind === 'steered' ? 'already-active' : r.wakeKind } : r;
+    },
     readLatestAssistant: async sessionId => {
       const [latestAssistant] = await getDbClient()
         .drizzle.select({ clientId: messages.clientId })
@@ -18325,7 +18431,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           resumeWithStoredPermissionMode: true,
         });
         if (!r.ok) return { ok: false, errorCode: r.errorCode, message: r.message };
-        return { ok: true, wakeKind: r.wakeKind };
+        return { ok: true, wakeKind: r.wakeKind === 'steered' ? 'already-active' : r.wakeKind };
       },
       getObservableSession: (sessionId) => maker.getSession(sessionId) ?? null,
       onSilentStopSettled,
@@ -18729,7 +18835,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await beforeReserve?.();
       return inputCoordinator.reserveNextInput(sessionId, item, { onReserved }).reserved;
     },
-    sendToSessionInternal,
+    sendToSessionInternal: async (input) => {
+      const r = await sendToSessionInternal(input);
+      if (r.ok) return { ...r, wakeKind: r.wakeKind === 'steered' ? 'already-active' : r.wakeKind };
+      return { ...r, errorCode: r.errorCode === 'PERMISSION_DENIED' ? 'INTERNAL' : r.errorCode };
+    },
     createDbMessage: (sessionId, message) => persistUserTurnMessage(sessionId, message),
     beginDirectTurnChangeSet: async (sessionId, clientId) => {
       const liveSession = maker.getSession(sessionId);

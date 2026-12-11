@@ -215,3 +215,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 同账号普通 device-link 通道开放既有 `git-context:pr-refs:list-all`（无参数，结果为 `SessionPrRef[] | null`，`null` 表示被控端未登录），按后台读取调度。共享任务访客与跨账号 scoped peer 仍拒绝。
 - Desktop 被控端与 Host `git-worktree` 绑定对非本机调用均使用 `listRemoteListablePrRefs`，先按远程侧栏的任务范围查询再取前 2000 条：与 `local-db:sessions:list` 相同的任务来源与 Bot 条件、未删除、非草稿，并排除远端不可见的 Bot 会话；回包前按当前任务可见性复核，只留普通任务与可见 Bot 会话，可见性未就绪时拒绝。结果优先返回活跃任务（`status = 'active'` 排在 `archived` 之前），其后再按置顶、优先级、最近出现排序，序列化超过 1 MiB 时截去排在后面的条目。本机调用不变。Node Host 的 device-link 目前未挂载 `git-context:pr-refs:*`，对该通道仍返回 `CHANNEL_NOT_ALLOWED`。
 - 旧被控端返回 `CHANNEL_NOT_ALLOWED`，控制端继续逐任务调用 `git-context:pr-refs:list`；旧控制端不调用新通道，行为不变。本次不改控制端，`git-context:pr-refs-changed` 仍不转发给远端。不新增通道、relay 帧或数据库迁移。
+
+## 跨电脑 send_to_session 统一投递（`steerDelivery`）
+
+- `DL_SESSION_HANDOFF_CHANNEL` 的 `task-action-capability` 追加可选能力位 `steerDelivery: 1`；Desktop 与 Node Host 共用 `sessionHandoffCore.ts`（`attemptHandoffSteer`）同时声明。
+- 向已有任务发送时，handoff 请求追加可选 `delivery?: 'queue' | 'steer'`（缺省 `'queue'`；`action: 'create'` 拒绝 `delivery: 'steer'`）；响应的 `wakeKind` 追加 `'steered'`，并追加可选 `queuedMessageId` 与 `steerFallbackReason`（`'STEER_UNSUPPORTED' | 'INPUT_BOUNDARY_BUSY' | 'STEER_UNCERTAIN'`）。插话成功时两端释放任务动作租约/票据；未能插成（含静默轮次、插件回传续接、SSH/不支持同轮插话的引擎、输入边界忙或不确定状态）自动安全回退排队并返回 `steerFallbackReason`，被输入筛选拦截时返回 `PERMISSION_DENIED` 不回退排队。
+- 新发起端检测到旧接收端缺 `steerDelivery: 1` 时，省略 `delivery` 字段沿用原排队投递，并在收到 `wakeKind: 'queued'` 时于回执补充 `steerFallbackReason: 'STEER_UNSUPPORTED'`；目标空闲直接启动时不附加回退原因。旧发起端不发送 `delivery`，新接收端保持原行为。无新通道、relay 帧或数据库迁移。
