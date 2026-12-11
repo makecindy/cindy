@@ -275,6 +275,41 @@ describe('group list activity', () => {
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'needs-interaction' });
   });
 
+  it('ignores peer needs_input and peer waiting plans while surfacing own needs_input', async () => {
+    const baseSnapshot = {
+      ...snapshot(),
+      members: [
+        { id: id(11), kind: 'human' as const, name: 'Me', state: 'joined' as const, role: 'member' as const, ownerActorId: id(11), ownerName: 'Me', avatar: null },
+        { id: id(21), kind: 'bot' as const, name: 'MyBot', state: 'joined' as const, role: 'member' as const, ownerActorId: id(11), ownerName: 'Me', avatar: null },
+        { id: id(22), kind: 'bot' as const, name: 'PeerBot', state: 'joined' as const, role: 'member' as const, ownerActorId: id(12), ownerName: 'Peer', avatar: null },
+      ],
+    };
+    const peerOnly = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions')
+      ? [{ status: 'needs_input', bot_id: id(22), requester_id: id(12) }]
+      : [{ id: id(40), status: 'waiting', creator_id: id(12) }]);
+    const clientA = createChatServerClient(peerOnly, undefined, undefined, undefined, { known: { id: id(11), at: 0, capabilities: {} } });
+    expect(await clientA.rosterActivity(baseSnapshot.room.id, baseSnapshot)).toEqual({ phase: 'idle' });
+
+    const ownInput = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions')
+      ? [{ status: 'needs_input', bot_id: id(22), requester_id: id(11) }]
+      : []);
+    const clientB = createChatServerClient(ownInput, undefined, undefined, undefined, { known: { id: id(11), at: 0, capabilities: {} } });
+    expect(await clientB.rosterActivity(baseSnapshot.room.id, baseSnapshot)).toEqual({ phase: 'needs-interaction' });
+  });
+
+  it('excludes mentionReadIds from mobile chatUnread mentioned flags', () => {
+    const peerMention = { ...message(30), authorId: id(12), mentions: [id(11)] };
+    const readSnapshot = {
+      ...snapshot(),
+      messages: [peerMention],
+      reads: [{ thread_key: 'main', read_seq: '0' }],
+      mentionReadIds: [peerMention.id],
+    };
+    expect(chatRoomRow(readSnapshot.room, readSnapshot, id(11)).chatUnread).toEqual({
+      count: 1, mentioned: false, threadCount: 0, threadMentioned: false,
+    });
+  });
+
   it('keeps in-progress executions idle outside the group while surfacing needs_input and tolerating an older server', async () => {
     const request = vi.fn().mockResolvedValueOnce([{ status: 'running' }]).mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ status: 'needs_input' }]).mockResolvedValueOnce([])
