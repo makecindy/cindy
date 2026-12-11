@@ -21423,6 +21423,8 @@
       "tipProjectTotal": "使用中 worktree {{size}}（{{count}} 個）",
       "tipReclaimable": "可清理 {{size}}（{{count}} 個）",
       "tipDiskLow": "磁碟僅剩 {{free}}（{{percent}}%）",
+      "footerReclaimable": "可清理 {{size}}",
+      "footerDiskLow": "磁碟僅剩 {{free}}",
       "riskLinkedTask": "關聯任務「{{title}}」",
       "lockClickForceHint": "點擊可強制刪除",
       "forceConfirmTitle": "強制刪除 · {{name}}",

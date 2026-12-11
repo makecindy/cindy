@@ -21423,6 +21423,8 @@
       "tipProjectTotal": "在用 worktree {{size}}（{{count}} 处）",
       "tipReclaimable": "可清 {{size}}（{{count}} 处）",
       "tipDiskLow": "磁盘仅余 {{free}}（{{percent}}%）",
+      "footerReclaimable": "可清 {{size}}",
+      "footerDiskLow": "磁盘仅余 {{free}}",
       "riskLinkedTask": "系于役「{{title}}」",
       "lockClickForceHint": "点之可强除",
       "forceConfirmTitle": "强除 · {{name}}",
