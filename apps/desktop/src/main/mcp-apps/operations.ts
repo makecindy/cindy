@@ -26,10 +26,10 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('message'), viewId: id, message: z.unknown() }),
   z.object({ op: z.literal('poll'), viewId: id, after: z.number().int().nonnegative().default(0) }),
   z.object({ op: z.literal('context'), viewId: id, context: McpUiHostContextSchema }),
-  z.object({ op: z.literal('teardown'), viewId: id, alreadyNotified: z.boolean().default(false) }),
-  z.object({ op: z.literal('suspend'), viewId: id }),
+  z.object({ op: z.literal('teardown'), viewId: id, alreadyNotified: z.boolean().default(false), retentionRelease: z.literal(true).optional() }),
+  z.object({ op: z.literal('suspend'), viewId: id, windowHidden: z.literal(true).optional() }),
   z.object({ op: z.literal('resume'), viewId: id }),
-  z.object({ op: z.literal('wait-for-retention-release'), viewId: id, offscreenSince: z.number().int().positive() }),
+  z.object({ op: z.literal('wait-for-retention-release'), viewId: id, offscreenSince: z.number().int().positive(), lastInteractionAt: z.number().int().nonnegative().optional(), windowHidden: z.literal(true).optional() }),
   z.object({
     op: z.literal('display-mode'),
     viewId: id,
@@ -142,15 +142,16 @@ export async function handleMcpAppOperation(
       host.context(caller, sessionId, input.viewId, input.context);
       return {};
     case 'teardown':
-      await host.teardown(caller, sessionId, input.viewId, input.alreadyNotified);
+      if (input.retentionRelease && !local) throw new Error('MCP_APP_OWNER_ONLY');
+      await host.teardown(caller, sessionId, input.viewId, input.alreadyNotified, ...(input.retentionRelease ? [true] as const : []));
       return {};
     case 'suspend':
       if (!local) throw new Error('MCP_APP_OWNER_ONLY');
-      await host.setSuspended(caller, sessionId, input.viewId, true);
+      await host.setSuspended(caller, sessionId, input.viewId, true, ...(input.windowHidden ? [true] as const : []));
       return {};
     case 'wait-for-retention-release':
       if (!local) throw new Error('MCP_APP_OWNER_ONLY');
-      return host.waitForRetentionRelease(caller, sessionId, input.viewId, input.offscreenSince);
+      return host.waitForRetentionRelease(caller, sessionId, input.viewId, input.offscreenSince, input.windowHidden, input.lastInteractionAt);
     case 'resume':
       if (!local) throw new Error('MCP_APP_OWNER_ONLY');
       await host.setSuspended(caller, sessionId, input.viewId, false);

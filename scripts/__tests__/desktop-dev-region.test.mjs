@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -7,6 +10,7 @@ import {
   applyDesktopDevStartupConfig,
   desktopUserDataDirForRegion,
   desktopUserDataDirNameForRegion,
+  normalizeElectronForgeStartArgs,
   resolveDesktopDevRegion,
   resolveDesktopDevStartupConfig,
   stripDesktopDevRegionArgs,
@@ -299,5 +303,150 @@ test("direct desktop launchers strip the inherited dev terminal guard before spa
     } });
     assert.equal(child.status, 0, child.stderr);
     assert.equal(child.stdout, "unset", mode);
+  }
+});
+
+test("electron-forge start normalization collapses duplicate leading separators without breaking existing forms", () => {
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("electron-forge", [
+      "start",
+      "--",
+      "--",
+      "--isolated=foo",
+      "--use-mock-keychain",
+    ]),
+    ["start", "--", "--isolated=foo", "--use-mock-keychain"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("electron-forge", [
+      "start",
+      "--inspect-electron",
+      "--",
+      "--",
+      "--",
+      "--use-mock-keychain",
+    ]),
+    ["start", "--inspect-electron", "--", "--use-mock-keychain"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("electron-forge", [
+      "start",
+      "--",
+      "--region=cn",
+      "--",
+      "--use-mock-keychain",
+    ]),
+    ["start", "--", "--use-mock-keychain"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("electron-forge", [
+      "start",
+      "--",
+      "--isolated=foo",
+      "--use-mock-keychain",
+    ]),
+    ["start", "--", "--isolated=foo", "--use-mock-keychain"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("electron-forge", [
+      "start",
+      "--",
+      "--isolated=foo",
+      "--",
+      "extra-positional",
+    ]),
+    ["start", "--", "--isolated=foo", "--", "extra-positional"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("../../node_modules/.bin/electron-forge", [
+      "start",
+      "--",
+      "--",
+      "--use-mock-keychain",
+    ]),
+    ["start", "--", "--use-mock-keychain"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("C:\\repo\\node_modules\\.bin\\electron-forge.cmd", [
+      "start",
+      "--",
+      "--",
+      "--use-mock-keychain",
+    ]),
+    ["start", "--", "--use-mock-keychain"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("node", [
+      "start",
+      "--",
+      "--",
+      "--use-mock-keychain",
+    ]),
+    ["start", "--", "--", "--use-mock-keychain"],
+  );
+  assert.deepEqual(
+    normalizeElectronForgeStartArgs("electron-forge", [
+      "make",
+      "--",
+      "--",
+      "--arch=arm64",
+    ]),
+    ["make", "--", "--", "--arch=arm64"],
+  );
+});
+
+test("dev-local-env and dev-remote-env collapse duplicate -- before spawning electron-forge start", () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-dev-env-forge-"));
+  const isWindows = process.platform === "win32";
+  const fakeForge = path.join(tempDir, isWindows ? "electron-forge.cmd" : "electron-forge");
+  try {
+    if (isWindows) {
+      fs.writeFileSync(
+        fakeForge,
+        `@echo off\r\n"${process.execPath}" -e "process.stdout.write(JSON.stringify(process.argv.slice(1)))" -- %*\r\n`,
+        "utf8",
+      );
+    } else {
+      fs.writeFileSync(
+        fakeForge,
+        `#!${process.execPath}\nprocess.stdout.write(JSON.stringify(process.argv.slice(2)));\n`,
+        { mode: 0o755 },
+      );
+    }
+
+    for (const mode of ["local", "remote"]) {
+      const wrapper = fileURLToPath(
+        new URL("../../apps/desktop/scripts/dev-" + mode + "-env.mjs", import.meta.url),
+      );
+      const child = spawnSync(
+        process.execPath,
+        [
+          wrapper,
+          fakeForge,
+          "start",
+          "--",
+          "--",
+          "--region=cn",
+          "--isolated=test-case",
+          "--use-mock-keychain",
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            XDT_ENDPOINT_MANIFEST_FILE: "config/endpoint.json",
+          },
+        },
+      );
+      assert.equal(child.status, 0, child.stderr);
+      const received = JSON.parse(child.stdout);
+      assert.deepEqual(
+        received,
+        ["start", "--", "--isolated=test-case", "--use-mock-keychain"],
+        mode,
+      );
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

@@ -10,14 +10,19 @@ function startProbe() {
   });
 }
 
+const DIRECTORY_TIMEOUT_MS = 2000;
+const RESCAN_EXTRA_MS = 3000;
+
 type ProbeRequest = string | { encodedProject: string };
 type ProbeResponse<Request> = Request extends string ? DirectoryInfo : string;
 
 export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
   run: (probe: (request: Request) => Promise<ProbeResponse<Request> | null>) => Promise<Result>,
+  waitForSlowDirectory = false,
 ): Promise<Result> {
   let child: Electron.UtilityProcess | undefined;
   async function probe(request: Request): Promise<ProbeResponse<Request> | null> {
+    let partial: ProbeResponse<Request> | null = null;
     try {
       child ??= startProbe();
       const current = child;
@@ -28,7 +33,11 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           current.removeListener('exit', failed);
           current.removeListener('error', failed);
         };
-        const receive = (info: ProbeResponse<Request> | null) => {
+        const receive = (info: ProbeResponse<Request> | { partial: ProbeResponse<Request> } | null) => {
+          if (info && typeof info === 'object' && 'partial' in info) {
+            partial = info.partial;
+            return;
+          }
           finish();
           resolve(info);
         };
@@ -36,10 +45,13 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
           finish();
           reject(new Error('Directory probe unavailable'));
         };
-        const timer = setTimeout(failed, 2000);
+        let timer = setTimeout(() => {
+          if (waitForSlowDirectory && partial === null) timer = setTimeout(failed, RESCAN_EXTRA_MS);
+          else failed();
+        }, DIRECTORY_TIMEOUT_MS);
         current.once('error', failed);
         current.once('exit', failed);
-        current.once('message', receive);
+        current.on('message', receive);
         try {
           current.postMessage(request);
         } catch {
@@ -49,7 +61,7 @@ export async function withDirectoryProbe<Request extends ProbeRequest, Result>(
     } catch {
       child?.kill();
       child = undefined;
-      return null;
+      return partial;
     }
   }
   try {

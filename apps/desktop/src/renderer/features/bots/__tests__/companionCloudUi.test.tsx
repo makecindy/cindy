@@ -7,7 +7,7 @@ import path from 'node:path';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
+import type { CompanionCloudActionResult, CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -153,6 +153,19 @@ describe('presentation helpers', () => {
 });
 
 describe('CloudCompanionOfflineView', () => {
+  it('offers model settings after a model error before the local recovery snapshot arrives', async () => {
+    const cloud = snapshot('laptop');
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    maker.getCompanionTranscript.mockResolvedValue({ messages: [] });
+    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'MODEL_UNAVAILABLE' });
+    render(<CloudCompanionOfflineView botId="mia" deviceId="laptop" name="Mia" deviceName="Laptop" />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+    expect(await screen.findByText(/^bots.cloud.modelSetupHint/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+  });
+
   it('shows local shadow recovery without announcing an offline computer or taking over on mount', async () => {
     const cloud = snapshot('desk');
     cloud.demotedBotIds = ['mia'];
@@ -897,6 +910,47 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/local-orphan?settings=1'));
   });
 
+  const thisComputer = { deviceId: 'desk', name: 'Desk', isSelf: true, online: true };
+
+  it('offers model settings inline when taking over from an offline home', async () => {
+    maker.getCompanionHomeChoices.mockResolvedValue({ homeDeviceId: 'laptop', mode: 'takeOver', targets: [thisComputer] });
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'MODEL_UNAVAILABLE' });
+    show(snapshot('laptop'));
+    openMenu();
+    fireEvent.click(await screen.findByText('bots.cloud.switchHere'));
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.switchAction:{"device":"bots.cloud.thisComputer"}' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('bots.cloud.modelSetupHint');
+    expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', 'desk', undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    openMenu();
+    fireEvent.click(await screen.findByText('bots.cloud.switchHere'));
+    expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+  });
+
+  it('opens model settings from the glance popover failure toast for the same account', async () => {
+    const cloud = snapshot('laptop');
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    maker.switchCompanionHome.mockResolvedValue({ ok: false, code: 'MODEL_UNAVAILABLE' });
+    function GlanceSwitch() {
+      const state = useCompanionHomeSwitch(bot, 'toast');
+      return <button onClick={() => void state.confirm(thisComputer)}>Move Cindy</button>;
+    }
+    render(<GlanceSwitch />);
+    fireEvent.click(screen.getByText('Move Cindy'));
+    await waitFor(() => expect(h.toast).toHaveBeenCalledWith(expect.stringContaining('bots.cloud.modelSetupHint'), {
+      action: expect.objectContaining({ label: 'bots.model.openSettings' }),
+    }));
+    const action = h.toast.mock.calls.at(-1)?.[1].action;
+    action.onClick();
+    expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    h.navigate.mockClear();
+    setDataOwnerGeneration('next-owner');
+    action.onClick();
+    expect(h.navigate).not.toHaveBeenCalled();
+  });
+
   const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
     { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
@@ -1072,8 +1126,73 @@ describe('CompanionShadowBanner', () => {
     expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
     expect(maker.takeOverCompanion).toHaveBeenCalledTimes(1);
     act(() => resetCompanionCloudStoreForTests(cloud));
-    expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+    expect(screen.getByText('bots.cloud.localRestorePendingTitle')).toBeTruthy();
+    expect(screen.getByText('bots.cloud.localRestorePendingHint')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /bots.cloud.openOnHome/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+  });
+
+  it('shows local restore pending copy instead of running on self when homeDeviceId is this computer', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    expect(screen.getByText('bots.cloud.localRestorePendingTitle')).toBeTruthy();
+    expect(screen.getByText('bots.cloud.localRestorePendingHint')).toBeTruthy();
+    expect(screen.queryByText(/bots.cloud.shadowTitle/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /bots.cloud.openOnHome/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.cloud.continueHere' })).toBeTruthy();
+  });
+
+  it('surfaces model setup guidance on explicit MODEL_UNAVAILABLE and clears it when needsModelSetup clears or home moves', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    const needsSetupCloud = { ...cloud, actors: cloud.actors.map(actor => ({ ...actor, needsModelSetup: true })) };
+    resetCompanionCloudStoreForTests(needsSetupCloud);
+    maker.getCompanionCloudState.mockResolvedValue(needsSetupCloud);
+    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'MODEL_UNAVAILABLE' });
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.model.openSettings' }));
+    expect(h.navigate).toHaveBeenCalledWith('/settings?tab=model-groups&section=buddies');
+    act(() => resetCompanionCloudStoreForTests(cloud));
+    expect(screen.getByText('bots.cloud.localRestorePendingHint')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    act(() => resetCompanionCloudStoreForTests(snapshot('laptop')));
+    expect(screen.getByText('bots.cloud.shadowTitle:{"device":"Laptop"}')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'bots.model.openSettings' })).toBeNull();
+  });
+
+  it.each([
+    { before: 'desk', after: 'laptop', replaceActor: false, showSettings: false },
+    { before: 'desk', after: 'desk', replaceActor: true, showSettings: false },
+    { before: 'laptop', after: 'desk', replaceActor: false, showSettings: true },
+  ])('scopes a pending model failure to the current home and actor ($before to $after, replaced: $replaceActor)', async ({
+    before, after, replaceActor, showSettings,
+  }) => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const initial = snapshot(before);
+    const next = snapshot(after);
+    if (replaceActor) next.actors[0]!.id = 'replacement';
+    resetCompanionCloudStoreForTests(initial);
+    maker.getCompanionCloudState.mockResolvedValue(initial);
+    let finish!: (result: CompanionCloudActionResult) => void;
+    maker.takeOverCompanion.mockImplementation(() => new Promise<CompanionCloudActionResult>(resolve => { finish = resolve; }));
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cloud.continueHere' }));
+    maker.getCompanionCloudState.mockResolvedValue(next);
+    act(() => resetCompanionCloudStoreForTests(next));
+    await act(async () => finish({ ok: false, code: 'MODEL_UNAVAILABLE' }));
+    expect(Boolean(screen.queryByRole('button', { name: 'bots.model.openSettings' }))).toBe(showSettings);
+    expect(Boolean(screen.queryByText('bots.cloud.modelSetupHint'))).toBe(showSettings);
   });
 
   it('explains the local Cindy conflict on the shadowed copy', async () => {

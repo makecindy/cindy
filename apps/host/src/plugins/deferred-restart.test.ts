@@ -1,5 +1,7 @@
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import syncFs, { type PathLike } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -7,6 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { acquireApprovalLockSync } from '../../../desktop/src/main/cindy-brain/ghostApprovalLock.ts';
+import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { chromium } from 'playwright-core';
 
 import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
@@ -32,9 +38,21 @@ import { buildSetupPlan } from '../../../desktop/src/main/setup-migration/plan.t
 import { planInputs, plugin, snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fixtures.ts';
 import { createHostClient } from '../../../desktop/src/main/host-delegation.ts';
 import { createHostPluginRuntime } from './runtime.ts';
+import { readBuiltinTombstones, recordBuiltinTombstone } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.ts';
+import { createHostPluginLifecycle } from '../assembly/plugin-lifecycle-stage5.ts';
+import { createHostRemotePluginManagement } from './remote-management.ts';
 
+import { discoverMarketplace } from '../../../desktop/src/main/plugin-market/sources/discover.ts';
+import { marketCloneSlug } from '../../../desktop/src/main/plugin-market/sources/index.ts';
+import { MarketSourceStore } from '../../../desktop/src/main/plugin-market/sources/store.ts';
+import { createMarketSourceIdOf, SOURCE_ID_KEY_DIR } from '../../../desktop/src/main/plugin-market/sources/sourceId.ts';
+import { writeFetchIdentity } from '../../../desktop/src/main/plugin-market/sources/fetchIdentity.ts';
+import { customMarketPluginId, customMarketReleaseId, marketSourceKey } from '../../../desktop/src/shared/pluginMarket.ts';
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 
 type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
@@ -155,15 +173,15 @@ function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promi
 }
 
 async function fixture(t: TestContext, extra: Record<string, unknown> = {},
-  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest'], failNodeStartup = false) {
+  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest'], failNodeStartup = false, installOrigin?: 'agent-forge', cloudOwner?: string) {
   const cleanup = lifoCleanup(t);
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-'));
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
-  configureHostOwner({ userDataDir: profile, ownerId: null });
-  commitVolatileAppSession('local', null, true);
+  configureHostOwner({ userDataDir: profile, ownerId: cloudOwner ?? null });
+  commitVolatileAppSession(cloudOwner ? 'cloud' : 'local', cloudOwner ?? null, true);
   configureAppDataDir(path.join(profile, 'app-data'));
   configureGhostSnapshotProcess(createSnapshotProcess);
-  const ownerId = LOCAL_DATA_OWNER_ID;
+  const ownerId = cloudOwner ?? LOCAL_DATA_OWNER_ID;
   let runtime: Runtime | undefined;
   const manager = createHostGhostManager({ userDataDir: profile, ownerId, onUninstallSourceState: async (part, context) => {
     if (!runtime) throw new Error('Plugin account cleanup is unavailable');
@@ -180,7 +198,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   if (failNodeStartup) await fs.writeFile(failedWorker, 'process.exit(1)');
   const checks: Array<() => void> = [];
   let cancelled = 0;
-  const created = await createHostPluginRuntime({
+  const runtimeFor = (manager: ReturnType<typeof createHostGhostManager>) => createHostPluginRuntime({
     profileDir: profile, ownerId, manager, assets: failNodeStartup ? { ...assets, nodeWorker: failedWorker } : assets, log: silentLog as never,
     credentials: { read: () => null, write: () => {}, remove: () => true },
     getLoginEmail: () => null, getSession: () => undefined, invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
@@ -189,9 +207,10 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
     publish: () => {}, hostToolRequest,
     scheduleDeferredRestartCheck: (check: () => void) => { checks.push(check); return () => { cancelled++; }; },
   } as never);
+  const created = await runtimeFor(manager);
   runtime = created;
   cleanup.after(() => created.close());
-  const installed = await manager.install(await writePackage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+  const installed = await manager.install(await writePackage('1.0.0'), { namespace: null, uiCapabilityApproved: true, installOrigin });
   assert.ok('ghost' in installed, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
   const current = () => {
@@ -207,7 +226,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
     return release;
   };
   return {
-    profile, writePackage, manager, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn,
+    profile, writePackage, manager, runtimeFor, runtime: created, id, checks, cancelled: () => cancelled, current, engineTurn,
     async update(version: string, more: Record<string, unknown> = {}): Promise<InstalledGhost> {
       const result = await manager.update(await writePackage(version, more), {
         namespace: null, uiCapabilityApproved: true, expectedInstalledApproval: ghostInstallApprovalToken(current().approval),
@@ -863,6 +882,280 @@ test('configuration import re-enables an installed resident through the Host and
   assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
 });
 
+async function holdApproval(f: Awaited<ReturnType<typeof fixture>>, run: () => Promise<void>) {
+  const dir = path.join(path.dirname(f.manager.approvalStateRoot()), '.plugin-approval-locks');
+  const peer = spawn(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('BEGIN IMMEDIATE'); process.send('ready'); process.on('disconnect', () => db.close());
+  `, path.join(dir, (await fs.readdir(dir))[0]!)], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const closed = once(peer, 'exit');
+  try {
+    await Promise.race([once(peer, 'message'), closed.then(() => { throw Error('lock holder exited'); })]);
+    await run();
+  } finally { if (peer.connected) peer.disconnect(); await closed; }
+}
+
+test('approval contention leaves a local plugin and its task untouched', bounded, async t => {
+  const f = await fixture(t);
+  const ghost = f.current();
+  const raw = new Database(':memory:');
+  raw.exec("CREATE TABLE sessions(id TEXT,title TEXT,status TEXT,updated_at INTEGER,source TEXT,hidden_at INTEGER); CREATE TABLE plugin_task_requests(id TEXT,plugin_id TEXT,operation TEXT,payload TEXT,revision INTEGER)");
+  raw.prepare("INSERT INTO plugin_task_requests VALUES('task',?,'create','{}',1)").run(f.id);
+  raw.pragma('query_only = ON');
+  setCurrentDbClient({ drizzle: drizzle(raw) } as unknown as Parameters<typeof setCurrentDbClient>[0], LOCAL_DATA_OWNER_ID);
+  t.after(() => { clearCurrentDbClient(); raw.close(); });
+  const manifest = path.join(ghost.dir, 'ghost.json');
+  const initial = await fs.readFile(manifest);
+  const stops = t.mock.method(f.runtime.node, 'stopAndWait');
+  await holdApproval(f, async () => {
+    let last = performance.now(), largestGap = 0;
+    const sample = () => { const now = performance.now(); largestGap = Math.max(largestGap, now - last); last = now; };
+    const timer = setInterval(sample, 25);
+    try { await assert.rejects(f.runtime.uninstall(f.id, ghostInstallApprovalToken(ghost.approval), () => {}), /busy/); }
+    finally { clearInterval(timer); }
+    sample();
+    assert.ok(largestGap < 500, `Host event loop stalled for ${largestGap} ms`);
+  });
+  assert.equal(stops.mock.callCount(), 0);
+  assert.deepEqual(raw.prepare('SELECT payload,revision FROM plugin_task_requests').get(), { payload: '{}', revision: 1 });
+  assert.deepEqual(await fs.readFile(manifest), initial);
+  assert.deepEqual(f.current().approval, ghost.approval);
+  assert.equal(f.manager.hasPendingMutationRecovery(), false);
+});
+
+test('approval contention reconciles the current installation on rescan', bounded, async t => {
+  const f = await fixture(t);
+  const id = installedGhostPhysicalRelId(f.current());
+  const receipts = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
+  await receipts.writePendingMutation(id, { kind: 'uninstall', approval: ghostInstallApprovalToken(f.current().approval) });
+  const enumerationBeforeRemoval = receipts.listPendingMutationIdsSync();
+  let cold!: ReturnType<typeof createHostGhostManager>;
+  await holdApproval(f, async () => {
+    cold = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+    t.after(() => cold.disposeNotificationIndex());
+    assert.equal(cold.hasPendingMutationRecovery(), true);
+    receipts.clearPendingMutationSync(id);
+  });
+  const next = await f.update('2.0.0');
+  await holdApproval(f, async () => {
+    await cold.retryInterruptedMutationsAfterDbReady();
+    assert.equal(cold.hasPendingMutationRecovery(), true);
+  });
+  t.mock.method(GhostInstallReceiptStore.prototype, 'listPendingMutationIdsSync', () => enumerationBeforeRemoval, { times: 1 });
+  await cold.retryInterruptedMutationsAfterDbReady();
+  assert.equal(cold.hasPendingMutationRecovery(), false);
+  assert.deepEqual(cold.list().find(item => item.dir === next.dir)?.approval, next.approval);
+  assert.equal(cold.findInstalledInstance(f.id)?.enabled, true);
+});
+
+for (const kind of ['legacy', 'previous revision']) {
+  test(`retained uninstall intent (${kind}) keeps the approved resident callable`, bounded, async t => {
+    const f = await fixture(t);
+    const previous = ghostInstallApprovalToken(f.current().approval);
+    const next = await f.update('2.0.0');
+    const id = installedGhostPhysicalRelId(next);
+    const receipts = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
+    const file = receipts.pendingMutationPath(id);
+    const journal = JSON.stringify({ version: 2, kind: 'uninstall', id, trashId: crypto.randomUUID(),
+      ...(kind === 'legacy' ? {} : { approval: previous }) });
+    await fs.writeFile(file, journal);
+    let cold!: ReturnType<typeof createHostGhostManager>;
+    await holdApproval(f, async () => {
+      cold = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+      t.after(() => cold.disposeNotificationIndex());
+      assert.equal(cold.hasPendingMutationRecovery(), true);
+    });
+    await cold.retryInterruptedMutationsAfterDbReady();
+    const runtime = await f.runtimeFor(cold);
+    t.after(() => runtime.close());
+    await runtime.reconcile();
+    assert.deepEqual(await runtime.node.handleRequest(f.id, { type: 'node-request', method: 'version' }), { ok: true, result: '2.0.0' });
+    assert.deepEqual(cold.findInstalledInstance(f.id)?.approval, next.approval);
+    assert.equal(await fs.readFile(file, 'utf8'), journal);
+  });
+}
+
+test('approval contention covers aliases of the same physical root', bounded, async t => {
+  const f = await fixture(t);
+  const root = f.manager.approvalStateRoot();
+  const link = path.join(f.profile, 'approval-alias');
+  await fs.symlink(root, link, 'junction');
+  await holdApproval(f, async () => {
+    for (const alias of [link, path.join(path.dirname(root), path.basename(root).toUpperCase())]) {
+      if (!syncFs.existsSync(alias)) continue;
+      assert.throws(() => { using lock = acquireApprovalLockSync(alias, installedGhostPhysicalRelId(f.current())); }, /busy/);
+    }
+  });
+});
+
+for (const scenario of ['before-start', 'before-lock', 'unchanged', 'legacy'] as const) {
+  test('Host uninstall checks the corrupt receipt before changing tasks: ' + scenario, bounded, async t => {
+    const f = await fixture(t);
+    const ghost = f.current();
+    const relId = installedGhostPhysicalRelId(ghost);
+    const receiptRoot = f.manager.approvalStateRoot();
+    const receipts = new GhostInstallReceiptStore(() => receiptRoot);
+    const receipt = path.join(receiptRoot, relId + '.json');
+    const workerFile = path.join(ghost.dir, 'worker.cjs');
+    const originalWorker = await fs.readFile(workerFile);
+    const original = '{invalid-a';
+    const replacement = '{invalid-b';
+    await fs.writeFile(receipt, original);
+    const approval = receipts.read(relId);
+    assert.ok(approval.state === 'invalid' && approval.fingerprint);
+
+    const raw = new Database(':memory:');
+    const db = { drizzle: drizzle(raw) } as unknown as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+    t.after(() => { clearCurrentDbClient(db); raw.close(); });
+    raw.exec(
+      'CREATE TABLE sessions(id TEXT,title TEXT,status TEXT,updated_at INTEGER,source TEXT,hidden_at INTEGER); ' +
+      'CREATE TABLE plugin_task_requests(id TEXT,plugin_id TEXT,operation TEXT,payload TEXT,revision INTEGER); ' +
+      "INSERT INTO sessions VALUES('task','Fixture','idle',1,'plugin',1)",
+    );
+    raw.prepare("INSERT INTO plugin_task_requests VALUES('task',?,'create','{}',1), ('grant',?,'imPermission','{}',1)")
+      .run(f.id, f.id);
+    const readTask = () => raw.prepare('SELECT hidden_at FROM sessions WHERE id = ?').get('task');
+    const readOwnership = () => raw.prepare('SELECT payload,revision FROM plugin_task_requests ORDER BY id').all();
+    const initialOwnership = readOwnership();
+    const stops = t.mock.method(f.runtime.node, 'stopAndWait');
+    const withApprovalLock = f.manager.withInstallApprovalLock.bind(f.manager);
+    const lock = t.mock.method(f.manager, 'withInstallApprovalLock', <T>(id: string, run: () => Promise<T>) => {
+      if (scenario === 'before-lock') syncFs.writeFileSync(receipt, replacement);
+      return withApprovalLock(id, run);
+    });
+    if (scenario === 'before-start' || scenario === 'legacy') await fs.writeFile(receipt, replacement);
+    const removal = f.runtime.uninstall(f.id, 'invalid', () => {}, scenario === 'legacy' ? undefined : approval.fingerprint);
+
+    if (scenario === 'before-start' || scenario === 'before-lock' || scenario === 'legacy') {
+      await assert.rejects(removal, { code: 'PRECONDITION_FAILED' });
+      assert.equal(lock.mock.callCount(), scenario === 'before-lock' ? 1 : 0);
+      assert.equal(stops.mock.callCount(), 0);
+      assert.deepEqual(readTask(), { hidden_at: 1 });
+      assert.deepEqual(readOwnership(), initialOwnership);
+      assert.deepEqual(await fs.readFile(workerFile), originalWorker);
+      assert.equal(await fs.readFile(receipt, 'utf8'), replacement);
+      assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
+    } else {
+      await removal;
+      assert.deepEqual(readTask(), { hidden_at: null });
+      assert.deepEqual(readOwnership(), [
+        { payload: '{"ownershipRevoked":true}', revision: 2 },
+        { payload: '{"ownershipRevoked":true}', revision: 2 },
+      ]);
+      await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
+      if (scenario === 'unchanged') {
+        await assert.rejects(fs.stat(receipt), { code: 'ENOENT' });
+        assert.equal(receipts.readPendingMutationSync(relId).state, 'missing');
+      }
+    }
+  });
+}
+
+function remoteUninstallFixture(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
+  const id = installedGhostPhysicalRelId(f.current());
+  const receiptPath = path.join(f.manager.approvalStateRoot(), ...id.split('/').slice(0, -1), id.split('/').at(-1) + '.json');
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: async () => undefined }) }),
+  } } as unknown as Parameters<typeof setCurrentDbClient>[0];
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+  const remote = createHostRemotePluginManagement({
+    runtime: f.runtime,
+    capture: () => () => true,
+    captureLink: () => () => true,
+    captureReceipt: () => () => true,
+  });
+  t.after(() => remote.invalidate());
+  const invoke = async (actionId: string, input: Record<string, unknown>) => (await remote.provider.invoke(
+    { controllerDeviceId: 'peer' } as never,
+    {
+      collectionId: 'plugins', actionId, client: { protocolVersion: 1, primitives: ['action'] },
+      ...(actionId === 'management:begin' ? { resourceRef: { collectionId: 'plugins', kind: 'plugin', id: f.id } } : {}),
+      input,
+    },
+  )).result;
+  return { id, receiptPath, remote, invoke };
+}
+
+test('remote uninstall revokes a corrupt approval receipt only under the confirmed fingerprint', bounded, async t => {
+  const f = await fixture(t);
+  const boot = f.current();
+  const { id, receiptPath, remote, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid');
+  await f.runtime.reconcile();
+  const corrupt = f.current();
+  assert.equal(ghostInstallApprovalToken(corrupt.approval), 'invalid');
+  assert.match((corrupt.approval as { fingerprint?: string }).fingerprint ?? '', /^[a-f0-9]{64}$/);
+  const snapshot = await invoke('management:snapshot', { read: 'installed' }) as { ghosts: Array<{ instanceKey: string; approval: { state: string; fingerprint?: string } }> };
+  const seen = snapshot.ghosts.find(row => row.instanceKey === f.id)!;
+  assert.equal(seen.approval.state, 'invalid');
+  const token = 'invalid:' + seen.approval.fingerprint;
+  const response = await invoke('management:begin', {
+    operationId: 'corrupt-uninstall', kind: 'uninstall', expectedInstalledApproval: token,
+  }) as { operationId: string };
+  await remote.drain();
+  const settled = await invoke('management:operation', { operationId: response.operationId }) as { phase?: string };
+  assert.equal(settled.phase, 'succeeded');
+  await assert.rejects(fs.stat(receiptPath), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(new GhostInstallReceiptStore(() => f.manager.approvalStateRoot()).pendingMutationPath(id)), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(boot.dir), { code: 'ENOENT' });
+  const reinstalled = await f.manager.install(await f.writePackage('2.0.0'), { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in reinstalled, JSON.stringify(reinstalled));
+  assert.deepEqual(reinstalled.ghost.approval.state, 'approved');
+});
+
+test('remote uninstall rejects a confirmed corrupt receipt replaced before begin', bounded, async t => {
+  const f = await fixture(t);
+  const { receiptPath, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid');
+  await f.runtime.reconcile();
+  const snapshot = await invoke('management:snapshot', { read: 'installed' }) as { ghosts: Array<{ instanceKey: string; approval: { fingerprint?: string } }> };
+  const token = 'invalid:' + snapshot.ghosts.find(row => row.instanceKey === f.id)!.approval.fingerprint;
+  const published = await f.update('2.0.0');
+  assert.equal(published.approval.state, 'approved');
+  const replacement = '{broken-replacement';
+  await fs.writeFile(receiptPath, replacement);
+  await assert.rejects(invoke('management:begin', {
+    operationId: 'stale-uninstall', kind: 'uninstall', expectedInstalledApproval: token,
+  }), (error: { code?: string }) => error.code === 'NOT_FOUND');
+  assert.equal(await fs.readFile(receiptPath, 'utf8'), replacement);
+  assert.equal(f.current().manifest.version, '2.0.0');
+  assert.ok((await f.manager.list()).some(ghost => ghost.dir === f.current().dir));
+});
+
+test('remote uninstall rejects a confirmed corrupt receipt whose bytes changed', bounded, async t => {
+  const f = await fixture(t);
+  const { receiptPath, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid-a');
+  await f.runtime.reconcile();
+  const snapshot = await invoke('management:snapshot', { read: 'installed' }) as { ghosts: Array<{ instanceKey: string; approval: { fingerprint?: string } }> };
+  const token = 'invalid:' + snapshot.ghosts.find(row => row.instanceKey === f.id)!.approval.fingerprint;
+  await fs.writeFile(receiptPath, '{invalid-b');
+  await assert.rejects(invoke('management:begin', {
+    operationId: 'changed-uninstall', kind: 'uninstall', expectedInstalledApproval: token,
+  }), (error: { code?: string }) => error.code === 'NOT_FOUND');
+  assert.equal(await fs.readFile(receiptPath, 'utf8'), '{invalid-b');
+  assert.ok((await f.manager.list()).some(ghost => ghost.dir === f.current().dir));
+});
+
+test('remote uninstall without a fingerprint preserves the package and corrupt receipt', bounded, async t => {
+  const f = await fixture(t);
+  const boot = f.current();
+  const { receiptPath, remote, invoke } = remoteUninstallFixture(t, f);
+  await fs.writeFile(receiptPath, '{invalid');
+  await f.runtime.reconcile();
+  const response = await invoke('management:begin', {
+    operationId: 'legacy-uninstall', kind: 'uninstall', expectedInstalledApproval: 'invalid',
+  }) as { operationId: string };
+  await remote.drain();
+  const settled = await invoke('management:operation', { operationId: response.operationId }) as { phase?: string };
+  assert.equal(settled.phase, 'failed');
+  assert.equal(await fs.readFile(receiptPath, 'utf8'), '{invalid');
+  assert.ok((await fs.stat(boot.dir)).isDirectory());
+});
+
 test('an approved legacy market installation keeps its worker, receipt and settings after a sibling uninstall', bounded, async t => {
   const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
   const original = f.current();
@@ -947,4 +1240,250 @@ test('an approved legacy market installation keeps its worker, receipt and setti
   assert.deepEqual(readGhostUnread(f.id), unread);
   assert.deepEqual(await f.request('identity'), identity);
   assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
+});
+
+test('stage5 install binds the inspected bytes to an admitted profile and preserves an existing approval', bounded, async t => {
+  const f = await fixture(t);
+  const original = f.current();
+  const file = await f.writePackage('2.0.0');
+  const inspection = await f.manager.inspect(file);
+  assert.ok(!('rejection' in inspection));
+  const profile = await fs.realpath(f.profile);
+  let admitted = false;
+  const domain = createHostPluginLifecycle({
+    runtime: f.runtime, seedRoots: () => [], provisionIdentity: () => null,
+    log: silentLog, packaged: true,
+    admission: () => admitted ? { profile, assertCurrent() { assert.ok(admitted); } } : null,
+  });
+  const prompt = Object.assign(async () => true, { uiCapabilityApproval: true });
+  const options = { expectedPackageSha256: inspection.packageSha256, enable: true };
+  await assert.rejects(async () => domain.install(file, options, prompt), /handover/);
+  admitted = true;
+  await assert.rejects(domain.install(file, { ...options, expectedPackageSha256: '0'.repeat(64) }, prompt));
+  assert.deepEqual(f.current().approval, original.approval);
+  const writeReceipt = GhostInstallReceiptStore.prototype.write;
+  const revoke = t.mock.method(GhostInstallReceiptStore.prototype, 'write',
+    function (this: GhostInstallReceiptStore, ...args: Parameters<typeof writeReceipt>) {
+      admitted = false;
+      return writeReceipt.apply(this, args);
+    });
+  await assert.rejects(domain.install(file, options, prompt));
+  assert.equal(revoke.mock.callCount(), 1);
+  revoke.mock.restore();
+  assert.deepEqual(f.manager.list().map(item => item.approval), [original.approval]);
+  admitted = true;
+  const { ghost } = await domain.install(file, options, prompt);
+  assert.equal(ghost.manifest.version, '2.0.0');
+  assert.equal(ghost.approval.state, 'approved');
+  assert.notEqual(ghost.dir, original.dir);
+  assert.deepEqual(f.current().approval, original.approval);
+});
+
+test('stage5 restores a removed bundled plugin from the trusted seed and preserves its sibling', bounded, async t => {
+  const cleanup = lifoCleanup(t);
+  const f = await fixture(cleanup);
+  const roots = [path.join(f.profile, 'seeds')];
+  const id = 'builtin-fixture';
+  const source = path.join(roots[0]!, id);
+  await fs.mkdir(source, { recursive: true });
+  await fs.writeFile(path.join(source, 'ghost.json'), JSON.stringify({ ...manifest('2.0.0', {}), id }));
+  await fs.writeFile(path.join(source, 'main.js'), '');
+  await fs.writeFile(path.join(source, 'worker.cjs'), worker('2.0.0'));
+  const manager = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID, trustedSeedRoots: roots });
+  cleanup.after(() => manager.disposeNotificationIndex());
+  const runtime = await f.runtimeFor(manager);
+  cleanup.after(() => runtime.close());
+  const root = runtime.root('cindy-brain');
+  const prior = f.current().approval;
+  recordBuiltinTombstone(root, id);
+  let available = false;
+  const domain = createHostPluginLifecycle({ runtime, seedRoots: () => roots, provisionIdentity: () => null,
+    packaged: false, log: silentLog, admission: () => available ? { profile: syncFs.realpathSync.native(f.profile), assertCurrent() {} } : null });
+  await assert.rejects(domain.restoreBuiltin(id), /handover/);
+  assert.ok(readBuiltinTombstones(root).includes(id));
+  available = true;
+  await domain.restoreBuiltin(id);
+  assert.ok(!readBuiltinTombstones(root).includes(id));
+  const installed = manager.list().find(row => row.manifest.id === id);
+  assert.ok(installed?.enabled && installed.approval.state === 'approved');
+  assert.deepEqual(await runtime.node.handleRequest(installedGhostStoragePart(installed), { type: 'node-request', method: 'version' }), { ok: true, result: '2.0.0' });
+  assert.deepEqual(f.current().approval, prior);
+});
+
+async function sourceUpdateFixture(t: TestContext) {
+  const cleanup = lifoCleanup(t);
+  const f = await fixture(cleanup, {}, undefined, false, 'agent-forge');
+  const layout = hostRuntimeLayout();
+  configureSqliteVecExtPath(layout.sqliteVecPath);
+  const opened = await openOwnerDatabase({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID,
+    isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  cleanup.after(() => { clearCurrentDbClient(db); opened.db.close(); });
+  const lease = { active: true };
+  const domain = createHostPluginLifecycle({ runtime: f.runtime, seedRoots: () => [], provisionIdentity: () => null, packaged: true,
+    log: silentLog, admission: () => ({ profile: syncFs.realpathSync.native(f.profile), assertCurrent() { assert.ok(lease.active); } }) });
+  return { f, domain, lease };
+}
+
+test('stage5 root update archives the previous source data only after a current confirmation', bounded, async t => {
+  const { f, domain, lease } = await sourceUpdateFixture(t);
+  const bytes = '{"oldSource":true}';
+  const kv = f.runtime.root('ghost-kv');
+  await fs.mkdir(kv, { recursive: true });
+  const old = path.join(kv, f.id + '.json');
+  await fs.writeFile(old, bytes);
+  const file = await f.writePackage('2.0.0');
+  const probe = await f.manager.inspect(file);
+  assert.ok(!('rejection' in probe));
+  const options = { expectedInstalledInstanceId: f.id, expectedPackageSha256: probe.packageSha256,
+    expectedInstalledApproval: ghostInstallApprovalToken(f.current().approval) };
+  await assert.rejects(domain.update(file, options, async () => { lease.active = false; return true; }));
+  assert.equal(await fs.readFile(old, 'utf8'), bytes);
+  assert.equal(ghostInstallApprovalToken(f.current().approval), options.expectedInstalledApproval);
+  lease.active = true;
+  const result = await domain.update(file, options, Object.assign(async () => true, { uiCapabilityApproval: true }));
+  assert.equal(result.ghost.manifest.version, '2.0.0');
+  assert.equal(result.ghost.namespace, null);
+  await assert.rejects(fs.stat(old), { code: 'ENOENT' });
+  const archived = (await fs.readdir(kv)).filter(id => id.endsWith('.json'));
+  assert.equal(archived.length, 1);
+  assert.equal(await fs.readFile(path.join(kv, archived[0]!), 'utf8'), bytes);
+});
+
+async function marketReplacementFixture(t: TestContext) {
+  const { f, domain, lease } = await sourceUpdateFixture(t);
+  const original = f.current();
+  const ledger = new PluginMarketLedger(f.runtime.root('plugin-market', 'ledger.v1.json'));
+  ledger.upsertInstallation({ ghostId: original.manifest.id, namespace: null, pluginId: 'local-test', releaseId: 'r2',
+    version: original.manifest.version, sha256: 'custom-unverified', source: 'git-market', scope: 'public', organizationId: null,
+    installed: true, updatedAt: new Date().toISOString() });
+  const target = { ghostId: original.manifest.id, namespace: null };
+  const prior = ledger.installationForPlugin(target);
+  assert.equal(prior?.installed, true);
+  const nextFile = await f.writePackage('3.0.0');
+  const next = await f.manager.inspect(nextFile);
+  assert.ok(!('rejection' in next));
+  const selection = { expectedInstalledInstanceId: f.id, expectedPackageSha256: next.packageSha256, expectedInstalledApproval: ghostInstallApprovalToken(original.approval) };
+  const consent = Object.assign(async () => true, { uiCapabilityApproval: true });
+  return { f, lease, ledger, target, prior, original, apply: () => domain.update(nextFile, selection, consent) };
+}
+
+test('stage5 market replacement preserves the previous version on lease loss', bounded, async t => {
+  const { f, lease, ledger, target, prior, original, apply } = await marketReplacementFixture(t);
+  const write = GhostInstallReceiptStore.prototype.write;
+  const revoked = t.mock.method(GhostInstallReceiptStore.prototype, 'write',
+    function (this: GhostInstallReceiptStore, ...args: Parameters<typeof write>) {
+      lease.active = false;
+      return write.apply(this, args);
+    });
+  await assert.rejects(apply());
+  assert.equal(revoked.mock.callCount(), 1);
+  revoked.mock.restore();
+  assert.deepEqual(ledger.installationForPlugin(target), prior);
+  const disk = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot()).read(installedGhostPhysicalRelId(original));
+  assert.ok(disk.state === 'approved' && original.approval.state === 'approved');
+  assert.equal(disk.receipt.revision, original.approval.revision);
+  assert.equal(JSON.parse(await fs.readFile(path.join(original.dir, 'ghost.json'), 'utf8')).version, original.manifest.version);
+  lease.active = true;
+  await f.manager.retryInterruptedMutationsAfterDbReady();
+  assert.equal(f.current().manifest.version, original.manifest.version);
+  assert.deepEqual(f.current().approval, original.approval);
+});
+
+test('stage5 market replacement recovers the ledger from a committed receipt', bounded, async t => {
+  const { f, ledger, target, prior, apply } = await marketReplacementFixture(t);
+  const settlement = t.mock.method(PluginMarketLedger.prototype, 'settleReplacedRoute', () => { throw new Error('ledger offline'); });
+  await apply();
+  assert.ok(settlement.mock.callCount() > 0);
+  assert.deepEqual(ledger.installationForPlugin(target), prior);
+  settlement.mock.restore();
+  await f.manager.retryInterruptedMutationsAfterDbReady();
+  assert.equal(ledger.installationForPlugin(target)?.installed, false);
+  assert.equal(f.current().manifest.version, '3.0.0');
+  assert.equal(f.current().approval.state, 'approved');
+});
+
+test('stage5 retries the current owner’s legacy package without moving another owner’s installation', bounded, async t => {
+  const f = await fixture(t, {}, undefined, false, undefined, 'fixture-owner');
+  const id = 'legacy-fixture';
+  const source = f.runtime.root('brain', id);
+  const other = ownerScopedPath(f.profile, 'fixture-other', 'brain', id);
+  const bytes = JSON.stringify({ ...manifest('2.0.0', {}), id });
+  for (const dir of [source, other]) {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'ghost.json'), bytes);
+    await fs.writeFile(path.join(dir, 'worker.cjs'), worker('2.0.0'));
+    await fs.writeFile(path.join(dir, 'main.js'), '');
+  }
+  const domain = createHostPluginLifecycle({ runtime: f.runtime, seedRoots: () => [], provisionIdentity: () => null, packaged: false,
+    log: silentLog, admission: () => ({ profile: syncFs.realpathSync.native(f.profile), assertCurrent() {} }) });
+  assert.equal(domain.recoveryStatus().canRetry, true);
+  await domain.retryLegacyRecovery();
+  await assert.rejects(fs.stat(source), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(path.join(other, 'ghost.json'), 'utf8'), bytes);
+  assert.equal(f.manager.list().find(row => row.manifest.id === id)?.approval.state, 'approved');
+});
+
+test('stage5 installs a reviewed server release and a pinned Git package without external connections', bounded, async t => {
+  const f = await fixture(t);
+  const dir = f.runtime.root('plugin-market');
+  const ledger = new PluginMarketLedger(path.join(dir, 'ledger.v1.json'));
+  const domain = createHostPluginLifecycle({ runtime: f.runtime, seedRoots: () => [], provisionIdentity: () => null, packaged: true,
+    log: silentLog, admission: () => ({ profile: syncFs.realpathSync.native(f.profile), assertCurrent() {} }) });
+  const id = 'c' + 'a'.repeat(24), releaseId = 'c' + 'b'.repeat(24), ghostId = 'server-fixture';
+  const version = '2.0.0', bytes = await fs.readFile(await f.writePackage(version, { id: ghostId }));
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const ticket = { url: 'https://objects.invalid/test', expiresAt: new Date(Date.now() + 60000).toISOString(),
+    pluginId: id, ghostId, releaseId, namespace: null, sizeBytes: bytes.length, sha256 };
+  const detail = { id, ghostId, scope: 'public', namespace: null, organizationId: null, defaultInstall: false,
+    currentRelease: { id: releaseId, sha256, sizeBytes: bytes.length, version, manifest: manifest(version, { id: ghostId }) } };
+  const access = { api: { resolve: async () => ({ results: [{ status: 'available', key: 'selected', plugin: detail }] }),
+    detail: async () => detail, download: async () => ticket }, endpoint: () => 'https://market.invalid',
+    fetch: async () => new Response(new Uint8Array(bytes), { headers: { 'content-length': String(bytes.length) } }) } as unknown as Parameters<typeof domain.installMarket>[3];
+  const consent = Object.assign(async () => true, { uiCapabilityApproval: true });
+  const options = { expectedReleaseId: releaseId, allowSourceReplacement: false };
+  ticket.sha256 = '0'.repeat(64);
+  await assert.rejects(domain.installMarket(id, options, consent, access), /metadata changed/);
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: null }), null);
+  ticket.sha256 = sha256;
+  const server = await domain.installMarket(id, options, consent, access);
+  assert.equal(server.ghost.approval.state, 'approved');
+  assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.sha256, sha256);
+
+  const gitId = 'git-fixture', name = 'hub';
+  const source = { type: 'git' as const, url: 'https://example.invalid/fixtures/hub.git', sparsePaths: [] };
+  const slot = path.join(dir, 'sources', marketCloneSlug(name, source));
+  const root = path.join(slot, 'versions', 'fixture');
+  const plugin = path.join(root, 'p'), catalog = path.join(root, '.agents', 'plugins');
+  await fs.mkdir(plugin, { recursive: true }); await fs.mkdir(catalog, { recursive: true });
+  await fs.writeFile(path.join(catalog, 'marketplace.json'), JSON.stringify({ name, plugins: [{ name: gitId, source: 'p' }] }));
+  const raw = manifest(version, { id: gitId });
+  await fs.writeFile(path.join(plugin, 'ghost.json'), JSON.stringify(raw));
+  await fs.writeFile(path.join(plugin, 'main.js'), '');
+  await fs.writeFile(path.join(plugin, 'worker.cjs'), worker(version));
+  const git = (...args: string[]) => execFileSync('git', ['-c','user.name=Fixture','-c','user.email=fixture@example.invalid', ...args], { cwd: root, encoding: 'utf8' }).trim();
+  git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'synthetic source');
+  const revision = git('rev-parse', 'HEAD');
+  const key = createMarketSourceIdOf(path.join(dir, SOURCE_ID_KEY_DIR));
+  await key.prepare!();
+  await writeFetchIdentity(root, { resolved: source.url, revision, sourceKey: marketSourceKey(source), sourceIdOf: key });
+  await fs.writeFile(path.join(slot, 'current'), 'fixture');
+  const store = new MarketSourceStore(path.join(dir, 'sources.v1.json'));
+  store.add({ name, source, addedAt: new Date().toISOString(), lastSyncedAt: null, lastRevision: '0'.repeat(40) });
+  const expected = await discoverMarketplace(root);
+  assert.ok(expected.ok);
+  const selection = { ...options, expectedManifest: expected.marketplace.plugins[0]!.manifest, expectedReleaseId: customMarketReleaseId(name, gitId, version) };
+  const keyId = customMarketPluginId(name, gitId);
+  await assert.rejects(domain.installMarket(keyId, selection, consent, access), /revision changed/);
+  store.update(name, { lastRevision: revision });
+  await fs.writeFile(path.join(plugin, 'worker.cjs'), worker('different'));
+  await assert.rejects(domain.installMarket(keyId, selection, consent, access), /revision changed/);
+  assert.equal(ledger.installationForPlugin({ ghostId: gitId, namespace: null }), null);
+  git('restore', 'p/worker.cjs');
+  const result = await domain.installMarket(keyId, selection, consent, access);
+  assert.equal(result.ghost.approval.state, 'approved');
+  const row = ledger.installationForPlugin({ ghostId: gitId, namespace: null });
+  assert.equal(row?.source, 'git-market');
+  assert.equal(row?.sourceIdBinding?.approval, ghostInstallApprovalToken(result.ghost.approval));
 });

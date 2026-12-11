@@ -1,4 +1,4 @@
-import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskHostCommand, SharedTaskHostState, SharedTaskOwnedItem } from '@cindy/device-link';
+import type { SharedTaskApi, SharedTaskCloseResult, SharedTaskHostCommand, SharedTaskHostState, SharedTaskOwnedItem, SharedTaskSettings } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import { requireString, throwIpcError } from '../utils/ipcValidate.js';
 
@@ -67,6 +67,23 @@ export async function executeSharedTaskHostCommand(raw: unknown, deps: {
   if (input.action === 'close') { await host.close(sharedTaskId); return { ok: true }; }
   if (input.action === 'remove') { await host.remove(sharedTaskId, id(input.memberId)); return { ok: true }; }
   throwIpcError('INVALID_PARAMS', 'Unknown sharedTask command');
+}
+
+export function isSharedTaskSettingsCommand(raw: unknown): boolean {
+  return !!raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { action?: unknown }).action === 'settings';
+}
+
+export async function executeSharedTaskSettingsCommand(raw: unknown, store: {
+  readGuestDelegation(): boolean;
+  writeGuestDelegation(enabled: boolean): Promise<void>;
+}): Promise<SharedTaskSettings> {
+  const input = command(raw);
+  if (input.action !== 'settings') throwIpcError('INVALID_PARAMS', 'Unknown sharedTask settings command');
+  if (input.guestDelegation !== undefined) {
+    if (typeof input.guestDelegation !== 'boolean') throwIpcError('INVALID_PARAMS', 'guestDelegation must be a boolean');
+    await store.writeGuestDelegation(input.guestDelegation);
+  }
+  return { guestDelegation: store.readGuestDelegation() };
 }
 
 export async function executeSharedTaskAccountCommand(raw: unknown, api: SharedTaskApi, accountId?: string, deps?: {

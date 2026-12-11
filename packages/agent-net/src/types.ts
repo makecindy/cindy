@@ -204,6 +204,7 @@ export interface Transport {
   connect(entry: RosterEntry): Promise<PeerChannel>;
   close(): Promise<void>;
   networkChanged?(): void;
+  refreshLocalCandidates?(): void;
   setStunServers?(servers: readonly string[]): void;
   relayStalled?(peerId?: string): void;
   admissionChanged?(): void;

@@ -11,6 +11,7 @@ import { prependPrivateChatContext } from './privateChatContext.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
+import { markSharedGuestSteer } from '../maker-host/sharedGuestTurnRegistry.js';
 import { buildClientEnvironmentNote, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
@@ -272,11 +273,13 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         sess.getPluginEngineCommandNames?.(),
       );
     }
+    let releaseGuestSteer = () => {};
     try {
       assertInputCurrent(sessionId, sendOpts);
       if (so[MCP_APP_MESSAGE_GUARD]) await so[MCP_APP_MESSAGE_GUARD]!();
       await so.beforeProviderStart?.();
       sess = readCurrentSteerSession();
+      if (so.sharedTaskAuthor) releaseGuestSteer = markSharedGuestSteer(sess);
       publishUiSessionIntervention(sessionId);
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
@@ -304,6 +307,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (steerHandoffNote) inputHandoffNoteDelivered(sessionId);
       log.info('steer: delivered', { sessionId, agentKind: sess.agentKind });
     } catch (err) {
+      releaseGuestSteer();
       const messageText = err instanceof Error ? err.message : String(err);
       const isClosedDeliveryFailure =
         /session (?:is )?closed|closed session|input queue is closed/i.test(messageText);

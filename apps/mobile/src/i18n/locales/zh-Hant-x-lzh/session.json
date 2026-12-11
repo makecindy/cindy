@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 連結",
     "moveUp": "上移",
-    "strip": "此差事所繫之 PR"
+    "strip": "此差事所繫之 PR",
+    "capsule": {
+      "short": {
+        "failed": "查驗未成",
+        "conflict": "有衝突",
+        "pending": "查驗方行",
+        "passed": "查驗已過",
+        "open": "開放",
+        "draft": "草",
+        "unavailable": "尚未取狀態",
+        "merged": "已併",
+        "closed": "已闔"
+      },
+      "pendingProgress": "查驗方行 {{completed}}/{{total}}",
+      "all": {
+        "failed": "查驗皆未成",
+        "conflict": "皆有衝突",
+        "pending": "查驗方行",
+        "passed": "查驗皆過",
+        "open": "皆開放",
+        "draft": "皆為草",
+        "unavailable": "尚未取狀態",
+        "merged": "皆已併",
+        "closed": "皆已闔"
+      },
+      "count": {
+        "failed": "{{count}} 個查驗未成",
+        "conflict": "{{count}} 個有衝突",
+        "pending": "{{count}} 個查驗方行",
+        "passed": "{{count}} 個查驗已過",
+        "open": "{{count}} 個開放",
+        "draft": "{{count}} 個草",
+        "unavailable": "{{count}} 個未取狀態",
+        "merged": "{{count}} 個已併",
+        "closed": "{{count}} 個已闔"
+      },
+      "accessibilityLabel_one": "{{count}} 個 PR，{{summary}}",
+      "accessibilityLabel_other": "{{count}} 個 PR，{{summary}}",
+      "expandHint": "展 PR 卡片",
+      "collapse": "收 PR 卡片"
+    }
   },
   "paneResize": {
     "label": "分欄之寬",
@@ -662,6 +702,8 @@
       "taskCost": "本差事費用",
       "actualCost": "實費",
       "estimatedValue": "估值",
+      "partialEstimate": "部分用量未估",
+      "estimateUnavailable": "暫無估值",
       "tokenUnit": "token",
       "totalTokens": "累計 Token",
       "seeDetails": "察明細",
@@ -764,6 +806,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 返異（HTTP {{status}}），此覆未竟。",
     "modelAccessDenied": "今所用模型供方帳號無權用此型。請更他型，或向供方核權",
     "modelAccessDeniedWithProvider": "今所用 {{provider}} 帳號無權用此型。請更他型，或核其權限",
+    "requestBudgetExceeded": "此請逾可用之資。宜簡其請，或擇資裕之模型再試。",
     "providerQuotaExhausted": "模型供方帳中限額或餘資不足，請察供方帳戶",
     "providerQuotaExhaustedWithProvider": "{{provider}} 帳中限額或餘資不足，請察帳戶",
     "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限"
@@ -786,6 +829,7 @@
     "legacyPlanRecovery": "此機暫不支援於計畫模式下復原待遣之訊。請闔計畫模式，或更新機上之 Cindy 後再試",
     "creationRecoveryRequired": "請先重試立差事，再刪首訊；此訊尚存後續諸訊所需之差事復原資訊。",
     "confirmationRequired": "此機暫不能確認是否收得此訊。請核對訊之記錄，或更新機上之 Cindy 後再試。",
+    "maintenanceRetry": "Cindy 背景服務將修，稿已留存，請稍後再試。",
     "profileInUseByDesktop": "此資料為獨行之 Cindy 電腦端所用。先退其程，再傳訊。",
     "taskInactive": "此差事今不能收訊。",
     "inputNotSupported": "此機尚不能向此差事傳此類之訊。",

@@ -5,7 +5,7 @@ import { CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath, parseCindyP
 import { parseLocalThemeDocument, type LocalThemeDocument } from '../../shared/local-themes';
 import { appearanceResourceReferences, type AppearanceResourceDefinition } from '../../shared/appearanceDefinition';
 import { APPEARANCE_RESOURCE_MAX_BYTES, inspectAppearanceResource, prepareAppearanceResource } from '../appearance/resources';
-import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/reader';
+import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/cindyFilesCore';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { isRealPathWithinRoot, readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile';

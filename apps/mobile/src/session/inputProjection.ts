@@ -90,6 +90,12 @@ export const EMPTY_INPUT_PROJECTION: InputProjection = Object.freeze({
   continuationInFlightProjectionCapability: 'unknown',
 });
 
+export function confirmedQueueClientIds(projection: InputProjection, deviceId: string, connectionEpoch: number) {
+  const receipt = projection.queueReceipt;
+  return receipt?.deviceId === deviceId && receipt.connectionEpoch === connectionEpoch
+    ? new Set(receipt.clientIds) : undefined;
+}
+
 export function normalizeInputProjection(value: unknown, fallbackSessionId = ''): InputProjection {
   const record = readRecord(value);
   const pendingQueue = readQueuedMessages(record?.pendingQueue);

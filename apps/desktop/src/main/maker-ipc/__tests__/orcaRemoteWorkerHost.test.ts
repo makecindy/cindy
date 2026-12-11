@@ -26,6 +26,9 @@ const request = {
   lead: { leadSessionId: 'lead-1', leadTitle: '整理产品访谈报告', workerLabel: '转写' },
 };
 
+const { archiveLog } = vi.hoisted(() => ({ archiveLog: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: archiveLog }) }));
+
 function setup(
   options: {
     caller?: OrcaRemoteWorkerCaller | null;
@@ -315,7 +318,7 @@ describe('orca remote worker host', () => {
     expect(sessions.get(request.sessionId)?.orcaRemoteLead).toEqual(row.orcaRemoteLead);
     deps.liveAgentDeviceId = () => null;
     await expect(host.archive(raw)).resolves.toEqual({ runtimeClosed: true });
-    expect(deps.closeRuntime).toHaveBeenCalledWith(request.sessionId);
+    expect(deps.closeRuntime).toHaveBeenCalledWith(request.sessionId, 'orca-archive');
   });
 
   it.each(['B', null])('requires the retired provider receipt before releasing a Worker on %s', async device => {
@@ -371,7 +374,7 @@ describe('orca remote worker host', () => {
     expect(fresh).toMatchObject({ target: { deviceId: 'dev-xdpc', runId: 'second' } });
     await expect(restarted.archive(fresh)).resolves.toEqual({ runtimeClosed: true });
     await expect(restarted.archive(old)).resolves.toEqual({ runtimeClosed: true });
-    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'second');
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'orca-archive', 'second');
     expect(stopped).toEqual(lostReply ? ['first', 'second'] : ['second']);
   });
 
@@ -411,7 +414,7 @@ describe('orca remote worker host', () => {
     const prepared = await host.archive({ sessionId: request.sessionId, prepare: true });
     await expect(host.archive(prepared)).resolves.toEqual({ runtimeClosed: true });
     expect(deps.providerArchive).toHaveBeenLastCalledWith('dev-xdpc', request.sessionId, 'failed');
-    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'failed');
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'orca-archive', 'failed');
   });
 
   it('explicitly archives the selected local runtime even with an active turn, and rejects replacement instances', async () => {
@@ -424,10 +427,17 @@ describe('orca remote worker host', () => {
     const prepare = { sessionId: request.sessionId, prepare: true };
     const old = await host.archive(prepare);
     running.instanceId = 'replacement';
+    archiveLog.mockClear();
     await expect(host.archive(old)).rejects.toThrow(/WORKER_STATE_CHANGED/);
     expect(deps.closeRuntime).not.toHaveBeenCalled();
-    await expect(host.archive(await host.archive(prepare))).resolves.toEqual({ runtimeClosed: true });
-    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId);
+    expect(archiveLog).not.toHaveBeenCalled();
+    const selected = await host.archive(prepare);
+    await expect(host.archive(selected)).resolves.toEqual({ runtimeClosed: true });
+    await expect(host.archive(selected)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'orca-archive');
+    expect(archiveLog).toHaveBeenCalledExactlyOnceWith('Worker archive receipt recorded', {
+      sessionId: request.sessionId, origin: 'orca-archive', runtimeClosed: true,
+    });
   });
 
   it('marks release once and keeps the task', async () => {
@@ -582,5 +592,39 @@ describe('orca remote worker host', () => {
       ),
     ).rejects.toThrow('bootstrap boom');
     expect(unlinkBotCollabSession).toHaveBeenCalledWith('w_fail');
+  });
+
+  it('propagates hidden flag to openSession and skips broadcastSessionCreated for hidden remote Workers', async () => {
+    const broadcastSessionCreated = vi.fn();
+    const openSession = vi.fn(async (input: { id?: string; hiddenAt?: number; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
+      const row = {
+        id: input.id ?? 'w_hidden_remote',
+        workingDir: String(input.body.workingDir ?? '/tmp/eval'),
+        model: String(input.body.model ?? 'gpt-5.5'),
+        agentKind: String(input.body.agentKind ?? 'codex'),
+        effort: String(input.body.effort ?? 'high'),
+        fastMode: Boolean(input.body.fastMode),
+        hiddenAt: input.hiddenAt ?? null,
+      };
+      await persist(row, () => {});
+      return { row };
+    });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      openSession: openSession as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated,
+    });
+
+    await opener(
+      { ...request, sessionId: 'w_hidden_remote', agentKind: 'codex', permissionMode: 'auto', hidden: true },
+      { leadDeviceId: 'dev-mac', leadDeviceName: 'Mac', leadSessionId: 'lead-hidden', leadTitle: 'Eval', workerLabel: 'eval-1' },
+    );
+
+    expect(openSession).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'w_hidden_remote', hiddenAt: expect.any(Number) }),
+      expect.any(Function),
+    );
+    expect(broadcastSessionCreated).not.toHaveBeenCalled();
   });
 });

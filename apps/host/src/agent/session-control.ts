@@ -7,9 +7,9 @@ import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessio
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
 import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.js';
-import { getPersistedInputClientIds, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { getPersistedInputClientIds, loadAgentInputQueueSnapshotCounts, loadAgentInputQueueSnapshotState } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getRemoteWorkerByProxySession } from '../../../desktop/src/main/localDb/orcaTeamStore.js';
-import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection, readVisibleSessionQueueBlock } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
+import { isUnrestorableLegacyBotQueueClientId, projectSessionQueueForInspection, readVisibleSessionQueueBlock, resolveSessionQueueCounts } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.js';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.js';
 import { listMessagesForAgentHandoff } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
@@ -320,7 +320,11 @@ export function createHostSessionControl(ports: {
     stopSessionTurn: (params: Parameters<typeof service.stopSessionTurn>[0]) =>
       write(params.targetSessionId, check => service.stopSessionTurn({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     controlSession: (params: Parameters<typeof service.controlSession>[0]) =>
-      write(params.targetSessionId, check => service.controlSession({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+      write(params.targetSessionId, check => service.controlSession({
+        ...params,
+        beforeMutation: before(check, params.beforeMutation),
+        preserveLocalTaskActionBaseline: !params.beforeMutation,
+      })),
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();
@@ -358,5 +362,10 @@ export function createHostSessionControl(ports: {
     isSelfDeviceId: ports.isSelfDeviceId,
     supportsModelGroupDetach: true as const,
   };
-  return { ...controlled, readLocalActivity: activity };
+  const listQueuedCounts = (sessionIds: string[]): Promise<Record<string, number>> =>
+    resolveSessionQueueCounts(sessionIds, {
+      getLiveQueue: (id) => (ports.input.profileHoldReason() ? null : coordinator().getQueueInspectionIfRestored(id)),
+      loadPersistedCounts: loadAgentInputQueueSnapshotCounts,
+    });
+  return { ...controlled, readLocalActivity: activity, getLiveActivity: ports.getLiveActivity, listQueuedCounts };
 }
