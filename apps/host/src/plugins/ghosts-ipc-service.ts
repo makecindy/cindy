@@ -89,8 +89,11 @@ import {
 } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.js';
 import {
   createGhostPrimarySessionFocusTracker,
-  resolveGhostPrimarySessionId,
 } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.js';
+import {
+  readRemoteSessionSwitchSnapshot,
+  resolveGhostFocusPrimarySessionId,
+} from '../../../desktop/src/main/cindy-brain/remoteSessionSwitchCore.js';
 import { listPluginBackgroundTasks } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
@@ -191,11 +194,16 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
     };
     const tracker = createGhostPrimarySessionFocusTracker(
       (sessionId, isLatest) => current() && isLatest()
-        ? resolveGhostPrimarySessionId(
-          sessionId,
-          id => current() && isLatest() ? getSessionRowSnapshot(id) : Promise.resolve(null),
-          async workerId => current() && isLatest() ? (await getTeamByWorkerSession(workerId))?.leadSessionId ?? null : null,
-        )
+        ? resolveGhostFocusPrimarySessionId(sessionId, {
+          readLocalSession: id => current() && isLatest() ? getSessionRowSnapshot(id) : Promise.resolve(null),
+          resolveLocalWorkerLead: async workerId => current() && isLatest()
+            ? (await getTeamByWorkerSession(workerId))?.leadSessionId ?? null : null,
+          readRemoteSession: async id => {
+            if (!current() || !isLatest()) return null;
+            const row = await readRemoteSessionSwitchSnapshot(id);
+            return current() && isLatest() ? row : null;
+          },
+        })
         : Promise.resolve(null),
       async (sessionId, claim, releaseRaw, isLatest) => {
         const mayDeliver = () => current() && isLatest();
@@ -220,7 +228,11 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         }
         await claim(() => {
           if (!mayDeliver()) return false;
-          publish('did-session-switched', { sessionId, ...(info.workdir !== undefined && { workdir: info.workdir }) });
+          publish('did-session-switched', {
+            sessionId,
+            ...(info.workdir !== undefined && { workdir: info.workdir }),
+            ...(info.deviceId !== undefined && { deviceId: info.deviceId }),
+          });
           return true;
         });
       },

@@ -208,6 +208,7 @@ import { ProviderShareGlobalHost } from '@/features/provider-share/ProviderShare
 import { RelayShareGlobalHost } from '@/features/relay-share/RelayShareGlobalHost';
 import { applyScreenshotComposeRequest } from '@/features/region-screenshot/screenshotTaskHandoff';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { useIsRemoteSessionPersistedInMirrorCache } from '@/features/device-link/mirrorCacheClient';
 import {
   isAgentIslandVisibleSessionOwnedByWorkdirBrowseRoute,
   isAgentIslandVisibleSessionOwnedByBotRoute,
@@ -645,13 +646,28 @@ export function MainLayout() {
     syncAgentIslandVisibleSession();
   }, [location.pathname, visibleSessions, syncAgentIslandVisibleSession]);
 
+  const focusedRouteSessionId =
+    !isWaitingForSpareAssignment && !isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)
+      ? resolveAgentIslandVisibleSessionIdFromPath(location.pathname)
+      : null;
+  const focusedRemoteSessionPersisted = useIsRemoteSessionPersistedInMirrorCache(focusedRouteSessionId);
+  const lastFocusReportRef = useRef<{ pathname: string; persisted: boolean } | null>(null);
+
   useEffect(() => {
-    if (isWaitingForSpareAssignment) return;
-    if (isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)) return;
+    if (isWaitingForSpareAssignment || isAgentIslandVisibleSessionOwnedByBotRoute(location.pathname)) {
+      lastFocusReportRef.current = null;
+      return;
+    }
+    const prev = lastFocusReportRef.current;
+    if (prev && prev.pathname === location.pathname && (!focusedRemoteSessionPersisted || prev.persisted)) {
+      lastFocusReportRef.current = { pathname: location.pathname, persisted: focusedRemoteSessionPersisted };
+      return;
+    }
+    lastFocusReportRef.current = { pathname: location.pathname, persisted: focusedRemoteSessionPersisted };
     window.electronAPI?.ghosts?.noteSessionFocused?.(
       resolveAgentIslandVisibleSessionIdFromPath(location.pathname),
     );
-  }, [isWaitingForSpareAssignment, location.pathname]);
+  }, [isWaitingForSpareAssignment, location.pathname, focusedRemoteSessionPersisted]);
 
   useEffect(() => {
     cleanupLegacyGlobalKeys();

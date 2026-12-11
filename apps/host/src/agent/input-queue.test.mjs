@@ -7934,6 +7934,7 @@ function attachRuntimeHookFixture(r, hooks, answer, manifest = {}) {
     broadcastGhostWindowPush() {}, log: { ...quiet, debug() {} },
     getGhostOwnerPushStamp: () => undefined, isGhostOwnerStampCurrent: () => true,
     ghostOwnerScope: { capture: () => 'test', isCurrent: () => true, isStable: () => true },
+    readRemoteSessionForSwitch: async () => null,
     modelRouteSources: () => ({ localViews: async () => r.views.current, localAgents: () => ['pi', 'claude-code'] }),
     sendToGhostLogic(key, event) {
       queueMicrotask(() => {

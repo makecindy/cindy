@@ -103,6 +103,7 @@ import { prepareHostPluginAssets } from './assets.mjs';
 import type { GhostNodeRuntimeBrokerDeps } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 
 import { createRuntimePluginHost, setRuntimePluginDefaultsFrom, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
+import { readRemoteSessionSwitchSnapshot } from '../../../desktop/src/main/cindy-brain/remoteSessionSwitchCore.js';
 import { summarizeLegacyPluginApprovals, type LegacyPluginApprovals } from './legacy-approvals.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
@@ -749,6 +750,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       publish(channel, payload, stamp);
     },
     warmNodeWorker: ghost => node.warmOnDemand(ghost),
+    readRemoteSessionForSwitch: sessionId => readRemoteSessionSwitchSnapshot(sessionId),
     modelRouteSources: options.modelRouteSources,
     log,
   });

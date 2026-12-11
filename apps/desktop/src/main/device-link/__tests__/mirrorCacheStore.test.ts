@@ -276,12 +276,16 @@ describe('coerceCachedSession', () => {
       agentKind: 'acp',
       providerId: 'acp-plugin:dsh-plugin:dsh',
       agentDeviceId: 'device-b',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
     });
     expect(coerced).toMatchObject({
       id: 's-acp',
       agentKind: 'acp',
       providerId: 'acp-plugin:dsh-plugin:dsh',
       agentDeviceId: 'device-b',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'lead-1',
     });
   });
 

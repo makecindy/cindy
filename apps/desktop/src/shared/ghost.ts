@@ -7127,6 +7127,7 @@ export interface GhostEventTurnEndData extends GhostEventTurnStartData {
 export interface GhostEventSessionData {
   sessionId: string;
   workdir?: string;
+  deviceId?: string;
 }
 
 export interface GhostEventThinkingData {

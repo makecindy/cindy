@@ -34,12 +34,15 @@ import {
   clearCachedDevice,
   clearCachedMessages,
   clearMirrorCacheAccountState,
+  isRemoteSessionPersistedInMirrorCache,
   readCachedMessages,
   readCachedSessionList,
   scheduleSessionListPersist,
   sessionListOwnerTokensReady,
+  subscribePersistedSessionList,
   persistListMessage,
 } from '@/features/device-link/mirrorCacheClient';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import {
   __testing as dataOwnerGenTesting,
   setDataOwnerGeneration,
@@ -1729,5 +1732,67 @@ describe('列表快照的采集口径', () => {
         { projectKey: 'local:/repo/kept-active', alias: 'Kept Active' },
       ],
     });
+  });
+
+  it('tracks persisted same-account remote session ids after cache read/write and clears on device or owner reset', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    clearMirrorCacheAccountState();
+    const notifications = vi.fn();
+    const unsubscribe = subscribePersistedSessionList(notifications);
+    try {
+      expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(false);
+
+      getSessionList.mockResolvedValueOnce({
+        devices: [
+          {
+            deviceId: 'dev-a',
+            deviceName: 'Mac A',
+            sessions: [{ id: 'remote-1', status: 'active' }],
+          },
+          {
+            deviceId: sharedTaskHostPeer('task-1', 'peer-host-1'),
+            deviceName: 'Shared Host',
+            sessions: [{ id: 'shared-1', status: 'active' }],
+          },
+        ] as never[],
+        ownerToken: 'owner-tok-1',
+        accountCounter: 2,
+      });
+
+      await readCachedSessionList();
+      expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(true);
+      expect(isRemoteSessionPersistedInMirrorCache('shared-1')).toBe(false);
+      expect(notifications).toHaveBeenCalledTimes(1);
+
+      vi.useFakeTimers();
+      try {
+        scheduleSessionListPersist(() => [
+          {
+            deviceId: 'dev-a',
+            deviceName: 'Mac A',
+            sessions: [
+              { id: 'remote-1', status: 'active' },
+              { id: 'remote-2', status: 'active' },
+            ] as never,
+          },
+        ], 10);
+        await vi.advanceTimersByTimeAsync(20);
+      } finally {
+        vi.useRealTimers();
+      }
+      await Promise.resolve();
+      expect(isRemoteSessionPersistedInMirrorCache('remote-2')).toBe(true);
+      expect(notifications).toHaveBeenCalledTimes(2);
+
+      clearCachedDevice('dev-a');
+      expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(false);
+      expect(isRemoteSessionPersistedInMirrorCache('remote-2')).toBe(false);
+      expect(notifications).toHaveBeenCalledTimes(3);
+
+      clearMirrorCacheAccountState();
+      expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(false);
+    } finally {
+      unsubscribe();
+    }
   });
 });
