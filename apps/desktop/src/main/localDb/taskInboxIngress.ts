@@ -103,9 +103,6 @@ export class TaskInboxIngress {
     if (getCurrentDbClientSnapshot()?.clientEpoch !== this.owner.clientEpoch) throw new Error('Task inbox owner changed');
   };
 
-  // Waiting for an execution's result means waiting for ANY terminal outcome, not
-  // just successful completion. The producer supplies a confirmed, stable terminal
-  // fact; this inbox does not infer process status or decide whether to retry it.
   declareExecutionWait(condition: InboxExecutionWaitCondition): Promise<InboxWaitRecord | undefined> {
     return this.declareWait({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE });
   }
@@ -122,9 +119,6 @@ export class TaskInboxIngress {
     return observation && executionTerminal(observation);
   }
 
-  // The host allocates a fresh wait ID before observation registration; it must never
-  // reuse it within the task. Declaration and observation
-  // insertion both reconcile in SQLite, with the wake admitted in the same transaction.
   async declareWait(condition: InboxWaitCondition): Promise<InboxWaitRecord | undefined> {
     validateWaitCondition(condition);
     this.assertCurrent();
@@ -149,8 +143,6 @@ export class TaskInboxIngress {
     return row;
   }
 
-  // Observations are immutable facts, not independent wake messages. Keep late results
-  // even after the wait's single wake has been admitted or its delivery settled.
   async recordWaitObservation(event: InboxWaitObservation): Promise<InboxWaitObservation | undefined> {
     validateWaitCondition(event);
     if (!event.eventId || typeof event.result !== 'string' || Buffer.byteLength(event.result) > MAX_PENDING_BYTES) {
@@ -197,11 +189,6 @@ export class TaskInboxIngress {
     return result.changes === 1;
   }
 
-  // Dispatchers recover pending AND claimed rows, using the same stable clientId for
-  // the existing claim / queue admission / delivery receipt protocol on every retry.
-  // Re-read the wake and fence queue admission against cancellation/clear in the task's
-  // dispatch lane. The caller applies the existing idle/archived-task wake policy;
-  // a wait never gates ordinary task input.
   async pendingWaitWakes(messageId?: string): Promise<InboxWaitWake[]> {
     this.assertCurrent();
     const rows = await this.owner.client.query<InboxIngressRecord & InboxWaitWake['observation']>(`SELECT

@@ -193,7 +193,6 @@ describe('conditional task inbox wakes', () => {
   it('offers a matched wait for the existing archived-task wake policy and uses a bounded delivery ID', async () => {
     const db = connect(':memory:', true);
     try {
-      // An archived task can already have a wait declared during its last active turn.
       db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','archived')");
       const waitId = 'long-wait-'.repeat(100);
       db.sqlite.prepare(`INSERT INTO task_inbox_waits(session_id,wait_id,executor_id,event_type,state,created_at)
@@ -261,7 +260,6 @@ describe('execution terminal waits', () => {
       expect(wake.observation).toMatchObject({ ...condition, eventType: EXECUTION_TERMINAL_EVENT_TYPE, eventId: terminal.eventId });
       expect(await inbox.readExecutionTerminal(wake.observation, wake.observation.eventId)).toEqual(terminal);
       await inbox.recordExecutionTerminal(terminal);
-      // A further observation is retained, never a second delivery for this wait.
       const later = { ...terminal, eventId: 'later', result: 'late diagnostics' };
       await inbox.recordExecutionTerminal(later);
       expect(await inbox.pendingWaitWakes()).toEqual([wake]);
