@@ -175,7 +175,7 @@ function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promi
 async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest'], failNodeStartup = false, installOrigin?: 'agent-forge', cloudOwner?: string) {
   const cleanup = lifoCleanup(t);
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-'));
+  const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-')));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
   configureHostOwner({ userDataDir: profile, ownerId: cloudOwner ?? null });
   commitVolatileAppSession(cloudOwner ? 'cloud' : 'local', cloudOwner ?? null, true);
@@ -1311,14 +1311,15 @@ test('stage5 restores a removed bundled plugin from the trusted seed and preserv
 });
 
 async function sourceUpdateFixture(t: TestContext) {
-  const f = await fixture(t, {}, undefined, false, 'agent-forge');
+  const cleanup = lifoCleanup(t);
+  const f = await fixture(cleanup, {}, undefined, false, 'agent-forge');
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
   const opened = await openOwnerDatabase({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID,
     isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
   setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
-  t.after(() => { clearCurrentDbClient(db); opened.db.close(); });
+  cleanup.after(() => { clearCurrentDbClient(db); opened.db.close(); });
   const lease = { active: true };
   const domain = createHostPluginLifecycle({ runtime: f.runtime, seedRoots: () => [], provisionIdentity: () => null, packaged: true,
     log: silentLog, admission: () => ({ profile: syncFs.realpathSync.native(f.profile), assertCurrent() { assert.ok(lease.active); } }) });

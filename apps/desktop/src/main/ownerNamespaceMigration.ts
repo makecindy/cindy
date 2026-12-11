@@ -531,7 +531,7 @@ function hasConcurrentLiveInstanceSync(
   const selfPid = process.pid;
   const registryDir = path.join(userDataDir, '.dev-instances');
   const lockPath = path.join(userDataDir, 'SingletonLock');
-  const useCache = isPidAlive === isPidAliveDefault && readProcessIdentity === undefined;
+  const useCache = !readOnly && isPidAlive === isPidAliveDefault && readProcessIdentity === undefined;
   const cacheKey = useCache ? path.resolve(userDataDir) : '';
   const scanStartedAtMs = useCache ? Date.now() : 0;
 

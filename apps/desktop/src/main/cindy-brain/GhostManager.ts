@@ -1558,6 +1558,10 @@ export class GhostManager {
       if (marker.kind === 'update' && marker.simulatorPreviousRelId) {
         this.untrustedApprovals.add(this.isolationKey(marker.simulatorPreviousRelId));
       }
+      if (marker.kind !== 'uninstall' && marker.marketRouteChange && !this.archiveHandlers) {
+        recoveryHeuristicsBlocked = true;
+        continue;
+      }
       try {
         if (marker.kind === 'uninstall') {
           using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);

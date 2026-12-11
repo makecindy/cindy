@@ -3380,8 +3380,10 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
     }
   });
 
-  it('binds cached blocking results to the candidate registry record and invalidates on in-place overwrite', async () => {
+  it('caches blocking results only after a writable scan and invalidates on in-place overwrite', async () => {
     const root = await tempRoot();
+    const ownerId = 'cloud-a';
+    await writeGhostDirAtPath(path.join(root, 'brain', 'legacy-plugin'), 'legacy-plugin');
     const devInstancesDir = path.join(root, '.dev-instances');
     expect(process.ppid).toBeGreaterThan(0);
     expect(process.ppid).not.toBe(process.pid);
@@ -3408,6 +3410,10 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(latestStampMs + 200);
+      expect(getLegacyGhostRecoveryStatus(
+        { mode: 'cloud', dataOwnerId: ownerId, user: { id: ownerId } }, root, false, { readOnly: true },
+      )).toMatchObject({ state: 'deferred', canRetry: false });
+      readdirSpy.mockClear();
       expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
       expect(readdirSpy).toHaveBeenCalledTimes(1);
 

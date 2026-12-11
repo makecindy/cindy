@@ -328,12 +328,15 @@ describe('installCustomMarketPlugin · 身份卡读取闸', () => {
     );
   });
 
-  it('结构守卫:install.ts 不允许出现按路径的 readFile', async () => {
-    const source = await fs.promises.readFile(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'install.ts'),
-      'utf8',
-    );
-    expect(source).not.toMatch(/readFile\(/);
-    expect(source).toContain('readBoundedFileNoFollow');
+  it('结构守卫:安装入口和共享打包逻辑不允许出现按路径的 readFile', async () => {
+    const sourceDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const [entrySource, packageSource] = await Promise.all([
+      fs.promises.readFile(path.join(sourceDir, 'install.ts'), 'utf8'),
+      fs.promises.readFile(path.join(sourceDir, 'customMarketPackageCore.ts'), 'utf8'),
+    ]);
+    expect(entrySource).not.toMatch(/readFile\(/);
+    expect(entrySource).toMatch(/\breturn packReviewedMarketDirectory\(/);
+    expect(packageSource).not.toMatch(/readFile\(/);
+    expect(packageSource).toMatch(/\breadBoundedFileNoFollow\(/);
   });
 });
