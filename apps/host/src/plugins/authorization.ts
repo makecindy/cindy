@@ -225,13 +225,13 @@ export function createHostPluginAuthorization(options: {
     resolveSavedCredential(id: string, key: string) {
       return savedCredentialManager().resolve(id, key);
     },
-    async cleanupSourceReferences(from: string, check?: () => void) {
+    async cleanupSourceReferences(from: string, check?: () => void, to: string | null = null) {
       await withMutationLock(from, () => check?.());
       check?.();
       const targets = secret.listGhostAccountReferenceKeys(options.list().map(installedGhostStoragePart));
-      await savedCredentialManager().relocateSourceReferences(from, null, targets);
+      await savedCredentialManager().relocateSourceReferences(from, to, targets);
       check?.();
-      await oauth.relocateSourceReferences(from, null, targets);
+      await oauth.relocateSourceReferences(from, to, targets);
     },
     bindConnection(args: { ghostId: string; actionId: string; onCommitted(): void }) {
       const ghost = getGhost(args.ghostId); if (!ghost) return null;

@@ -74,9 +74,9 @@ export function createHostPluginIdentity(options: {
     return { membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null };
   };
   return {
-    loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose) {
+    loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose, overrides?: Parameters<typeof firstParty.load>[3]) {
       assertCurrent();
-      return firstParty.load(id, purpose, membership());
+      return firstParty.load(id, purpose, membership(), overrides);
     },
     isVerifiedPublicMarket(id: string) {
       assertCurrent();
