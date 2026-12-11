@@ -432,8 +432,13 @@ export class RemoteExecutor {
             : undefined;
           try {
             const result = await runOnce(command, { cwd, timeoutMs, signal });
+            const diagnostic = [
+              result.signal ? `Terminated by signal ${result.signal}` : '',
+              result.observationUnconfirmed ? 'Process exit or output closure was not confirmed' : '',
+            ].filter(Boolean).join('; ');
+            const output = diagnostic ? Buffer.concat([result.output, Buffer.from(`\n[${diagnostic}]`)]) : result.output;
             return {
-              output: this.workspace.mapOutputForAgent(result.output).toString('base64'),
+              output: this.workspace.mapOutputForAgent(output).toString('base64'),
               exitCode: result.exitCode,
               ...(result.timedOut ? { timedOut: true } : {}),
               ...(result.aborted ? { aborted: true } : {}),

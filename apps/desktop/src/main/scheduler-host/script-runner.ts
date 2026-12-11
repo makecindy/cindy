@@ -552,18 +552,20 @@ export class ScriptScheduleRunner {
       });
     };
 
+    const timeoutMessage = `script execution timed out after ${timeoutMs}ms` +
+      (exit.kind === 'kill-timeout' ? '; process termination unconfirmed' : '');
     try {
       const preTerminalError = ctx.signal.aborted
         ? new Error('script execution aborted')
         : protocolError ??
           (timedOut
-            ? new Error(`script execution timed out after ${timeoutMs}ms`)
+            ? new Error(timeoutMessage)
             : exit.kind === 'error'
               ? new Error(`script spawn failed: ${exit.spawnError}`)
               : exit.kind === 'kill-timeout'
-                ? new Error('script spawn failed: process did not exit after kill')
+                ? new Error('script termination unconfirmed: process did not exit after kill')
                 : exit.code !== 0
-                  ? new Error(`script exited with code ${exit.code}: ${stderrTail}`)
+                  ? new Error(exit.signal ? `script terminated by signal ${exit.signal}: ${stderrTail}` : `script exited with code ${exit.code}: ${stderrTail}`)
                   : null);
       if (preTerminalError) {
         await drainInflightCalls(true);
@@ -573,7 +575,7 @@ export class ScriptScheduleRunner {
       await drainInflightCalls(false);
       if (ctx.signal.aborted) throw new Error('script execution aborted');
       if (protocolError) throw protocolError;
-      if (timedOut) throw new Error(`script execution timed out after ${timeoutMs}ms`);
+      if (timedOut) throw new Error(timeoutMessage);
     } finally {
       if (timer) clearTimeout(timer);
       ctx.signal.removeEventListener('abort', onAbort);

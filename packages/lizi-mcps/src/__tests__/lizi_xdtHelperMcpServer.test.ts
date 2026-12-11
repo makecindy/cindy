@@ -609,6 +609,10 @@ describe("cindy_helper MCP server", () => {
         logPath: '/tmp/bg-4.log',
         pid: 9,
         completed: { code: 1, signal: null, timedOut: false, outputCapped: true, tail: 'xxxx' },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const, runId: 'bg-5', logPath: '/tmp/bg-5.log', pid: 10,
+        completed: { code: null, signal: null, timedOut: true, outputCapped: false, treeUnconfirmed: true, tail: '' },
       });
     const server = createXdtHelperMcpServer({ backgroundCommands: start }, {
       agentKind: 'pi', workingDir: '/repo', sessionId: 'current-task',
@@ -633,6 +637,10 @@ describe("cindy_helper MCP server", () => {
       const capped = parsePayload(await call()) as { ok: boolean; data?: { hint?: string } };
       expect(capped).toMatchObject({ ok: false, errorCode: 'COMMAND_FAILED' });
       expect(capped.data?.hint).toContain('输出超过宿主上限');
+      expect(parsePayload(await call())).toMatchObject({
+        ok: false, errorCode: 'COMMAND_TIMED_OUT',
+        data: { run_id: 'bg-5', log_path: '/tmp/bg-5.log', exit_code: null, signal: null, tree_unconfirmed: true },
+      });
     } finally { await client.close(); await server.close(); }
   });
 

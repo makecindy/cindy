@@ -98,6 +98,7 @@ function makeFake(events: FakeOptions = {}) {
     pid: 7_000 + Math.floor(Math.random() * 1_000),
     startedAt: Date.now(),
     hasExited: false,
+    hasTerminated: false,
     lastActiveAtValue: Date.now(),
     stderrTail: '',
     stderrDroppedCount: events.dropped ?? 0,
@@ -494,6 +495,31 @@ describe('ResidentSupervisor lifecycle', () => {
     options.onExit({ code: 1, signal: null });
     await assertion;
     expect(finalize).toHaveBeenCalledWith('resident:sched-lifecycle:g1');
+  });
+
+  it('rejects a delivered event before process scope release and blocks replacement', async () => {
+    const finalize = vi.fn();
+    const { supervisor, fakes } = harness({
+      fake: { sendEvent: () => new Promise(() => {}), exitOnKill: false },
+      supervisor: { finalizeCapabilityCalls: finalize },
+    });
+    const input = schedule();
+    const request = { schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() };
+    await supervisor.ensure(request);
+    const pending = supervisor.deliver(input, { runId: 'run-killed', firedAt: Date.now(), timed: true, signal: signal() });
+    const rejection = expect(pending).rejects.toThrow('SIGKILL');
+    await vi.advanceTimersByTimeAsync(0);
+    const executor = fakes[0]!.executor as unknown as { hasTerminated: boolean; hasExited: boolean; options: ResidentExecutorOptions };
+    executor.hasTerminated = true;
+    executor.options.onTerminated?.(new Error('执行体已退出（signal=SIGKILL）'));
+    await rejection;
+    expect(supervisor.statusFor(input.id)).toMatchObject({ state: 'failed', pid: fakes[0]!.executor.pid });
+    expect(finalize).toHaveBeenCalledTimes(1);
+    await expect(supervisor.ensure(request)).rejects.toMatchObject({ code: 'RESIDENT_STOP_UNCONFIRMED' });
+    expect(fakes).toHaveLength(1);
+    executor.hasExited = true;
+    executor.options.onExit({ code: null, signal: 'SIGKILL' });
+    expect(finalize).toHaveBeenCalledTimes(1);
   });
 
   it('releases in-flight capability grants when the executor completes mid-event', async () => {

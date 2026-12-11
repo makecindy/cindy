@@ -4988,7 +4988,8 @@ function cindyHostedBashOps() {
       if (typeof result.output === 'string' && result.output.length > 0) options.onData(Buffer.from(result.output, 'base64'));
       if (result.aborted) throw new Error('aborted');
       if (result.timedOut) throw new Error('timeout:' + String(options.timeout));
-      return { exitCode: typeof result.exitCode === 'number' ? result.exitCode : null };
+      if (typeof result.exitCode !== 'number') throw new Error('Command terminated without a numeric exit code');
+      return { exitCode: result.exitCode };
     },
   };
 }

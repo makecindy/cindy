@@ -82,6 +82,13 @@ it('对账的新鲜记录延后复查：活写者 mtime 前进=跳过，死残�
     expect(report.sessionId).toBe('sess-fresh-dead');
     await vi.waitFor(() => expect(access(deadMeta)).rejects.toThrow(), { timeout: 5_000 });
     await expect(access(liveMeta)).resolves.toBeUndefined();
+    clearInterval(toucher);
+    await writeFile(liveMeta, JSON.stringify({
+      sessionId: 'sess-fresh-live', runId: 'bg-freshlive', command: 'cmd-bg-freshlive', logPath: liveLog,
+      state: 'settled', report: { text: 'actual terminal result', persistedContent: 'actual terminal result' },
+    }));
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    expect(capture.mock.calls[1][0]).toMatchObject({ sessionId: 'sess-fresh-live', text: 'actual terminal result' });
   } finally {
     clearInterval(toucher);
   }
