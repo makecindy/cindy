@@ -81,7 +81,7 @@
       "connect": "Bailian verbinden",
       "disconnect": "Bailian trennen",
       "cliMissing": "Installiere zum Verbinden die offizielle Bailian-CLI (bl).",
-      "note": "Zeigt das Kontingent des angemeldeten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Die Autorisierung gilt nur für diese App-Sitzung.",
+      "note": "Zeigt das Kontingent des für diese Verbindung autorisierten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Nach dem Beenden der App ist eine erneute Autorisierung nötig.",
       "error": {
         "no-credentials": "Verbinde ein Bailian-Konto, um sein Kontingent anzuzeigen.",
         "auth": "Bailian konnte die offizielle CLI-Sitzung nicht autorisieren. Verbinde das Konto erneut.",
