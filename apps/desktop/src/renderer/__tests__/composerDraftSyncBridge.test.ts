@@ -947,6 +947,41 @@ describe('composerDraftSyncBridge', () => {
     expect(mergedBurned[0]?.url).toBe(burnedLocal[0]!.url);
   });
 
+  const droppedImage: AttachedFile = {
+    id: 'dropped-image',
+    name: 'sample.png',
+    path: 'C:\\CindyQA\\sample.png',
+    ext: '.png',
+    size: 12,
+    category: 'image',
+    mimeType: 'image/png',
+  };
+  const inlineImage = { ...droppedImage, base64: 'iVBORw0KGgoAAAAN' };
+
+  it('keeps the local inline image sendable after the host echoes its path-only draft record', () => {
+    const files = mergeIncomingAttachments([inlineImage], [{ ...droppedImage, originalName: 'sample.png' }]);
+
+    expect(serializeAttachedFiles(files)).toEqual([
+      { ...droppedImage, originalName: 'sample.png', base64: inlineImage.base64 },
+    ]);
+  });
+
+  it.each([
+    { patch: { path: 'C:\\CindyQA\\other.png' }, target: undefined },
+    { patch: { size: 13 }, target: undefined },
+    { patch: { mimeType: 'image/webp' }, target: undefined },
+    { patch: { url: `cindy-media://blobs/${'7'.repeat(64)}.png` }, target: undefined },
+    { patch: {}, target: 'mac-mini' },
+  ])('does not reuse inline bytes for a different image source $patch ($target)', ({ patch, target }) => {
+    const incoming = { ...droppedImage, ...patch };
+
+    expect(mergeIncomingAttachments([inlineImage], [incoming], target)).toEqual([incoming]);
+  });
+
+  it('does not resurrect an inline path-backed image removed from the host draft', () => {
+    expect(mergeIncomingAttachments([inlineImage], [])).toEqual([]);
+  });
+
   it('compensates with removeAttachment and suppresses resurrection when an attachment is removed while its addAttachment is in flight', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
