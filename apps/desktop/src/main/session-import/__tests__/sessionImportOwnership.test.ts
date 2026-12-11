@@ -17,15 +17,15 @@ import { createMessageSink } from '../writer.js';
 import { importExecution } from '../sessionImportOwnership.js';
 import * as runtime from '../sessionImportRuntime.desktop.js';
 import { createLegacyMigrationConfirmation } from '../../legacyMigrationConfirmation.js';
+import { normalizeWorkingDirForStorage } from '../../../shared/workingDir.js';
 
-it('retires an abandoned document and delivers confirmation and dismissal just once', async () => {
+it('unregisters a navigated document without losing the prompt and accepts each reply just once', async () => {
   const prompt = createLegacyMigrationConfirmation<object>();
   const first = {}, second = {};
-  const abandoned = prompt.begin();
+  const current = prompt.begin();
   prompt.present(first);
   prompt.forget(first);
-  await expect(abandoned).rejects.toThrow('retired');
-  const current = prompt.begin();
+  expect(prompt.confirm(first)).toBeNull();
   prompt.present(second);
   expect(prompt.confirm(first)).toBeNull();
   expect(prompt.confirm(second)).toBe('accepted');
@@ -35,6 +35,11 @@ it('retires an abandoned document and delivers confirmation and dismissal just o
   prompt.present(second);
   expect(prompt.confirm(first)).toBeNull();
   expect(prompt.confirm(second)).toBe('dismissed');
+  expect(prompt.confirm(second)).toBeNull();
+  const abandoned = prompt.begin();
+  prompt.present(second);
+  prompt.retire();
+  await expect(abandoned).rejects.toThrow('retired');
   expect(prompt.confirm(second)).toBeNull();
 });
 
@@ -74,7 +79,7 @@ it('withholds a late directory change from both account databases after a switch
     await expect(move).rejects.toThrow('account changed');
     expect([first.read(), second.read()]).toEqual(['alice', 'bob']);
     await relocateImportedSession('same', root);
-    expect([first.read(), second.read()]).toEqual(['alice', root]);
+    expect([first.read(), second.read()]).toEqual(['alice', normalizeWorkingDirForStorage(root)]);
   } finally {
     resume.resolve();
     clearCurrentDbClient();

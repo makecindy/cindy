@@ -3,7 +3,7 @@ import { promises as fsp } from 'node:fs';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution } from './sessionImportOwnership.js';
+import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution, ImportAdmissionError } from './sessionImportOwnership.js';
 
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
@@ -34,12 +34,6 @@ const PROGRESS_THROTTLE_MS = 150;
 class ImportEmptyError extends Error {
   constructor() {
     super('source produced no messages');
-  }
-}
-
-class OwnerChangedError extends Error {
-  constructor() {
-    super('account changed during import');
   }
 }
 
@@ -86,8 +80,13 @@ function ownerCurrent(job: Job): boolean {
   return activeOwnerScopeKey() === job.owner && (getCurrentDbClientSnapshot()?.clientEpoch ?? null) === job.dbEpoch;
 }
 
-function assertOwner(job: Job): void {
-  if (!ownerCurrent(job)) throw new OwnerChangedError();
+function importAdmitted(job: Job): boolean {
+  try {
+    job.request.preSend();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function persist(job: Job, required = false): void {
@@ -107,7 +106,7 @@ function emit(job: Job, force = false): void {
   const send = () => {
     job.lastEmit = Date.now();
     job.emitTimer = null;
-    if (!ownerCurrent(job)) return;
+    if (!importAdmitted(job)) return;
     job.runtime.sendProgress(job.view, job.pushStamp);
     for (const listener of progressListeners) listener(job.view);
   };
@@ -237,7 +236,7 @@ async function importOne(
   emit(job);
   const sessionId = await pickSessionId(source.source, source.sourceSessionId);
   const route = await job.runtime.resolveRoute(adapter.native, adapter.preferredPluginEngine, pickPluginEngineRoute);
-  if (!ownerCurrent(job)) {
+  if (!importAdmitted(job)) {
     Object.assign(item, { status: 'queued' });
     return;
   }
@@ -250,7 +249,7 @@ async function importOne(
     const exists = source.dialogue || !source.cwd || await checkDirectory(source.cwd);
     const directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
     if (signal.aborted) throw new Error('cancelled');
-    assertOwner(job);
+    job.request.preSend();
     await runImportTx({
       action: 'begin',
       now,
@@ -291,7 +290,7 @@ async function importOne(
         signal,
         route: { providerId: route.providerId, model: route.model },
       });
-      assertOwner(job);
+      job.request.preSend();
     }
 
     item.step = 'messages';
@@ -301,7 +300,7 @@ async function importOne(
       agentKind: adapter.native ? route.agentKind : null,
       startAt: source.createdAt || source.updatedAt || now,
       beforeWrite: () => {
-        assertOwner(job);
+        job.request.preSend();
         if (signal.aborted) throw new Error('cancelled');
       },
       onWritten: (count) => {
@@ -317,7 +316,7 @@ async function importOne(
     await sink.flush();
     item.messagesWritten = sink.written;
     if (sink.written === 0) throw new ImportEmptyError();
-    assertOwner(job);
+    job.request.preSend();
     await recordPrRefsForImportedMessages(sessionId, job.request);
 
     item.step = 'verify';
@@ -340,7 +339,7 @@ async function importOne(
         log.warn('native copy failed verification, falling back to handoff', { key, detail: outcome.detail });
       }
     }
-    assertOwner(job);
+    job.request.preSend();
     await writeImportCards({
       sessionId,
       agentKind: adapter.native ? route.agentKind : null,
@@ -365,7 +364,7 @@ async function importOne(
       });
     }
     if (signal.aborted) throw new Error('cancelled');
-    assertOwner(job);
+    job.request.preSend();
     await runImportTx({
       action: 'commit',
       sessionId,
@@ -384,14 +383,16 @@ async function importOne(
       issue: directoryIssue,
     });
   } catch (err) {
-    if (err instanceof OwnerChangedError) {
+    const pause = (error: unknown) => {
+      if (!(error instanceof ImportAdmissionError) && importAdmitted(job)) return;
       Object.assign(item, { status: 'queued', step: null, sessionId: null, messagesWritten: 0 });
-      return;
-    }
+      throw error instanceof ImportAdmissionError ? error : new ImportAdmissionError('Import admission changed', { cause: error });
+    };
+    pause(err);
     const message = err instanceof Error ? err.message : String(err);
     const cancelled = signal.aborted;
     log.warn('session import item failed', { key, cancelled, error: message });
-    await runImportTx({ action: 'abort', sessionId, requestId: job.view.requestId }).catch(() => undefined);
+    await runImportTx({ action: 'abort', sessionId, requestId: job.view.requestId }).catch(pause);
     Object.assign(item, {
       status: cancelled ? 'cancelled' : 'failed',
       step: null,
@@ -425,7 +426,7 @@ async function runJob(job: Job): Promise<void> {
   };
   const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
     for (let key = queue.shift(); key; key = queue.shift()) {
-      if (!ownerCurrent(job)) return;
+      if (!importAdmitted(job)) return;
       if (job.controller.signal.aborted) {
         Object.assign(itemView(job, key), { status: 'cancelled' });
         continue;
@@ -435,13 +436,13 @@ async function runJob(job: Job): Promise<void> {
   });
   const settled = await Promise.allSettled(workers);
   const failed = settled.find(result => result.status === 'rejected');
-  if (failed) throw failed.reason;
-  if (!ownerCurrent(job)) {
-    persist(job);
+  if (!importAdmitted(job) || settled.some(result => result.status === 'rejected' && result.reason instanceof ImportAdmissionError)) {
+    recoveredOwners.delete(JSON.stringify([job.owner, job.dbEpoch]));
     if (jobs.get(job.view.requestId) === job) jobs.delete(job.view.requestId);
-    log.info('session import paused by account change', { requestId: job.view.requestId });
+    log.info('session import paused by admission change', { requestId: job.view.requestId });
     return;
   }
+  if (failed) throw failed.reason;
   job.view.status = job.controller.signal.aborted ? 'cancelled' : 'done';
   job.view.finishedAt = Date.now();
   invalidateImportScan();

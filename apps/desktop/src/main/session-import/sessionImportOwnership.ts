@@ -30,6 +30,8 @@ interface ImportRequest {
   preSend(): void;
 }
 
+export class ImportAdmissionError extends Error {}
+
 const request = new AsyncLocalStorage<ImportRequest>();
 export const importExecution = new AsyncLocalStorage<{
   runtime: ImportRuntime & DirectoryPorts;
@@ -46,9 +48,13 @@ export function captureImportRequest(): ImportRequest {
   const epoch = current?.clientEpoch ?? null;
   const admission = importExecution.getStore();
   function preSend() {
-    admission?.preSend();
+    try {
+      admission?.preSend();
+    } catch (error) {
+      throw new ImportAdmissionError(error instanceof Error ? error.message : String(error), { cause: error });
+    }
     if ((admission && getCurrentDbClientSnapshot()?.client !== admission.client) || activeOwnerScopeKey() !== owner || (getCurrentDbClientSnapshot()?.clientEpoch ?? null) !== epoch) {
-      throw new Error('account changed during import');
+      throw new ImportAdmissionError('account changed during import');
     }
   }
   preSend();

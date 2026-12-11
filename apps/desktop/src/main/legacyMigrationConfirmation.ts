@@ -25,7 +25,7 @@ export function createLegacyMigrationConfirmation<Frame>() {
       if (pending || terminal) recipients.add(frame);
     },
     forget(frame: Frame) {
-      if (recipients.delete(frame) && !recipients.size) retire();
+      recipients.delete(frame);
     },
     confirm(frame: Frame): 'accepted' | 'dismissed' | null {
       if (!recipients.has(frame)) return null;

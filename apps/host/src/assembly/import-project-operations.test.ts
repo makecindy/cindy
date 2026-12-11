@@ -10,6 +10,7 @@ import { Scheduler } from '@cindy/maker-scheduler';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { createDrizzleProxy } from '../../../desktop/src/main/localDb/client/drizzleProxy.ts';
 import * as schema from '../../../desktop/src/main/localDb/schema.ts';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.ts';
 import { createImportProjectOperations } from './import-project-operations.ts';
 
 for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
@@ -24,6 +25,8 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
     t.after(() => { reader.close(); writer.close(); fs.rmSync(dir, { recursive: true, force: true }); });
     const columns = Object.values(getTableColumns(schema.schedules));
     writer.exec('CREATE TABLE schedules (' + columns.map(c => '"' + c.name + '" ' + c.getSQLType()).join(',') + ')');
+    writer.exec('CREATE TABLE schedule_runs (id TEXT, schedule_id TEXT, status TEXT, heartbeat_at INTEGER, fired_at INTEGER, finished_at INTEGER, error_msg TEXT)');
+    writer.exec("INSERT INTO schedule_runs (id, schedule_id, status, fired_at) VALUES ('stale', 'daily', 'running', 1)");
     writer.exec('CREATE TABLE sessions (id TEXT, agent_kind TEXT, source TEXT, status TEXT, working_dir TEXT, project_dir TEXT, remote_host_id TEXT)');
     writer.exec('CREATE TABLE project_automation_consents (working_dir TEXT PRIMARY KEY, consented_at INTEGER, config_hash TEXT)');
     const client = createDbClientForHandle({ db: writer, drizzle: drizzle(writer, { schema }) });
@@ -32,7 +35,7 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
     let valid = true;
     client.drizzleWithPreSend = guard => createDrizzleProxy({
       async send<T>(op: string, payload: { sql: string; params: unknown[] }) {
-        if (op === 'run' && revokeAt === 'preSend') {
+        if (op === 'run' && payload.sql.startsWith('insert into "schedules"') && revokeAt === 'preSend') {
           entered.resolve();
           await release.promise;
         }
@@ -45,7 +48,10 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
     });
     const ops = createImportProjectOperations({
       profileDir: dir, lockRoot: dir,
-      capture: () => ({ client, lease: { profile: dir, assertCurrent() { if (!valid) throw Error('withdrawn'); } } }),
+      capture() {
+        const check = () => { if (!valid) throw Error('withdrawn'); };
+        return { client, lease: { profile: dir, assertCurrent: check, assertReply: check } };
+      },
       pin: directory => ({ identity: String(identity.ino), assertCurrent() {
         const actual = fs.statSync(directory, { bigint: true });
         if (actual.ino !== identity.ino || actual.dev !== identity.dev) throw Error('directory changed');
@@ -59,6 +65,9 @@ for (const revokeAt of ['prepare', 'preSend', 'directory', 'never']) {
       return async () => {};
     } });
     const scheduler = new Scheduler({ storage, runner: { async fire() { throw Error('unexpected scheduled run'); } } });
+    await scheduler.start();
+    await scheduler.stop();
+    assert.equal(reader.prepare('SELECT status FROM schedule_runs').pluck().get(), 'interrupted');
     const loader = ops.projectAutomation({ storage, scheduler, logger: {} });
     const job = loader.upsertSchedule(project, { id: 'daily', name: 'Daily', prompt: 'test', manual: true, cronExpr: '0 1 * * *' });
     await Promise.race([entered.promise, job.then(() => { throw Error('storage barrier missed'); })]);
@@ -133,7 +142,8 @@ test('imported PR references keep historical links and check admission at databa
   assert.deepEqual(links(), [1, 2]);
 });
 
-for (const retire of [true, false]) test('two real import workers complete before resource release (retired=' + retire + ')', async t => {
+for (const mode of ['retire', 'complete', 'resume']) test('two real import workers complete before resource release (' + mode + ')', async t => {
+  const retire = mode === 'retire';
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'session-owner-')));
   const dbFile = path.join(root, 'account.db');
   const raw = new Database(dbFile);
@@ -160,8 +170,14 @@ for (const retire of [true, false]) test('two real import workers complete befor
   let starting = false;
   let workersReturned = 0;
   const closedAfter: number[] = [];
+  const closed = Promise.withResolvers<void>();
+  let generation = 0;
   const ops = createImportProjectOperations({
-    profileDir: root, lockRoot: root, capture: () => ({ client, lease: { profile: root, assertCurrent() {} } }),
+    profileDir: root, lockRoot: root, capture() {
+      const admitted = generation;
+      const check = () => { if (admitted !== generation) throw Error('withdrawn'); };
+      return { client, lease: { profile: root, assertCurrent: check, assertReply: check } };
+    },
     pin: () => {
       const jobResource = starting;
       return {
@@ -170,7 +186,7 @@ for (const retire of [true, false]) test('two real import workers complete befor
           if (!file.startsWith(root + path.sep)) throw Error('outside fixture');
           return file;
         },
-        close() { if (jobResource) closedAfter.push(workersReturned); },
+        close() { if (jobResource) { closedAfter.push(workersReturned); closed.resolve(); } },
       };
     },
   });
@@ -188,7 +204,7 @@ for (const retire of [true, false]) test('two real import workers complete befor
     async resolveRoute() {
       const i = count++;
       if (count === 2) started.resolve();
-      await gates[i].promise;
+      await gates[i]?.promise;
       workersReturned++;
       return { agentKind: 'cc', model: 'test', providerId: null, effort: 'high', permissionMode: 'ask' };
     },
@@ -197,7 +213,7 @@ for (const retire of [true, false]) test('two real import workers complete befor
     async modelProvider() { return 'test'; },
   }, process.execPath, root, [adapter]);
   const resetEpoch = () => setCurrentDbClient(client, 'first');
-  if (!retire) {
+  if (mode === 'complete') {
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     scanPause = { entered: entered.resolve, wait: release.promise };
     const stale = imports.scan(true);
@@ -216,12 +232,38 @@ for (const retire of [true, false]) test('two real import workers complete befor
   await started.promise;
   assert.equal((await imports.status(job.requestId))?.requestId, job.requestId);
   let drained = false;
-  if (!retire) {
+  if (mode === 'resume') {
+    const commitEntered = Promise.withResolvers<void>();
+    const commitRelease = Promise.withResolvers<void>();
+    const tx = client.tx.bind(client);
+    client.tx = (async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      if (name === 'sessionImport.execute' && (args as { action: string }).action === 'commit') {
+        commitEntered.resolve();
+        await commitRelease.promise;
+      }
+      return tx(name, args, transferList, preSend);
+    }) as typeof client.tx;
+    gates.forEach(gate => gate.resolve());
+    await commitEntered.promise;
+    generation++;
+    commitRelease.resolve();
+    await closed.promise;
+    assert.equal(job.status, 'running');
+    assert.ok(job.items.every(item => item.status === 'queued'));
+    assert.equal(reader.prepare('SELECT count(*) FROM sessions WHERE hidden_at IS NULL').pluck().get(), 0);
+    client.tx = tx;
+    await imports.scan();
+    await finished.promise;
+    const recovered = await imports.status(job.requestId);
+    assert.deepEqual(recovered?.items.map(item => item.status), ['ready', 'ready']);
+    assert.equal(reader.prepare('SELECT count(*) FROM sessions WHERE hidden_at IS NULL').pluck().get(), 2);
+  } else if (!retire) {
     gates.forEach(gate => gate.resolve());
     await finished.promise;
     assert.deepEqual(job.items.map(item => item.status), ['ready', 'ready']);
     await imports.relocate(job.items[0].sessionId!, root);
-    assert.equal(reader.prepare('SELECT working_dir FROM sessions WHERE id=?').pluck().get(job.items[0].sessionId), root);
+    const storedDirectory = () => reader.prepare('SELECT working_dir FROM sessions WHERE id=?').pluck().get(job.items[0].sessionId);
+    assert.equal(storedDirectory(), normalizeWorkingDirForStorage(root));
     assert.equal(reader.prepare('SELECT count(*) FROM messages WHERE role=?').pluck().get('user'), 2);
     const select = client.queryOne.bind(client);
     const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
@@ -236,7 +278,7 @@ for (const retire of [true, false]) test('two real import workers complete befor
     resetEpoch();
     resume.resolve();
     await assert.rejects(move, /changed/);
-    assert.equal(reader.prepare('SELECT working_dir FROM sessions WHERE id=?').pluck().get(job.items[0].sessionId), root);
+    assert.equal(storedDirectory(), normalizeWorkingDirForStorage(root));
   } else {
     await assert.rejects(imports.scan(), /Project operation busy/);
     commitVolatileAppSession('cloud', 'other');
@@ -256,7 +298,7 @@ for (const retire of [true, false]) test('two real import workers complete befor
   assert.ok(job.requestId);
 });
 
-test('checkout receipts require live admission before lookup and delivery without repeating Git', async t => {
+test('checkout and branch sync receipts require live admission before delivery without repeating Git', async t => {
   const { execFileSync } = await import('node:child_process');
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'checkout-read-')));
   const db = new Database(':memory:');
@@ -266,14 +308,16 @@ test('checkout receipts require live admission before lookup and delivery withou
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', 'init']);
   execFileSync('git', ['-C', repo, 'branch', 'feature']);
-  let generation = 1, pins = 0;
+  let generation = 1, pins = 0, held = false;
   const pin = () => { pins++; return { identity: repo, assertCurrent() {}, pathFor: (p: string) => p, close() {} }; };
   const ops = createImportProjectOperations({ profileDir: root, lockRoot: root, pin, pinGit: pin, capture() {
     const captured = generation;
-    return { client, lease: { profile: root, assertCurrent() { if (captured !== generation) throw Error('withdrawn'); } } };
+    const check = () => { if (captured !== generation) throw Error('withdrawn'); };
+    return { client, lease: { profile: root, assertCurrent() { check(); if (held) throw Error('held'); }, assertReply: check } };
   } });
-  const { checkout } = ops.worktree({ assertTrustedAppRendererEvent() {}, isDeviceLinkInvoke: () => false,
-    getCallerScope: () => 'owner', listActivity: async () => [] });
+  let caller = 'owner';
+  const { checkout, sync } = ops.worktree({ assertTrustedAppRendererEvent() {}, isDeviceLinkInvoke: () => false,
+    getCallerScope: () => caller, listActivity: async () => [] });
   const lookup = { baseRepo: repo, operationId: '18189a0c-7658-4896-a0ab-142c86718646', action: 'result' };
   const initial = await checkout({}, { baseRepo: repo, action: 'status', branch: 'feature' });
   assert.ok('status' in initial);
@@ -284,11 +328,43 @@ test('checkout receipts require live admission before lookup and delivery withou
   assert.equal(execFileSync('git', ['-C', repo, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), 'feature');
   const executions = pins;
   assert.deepEqual(await checkout({}, lookup), receipt);
+  held = true;
+  assert.deepEqual(await checkout({}, lookup), receipt);
+  held = false;
   const late = checkout({}, lookup);
   generation++;
   await assert.rejects(late, /withdrawn/);
   await assert.rejects(checkout({}, lookup), /withdrawn/);
+  const syncInput = { baseRepo: repo, branch: 'feature', waitForResult: true };
+  const originalTimeout = globalThis.setTimeout;
+  let shorten = true;
+  const timer = t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (shorten && delay === 10_000) { shorten = false; delay = 0; }
+    return originalTimeout(callback, delay, ...args);
+  });
+  const accepted = await sync({}, syncInput);
+  timer.mock.restore();
+  assert.ok('pending' in accepted);
+  const syncLookup = { ...syncInput, operationId: accepted.operationId };
+  const synced = await sync({}, syncLookup);
+  assert.ok('status' in synced);
+  const duringHold = sync({}, syncLookup);
+  held = true;
+  assert.deepEqual(await duringHold, synced);
+  assert.deepEqual(await sync({}, syncLookup), synced);
+  assert.throws(() => sync({}, syncInput), /held/);
+  held = false;
+  const swappedCaller = sync({}, syncLookup);
+  caller = 'other';
+  await assert.rejects(swappedCaller, /branch-sync:changed/);
+  assert.throws(() => sync({}, syncLookup), /branch-sync:changed/);
+  caller = 'owner';
+  assert.deepEqual(await sync({}, syncLookup), synced);
+  const staleSync = sync({}, syncLookup);
+  generation++;
+  await assert.rejects(staleSync, /withdrawn/);
+  assert.throws(() => sync({}, syncLookup), /withdrawn/);
   await ops.drain();
   await assert.rejects(checkout({}, lookup), /unavailable/i);
-  assert.equal(pins, executions);
+  assert.equal(pins, executions + 1);
 });

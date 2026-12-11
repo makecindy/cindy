@@ -47,7 +47,7 @@ vi.mock('../../git-context/prRefsStore.js', () => ({ recordPrRefsForImportedMess
 vi.mock('../../logger.js', () => ({ createLogger: () => ({
   warn: vi.fn(),
   info: (message: string) => {
-    if (message === 'session import job finished' || message === 'session import paused by account change') h.settled();
+    if (message === 'session import job finished' || message === 'session import paused by admission change') h.settled();
   },
 }) }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({
