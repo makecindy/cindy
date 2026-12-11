@@ -4,7 +4,7 @@ import {
   BranchWorktreeChip,
   type SelectedExistingWorktree,
 } from '../../../src/renderer/components/new-chat/WorktreeChipsRow';
-import { mountPage, type UiPageContext } from '../../ui-page/harness';
+import { forbid, mountPage, type UiPageContext } from '../../ui-page/harness';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../src/shared/worktreeBranchSync';
 import type { LinkedWorktreeInfo } from '../../../src/shared/worktreeCheckout';
 import type { WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
@@ -108,7 +108,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
               : undefined
           }
           onOrganizeWorkspace={
-            ctx.case === 'cleanup-urgent'
+            ctx.case.startsWith('cleanup-')
               ? (info) =>
                   setCleanupInfo(
                     `${info.baseRepo}:${info.protectedWorktreePaths.length}:${info.scopes.merged}`,
@@ -146,7 +146,7 @@ mountPage({
       behind:
         ctx.case === 'ahead' ||
         ctx.case === 'guide' ||
-        ctx.case === 'cleanup-urgent' ||
+        ctx.case.startsWith('cleanup-') ||
         ctx.case === 'existing-worktree' ||
         ctx.case === 'oneoff-worktree'
           ? 0
@@ -157,7 +157,7 @@ mountPage({
         ctx.case === 'diverged-rebase' ||
         ctx.case === 'diverged-conflict' ||
         ctx.case === 'guide' ||
-        ctx.case === 'cleanup-urgent'
+        ctx.case.startsWith('cleanup-')
           ? 0
           : ctx.case === 'diverged'
             ? 2
@@ -190,16 +190,27 @@ mountPage({
             protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
             tier: 'urgent',
           }
-        : {
-            localBranchCount: 4,
-            cindyBranchCount: 1,
-            worktreeCount: 1,
-            idleWorktreeCount: 0,
-            activeWorktreeCount: 1,
-            failedCleanupCount: 0,
-            protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
-            tier: 'healthy',
-          };
+        : ctx.case === 'cleanup-branches'
+          ? {
+              localBranchCount: 20,
+              cindyBranchCount: 0,
+              worktreeCount: 0,
+              idleWorktreeCount: 0,
+              activeWorktreeCount: 0,
+              failedCleanupCount: 0,
+              protectedWorktreePaths: [],
+              tier: 'urgent',
+            }
+          : {
+              localBranchCount: 4,
+              cindyBranchCount: 1,
+              worktreeCount: 1,
+              idleWorktreeCount: 0,
+              activeWorktreeCount: 1,
+              failedCleanupCount: 0,
+              protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
+              tier: 'healthy',
+            };
 
     return {
       deviceLink: {
@@ -219,6 +230,12 @@ mountPage({
         ...(req.strategy === 'rebase' ? { syncedMode: 'rebase' as const } : {}),
       }),
       worktreeWorkspaceClutterSummary: async () => clutterSummary,
+      ...(ctx.case === 'cleanup-branches' && {
+        worktreeCleanupCandidates: async () => ({
+          baseRepo: '/projects/cindy', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: true,
+        }),
+        worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
     };
   },
   render: (ctx) => <Fixture ctx={ctx} />,
