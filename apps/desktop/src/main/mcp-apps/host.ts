@@ -309,6 +309,7 @@ interface View {
   resuming?: boolean;
   closing: boolean;
   closingSave?: boolean;
+  retainedClose?: { teardownId?: string | number; saveId?: string | number };
   contextDirty?: boolean;
   closingState?: { id: string | number; aliases: Array<string | number>; complete(): void };
   closingStateInvalid?: JSONRPCMessage[];
@@ -905,6 +906,8 @@ export class McpAppsHost {
                 hostCapabilities: { ...capabilities, ...(Object.keys(experimental).length ? { experimental } : {}) },
               } };
             }
+            if (view.retainedClose && 'method' in message && message.method === 'ui/resource-teardown' && 'id' in message)
+              view.retainedClose.teardownId = message.id;
             await transport.send(message);
             const closing = view.closingState;
             if (closing && !('method' in message) && 'id' in message && message.id === closing.id) {
@@ -1698,6 +1701,19 @@ export class McpAppsHost {
       throw new Error('MCP_APP_MESSAGE_TOO_LARGE');
     const view = this.ownedView(caller, sessionId, id);
     const message = JSONRPCMessageSchema.parse(input);
+    const closing = view.retainedClose;
+    if (closing) {
+      if (closing.teardownId === undefined || !('id' in message)) return;
+      if ('method' in message) {
+        if (!isViewStateSave(message) || closing.saveId !== undefined) return;
+        closing.saveId = message.id;
+      } else {
+        if (message.id !== closing.teardownId) return;
+        closing.teardownId = undefined;
+      }
+      await this.dispatchActive(id, view, message);
+      return;
+    }
     const check = 'method' in message && message.method === 'ui/message' ? this.deps.captureNewInput?.() : undefined;
     if (view.closing && 'method' in message && !isViewStateSave(message)) return;
     if ((view.suspended || view.resuming) && 'method' in message) {
@@ -1788,6 +1804,10 @@ export class McpAppsHost {
     if (!pendingHiddenContext()) await this.waitUntilActive(id, view, true);
     await this.assertCurrentView(id, view);
     const current = view.transport.currentEvents(events);
+    const closing = view.retainedClose;
+    if (closing) return current.filter(({ message }) => message && 'id' in message && (
+      'method' in message ? message.method === 'ui/resource-teardown' && message.id === closing.teardownId : message.id === closing.saveId
+    ));
     return view.hiddenSuspended
       ? current.filter(event => event.seq <= view.transport.hiddenContextSeq && !event.openLink)
       : current;
@@ -1875,8 +1895,10 @@ export class McpAppsHost {
     sessionId: string | null,
     id: string,
     alreadyNotified = false,
+    retentionRelease = false,
   ): Promise<void> {
     const view = this.ownedView(caller, sessionId, id);
+    if (view.retainedClose) return;
     try { this.view(caller, sessionId, id); }
     catch (error) {
       if (view.suspended && view.connection.config.plugin) await this.disposeView(id, view);
@@ -1891,7 +1913,11 @@ export class McpAppsHost {
     if (view.suspended || view.resuming) {
       view.closing = true;
       view.resuming = false;
-      const saves = view.suspendedMessages.filter(message => isViewStateSave(message) && 'id' in message && message.id !== undefined);
+      if (retentionRelease && caller.startsWith('renderer:') && view.hiddenSuspended && !alreadyNotified) {
+        view.retainedClose = {};
+        view.transport.discardDocumentEvents(view.generation);
+      }
+      const saves = view.retainedClose ? [] : view.suspendedMessages.filter(message => isViewStateSave(message) && 'id' in message && message.id !== undefined);
       const validSaves: JSONRPCMessage[] = [];
       const invalidSaves: JSONRPCMessage[] = [];
       for (const message of saves) {
@@ -1918,7 +1944,11 @@ export class McpAppsHost {
       view.closingStateInvalid = invalidSaves;
       view.suspendedMessages = []; view.suspendedBytes = 0;
       view.suspended = false;
-      view.resumeWaiters.forEach(waiter => waiter.reject(new Error('MCP_APP_VIEW_UNAVAILABLE'))); view.resumeWaiters.clear();
+      for (const waiter of view.resumeWaiters) {
+        if (view.retainedClose) waiter.resolve();
+        else waiter.reject(new Error('MCP_APP_VIEW_UNAVAILABLE'));
+      }
+      view.resumeWaiters.clear();
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

@@ -69,6 +69,49 @@ it('parks the trusted wrapper after delivering the hidden context and restarts o
   expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(context(true), '*');
 });
 
+it('wakes a retained wrapper for teardown and relays only the matching reply and one final save', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const origin = 'cindy-mcp-app://view-view';
+  const fromPage = (data: object, sourceOrigin = origin) => receive({
+    source: f.frame.contentWindow, origin: sourceOrigin, data,
+  });
+  const close = { type: 'cindy:sandbox-close-retained' };
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
+  f.pending[0](Response.json([{ seq: 1, message: {
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed',
+    params: { cindy: { window: { visible: false } } },
+  } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  fromPage(close);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  receive({ source: f.parent, data: close });
+  await vi.advanceTimersByTimeAsync(0);
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  f.pending[1](Response.json([{ seq: 2, message: teardown }, {
+    seq: 3, message: { jsonrpc: '2.0', id: 17, result: 'unrelated' },
+  }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(teardown, origin);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 42, params: { state: { draft: 'last' } } };
+  fromPage({ jsonrpc: '2.0', method: 'tools/call', id: 17, params: {} });
+  fromPage({ jsonrpc: '2.0', id: 17, result: {} });
+  fromPage(save, 'null');
+  fromPage(save);
+  fromPage({ ...save, id: 43 });
+  const saveReply = { jsonrpc: '2.0', id: 42, result: {} };
+  f.pending[2](Response.json([{ seq: 4, message: saveReply }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(saveReply, origin);
+  const reply = { jsonrpc: '2.0', id: 41, result: {} };
+  fromPage(reply);
+  fromPage(reply);
+  const forwarded = f.fetch.mock.calls.map(([, request]) => JSON.parse(request.body))
+    .filter(input => input.op === 'message').map(input => input.message);
+  expect(forwarded).toEqual([save, reply]);
+});
+
 it('reports a loaded resource only from its own resource window and origin', () => {
   const f = fixture();
   const receive = f.handlers.get('message')!;

@@ -62,7 +62,7 @@ function afterCardLayout(restore: () => void): () => void {
   return () => { pendingHeightRestores.delete(restore); };
 }
 
-const retainedLocalViews = new Map<object, McpAppRetentionOrder & { expiresAt: number; windowHidden: boolean; release(): void }>();
+const retainedLocalViews = new Map<object, McpAppRetentionOrder & { expiresAt: number; windowHidden: boolean; release(retentionEnded?: true): void }>();
 let retainedLocalViewsTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRetainedLocalViews(): void {
   clearTimeout(retainedLocalViewsTimer);
@@ -72,7 +72,7 @@ function scheduleRetainedLocalViews(): void {
   retainedLocalViewsTimer = setTimeout(() => {
     const now = Date.now();
     for (const [key, item] of retainedLocalViews) if (item.expiresAt <= now) {
-      retainedLocalViews.delete(key); item.release();
+      retainedLocalViews.delete(key); item.release(true);
     }
     scheduleRetainedLocalViews();
   }, Math.max(0, expiresAt - Date.now()));
@@ -80,13 +80,13 @@ function scheduleRetainedLocalViews(): void {
 function forgetRetainedLocalView(key: object): void {
   if (retainedLocalViews.delete(key)) scheduleRetainedLocalViews();
 }
-function retainLocalView(key: object, windowHidden: boolean, keepMs: number, lastInteractionAt: number, release: () => void): boolean {
+function retainLocalView(key: object, windowHidden: boolean, keepMs: number, lastInteractionAt: number, release: (retentionEnded?: true) => void): boolean {
   if (retainedLocalViews.has(key)) return true;
   const offscreenSince = Date.now();
   retainedLocalViews.set(key, { offscreenSince, lastInteractionAt, expiresAt: offscreenSince + keepMs, windowHidden, release });
   if (retainedLocalViews.size > MCP_APP_WINDOW_RETENTION_LIMIT) {
     const [oldest, item] = [...retainedLocalViews].sort((a, b) => compareMcpAppRetention(a[1], b[1]))[0];
-    retainedLocalViews.delete(oldest); item.release();
+    retainedLocalViews.delete(oldest); item.release(true);
   }
   scheduleRetainedLocalViews();
   return retainedLocalViews.has(key);
@@ -275,6 +275,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const [retained, setRetained] = useState(false);
   const enabled = visible || retained;
   const updateContextRef = useRef<(() => void) | undefined>(undefined);
+  const retainedWindowToClose = useRef<McpAppController | undefined>(undefined);
   const setSandboxWindowPaused = useRef<((paused: boolean) => void) | undefined>(undefined);
   const backdropPaintRef = useRef<(() => void) | undefined>(undefined);
 
@@ -299,11 +300,17 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       if (composerActionId && !next) unavailableRef.current?.();
       const wasVisible = visibleRef.current;
       visibleRef.current = next;
+      if (next) retainedWindowToClose.current = undefined;
       const entry = retainedLocalViews.get(retentionKey);
       const retainHiddenWindow = localPlugin && !windowVisible && revealedRef.current && (wasVisible || entry !== undefined);
       if ((wasVisible || entry) && !composerActionId && !next && (windowVisible || retainHiddenWindow) && !(windowVisible && entry?.windowHidden) && regionVisible && deviceId === undefined && controllerRef.current?.document) {
         const keepMs = retainHiddenWindow ? (source ? MCP_APP_HIDDEN_PAGE_KEEP_MS : MCP_APP_HIDDEN_CARD_KEEP_MS) : MCP_APP_OFFSCREEN_KEEP_MS;
-        setRetained(retainLocalView(retentionKey, retainHiddenWindow, keepMs, lastInteractionAt.current, () => setRetained(false)));
+        const controller = controllerRef.current;
+        setRetained(retainLocalView(retentionKey, retainHiddenWindow, keepMs, lastInteractionAt.current, retentionEnded => {
+          if (retentionEnded && retainHiddenWindow)
+            retainedWindowToClose.current = controller;
+          setRetained(false);
+        }));
       } else {
         forgetRetainedLocalView(retentionKey);
         setRetained(false);
@@ -342,6 +349,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     pageReady.current?.(false);
     setCanFullscreen(false);
     let disposed = false;
+    let closeRetainedWindow = false;
     let revealedFrame = false;
     let initialized = false;
     let resultDelivered = Boolean(source || sessionId === null);
@@ -425,7 +433,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       : undefined;
     const invoke: AppInvoker = (id, input) =>
       window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId }
-        : localPlugin && input.op === 'wait-for-view-slot' ? { ...input, yieldRetainedPluginView: true } : input);
+        : localPlugin && input.op === 'wait-for-view-slot' ? { ...input, yieldRetainedPluginView: true }
+        : closeRetainedWindow && input.op === 'teardown' ? { ...input, retentionRelease: true } : input);
     const post = (message: AppRpc) => frame?.contentWindow?.postMessage(message, '*');
     const fail = (error: unknown) => {
       if (!disposed) {
@@ -683,6 +692,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer); clearTimeout(heightFallbackTimer);
       clearTimeout(loadingTimer);
       controllerRef.current = undefined;
+      if (retainedWindowToClose.current === controller) {
+        retainedWindowToClose.current = undefined;
+        closeRetainedWindow = true;
+        frame?.contentWindow?.postMessage({ type: 'cindy:sandbox-close-retained' }, `cindy-mcp-app://${localViewId}`);
+      }
       controller.prepareNativeClose();
       unsubscribeContext?.();
       pendingContext = undefined;
@@ -725,10 +739,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     if (!controller || deviceId !== undefined || !enabled) return;
     if (retained && !visible) {
       const entry = retainedLocalViews.get(retentionKey);
-      const release = () => {
+      const release = (retentionEnded?: true) => {
         if (!entry || retainedLocalViews.get(retentionKey) !== entry) return;
         forgetRetainedLocalView(retentionKey);
-        entry.release();
+        entry.release(retentionEnded);
       };
       if (entry?.windowHidden) setSandboxWindowPaused.current?.(true);
       void controller.suspend(entry?.windowHidden).then(async () => {
@@ -738,8 +752,8 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           lastInteractionAt: entry.lastInteractionAt,
           ...(entry.windowHidden ? { windowHidden: true } : {}),
         });
-        if (evict === true) release();
-      }).catch(release);
+        if (evict === true) release(true);
+      }).catch(() => release());
     } else {
       void controller.resume().then(() => {
         if (visibleRef.current) { setSandboxWindowPaused.current?.(false); updateContextRef.current?.(); }

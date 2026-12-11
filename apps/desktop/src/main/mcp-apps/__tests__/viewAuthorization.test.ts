@@ -162,6 +162,7 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  viewState?: McpAppsHostDeps['viewState'];
   localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
   pendingTool?: boolean;
   sendMessage?: McpAppsHostDeps['sendMessage'];
@@ -257,6 +258,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     composerDrag: options.composerDrag ? () => true : undefined,
     composerCaller: options.composerCaller,
     localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
+    viewState: options.viewState,
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
     connection: () => connection,
@@ -1537,6 +1539,62 @@ it.each([30_000, 60_000])('expires a hidden view after %i ms without extending a
   await vi.advanceTimersByTimeAsync(1);
   await eviction;
   expect(released).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it.each(['expiry', 'eviction'])('closes a hidden view on %s and accepts only its final state save and teardown reply', async reason => {
+  let visible = true;
+  const save = vi.fn(async () => {});
+  const f = await fixture('renderer:1', true, undefined, {
+    viewState: () => ({ read: async () => null, save }),
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  vi.mocked(AppBridge.prototype.teardownResource).mockRestore();
+  const initial = await f.poll(0);
+  vi.useFakeTimers();
+  visible = false;
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const earliest = Date.now();
+  const release = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, earliest, true);
+  const hidden = await f.poll(initial.at(-1)!.seq);
+  expect(hidden.at(-1)?.message).toMatchObject({
+    method: 'ui/notifications/host-context-changed', params: { cindy: { window: { visible: false } } },
+  });
+  const nextPoll = f.poll(hidden.at(-1)!.seq);
+  if (reason === 'expiry') {
+    await vi.advanceTimersByTimeAsync(30_000);
+  } else {
+    for (const caller of ['renderer:2', 'renderer:3']) {
+      const peer = await f.host.open(caller, 'task', 'card', {});
+      await f.host.setSuspended(caller, 'task', peer.viewId, true, true);
+      void f.host.waitForRetentionRelease(caller, 'task', peer.viewId, earliest, true, earliest);
+    }
+  }
+  await expect(release).resolves.toBe(true);
+  const closed = vi.fn();
+  const close = handleMcpAppOperation(f.host, 'renderer:1', 'task', {
+    op: 'teardown', viewId: f.viewId, retentionRelease: true,
+  }, { supply() {} }).then(closed);
+  const [event] = await nextPoll;
+  const teardown = event?.message;
+  if (!teardown || !('id' in teardown) || teardown.id === undefined) throw new Error('Missing teardown request');
+  expect(teardown).toMatchObject({ method: 'ui/resource-teardown' });
+  await f.dispatch({ jsonrpc: '2.0', method: 'tools/call', id: 81, params: { name: 'form', arguments: {} } });
+  await f.dispatch({ jsonrpc: '2.0', id: 'unrelated', result: {} });
+  expect(closed).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 82, params: { state: { draft: 'last' } } });
+  await f.dispatch({ jsonrpc: '2.0', method: 'cindy/view-state/set', id: 83, params: { state: { draft: 'second' } } });
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(f.poll(event.seq)).resolves.toEqual([expect.objectContaining({ message: { jsonrpc: '2.0', id: 82, result: {} } })]);
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ json: '{"draft":"last"}' }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  await f.dispatch({ jsonrpc: '2.0', id: teardown.id, result: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(closed).toHaveBeenCalledOnce();
+  await close;
+  await expect(f.poll(event.seq)).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
 });
 
 it('defers local tools and resource reads, pauses poll reads, and executes each once after resume', async () => {

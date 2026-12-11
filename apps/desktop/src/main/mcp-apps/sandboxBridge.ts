@@ -23,6 +23,7 @@ const localNotice=method=>window.parent.postMessage({jsonrpc:'2.0',method},'*');
 // No request details leave the wrapper. A POST receipt is not the RPC response.
 let initialToolId,firstToolStartUntil,initialToolActive=false;
 let windowPaused=false,hiddenActivityReported=false,hiddenContextDelivered=false,resumePolling;
+let closingRetained=false,teardownId,finalSaveId;
 const toolActivity=active=>{
  if(initialToolActive===active)return;
  initialToolActive=active;
@@ -51,7 +52,10 @@ window.addEventListener('message',event=>{
  if(event.source===window.parent){
   if(message?.type==='cindy:sandbox-color-scheme' && Object.keys(message).length===2 &&
      (message.scheme==='light'||message.scheme==='dark'))document.documentElement.style.colorScheme=message.scheme;
-  if(message?.type==='cindy:sandbox-window-paused' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
+  if(windowPaused&&message?.type==='cindy:sandbox-close-retained'&&Object.keys(message).length===1){
+   closingRetained=true;resumePolling?.();
+  }
+  if(!closingRetained&&message?.type==='cindy:sandbox-window-paused' && Object.keys(message).length===2 && typeof message.paused==='boolean'){
    windowPaused=message.paused;hiddenActivityReported=false;
    if(!windowPaused){hiddenContextDelivered=false;resumePolling?.();}
   }
@@ -68,6 +72,18 @@ window.addEventListener('message',event=>{
   return;
  }
  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
+ if(closingRetained){
+  if(teardownId===undefined||!('id' in message)||event.origin!==resourceOrigin)return;
+  if(typeof message.method==='string'){
+   if(finalSaveId!==undefined||!['cindy/view-state/set','ui/set-view-state'].includes(message.method))return;
+   finalSaveId=message.id;
+  }else{
+   if(message.id!==teardownId||!('result' in message||'error' in message))return;
+   stopped=true;
+  }
+  void invoke({op:'message',message}).catch(fail);
+  return;
+ }
  if(windowPaused){
   if(typeof message.method==='string'&&'id' in message){
    if(!hiddenActivityReported){hiddenActivityReported=true;localNotice('ui/notifications/sandbox-hidden-activity');}
@@ -117,6 +133,13 @@ async function poll(){
    if(!Number.isSafeInteger(event.seq)||event.seq<=after)continue;
    after=event.seq;
    if(event.generation!==undefined&&event.generation!==generation)continue;
+   if(closingRetained){
+    const reply=event.message;
+    if(reply?.method==='ui/resource-teardown'&&'id' in reply&&teardownId===undefined)teardownId=reply.id;
+    else if(finalSaveId===undefined||reply?.method!==undefined||reply?.id!==finalSaveId)continue;
+    frame.contentWindow.postMessage(reply,resourceOrigin);
+    continue;
+   }
    if(event.openLink){
     let success=false;
     try{await invoke({op:'open-link',linkId:event.openLink.id,url:event.openLink.url});success=true;}catch{}
@@ -143,7 +166,7 @@ async function poll(){
    }
   }
   }
-  if(windowPaused&&hiddenContextDelivered&&!stopped){
+  if(windowPaused&&hiddenContextDelivered&&!closingRetained&&!stopped){
    await new Promise(resolve=>{resumePolling=resolve;});
    resumePolling=undefined;
   }

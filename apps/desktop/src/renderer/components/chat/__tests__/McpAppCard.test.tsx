@@ -364,11 +364,17 @@ it('treats a hidden main window as offscreen for local and remote cards, then re
   } finally { hiddenWindow.__xdtHiddenAnimationGateLastHidden = undefined; await act(async () => root.unmount()); container.remove(); }
 });
 
-it.each([false, true])('mounts on first show and retains a local plugin view until its hidden deadline (named=%s)', async named => {
+it.each([
+  { named: false, evicted: false },
+  { named: true, evicted: false },
+  { named: true, evicted: true },
+])('mounts on first show and closes only for the hidden-view budget (named=$named, evicted=$evicted)', async ({ named, evicted }) => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
-  const mcpApps = vi.fn(() => new Promise(() => {}));
+  const releases: Array<(release: boolean) => void> = [];
+  const mcpApps = vi.fn((_session: string, input: { op: string }) => input.op === 'wait-for-retention-release'
+    ? new Promise<boolean>(resolve => releases.push(resolve)) : Promise.resolve({}));
   vi.stubGlobal('electronAPI', {
     maker: { mcpApps },
     onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
@@ -397,6 +403,10 @@ it.each([false, true])('mounts on first show and retains a local plugin view unt
       controller.message({ method: 'ui/notifications/size-changed', params: { height: 420 } });
     });
     const frame = container.querySelector('iframe')!;
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    controller.close.mockImplementationOnce(() => controller.invoke('task', {
+      op: 'teardown', viewId: 'view-1', alreadyNotified: false,
+    }));
     expect(frame.style.opacity).toBe('1');
     const interaction = (origin: string) => window.dispatchEvent(new MessageEvent('message', {
       origin, source: frame.contentWindow, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction' },
@@ -418,10 +428,19 @@ it.each([false, true])('mounts on first show and retains a local plugin view unt
     expect(controller.close).not.toHaveBeenCalled();
     await setHidden(true);
     const timeout = named ? 60_000 : 30_000;
-    await act(() => vi.advanceTimersByTimeAsync(timeout - 1));
-    expect(controller.close).not.toHaveBeenCalled();
-    await act(() => vi.advanceTimersByTimeAsync(1));
+    if (evicted) {
+      await act(async () => releases.at(-1)!(true));
+    } else {
+      await act(() => vi.advanceTimersByTimeAsync(timeout - 1));
+      expect(controller.close).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, expect.any(String));
+      await act(() => vi.advanceTimersByTimeAsync(1));
+    }
     expect(controller.close).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledWith({ type: 'cindy:sandbox-close-retained' }, 'cindy-mcp-app://view-1');
+    expect(mcpApps).toHaveBeenCalledWith('task', {
+      op: 'teardown', viewId: 'view-1', alreadyNotified: false, retentionRelease: true,
+    });
     await setHidden(false);
     expect(state.controllers).toHaveLength(2);
   } finally { await act(async () => root.unmount()); container.remove(); }
