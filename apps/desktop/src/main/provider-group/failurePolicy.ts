@@ -90,7 +90,7 @@ export function readRemoteProviderGroupUsageLimit(error: unknown): ProviderGroup
 }
 
 const REMOTE_AGENT_LOST_REASON = 'remote_agent_lost';
-const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
+export const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
 
 const CONNECTION_LOST_CODES = new Set(['REMOTE_AGENT_DEVICE_UNREACHABLE', 'REMOTE_AGENT_EXPIRED', 'REMOTE_AGENT_NOT_FOUND']);
 const CONNECTION_CHECK_CODES = new Set([
