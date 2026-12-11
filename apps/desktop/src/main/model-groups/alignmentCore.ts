@@ -119,9 +119,9 @@ export function planModelGroupAlignment(
   const blocked = new Set<AlignmentBlock>();
 
   if (targets && !aligned) {
-    const excess = actual.map((count, index) => Math.max(0, count - targets[index]));
-    const shortage = actual.map((count, index) => Math.max(0, targets[index] - count));
-    const candidates = recent.filter(task => task.source !== null && excess[sourceIndex.get(task.source) ?? -1] > 0);
+    const excess = actual.map((count, index) => Math.max(0, count - targets[index] - 1));
+    const shortage = actual.map((count, index) => Math.max(0, targets[index] - count - 1));
+    const candidates = recent.filter(task => task.source !== null && sourceIndex.has(task.source));
     const edgeOptions = candidates.flatMap(task => {
       const from = sourceIndex.get(task.source!)!;
       if (task.running || task.pending || (task.alignedAt !== undefined && now - task.alignedAt < MODEL_GROUP_ALIGNMENT_WINDOW_MS)) {
@@ -133,34 +133,32 @@ export function planModelGroupAlignment(
       }
       return task.targets.flatMap(target => {
         const to = sourceIndex.get(target.source);
-        return to !== undefined && shortage[to] > 0 ? [{ task, from, to, target }] : [];
+        return to !== undefined && to !== from && (strategy !== 'weighted' || sources[to].weight > 0) ? [{ task, from, to, target }] : [];
       });
     }).sort((a, b) => Number(b.task.cacheExpired) - Number(a.task.cacheExpired)
       || a.task.contextTokens - b.task.contextTokens || Number(b.target.accountOnly) - Number(a.target.accountOnly)
       || a.task.id.localeCompare(b.task.id) || a.to - b.to);
 
-    const taskNode = new Map(candidates.map((task, index) => [task.id, 2 * sources.length + index]));
-    const start = 2 * sources.length + candidates.length;
+    const taskNode = new Map(candidates.map((task, index) => [task.id, sources.length + index]));
+    const start = sources.length + candidates.length;
     const end = start + 1;
     const graph: FlowEdge[][] = Array.from({ length: end + 1 }, () => []);
     const moveCost = recent.length * edgeOptions.length + 1;
     const gapBenefit = (recent.length + 1) * moveCost;
     for (let index = 0; index < sources.length; index++) {
-      if (excess[index] > 0) {
-        addFlowEdge(graph, start, index, excess[index] - 1, -gapBenefit);
-        addFlowEdge(graph, start, index, 1, 0);
-      }
-      if (shortage[index] > 0) {
-        addFlowEdge(graph, sources.length + index, end, shortage[index] - 1, -gapBenefit);
-        addFlowEdge(graph, sources.length + index, end, 1, 0);
-      }
+      const spare = Math.max(0, actual[index] - Math.max(0, targets[index] - 1));
+      const room = Math.max(0, targets[index] + 1 - actual[index]);
+      if (excess[index]) addFlowEdge(graph, start, index, excess[index], -gapBenefit);
+      if (spare > excess[index]) addFlowEdge(graph, start, index, spare - excess[index], 0);
+      if (shortage[index]) addFlowEdge(graph, index, end, shortage[index], -gapBenefit);
+      if (room > shortage[index]) addFlowEdge(graph, index, end, room - shortage[index], 0);
     }
     for (const task of candidates) {
       addFlowEdge(graph, sourceIndex.get(task.source!)!, taskNode.get(task.id)!, 1, 0);
     }
     const choices = edgeOptions.map((option, rank) => ({
       ...option,
-      edge: addFlowEdge(graph, taskNode.get(option.task.id)!, sources.length + option.to, 1, moveCost + rank),
+      edge: addFlowEdge(graph, taskNode.get(option.task.id)!, option.to, 1, moveCost + rank),
     }));
     while (improveFlow(graph, start, end)) {}
     for (const { task, from, to, target, edge } of choices) {

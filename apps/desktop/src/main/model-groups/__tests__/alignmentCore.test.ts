@@ -124,6 +124,22 @@ describe('model group distribution alignment', () => {
     ]);
   });
 
+  it('uses a balanced source as an intermediate when the direct target is too small', () => {
+    const pool = [...sources, { key: 'c', weight: 1 }];
+    const rows = [
+      ...Array.from({ length: 6 }, (_, index) => task(`long-${index}`, {
+        contextTokens: 100, blocked: [{ source: 'c', reason: 'context' }],
+      })),
+      ...Array.from({ length: 3 }, (_, index) => task(`short-${index}`, {
+        source: 'b', targets: [{ source: 'c', key: 'c-pick', accountOnly: false }],
+      })),
+    ];
+    const plan = planModelGroupAlignment(pool, rows, 'rotate', now);
+    expect(plan.sources.map(item => item.projected)).toEqual([4, 3, 2]);
+    expect(plan.moves.map(({ from, to }) => from + to).sort()).toEqual(['ab', 'ab', 'bc', 'bc']);
+    expect(plan.blocked).toEqual([]);
+  });
+
   it('explains infeasible alignment instead of using running tasks or a smaller window', () => {
     const plan = planModelGroupAlignment(sources, [task('running', { running: true }),
       task('engine', { targets: [], blocked: [{ source: 'b', reason: 'engine' }] }),
@@ -150,10 +166,6 @@ function exactAlignmentCost(
   tasks: readonly AlignmentTask[], keys: readonly string[], actual: readonly number[], targets: readonly number[],
 ) {
   const counts = [...actual];
-  const excess = actual.map((count, index) => Math.max(0, count - targets[index]));
-  const shortage = actual.map((count, index) => Math.max(0, targets[index] - count));
-  const outgoing = keys.map(() => 0);
-  const incoming = keys.map(() => 0);
   let best = Infinity;
   function search(i: number, moves: number) {
     if (moves >= best) return;
@@ -164,19 +176,15 @@ function exactAlignmentCost(
     search(i + 1, moves);
     const item = tasks[i];
     const from = keys.indexOf(item.source ?? '');
-    if (from < 0 || outgoing[from] >= excess[from] || item.running || item.pending || item.alignedAt !== undefined) return;
+    if (from < 0 || item.running || item.pending || item.alignedAt !== undefined) return;
     for (const option of item.targets) {
       const to = keys.indexOf(option.source);
-      if (to < 0 || incoming[to] >= shortage[to]) continue;
-      outgoing[from]++;
-      incoming[to]++;
+      if (to < 0 || to === from) continue;
       counts[from]--;
       counts[to]++;
       search(i + 1, moves + 1);
       counts[to]--;
       counts[from]++;
-      incoming[to]--;
-      outgoing[from]--;
     }
   }
   search(0, 0);
