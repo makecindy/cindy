@@ -382,7 +382,9 @@ export function pickModelGroupCandidate(
       ...options,
       ...(sourceFirst ? { lastPickedKey: undefined, lastPickedRowKey: undefined } : {}),
     });
-    for (const [index, row] of members.entries()) if (index !== picked.index) benched.add(row.index);
+    const fallback = members.findIndex((row) => !row.candidate.off);
+    const kept = picked.index ?? (fallback >= 0 ? fallback : 0);
+    for (const [index, row] of members.entries()) if (index !== kept) benched.add(row.index);
   }
   const channelBenched = new Set(benched);
   const innerWhy = new Map<string, ModelGroupTraceWhy>();

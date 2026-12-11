@@ -50,6 +50,33 @@ const fact = (windows: ModelGroupTraceQuota[] | null, available = true): ModelGr
 const FACTS = [fact([week(26, 100)]), fact([week(39, 20)]), fact(null)];
 
 describe('pickModelGroupCandidate', () => {
+  it.each([['rotate', false], ['rotate', true], ['drain', false], ['drain', true]] as const)('%s advances past an unavailable multi-channel source (nested: %s)', (strategy, nested) => {
+    const grouped: ModelGroupRoute = { id: 'src:cursor', name: 'GPT', strategy: nested ? 'order' : strategy,
+      ...(nested ? {} : { parent: { id: 'sources', name: 'Sources' } }),
+      candidates: [['b', 'gpt'], ['a', 'first/gpt'], ['a', 'second/gpt'], ['c', 'gpt']].map(([providerId, model]) => ({
+        agentKind: 'codex', providerId, model,
+        ...(nested ? { via: { key: 'combined', name: 'Combined', strategy } } : {}),
+      })),
+    };
+    const facts = grouped.candidates.map(({ providerId }) => fact(null, providerId !== 'a'));
+    const picked = pickModelGroupCandidate(grouped, facts, { now: NOW, lastPickedKey: modelGroupCandidateKey(grouped.candidates[1]) });
+    expect(picked.index).toBe(3);
+    expect(picked.trace.slice(1, 3).map(({ why }) => why)).toEqual(['unavailable', 'unavailable']);
+    if (!nested && strategy === 'drain') expect(picked.trace[3].why).toBe('drainNext');
+  });
+
+  it.each([false, true])('retains primary sources in the fallback explanation when all their channels are unavailable (nested: %s)', (nested) => {
+    const grouped: ModelGroupRoute = { id: 'src:fallback', name: 'GPT', strategy: nested ? 'order' : 'expiring',
+      ...(nested ? {} : { parent: { id: 'sources', name: 'Sources' } }),
+      candidates: [['a', 'first/gpt'], ['a', 'second/gpt'], ['b', 'gpt'], ['c', 'gpt']].map(([providerId, model]) => ({
+        agentKind: 'codex', providerId, model, tier: providerId === 'a' ? 'primary' : 'secondary',
+        ...(nested ? { via: { key: 'combined', name: 'Combined', strategy: 'expiring' as const } } : {}),
+      })),
+    };
+    const picked = pickModelGroupCandidate(grouped, grouped.candidates.map(({ providerId }) => fact(null, providerId !== 'a')), { now: NOW });
+    expect(picked.trace[picked.index!]).toMatchObject({ providerId: 'b', why: 'secondaryFallback' });
+  });
+
   it('keeps separate accounts and computers as independent weighted sources despite duplicate channels', () => {
     const locations = [{ accountId: 'one' }, { accountId: 'two' }, { agentDeviceId: 'laptop' }];
     const grouped: ModelGroupRoute = { id: 'src:scopes', name: 'GPT', strategy: 'weighted', parent: { id: 'accounts', name: 'Accounts' },
