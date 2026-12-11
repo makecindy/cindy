@@ -52,6 +52,7 @@ const EXPECTED_WIN_ARM64_BINARIES = [
 ];
 
 const desktopRequire = createRequire(path.resolve(__dirname, '../../../../package.json'));
+const isWin32Arm64Host = process.platform === 'win32' && process.arch === 'arm64';
 
 function readPeMachine(filePath: string): number {
   const fd = fs.openSync(filePath, 'r');
@@ -111,29 +112,43 @@ describe('sherpa-onnx platform support', () => {
 });
 
 describe('sherpa-onnx native runtime package', () => {
-  it('resolves sherpa-onnx-win-arm64 from apps/desktop with matching version and ARM64 PE binaries', () => {
-    const nodePkg = desktopRequire('sherpa-onnx-node/package.json') as { version: string };
-    const arm64PkgPath = desktopRequire.resolve('sherpa-onnx-win-arm64/package.json');
-    const arm64Pkg = desktopRequire('sherpa-onnx-win-arm64/package.json') as {
-      version: string;
-      os?: string[];
-      cpu?: string[];
+  it('declares sherpa-onnx-win-arm64 in apps/desktop optionalDependencies matching sherpa-onnx-node version', () => {
+    const desktopPkg = desktopRequire('./package.json') as {
+      dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
     };
+    const nodePkg = desktopRequire('sherpa-onnx-node/package.json') as { version: string };
 
-    expect(arm64Pkg.version).toBe(nodePkg.version);
-    expect(arm64Pkg.os).toEqual(['win32']);
-    expect(arm64Pkg.cpu).toEqual(['arm64']);
-
-    const pkgDir = path.dirname(arm64PkgPath);
-    const binaries = fs
-      .readdirSync(pkgDir)
-      .filter((name) => /\.(node|dll|exe)$/i.test(name))
-      .sort();
-    expect(binaries).toEqual(EXPECTED_WIN_ARM64_BINARIES);
-    for (const binary of binaries) {
-      expect(readPeMachine(path.join(pkgDir, binary))).toBe(IMAGE_FILE_MACHINE_ARM64);
-    }
+    expect(desktopPkg.dependencies?.['sherpa-onnx-node']).toBe(nodePkg.version);
+    expect(desktopPkg.optionalDependencies?.['sherpa-onnx-win-arm64']).toBe(nodePkg.version);
   });
+
+  it.runIf(isWin32Arm64Host)(
+    'resolves sherpa-onnx-win-arm64 from apps/desktop with matching version and ARM64 PE binaries',
+    () => {
+      const nodePkg = desktopRequire('sherpa-onnx-node/package.json') as { version: string };
+      const arm64PkgPath = desktopRequire.resolve('sherpa-onnx-win-arm64/package.json');
+      const arm64Pkg = desktopRequire('sherpa-onnx-win-arm64/package.json') as {
+        version: string;
+        os?: string[];
+        cpu?: string[];
+      };
+
+      expect(arm64Pkg.version).toBe(nodePkg.version);
+      expect(arm64Pkg.os).toEqual(['win32']);
+      expect(arm64Pkg.cpu).toEqual(['arm64']);
+
+      const pkgDir = path.dirname(arm64PkgPath);
+      const binaries = fs
+        .readdirSync(pkgDir)
+        .filter((name) => /\.(node|dll|exe)$/i.test(name))
+        .sort();
+      expect(binaries).toEqual(EXPECTED_WIN_ARM64_BINARIES);
+      for (const binary of binaries) {
+        expect(readPeMachine(path.join(pkgDir, binary))).toBe(IMAGE_FILE_MACHINE_ARM64);
+      }
+    },
+  );
 
   it.runIf(isLocalAsrPlatformSupported(process.platform, process.arch))(
     'loads sherpa-onnx-node native addon on the current supported host',
