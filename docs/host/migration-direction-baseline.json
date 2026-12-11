@@ -64,12 +64,6 @@
       "conditions": "只按规范化后的 baseRepo 读 userData/new-maker-worktree-branch-preferences.json；Host 已在 agent/worktree-branch-preferences.ts 读同一文件并在设备互联注册同名处理器。不改偏好，apply 仍走原通道。"
     },
     {
-      "channel": "local-db:messages:around",
-      "access": "read",
-      "entry": "apps/desktop/src/main/localDb/ipc/messages.ts",
-      "conditions": "只用 SELECT 读 sessions 与 messages，按 clearedAt 过滤并还原任务图片引用，不写库；侧栏窗口与手机经设备互联也调用，迁移时一并接 Host 的设备路由，返回前复核会话仍属当前账号。"
-    },
-    {
       "channel": "maker:bot-direct-message-thread:get",
       "access": "read",
       "entry": "apps/desktop/src/main/maker-ipc/register.ts",
@@ -83,6 +77,10 @@
     }
   ],
   "pending": [
+    {
+      "channel": "local-db:messages:around",
+      "conditions": "现有查询会在读取旧助手消息时导入任务图片并回写 messages.content。先把图片补写移出读路径，交给唯一写入方；验收含旧图片引用的查询仍按 clearedAt 过滤、不导入媒体、不写库，再接入 Host 的设备路由，并在返回前复核会话仍属当前账号。"
+    },
     {
       "channel": "plugin-contributions:prepare",
       "conditions": "Host 必须从不会触发插件管理器恢复写入的安装快照读取插件信息；与仍在运行的旧桌面准备流程并存时不产生第二个写入方；preparedId、批准记录与制品要绑定到实际执行发布的一方，并补上未完成安装记录下零恢复写、新旧两端并存和 preparedId 交接的验收用例。"
