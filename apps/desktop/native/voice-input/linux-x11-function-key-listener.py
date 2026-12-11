@@ -9,7 +9,7 @@ without ever logging, storing, or emitting any other keycodes.
 Modes:
   --key F1..F24    Watch the configured bare function key until stdin EOF,
                    heartbeat timeout, or signal.
-  --check          Verify native local X11 + XInput2 >= 2.0 availability.
+  --check          Verify native local X11 + XInput2 >= 2.1 availability.
                    Prints {"type":"ready"} and exits 0 on success.
   --self-test      Run in-process state-machine and validation self-tests
                    (no X11 server required).
