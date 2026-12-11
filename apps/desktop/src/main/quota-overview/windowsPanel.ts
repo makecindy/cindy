@@ -90,25 +90,32 @@ export class WindowsQuotaPanel {
   setEnabled(enabled: boolean) {
     if (this.panel.settings.enabled !== enabled) {
       this.panel.updateSettings({ enabled });
-      if (this.panel.settings.enabled) this.prewarm();
-      else {
+      if (this.panel.settings.enabled) {
+        if (process.platform === 'linux') this.prewarm();
+        else this.start();
+      } else {
         this.destroyWindow();
-        this.panel.stop();
       }
       this.onEnabledChanged?.(this.panel.settings.enabled);
     }
     return this.state;
   }
 
+  start(): void {
+    if (!this.panel.settings.enabled) return;
+    this.panel.start();
+  }
+
   prewarm(): void {
     if (!this.panel.settings.enabled) return;
     this.controller.prewarm();
-    this.panel.start();
+    this.start();
   }
 
   destroyWindow(): void {
     this.clearHover();
     this.controller.destroyWindow();
+    this.panel.stop();
   }
 
   hover(bounds: Rectangle, position: Electron.Point): void {
@@ -121,7 +128,12 @@ export class WindowsQuotaPanel {
     }, 100);
   }
 
-  cancelPendingHover(): void {
+  leaveTray(): void {
+    this.cancelPendingHover();
+    if (this.preview && !this.window?.isVisible()) this.dismiss();
+  }
+
+  private cancelPendingHover(): void {
     clearTimeout(this.pendingHover);
     this.pendingHover = undefined;
   }
