@@ -3,6 +3,9 @@ import wallpaperManifest from '@/../shared/wallpaper-video-manifest.json';
 import cindyWindow from '@/assets/wallpapers/previews/cindy-window.webp';
 import cindyStudio from '@/assets/wallpapers/previews/cindy-studio.webp';
 import cindyDream from '@/assets/wallpapers/previews/cindy-dream.webp';
+import cindyXmasBeat from '@/assets/wallpapers/thumbnails/cindy-xmas-beat.webp';
+import cindyXmasCuddle from '@/assets/wallpapers/thumbnails/cindy-xmas-cuddle.webp';
+import cindyXmasEve from '@/assets/wallpapers/thumbnails/cindy-xmas-eve.webp';
 import cindyWhisper from '@/assets/wallpapers/thumbnails/cindy-whisper.webp';
 import cindyNeon from '@/assets/wallpapers/thumbnails/cindy-neon.webp';
 import cindyPrism from '@/assets/wallpapers/thumbnails/cindy-prism.webp';
@@ -35,6 +38,9 @@ const BUILTIN_WALLPAPER_BACKGROUNDS: Partial<Record<WallpaperId, string>> = {
   'cindy-window': `url("${cindyWindow}")`,
   'cindy-studio': `url("${cindyStudio}")`,
   'cindy-dream': `url("${cindyDream}")`,
+  'cindy-xmas-beat': `url("${cindyXmasBeat}")`,
+  'cindy-xmas-cuddle': `url("${cindyXmasCuddle}")`,
+  'cindy-xmas-eve': `url("${cindyXmasEve}")`,
   'cindy-whisper': `url("${cindyWhisper}")`,
   'cindy-neon': `url("${cindyNeon}")`,
   'cindy-prism': `url("${cindyPrism}")`,

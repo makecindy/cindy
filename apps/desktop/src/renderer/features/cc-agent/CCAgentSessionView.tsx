@@ -1,4 +1,6 @@
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
+import { WinterSnow } from '@/components/xmas/WinterDecor';
+import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -1005,6 +1007,7 @@ function CCAgentSessionContent({
   const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
   const { t, i18n } = useTranslation();
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
+  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
   const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
@@ -6525,7 +6528,7 @@ function CCAgentSessionContent({
         setWorkdir={setRightSidebarWorkdir}
       />
       <section
-        className="relative flex h-full w-full flex-col bg-content-area"
+        className={cn(christmasActive && 'winter-panel', 'relative flex h-full w-full flex-col bg-content-area')}
         data-plugin-ui-task={!session?.remoteHostId && !session?.deviceLinkDeviceId ? sessionId : undefined}
         aria-label={t('ccAgent.layout.chatDropAreaAria')}
         onDragEnter={(e) => {
@@ -6592,6 +6595,7 @@ function CCAgentSessionContent({
           }
         }}
       >
+        {ownsRoute && christmasActive && <WinterSnow />}
         {ownsRoute && session ? (
           botChatIdentity ? (
             <BotSessionContentHeaderRegistration bot={botChatIdentity} />

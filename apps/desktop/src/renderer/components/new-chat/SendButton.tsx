@@ -3,6 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { ArrowUp, AudioLines, Check, Clock } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
+import { WinterSendArt, winterGlyphs, type WinterGlyph } from '../xmas/WinterSendArt';
+import { finishGiftIfComposerReplaced } from '../xmas/playWinterGift';
+import { claimStarGiftSlot, rememberStarGiftSlot, type StarGiftInput } from '../xmas/playWinterStarGift';
+import { COOKIE_SNAP_MS, finishCookieSnapIfComposerReplaced } from '../xmas/playWinterCookieSnap';
+import { playWinterWreathRibbons, WREATH_FALL_MS, WREATH_REST_MS } from '../xmas/playWinterWreathRibbons';
 
 interface SendButtonProps {
   disabled: boolean;
@@ -40,6 +46,112 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   ref,
 ) {
   const { t } = useTranslation();
+  const christmasActive = useActiveLimitedAppearance() === 'christmas';
+  const [winterGlyph, setWinterGlyph] = useState<WinterGlyph>(winterGlyphs[0]);
+  const nextGlyph = useRef(0);
+  const [giftOpen, setGiftOpen] = useState(false);
+  const giftInput = useRef<'hover' | 'keyboard' | 'touch'>('hover');
+  useEffect(() => {
+    if (!giftOpen) return;
+    const close = () => setGiftOpen(false);
+    const timer = giftInput.current === 'touch' ? window.setTimeout(close, 1660) : undefined;
+    window.addEventListener('blur', close);
+    return () => { window.clearTimeout(timer); window.removeEventListener('blur', close); };
+  }, [giftOpen]);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  function setButtonNode(node: HTMLButtonElement | null) {
+    buttonRef.current = node;
+    const input = christmasActive && node ? claimStarGiftSlot(node) : null;
+    if (input) startStarGift(input);
+    if (typeof ref === 'function') ref(node);
+    else if (ref) ref.current = node;
+  }
+  const [cookieBroken, setCookieBroken] = useState(false);
+  useEffect(() => {
+    if (!cookieBroken) return;
+    const close = () => setCookieBroken(false);
+    const timer = giftInput.current === 'touch' ? window.setTimeout(close, COOKIE_SNAP_MS) : undefined;
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      const el = buttonRef.current;
+      if (!el) return close();
+      const r = el.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX >= r.right || event.clientY < r.top || event.clientY >= r.bottom) {
+        close();
+      }
+    };
+    window.addEventListener('blur', close);
+    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.documentElement.addEventListener('pointerleave', close);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('blur', close);
+      document.removeEventListener('pointermove', onPointerMove);
+      document.documentElement.removeEventListener('pointerleave', close);
+    };
+  }, [cookieBroken]);
+  const plainSend = christmasActive && action === 'send' && !isStreaming && !alternateGlyph && !highlighted;
+  const eligible = plainSend && !disabled;
+  const [wreathHeld, setWreathHeld] = useState(false);
+  useEffect(() => {
+    if (!christmasActive) {
+      setGiftOpen(false);
+      setCookieBroken(false);
+      setWreathHeld(false);
+      setStarPose('closed');
+    }
+  }, [christmasActive]);
+  useEffect(() => {
+    if (!wreathHeld) return;
+    const close = () => setWreathHeld(false);
+    const timer = giftInput.current === 'touch' ? window.setTimeout(close, WREATH_FALL_MS + WREATH_REST_MS) : undefined;
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      const el = buttonRef.current;
+      if (!el) return close();
+      const r = el.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX >= r.right || event.clientY < r.top || event.clientY >= r.bottom) {
+        close();
+      }
+    };
+    window.addEventListener('blur', close);
+    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.documentElement.addEventListener('pointerleave', close);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('blur', close);
+      document.removeEventListener('pointermove', onPointerMove);
+      document.documentElement.removeEventListener('pointerleave', close);
+    };
+  }, [wreathHeld]);
+  const [starPose, setStarPose] = useState<'closed' | 'opening' | 'spraying' | 'away' | 'restored'>('closed');
+  const [wasEligible, setWasEligible] = useState(eligible);
+  if (wasEligible !== eligible) setWasEligible(eligible);
+  if (starPose !== 'closed' && (!plainSend || (!wasEligible && eligible))) {
+    setStarPose('closed');
+  }
+  if (!plainSend && (giftOpen || cookieBroken || wreathHeld)) {
+    setGiftOpen(false);
+    setCookieBroken(false);
+    setWreathHeld(false);
+  }
+  function startStarGift(input: StarGiftInput) {
+    giftInput.current = input;
+    setStarPose(input === 'hover' ? 'spraying' : 'opening');
+  }
+  function hideStarGift() {
+    setStarPose(pose => pose === 'closed' || !plainSend ? 'closed' : 'away');
+  }
+  function chooseWinterGlyph() {
+    if (!christmasActive) return;
+    if (starPose !== 'closed') {
+      if (starPose === 'away') setStarPose('restored');
+      return;
+    }
+    if (!eligible || settling || giftOpen || cookieBroken || wreathHeld) return;
+    setWinterGlyph(winterGlyphs[nextGlyph.current]!);
+    nextGlyph.current = (nextGlyph.current + 1) % winterGlyphs.length;
+  }
   const isVoice = action === 'voice' && !isStreaming;
   const currentAction = isStreaming ? 'stop' : action;
   const pressedAction = useRef<typeof currentAction | null>(null);
@@ -62,15 +174,28 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const hiddenIcon = 'scale-[0.55] opacity-0';
   return (
     <button
-      ref={ref}
+      ref={setButtonNode}
       type="button"
       disabled={disabled}
       data-send-action={currentAction}
+      data-gift-open={giftOpen || undefined}
+      data-cookie-broken={cookieBroken || undefined}
+      data-wreath-held={wreathHeld || undefined}
+      onPointerEnter={chooseWinterGlyph}
+      onPointerLeave={event => {
+        if (event.pointerType === 'touch') return;
+        setGiftOpen(false);
+        hideStarGift();
+        setCookieBroken(false);
+        setWreathHeld(false);
+      }}
+      onFocus={event => { if (event.currentTarget.matches(':focus-visible') && !event.currentTarget.matches(':hover')) chooseWinterGlyph(); }}
       data-companion={companionVoice ? 'true' : undefined}
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
-      onPointerDown={() => {
+      onPointerDown={(event) => {
+        giftInput.current = event.pointerType === 'touch' ? 'touch' : 'hover';
         pressedAction.current = currentAction;
       }}
       onPointerCancel={() => {
@@ -86,12 +211,36 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         }
       }}
       onBlur={() => {
+        if (giftInput.current === 'keyboard') {
+          setGiftOpen(false);
+          hideStarGift();
+          setCookieBroken(false);
+          setWreathHeld(false);
+        }
         pressedAction.current = null;
       }}
       onClick={(event) => {
         const initialAction = pressedAction.current;
         pressedAction.current = null;
         if (initialAction !== null && initialAction !== currentAction) return;
+        if (eligible && !settling) {
+          if (winterGlyph === 'cookie' && !cookieBroken) {
+            if (event.detail === 0) giftInput.current = 'keyboard';
+            finishCookieSnapIfComposerReplaced(event.currentTarget, giftInput.current === 'hover');
+            setCookieBroken(true);
+          } else if (winterGlyph === 'wreath' && !wreathHeld) {
+            if (event.detail === 0) giftInput.current = 'keyboard';
+            if (playWinterWreathRibbons(event.currentTarget)) setWreathHeld(true);
+          } else if (winterGlyph === 'gift' && !giftOpen) {
+            if (event.detail === 0) giftInput.current = 'keyboard';
+            finishGiftIfComposerReplaced(event.currentTarget, giftInput.current === 'hover');
+            setGiftOpen(true);
+          } else if (winterGlyph === 'star-gift' && starPose === 'closed') {
+            if (event.detail === 0) giftInput.current = 'keyboard';
+            rememberStarGiftSlot(event.currentTarget, giftInput.current);
+            startStarGift(giftInput.current);
+          }
+        }
         onClick(event);
       }}
       className={cn(
@@ -139,6 +288,9 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         <span className="composer-send-beam-rotor" />
       </span>
       <span aria-hidden className="composer-send-ring" />
+      {plainSend && (starPose !== 'closed' ? (
+        starPose !== 'away' && <i className="ws-star-click" data-spray={starPose === 'spraying' || undefined} data-restored={starPose === 'restored' || undefined} aria-hidden="true" />
+      ) : (giftOpen || cookieBroken || wreathHeld || (!settling && !disabled)) && <WinterSendArt glyph={winterGlyph} />)}
       <span className="relative grid h-4 w-4 place-items-center" aria-hidden>
         {companionVoice && (
           <span

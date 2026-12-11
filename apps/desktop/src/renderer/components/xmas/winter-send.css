@@ -1,0 +1,116 @@
+.winter-send-art { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; transform: translateY(.6px) scale(.94); transition: opacity 115ms ease-out, transform 145ms ease-out; }
+.composer-send:is(:hover,:focus-visible,:active) > .winter-send-art { opacity: 1; transform: none; }
+.composer-send:where(:not([data-wreath-phase='native'])):has(> .winter-send-art):is(:hover,:focus-visible,:active) > span:not(.composer-send-beam, .winter-send-art) { opacity: 0; }
+
+.composer-send[data-gift-open] { opacity: 1; background: transparent; }
+.composer-send[data-gift-open] > span:not(.winter-send-art) { visibility: hidden; }
+.composer-send[data-gift-open] > .winter-send-art { opacity: 1; transform: none; transition: none; }
+
+.winter-send-art span {
+  position: absolute;
+  inset: 0;
+  background-repeat: no-repeat;
+}
+.winter-send-art:not([data-winter-glyph='gift']) span {
+  background-image: url('./assets/winter-send-layers.webp');
+  background-size: 100% 500%;
+}
+.ws-cookie { background-position: 0 0%; transform-origin: 50% 90%; }
+.ws-cookie-head { background-position: 0 25%; transform-origin: 50.6% 43.5%; }
+.ws-icing-eyes { background-position: 0 50%; transform-origin: 50.6% 24.25%; }
+.ws-wreath, .ws-bow { transform-origin: 49.9% 18.25%; }
+.ws-wreath { background-position: 0 75%; }
+.ws-bow { background-position: 0 100%; }
+@media (prefers-reduced-motion: no-preference) {
+ .composer-send:is(:hover,:focus-visible,:active) .ws-cookie { animation: ws-step 840ms cubic-bezier(.37,0,.21,1) both; }
+ .composer-send:is(:hover,:focus-visible,:active) .ws-cookie-head { animation: ws-nod 740ms 75ms cubic-bezier(.37,0,.21,1) both; }
+ .composer-send:is(:hover,:focus-visible,:active) .ws-icing-eyes { animation: ws-blink 125ms 695ms ease-in-out both; }
+ .composer-send:is(:hover,:focus-visible,:active) .ws-wreath { animation: ws-swing 960ms cubic-bezier(.34,.02,.28,1) both; }
+ .composer-send:is(:hover,:focus-visible,:active) .ws-bow { animation: ws-ribbon 815ms 95ms cubic-bezier(.37,0,.26,1) both; }
+}
+@keyframes ws-step {
+ 0%,100% {transform:none} 19% {transform:translateY(.55px) rotate(-3deg) scale(1.045,.94)}
+ 43% {transform:translate(.5px,-1.7px) rotate(4.5deg) scale(.97,1.045)}
+ 65% {transform:translateY(.15px) rotate(-1.8deg) scale(1.018,.985)} 83% {transform:translateY(-.22px) rotate(.6deg)}
+}
+@keyframes ws-nod {0%,100% {transform:none} 25% {transform:rotate(4deg)} 53% {transform:rotate(-6deg)} 78% {transform:rotate(2deg)} }
+@keyframes ws-blink {0%,100% {transform:scaleY(1)} 50% {transform:scaleY(.17)} }
+@keyframes ws-swing {0%,100% {transform:none} 22% {transform:rotate(-11deg)} 49% {transform:rotate(6deg)} 70% {transform:rotate(-2.6deg)} 86% {transform:rotate(.9deg)} }
+@keyframes ws-ribbon {0%,100% {transform:none} 24% {transform:rotate(7deg) scale(.99,1.035)} 50% {transform:rotate(-4deg)} 74% {transform:rotate(1.4deg)} }
+.winter-send-art > .ws-gift {
+  inset: -4.25%;
+  translate: 0 -9.5%;
+  transform-origin: 50% 91%;
+}
+.ws-gift > :is(.ws-gift-front, .ws-gift-lid, .ws-sweet) {
+  background-image: url('./assets/winter-gift-layers.webp');
+  background-size: 100% 800%;
+}
+.ws-gift-front { background-position: 0 0%; }
+.ws-gift-lid { background-position: 0 calc(100% / 7); transform-origin: 82% 48.6%; }
+.ws-gift-lid::before {
+  content: ''; position: absolute; left: 14.2%; right: 14%; top: 48.1%; height: 1.8%; border-radius: 0 0 50% 50%;
+  background: linear-gradient(#476e58, #344f40); opacity: 0;
+}
+.winter-send-art .ws-gift-mouth {
+  inset: 46% 15% auto; height: 5%; border-radius: 50%; opacity: 0;
+  background: radial-gradient(ellipse at 45% 86%, #ffdd80, #787051 48%, #304c3e 88%);
+}
+.ws-sweet { opacity: 0; --flight: 780ms; }
+.ws-pink   { background-position: 0 calc(200% / 7); transform-origin: 13% 20%; --x0: 27%; --x1: 5%;   --y0: 37%; --peak: -29%; --land: 25%; --spin: -26deg; --delay: 320ms; --flight: 880ms; }
+.ws-pearl  { background-position: 0 calc(300% / 7); transform-origin: 26% 34%; --x0: 18%; --x1: 6%;   --y0: 23%; --peak: -23%; --land: 15%; --spin: 24deg;  --delay: 385ms; }
+.ws-gold   { background-position: 0 calc(400% / 7); transform-origin: 43% 36%; --x0: 3%;  --x1: 3%;   --y0: 22%; --peak: -46%; --land: 10%; --spin: 30deg;  --delay: 405ms; --flight: 925ms; }
+.ws-blue   { background-position: 0 calc(500% / 7); transform-origin: 87% 48%; --x0: -28%; --x1: -4%; --y0: 9%; --peak: -37%; --land: 0%;  --spin: 32deg;  --delay: 480ms; }
+.ws-flower { background-position: 0 calc(600% / 7); transform-origin: 15% 48%; --x0: 19%; --x1: 1%;   --y0: 9%; --peak: -25%; --land: 0%;  --spin: -18deg; --delay: 260ms; --flight: 720ms; }
+.ws-parcel { background-position: 0 100%; transform-origin: 65% 45%; --x0: -13%; --x1: 1%; --y0: 13%; --peak: -46%; --land: 0%; --spin: -20deg; --delay: 545ms; --flight: 870ms; }
+.winter-send-art.ws-gift-feedback {
+  position: fixed; inset: auto; z-index: var(--z-page-float, 20); pointer-events: none;
+  transition: none; transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .composer-send:not([data-gift-open]):is(:hover,:focus-visible) .ws-gift { animation: ws-gift-rock 820ms ease-in-out both; }
+  .ws-gift-feedback:not([data-hover-burst]) { animation: ws-gift-feedback 1660ms linear both; }
+  .ws-gift-feedback[data-hover-burst] { opacity: 1; }
+  :is([data-gift-open], .ws-gift-feedback) .ws-gift-lid { animation: ws-gift-open 760ms both; }
+  :is([data-gift-open], .ws-gift-feedback) .ws-gift-lid::before,
+  :is([data-gift-open], .ws-gift-feedback) .ws-gift-mouth { animation: ws-gift-glint 760ms ease-out both; }
+  :is([data-gift-open], .ws-gift-feedback) .ws-sweet {
+    animation: ws-gift-flight var(--flight) var(--delay) both,
+               ws-gift-drift var(--flight) cubic-bezier(.26,.55,.55,1) var(--delay) both;
+  }
+  :is(.composer-send[data-gift-open]:hover, .ws-gift-feedback[data-hover-burst]) .ws-sweet {
+    --land-opacity: 0;
+    animation-iteration-count: infinite;
+  }
+}
+@keyframes ws-gift-rock {
+  0%, 40%, 73%, 100% { transform: none; }
+  20% { transform: translateY(-1.55%) rotate(-5deg); }
+  56% { transform: translateY(-.9%) rotate(2.8deg); }
+  86% { transform: translateY(-.24%) rotate(-.75deg); }
+}
+@keyframes ws-gift-feedback {
+  0%, 86% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes ws-gift-open {
+  0%, 18% { transform: none; animation-timing-function: cubic-bezier(.33,0,.18,1); }
+  65% { transform: translate(3%,-2.8%) rotate(24deg); animation-timing-function: ease-in-out; }
+  100% { transform: translate(2.1%,-1.2%) rotate(20deg); }
+}
+@keyframes ws-gift-glint { 0%, 21% { opacity: 0; } 68%, 100% { opacity: 1; } }
+@keyframes ws-gift-drift { from { translate: var(--x0) 0; } to { translate: var(--x1) 0; } }
+@keyframes ws-gift-flight {
+  0% { opacity: 0; transform: translateY(var(--y0)) rotate(calc(-.45 * var(--spin))) scale(.76); animation-timing-function: cubic-bezier(.28,.68,.58,1); }
+  9% { opacity: 1; }
+  50% { transform: translateY(var(--peak)) rotate(var(--spin)) scale(1); animation-timing-function: cubic-bezier(.42,0,.73,.62); }
+  85% { opacity: 1; transform: translateY(var(--land)) rotate(-2deg) scale(1); animation-timing-function: ease-out; }
+  92% { transform: translateY(calc(var(--land) - 1.35%)) rotate(1deg) scale(1); animation-timing-function: ease-in-out; }
+  100% { opacity: var(--land-opacity, 1); transform: translateY(var(--land)) rotate(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .winter-send-art { transform: none; transition: none; }
+  [data-gift-open] .ws-gift-lid { transform: translate(2.1%,-1.2%) rotate(20deg); }
+  [data-gift-open] .ws-gift-mouth, [data-gift-open] .ws-gift-lid::before { opacity: 1; }
+  [data-gift-open] .ws-sweet { opacity: 1; transform: translate(var(--x1),var(--land)); }
+}

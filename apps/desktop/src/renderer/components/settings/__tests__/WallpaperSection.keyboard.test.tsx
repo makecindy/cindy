@@ -128,7 +128,7 @@ describe('wallpaper keyboard navigation', () => {
     expect(options().map((o) => o.getAttribute('aria-label')).slice(0, 3)).toEqual([
       'settings.appearance.wallpaper.options.none',
       'settings.appearance.wallpaper.options.cindy-window',
-      'settings.appearance.wallpaper.options.cindy-whisper',
+      'settings.appearance.wallpaper.options.cindy-xmas-beat',
     ]);
     expect(tabStops()).toEqual([tile('cindy-window')]);
     expect(tile('cindy-window').getAttribute('aria-checked')).toBe('true');
@@ -141,10 +141,10 @@ describe('wallpaper keyboard navigation', () => {
     view();
     act(() => tile('cindy-window').focus());
     await user.keyboard('{ArrowRight}');
-    await expectSelected('cindy-whisper');
+    await expectSelected('cindy-xmas-beat');
     expect(screen.queryByRole('radio', { name: /cindy-window$/ })).toBeNull();
-    expect(document.activeElement).toBe(tile('cindy-whisper'));
-    expect(tabStops()).toEqual([tile('cindy-whisper')]);
+    expect(document.activeElement).toBe(tile('cindy-xmas-beat'));
+    expect(tabStops()).toEqual([tile('cindy-xmas-beat')]);
   });
 
   it('moves focus and selection with all four arrows and Home', async () => {
@@ -152,11 +152,11 @@ describe('wallpaper keyboard navigation', () => {
     view();
     act(() => tile('none').focus());
     await user.keyboard('{ArrowRight}');
-    await expectSelected('cindy-whisper');
+    await expectSelected('cindy-xmas-beat');
     await user.keyboard('{ArrowDown}');
-    await expectSelected('cindy-night-glance');
+    await expectSelected('cindy-xmas-cuddle');
     await user.keyboard('{ArrowLeft}');
-    await expectSelected('cindy-whisper');
+    await expectSelected('cindy-xmas-beat');
     await user.keyboard('{ArrowUp}');
     await expectSelected('none');
     await user.keyboard('{ArrowRight}{Home}');
@@ -216,7 +216,7 @@ describe('wallpaper keyboard navigation', () => {
     for (const button of options()) button.style.direction = 'rtl';
     act(() => tile('cindy-whisper').focus());
     await user.keyboard('{ArrowRight}');
-    await expectSelected('none');
+    await expectSelected('cindy-xmas-eve');
     await user.keyboard('{ArrowLeft}');
     await expectSelected('cindy-whisper');
     await user.keyboard('{ArrowDown}');

@@ -2581,6 +2581,10 @@
       },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
+      "limitedAppearance": {
+        "label": "Effets",
+        "toggleAria": "Activer ou désactiver les effets"
+      },
       "appIcon": {
         "label": "Icône du Dock",
         "description": "Choisissez l’icône utilisée par l’app dans le Dock",
@@ -2736,6 +2740,9 @@
           "cindy-window": "Cindy · Compagne à la fenêtre",
           "cindy-studio": "Cindy · Atelier du futur",
           "cindy-dream": "Cindy · Voyage onirique",
+          "cindy-xmas-beat": "Cindy · Rythme de Noël",
+          "cindy-xmas-cuddle": "Cindy · Douceur d’hiver",
+          "cindy-xmas-eve": "Cindy · Veillée étoilée",
           "cindy-whisper": "Cindy · Murmure",
           "cindy-night-glance": "Cindy · Regard nocturne",
           "cindy-scarlet-stroll": "Cindy · Promenade écarlate",

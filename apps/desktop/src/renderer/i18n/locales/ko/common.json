@@ -2495,6 +2495,10 @@
       },
       "title": "외관",
       "modeLabel": "표시 모드",
+      "limitedAppearance": {
+        "label": "효과",
+        "toggleAria": "효과 전환"
+      },
       "appIcon": {
         "label": "Dock 아이콘",
         "description": "Dock에 표시할 앱 아이콘을 선택합니다",
@@ -2650,6 +2654,9 @@
           "cindy-window": "Cindy · 창가의 휴식",
           "cindy-studio": "Cindy · 미래의 아틀리에",
           "cindy-dream": "Cindy · 꿈속 여행",
+          "cindy-xmas-beat": "Cindy · 성탄의 비트",
+          "cindy-xmas-cuddle": "Cindy · 포근한 겨울밤",
+          "cindy-xmas-eve": "Cindy · 성탄절 밤빛",
           "cindy-whisper": "Cindy · 속삭임",
           "cindy-night-glance": "Cindy · 밤의 눈길",
           "cindy-scarlet-stroll": "Cindy · 붉은 밤 산책",

@@ -2495,6 +2495,10 @@
       },
       "title": "外観",
       "modeLabel": "表示モード",
+      "limitedAppearance": {
+        "label": "エフェクト",
+        "toggleAria": "エフェクトを切り替え"
+      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",
@@ -2650,6 +2654,9 @@
           "cindy-window": "Cindy · 窓辺のひととき",
           "cindy-studio": "Cindy · 未来のアトリエ",
           "cindy-dream": "Cindy · 夢の旅",
+          "cindy-xmas-beat": "Cindy · 聖夜のビート",
+          "cindy-xmas-cuddle": "Cindy · 冬日のぬくもり",
+          "cindy-xmas-eve": "Cindy · 聖夜の灯り",
           "cindy-whisper": "Cindy · ささやき",
           "cindy-night-glance": "Cindy · 夜のまなざし",
           "cindy-scarlet-stroll": "Cindy · 赤い夜の散歩",

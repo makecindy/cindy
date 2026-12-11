@@ -1,0 +1,47 @@
+.winter-send-art[data-winter-glyph='star-gift'] { overflow: hidden; transform: none; transition: none; }
+.winter-send-art[data-winter-glyph='star-gift'], .ws-star-click {
+  scale: -1 1;
+  translate: 0 -1px;
+}
+.ws-star-gift { display: block; width: 100%; height: 100%; }
+.ws-star-gift, .ws-star-click {
+  background: url('./assets/winter-star-gift.webp') 0 0 / 1100% 100% no-repeat;
+}
+.ws-star-click { position: absolute; inset: 0; pointer-events: none; background-position-x: 80%; }
+.composer-send:has(> .ws-star-click) {
+  opacity: 1;
+  > span { visibility: hidden; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ws-star-click:not([data-restored]) {
+    --star-opening: 1500ms;
+    animation: ws-star-present var(--star-opening) steps(1, end) 1;
+  }
+  .composer-send:hover > .ws-star-click[data-spray] {
+    animation: ws-star-present var(--star-opening) steps(1, end) 1,
+               ws-star-spray 1500ms steps(1, end) var(--star-opening) infinite;
+  }
+  .composer-send:is(:hover, :focus-visible, :active) .ws-star-gift {
+    animation: ws-star-bow 960ms steps(1, end) 1;
+  }
+}
+@keyframes ws-star-bow {
+  0%, 70%, 100% { background-position-x: 0%; }
+  22% { background-position-x: 90%; }
+  49% { background-position-x: 100%; }
+}
+@keyframes ws-star-spray {
+  0%, 86%, 100% { background-position-x: 80%; }
+  10%, 63% { background-position-x: 70%; }
+  28% { background-position-x: 60%; }
+}
+@keyframes ws-star-present {
+  0% { background-position-x: 0%; }
+  3% { background-position-x: 10%; }
+  7% { background-position-x: 30%; }
+  12% { background-position-x: 40%; }
+  23% { background-position-x: 50%; }
+  37% { background-position-x: 60%; }
+  55%, 79% { background-position-x: 70%; }
+  69%, 91%, 100% { background-position-x: 80%; }
+}

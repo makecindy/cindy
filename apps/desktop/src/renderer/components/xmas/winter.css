@@ -1,0 +1,172 @@
+@property --winter-pose {
+  syntax: '<transform-list>';
+  inherits: false;
+  initial-value: translate(0px);
+}
+.winter-cat-art :is(.winter-head, [data-depth], .winter-iris, .winter-pupil, .winter-cat-nose, .winter-cat-ear, .winter-cat-paw, .winter-tail-sweep, .winter-cat-flank, .winter-cat-snow, .winter-toy-feather) {
+  transform: var(--winter-pose);
+}
+.winter-panel { isolation: isolate; }
+.winter-field { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; background: linear-gradient(160deg, #e4e8e4, #efefec 68%, #e8ebe7); }
+.dark .winter-field { background: linear-gradient(145deg, #303030, #242424 50%, #181818); }
+.winter-snow-canvas { display: block; width: 100%; height: 100%; pointer-events: none; opacity: .96; }
+.dark .winter-snow-canvas { opacity: .94; }
+html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .winter-field { background: transparent; }
+html:is([data-wallpaper-active='true'], [data-desktop-background='true']) .winter-snow-canvas { opacity: .88; }
+.winter-cap, .winter-mascot { position: absolute; bottom: calc(100% - 1px); pointer-events: none; }
+.winter-cap { inset-inline: 0; border-radius: var(--radius-xl, .75rem); bottom: calc(100% - 6px); height: calc(clamp(13px, 1.7vw, 15px) + 5px); overflow: visible; z-index: 1; }
+.winter-cap-canvas { display: block; width: 100%; height: 100%; pointer-events: none; }
+.winter-paw-trail { position:absolute; inset:1px; z-index:1; border-radius:var(--radius-xl, .75rem); overflow:hidden; pointer-events:none; user-select:none; opacity:0; }
+.winter-paw-trail::before, .winter-paw-trail::after { content:''; position:absolute; pointer-events:none; background-repeat:no-repeat; background-size:100% 100%; }
+.winter-paw-trail::before { inset-inline-start:0; bottom:0; width:min(132px, 17%); height:min(62px, 72%); background-image:url('./assets/snow-frost-left.svg'); }
+.winter-paw-trail::after { inset-inline-end:0; top:0; width:min(172px, 21%); height:min(84px, 100%); background-image:url('./assets/snow-paw-corner.svg'); }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-paw-trail { transition: opacity 220ms ease-out; }
+  .winter-paw-trail[data-returning] { transition: opacity 2.4s ease-out 1.2s; }
+}
+.winter-powder-air { position:absolute; inset:0; overflow:visible; pointer-events:none; }
+.winter-powder-burst, .winter-powder-burst i { position:absolute; width:0; height:0; pointer-events:none; }
+.winter-powder-burst i { left:0; top:0; background:#fff; border-radius:50%; box-shadow:0 .4px .8px #77829270; }
+@media (prefers-reduced-motion: reduce) { .winter-powder-air { display:none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-cat-snow { transform-box: fill-box; transform-origin: 50% 90%; animation: winter-hat-snow-settle 22s cubic-bezier(.24,.08,.34,1) 12s both; }
+  @keyframes winter-hat-snow-settle { from { --winter-pose: scale(0); opacity: 0; } 14% { opacity: 1; } to { --winter-pose: scale(1); opacity: 1; } }
+}
+.winter-mascot { left: var(--winter-perch-left, 142px); bottom: 100%; width: 38px; height: 37px; overflow: visible; z-index: 1; --winter-ease-soft: cubic-bezier(.35,0,.24,1); --winter-ease-flick: cubic-bezier(.16,.68,.24,1); }
+.winter-cat-art :is(.winter-eye-rest, .winter-eye-smile) { color: #ebcbb5; fill: currentColor; stroke: currentColor; stroke-width: 1.25; stroke-linejoin: round; }
+.winter-mascot[data-napping] .winter-cat-nose { fill: #f7a09a; }
+.winter-mascot[data-napping] .winter-mouth-rest { stroke: #eac0b8; stroke-width: 2.15; }
+.winter-mascot[data-napping] .winter-eye-rest {
+  transform: translateY(2px);
+  d: path('M-8.2 1.8 C-5.8 1.8 -3.6 1.55 -.7 1.3 C2.3 1.15 4.9 .7 7.1 .5 C5.5 2 2.7 3.05 -.6 3.5 C-3.8 3.85 -6.4 2.9 -8.2 1.8Z');
+}
+.winter-mascot[data-no-room] { visibility: hidden; }
+.winter-mascot > svg { display: block; width: 100%; height: 100%; stroke: none; overflow: visible; }
+.winter-mascot > svg { pointer-events: visiblePainted; cursor: pointer; user-select: none; transform-origin: 50% 80%; }
+.winter-paw-pads { opacity: 0; pointer-events: none; }
+.winter-tail-sweep { transform-origin: 68px 74px; }
+.winter-thought, .winter-toy-holder { pointer-events: none; }
+.dark .winter-cat-art { --cat-fur: #272730; --cat-cool-rim: #91c5e3; --cat-mid-rim: #847888; --cat-warm-rim: #efa397; }
+.winter-head { transform-origin: 39px 65px; }
+.winter-eye-open { visibility: var(--winter-open, visible); }
+.winter-eye-rest { visibility: var(--winter-rest, hidden); }
+.winter-eye-smile { visibility: var(--winter-smile, hidden); }
+.winter-mascot[data-napping] .winter-head { --winter-pose: translate(-2px, 13.5px) rotate(-4deg) scale(1, .93); }
+.winter-mascot[data-napping] .winter-head [data-depth] { --winter-pose: translate(0px); }
+.winter-mascot[data-napping] .winter-eye-expression { animation: none; --winter-open: hidden; --winter-rest: visible; }
+.winter-mascot[data-napping] .winter-perch-tail { d: path('M67 63 C81 62 91 72 90 86 C89 99 84 111 73 115 C65 118 57 115 56 110 C55 105 59 102 63 104 C70 107 75 101 77 94 C81 84 78 75 69 75 C64 74 63 66 67 63Z'); }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-mascot[data-napping] .winter-head { transition: --winter-pose 2.7s cubic-bezier(.38,0,.24,1) .12s; }
+  .winter-perch-tail { transition: d 1.45s cubic-bezier(.36,0,.32,1); }
+  .winter-mascot[data-napping] .winter-perch-tail { transition: d 2.9s cubic-bezier(.34,0,.24,1) .3s; }
+  .winter-mascot[data-napping] .winter-tail-sweep { transform-origin: 68px 74px; animation: winter-sleepy-sweep 16s ease-in-out 5s infinite; }
+  @keyframes winter-sleepy-sweep { 0%, 62%, 76%, 100% { --winter-pose: translate(0px); } 68% { --winter-pose: rotate(5deg); } }
+  .winter-mascot[data-napping] .winter-cat-flank { transform-origin: 56px 83px; animation: winter-cat-breathe 3.6s ease-in-out infinite; }
+  @keyframes winter-cat-breathe { 50% { --winter-pose: scaleY(1.045); } }
+}
+.winter-mascot[data-greeting="delighted"] .winter-eye-expression { animation: none; --winter-open: hidden; --winter-smile: visible; }
+.winter-mascot[data-greeting="delighted"] .winter-mouth-rest { opacity: 0; }
+.winter-mascot[data-greeting="delighted"] .winter-mouth-happy { opacity: 1; }
+.winter-mouth-happy, .winter-tucked-paws, .winter-focus-lid, .winter-mouth-effort, .winter-mouth-ponder { opacity: 0; }
+.winter-mascot[data-napping] .winter-tucked-paws { opacity: 1; }
+.winter-mascot[data-napping] :is(.winter-cat-paw,.winter-foreleg) { opacity: 0; }
+.winter-mascot[data-thinking]:not([data-greeting]) .winter-mouth-rest { opacity: 0; }
+.winter-mascot[data-thinking]:not([data-greeting]) .winter-mouth-ponder { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-mascot[data-napping] :is(.winter-tucked-paws,.winter-cat-paw,.winter-foreleg) { transition: opacity .24s ease 1.35s; }
+  .winter-mascot[data-play]:not([data-feather]) .winter-head { animation: winter-stalk .9s ease-in-out; }
+  .winter-mascot[data-play]:not([data-feather]) .winter-tail-sweep { animation: winter-tail-twitch .9s ease-in-out; }
+  .winter-mascot[data-play]:not([data-feather]) .winter-pupil { animation: winter-hunt-eyes .9s ease-in-out; }
+  @keyframes winter-stalk { 0%, 100% { --winter-pose: translate(0px); } 28% { --winter-pose: translate(0, 8px); } 52% { --winter-pose: translate(var(--lure-side), 10px); } 74% { --winter-pose: translate(calc(-1 * var(--lure-side)), 6px); } }
+  @keyframes winter-tail-twitch { 0%, 100% { --winter-pose: translate(0px); } 25%, 64% { --winter-pose: rotate(-17deg); } 43%, 78% { --winter-pose: rotate(10deg); } }
+  @keyframes winter-hunt-eyes { 25%, 76% { rx: 7.6px; ry: 6.2px; } }
+  .winter-mascot[data-thinking]:not([data-greeting]) .winter-head { animation: winter-consider 2.8s ease-in-out both; }
+  @keyframes winter-consider { 0% { --winter-pose: translate(0px); } 24%, 52% { --winter-pose: translate(-1px, 1px) rotate(-4deg); } 76%, 100% { --winter-pose: rotate(-2deg); } }
+  .winter-mascot[data-thinking]:not([data-greeting]) .winter-iris { animation: winter-recall 2.8s ease-in-out both; }
+  @keyframes winter-recall { 0%, 100% { --winter-pose: translate(0px); } 54% { --winter-pose: translate(0px); } 72%, 84% { --winter-pose: translate(0, -2px); } }
+  .winter-mascot[data-paw-at-status]:not([data-play],[data-greeting],[data-napping]) .winter-head { animation: winter-peer 8.2s ease-in-out .45s infinite; }
+  .winter-mascot[data-paw-at-status]:not([data-play],[data-greeting],[data-napping]) :is(.winter-mouth-effort,.winter-focus-lid) { animation: winter-exert 8.2s step-end .45s infinite; }
+  .winter-mascot[data-paw-at-status]:not([data-play],[data-greeting],[data-napping]) .winter-mouth-rest { animation: winter-rest-mouth 8.2s step-end .45s infinite; }
+  .winter-mascot[data-paw-at-status]:not([data-play],[data-greeting],[data-napping]) .winter-pupil { animation: winter-check-paw 8.2s ease-in-out .45s infinite; }
+  @keyframes winter-check-paw { 0%, 20%, 100% { --winter-pose: translate(0px); } 4%, 14% { --winter-pose: translate(-2px, 2px); } }
+  @keyframes winter-peer { 0%, 20%, 100% { --winter-pose: translate(0px); } 5%, 11% { --winter-pose: translate(-3px, 4px) rotate(-8deg); } 8%, 15% { --winter-pose: rotate(-3deg); } }
+  @keyframes winter-exert { 0%, 7%, 14%, 100% { opacity: 0; } 3%, 10% { opacity: 1; } }
+  @keyframes winter-rest-mouth { 0%, 7%, 14%, 100% { opacity: 1; } 3%, 10% { opacity: 0; } }
+}
+.winter-toy-holder { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-mascot[data-feather] .winter-toy-holder { display: inline; }
+  .winter-mascot[data-feather="right"] .winter-toy-holder { transform: translateX(86px) scaleX(-1); }
+  .winter-toy-feather { transform-origin: 2px 18px; animation: winter-feather-dip 1.05s ease-in-out both; }
+  @keyframes winter-feather-dip {
+    0% { opacity:0; --winter-pose:translateY(-10px) rotate(11deg) } 17% { opacity:1; --winter-pose:translateY(-1px) rotate(-8deg) }
+    36% { --winter-pose:translateY(6px) rotate(-12deg) } 52% { --winter-pose:translateY(-3px) rotate(9deg) }
+    72% { opacity:1; --winter-pose:translateY(1px) rotate(-4deg) } 100% { opacity:0; --winter-pose:translateY(-9px) rotate(5deg) }
+  }
+  .winter-mascot[data-greeting="nuzzle"] .winter-eye-expression { animation: winter-pet-smile .97s step-end; }
+  .winter-mascot[data-greeting="cheek"] .winter-eye-expression, .winter-mascot[data-greeting="knead"] .winter-eye-expression { animation: winter-content-lids 1.26s step-end; }
+  @keyframes winter-content-lids { 0%, 88%, 100% { --winter-open: visible; --winter-rest: hidden; } 26% { --winter-open: hidden; --winter-rest: visible; } }
+  @keyframes winter-pet-smile { 20%, 65% { --winter-open: hidden; --winter-smile: visible; } 0%, 85%, 100% { --winter-open: visible; --winter-smile: hidden; } }
+
+}
+.winter-thought { opacity: 0; }
+.winter-mascot[data-thinking] .winter-thought { opacity: 1; }
+.winter-mascot[data-thinking] .winter-head { transform-origin: 39px 65px; --winter-pose: rotate(-2deg); }
+.ear-left { transform-origin: 20px 28px; --ear-flick: -12deg; }
+.ear-right { transform-origin: 65px 28px; --ear-flick: 12deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-mascot[data-paw-at-status]:not([data-play],[data-greeting]):not([data-napping]):not([data-no-room]) .paw-left {
+    transform-box: view-box; transform-origin: 21px 76px;
+    animation: winter-paw-scratch 8.2s ease-in-out .45s infinite;
+  }
+  @keyframes winter-paw-scratch {
+    0%, 18%, 100% { --winter-pose: translate(0px, 0px) rotate(0deg); }
+    5%, 11% { --winter-pose: translate(-3px, -8px) rotate(32deg); }
+    8%, 14% { --winter-pose: translate(-1px, -5px) rotate(18deg); }
+  }
+  .winter-mascot[data-feather="left"] .paw-left, .winter-mascot[data-feather="right"] .paw-right {
+    transform-box: view-box; transform-origin: 17px 81px; --out: -4px; --turn: 25deg;
+    animation: winter-lure-swat 650ms cubic-bezier(.34,0,.26,1) 75ms both;
+  }
+  .winter-mascot[data-feather] .paw-right {
+    transform-origin: 54px 81px; --out: 10px; --turn: -32deg;
+  }
+  .winter-mascot[data-feather="left"] .leg-left, .winter-mascot[data-feather="right"] .leg-right {
+    animation: winter-reach 650ms cubic-bezier(.34,0,.26,1) 75ms both;
+  }
+  .leg-left { --folded: path('M22 66 Q14 69 12 81 Q14 87 21 82 Q26 78 29 71Z'); --reach: path('M22 66 Q16 65 8 58 Q2 61 6 67 Q13 77 25 75Z'); }
+  .leg-right { --folded: path('M54 65 Q61 68 58 80 Q54 86 49 81 Q49 74 47 69Z'); --reach: path('M54 65 Q63 65 69 58 Q75 59 73 66 Q67 77 51 75Z'); }
+  @keyframes winter-reach { 0%, 26%, 100% { d: var(--folded); } 43%, 49% { d: var(--reach); } }
+  @keyframes winter-lure-swat {
+    0%, 100% { --winter-pose: translate(0px); }
+    26% { --winter-pose: translate(0,1.3px) rotate(3deg); animation-timing-function: cubic-bezier(.18,.62,.32,1); }
+    43%, 49% { --winter-pose: translate(calc(var(--out) + var(--lure-side)),var(--lure-rise)) rotate(var(--turn)); }
+    72% { --winter-pose: translate(var(--out),-6px) rotate(calc(var(--turn) * .5)); }
+    90% { --winter-pose: translate(0, -1px) rotate(2deg); }
+  }
+  .winter-mascot[data-feather="left"] .paw-left .winter-paw-pads, .winter-mascot[data-feather="right"] .paw-right .winter-paw-pads {
+    animation: winter-show-pads 650ms ease-in-out 75ms both;
+  }
+  @keyframes winter-show-pads { 0%, 18%, 90%, 100% { opacity: 0; } 40%, 55% { opacity: 1; } }
+  .winter-mascot[data-greeting="playful"] .winter-eye-expression { animation: winter-after-swat .82s step-end; }
+  @keyframes winter-after-swat { 0%, 85%, 100% { --winter-open: visible; --winter-smile: hidden; } 60% { --winter-open: hidden; --winter-smile: visible; } }
+  .winter-head { transition: --winter-pose .22s ease-out; }
+  .winter-mascot[data-thinking] .winter-thought g circle { animation: winter-ponder 2.8s ease-in-out infinite; }
+  .winter-thought g circle:nth-child(2) { animation-delay: .16s; }
+  .winter-thought g circle:nth-child(3) { animation-delay: .32s; }
+  @keyframes winter-ponder { 0%, 45%, 100% { opacity: .45; } 20% { opacity: 1; } }
+  .winter-mascot[data-brushed="left"]:not([data-petted]) .ear-left, .winter-mascot[data-brushed="right"]:not([data-petted]) .ear-right { animation: winter-ear-flick 430ms ease-out; }
+  @keyframes winter-ear-flick { 28% { --winter-pose: rotate(var(--ear-flick)); } 62% { --winter-pose: rotate(calc(-.3 * var(--ear-flick))); } }
+}
+.winter-head [data-depth] { transform-box: fill-box; transform-origin: center; --winter-pose: translateX(var(--offset, 0px)) scaleX(var(--width, 1)); transition: --winter-pose .16s ease-out; }
+@media (prefers-reduced-motion: no-preference) {
+  .winter-eye-expression { animation: winter-blink 4.7s step-end infinite; }
+  @keyframes winter-blink { 0%, 94%, 100% { --winter-open: visible; --winter-rest: hidden; } 91% { --winter-open: hidden; --winter-rest: visible; } }
+}
+.winter-brand-logo > span:last-child { background: url('./assets/cindy-xmas.png') right center / auto 100% no-repeat; width: 80px; }
+.dark .winter-brand-logo > span:last-child { background-image: url('./assets/wordmark-night.png'); }
+.winter-brand-logo > span:last-child img { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .winter-mascot:not([data-thinking]) .winter-head [data-depth] { animation: none; transition: none; translate: none; transform: none; }
+  .winter-head [data-depth] { transition: none; }
+}

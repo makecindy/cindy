@@ -2581,6 +2581,10 @@
       },
       "title": "Aspeto",
       "modeLabel": "Modo de aspeto",
+      "limitedAppearance": {
+        "label": "Efeitos",
+        "toggleAria": "Alternar efeitos"
+      },
       "appIcon": {
         "label": "Ícone da Dock",
         "description": "Escolha o ícone que a app utiliza na Dock",
@@ -2736,6 +2740,9 @@
           "cindy-window": "Cindy · Companhia à janela",
           "cindy-studio": "Cindy · Atelier do futuro",
           "cindy-dream": "Cindy · Viagem de sonho",
+          "cindy-xmas-beat": "Cindy · Batida de Natal",
+          "cindy-xmas-cuddle": "Cindy · Aconchego de inverno",
+          "cindy-xmas-eve": "Cindy · Noite feliz",
           "cindy-whisper": "Cindy · Sussurro",
           "cindy-night-glance": "Cindy · Olhar noturno",
           "cindy-scarlet-stroll": "Cindy · Passeio escarlate",

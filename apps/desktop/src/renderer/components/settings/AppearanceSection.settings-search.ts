@@ -168,6 +168,15 @@ export const appearanceSettings = defineSettings({
       { value: 'system', labelKey: 'settings.appearance.theme.system' },
     ],
   },
+  limitedAppearance: {
+    id: 'settings.appearance.limitedAppearance.label',
+    fallbackTargetId: 'settings-search-target-appearance-theme',
+    tab: 'appearance',
+    targetId: 'settings-search-settings-appearance-limitedAppearance-label',
+    titleKey: 'settings.appearance.limitedAppearance.label',
+    aliases: ['特效', '限定外观', '节日主题', '节日外观', '季节主题', '圣诞', 'effects', 'seasonal', 'holiday'],
+    sectionKey: 'settings.appearance.themeLabel',
+  },
   appIcon: {
     id: 'settings.appearance.appIcon.label',
     fallbackTargetId: 'settings-search-target-appearance-theme',

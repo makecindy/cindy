@@ -2530,6 +2530,10 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
+      "limitedAppearance": {
+        "label": "Efek",
+        "toggleAria": "Aktifkan atau nonaktifkan efek"
+      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",
@@ -2685,6 +2689,9 @@
           "cindy-window": "Cindy · Sahabat di Jendela",
           "cindy-studio": "Cindy · Studio Masa Depan",
           "cindy-dream": "Cindy · Jelajah Mimpi",
+          "cindy-xmas-beat": "Cindy · Irama Natal",
+          "cindy-xmas-cuddle": "Cindy · Hangatnya Musim Dingin",
+          "cindy-xmas-eve": "Cindy · Malam Natal",
           "cindy-whisper": "Cindy · Bisikan",
           "cindy-night-glance": "Cindy · Lirikan Malam",
           "cindy-scarlet-stroll": "Cindy · Langkah Malam Merah",
