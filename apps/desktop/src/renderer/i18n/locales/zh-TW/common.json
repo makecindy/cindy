@@ -24020,6 +24020,38 @@
       "retryFailed": "重試未建成的成員"
     },
     "teamView": {
+      "favorites": {
+        "title": "收藏",
+        "navigation": "收藏和通用範本",
+        "new": "新的收藏",
+        "empty": "還沒有收藏。",
+        "unavailable": "這台任務電腦暫不能儲存收藏。",
+        "customized": "已自訂",
+        "save": "存為收藏",
+        "saved": "已收藏",
+        "remove": "取消收藏",
+        "removeNamed": "取消收藏「{{name}}」",
+        "rename": "重新命名",
+        "renameNamed": "重新命名「{{name}}」",
+        "name": "收藏名稱",
+        "limit": "最多儲存 50 個收藏。先取消一個，再儲存新的。",
+        "invalid": "有設定需要修正。",
+        "writeFailed": "無法儲存收藏的變更。",
+        "fix": {
+          "executionDevice": "請檢查這個成員的執行裝置。",
+          "companion": "請檢查選中的夥伴。",
+          "model": "請檢查模型與權限。",
+          "project": "請選擇可用的專案目錄。",
+          "directoryUnchecked": "尚未驗證目錄。電腦連線後，請重新套用收藏。",
+          "worktree": "請選擇可用的 worktree 分支。"
+        },
+        "blank": "空白編排",
+        "modified": "已修改",
+        "saveChanges": "儲存修改",
+        "restore": "還原為收藏原樣",
+        "removeModifiedWarning": "這條收藏還有未儲存的修改，取消收藏後修改也會一起丟掉。",
+        "keepFavorite": "先不"
+      },
       "templates": "通用範本",
       "developmentReview": "開發 + 審查",
       "developmentTest": "開發 + 測試",
