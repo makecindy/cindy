@@ -320,3 +320,35 @@ export function readBoundedFileNoFollowSync(
 ): Buffer | null {
   return readBoundedFileNoFollowSyncWithStat(filePath, maxBytes, options)?.bytes ?? null;
 }
+
+export async function readBoundedHandleRange(
+  file: fs.promises.FileHandle,
+  totalSize: number,
+  offset: number,
+  length?: number,
+  maxBytes?: number,
+): Promise<{ bytes: Buffer; totalSize: number } | 'changed' | 'range_invalid' | 'too_large'> {
+  if (!Number.isSafeInteger(totalSize) || totalSize < 0 ||
+      !Number.isSafeInteger(offset) || offset < 0 ||
+      (length !== undefined && (!Number.isSafeInteger(length) || length < 1))) {
+    return 'range_invalid';
+  }
+  if ((totalSize === 0 ? offset > 0 : offset >= totalSize) ||
+      (length !== undefined && offset + length > totalSize)) {
+    return 'range_invalid';
+  }
+  const count = length ?? (totalSize - offset);
+  if (maxBytes !== undefined && count > maxBytes) {
+    return 'too_large';
+  }
+  const bytes = Buffer.allocUnsafe(count);
+  let read = 0;
+  while (read < count) {
+    const { bytesRead } = await file.read(bytes, read, count - read, offset + read);
+    if (bytesRead === 0) break;
+    read += bytesRead;
+  }
+  const after = await file.stat({ bigint: true });
+  if (read !== count || after.size !== BigInt(totalSize)) return 'changed';
+  return { bytes, totalSize };
+}

@@ -167,3 +167,36 @@ it('reopens the selected HTML after its renderer is terminated', async () => {
   fireEvent.click(retry);
   expect(loadURL).toHaveBeenCalledExactlyOnceWith(guest.getAttribute('src'));
 });
+
+it('handles throwing guest reload safely during deferred and direct reloads', () => {
+  let turnChanged = () => {};
+  chat.subscribe.mockImplementation((_id?: string, cb?: () => void) => {
+    turnChanged = cb!;
+    return () => {};
+  });
+  chat.getSnapshot.mockReturnValue({ agentStatus: { isRunning: false }, messages: [] });
+  vi.stubGlobal('electronAPI', { platform: 'darwin', onRsbBrowserCommand: () => () => {} });
+  const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
+  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const reload = vi.fn(() => {
+    throw new Error('Invalid guestInstanceId: 9');
+  });
+  Object.assign(guest, { reload });
+
+  const triggerEdit = (id: string) => {
+    chat.getSnapshot.mockReturnValue({ agentStatus: { isRunning: true }, messages: [] });
+    act(() => turnChanged());
+    chat.getSnapshot.mockReturnValue({
+      agentStatus: { isRunning: false },
+      messages: [
+        { clientId: id, role: 'tool_use', toolName: 'Write', toolInput: { file_path: '/docs/index.html' } },
+      ],
+    });
+    act(() => turnChanged());
+  };
+
+  triggerEdit('edit-before-ready');
+  expect(() => fireEvent(guest, new Event('did-finish-load'))).not.toThrow();
+  expect(() => triggerEdit('edit-after-ready')).not.toThrow();
+  expect(reload).toHaveBeenCalledTimes(2);
+});
