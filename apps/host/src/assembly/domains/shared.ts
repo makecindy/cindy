@@ -1,4 +1,5 @@
 import { billingFamily } from '../billing.js';
+import { cloudInstanceDirectoryFamily } from '../cloud-instance-directory.js';
 import { companionCloudAssembly } from '../companion-cloud.js';
 import { companionProfileFamily } from '../companion-profile.js';
 import { learnAssembly } from '../learn.js';
@@ -10,6 +11,7 @@ import { profileFamily } from '../profile.js';
 
 export const families = [
   billingFamily,
+  cloudInstanceDirectoryFamily,
   companionCloudAssembly,
   companionProfileFamily,
   learnAssembly,
