@@ -24370,6 +24370,19 @@
       "team": "Équipe",
       "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Écrire au Lead",
+      "createTogether": "Le premier message crée la tâche et son équipe",
+      "members": "Membres de l’équipe : {{names}}",
+      "sendAndEnable": "Envoyer et lancer la collaboration",
+      "firstMessageSent": "Premier message envoyé au Lead",
+      "recheckTeam": "Vérifiez les réglages de l’équipe avant l’envoi sur le nouvel ordinateur.",
+      "recheckMember": "Vérifiez les réglages de ce membre pour le nouvel ordinateur.",
+      "teamCount_one": "Équipe · {{count}} membre",
+      "teamCount_many": "Équipe · {{count}} membres",
+      "teamCount_other": "Équipe · {{count}} membres"
+    },
     "teamProgress": {
       "title": "Progression de la création de l’équipe",
       "summary": "{{created}} membres créés sur {{total}}",

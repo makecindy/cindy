@@ -24095,6 +24095,18 @@
       "team": "Team",
       "newHint": "Neu: mehrere Mitglieder auf verschiedene Computer verteilen"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "An Lead schreiben",
+      "createTogether": "Mit der ersten Nachricht werden Aufgabe und Team erstellt",
+      "members": "Mitglieder im Team: {{names}}",
+      "sendAndEnable": "Senden und Zusammenarbeit starten",
+      "firstMessageSent": "Erste Nachricht an Lead gesendet",
+      "recheckTeam": "Prüfe vor dem Senden die Teameinstellungen für den neuen Computer.",
+      "recheckMember": "Prüfe die Einstellungen dieser Person für den neuen Computer.",
+      "teamCount_one": "Team · {{count}} Mitglied",
+      "teamCount_other": "Team · {{count}} Mitglieder"
+    },
     "teamProgress": {
       "title": "Fortschritt der Teamerstellung",
       "summary": "{{created}} von {{total}} Mitgliedern erstellt",

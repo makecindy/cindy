@@ -24370,6 +24370,19 @@
       "team": "Equipo",
       "newHint": "Nuevo: organiza varios miembros en distintos equipos"
     },
+    "newTaskTeam": {
+      "lead": "Lead",
+      "writeToLead": "Escribir al Lead",
+      "createTogether": "Al enviar el primer mensaje, se crean la tarea y el equipo",
+      "members": "Miembros del equipo: {{names}}",
+      "sendAndEnable": "Enviar e iniciar la colaboración",
+      "firstMessageSent": "Primer mensaje enviado al Lead",
+      "recheckTeam": "Revisa la configuración del equipo antes de enviar desde el nuevo ordenador.",
+      "recheckMember": "Comprueba la configuración de este miembro para el nuevo ordenador.",
+      "teamCount_one": "Equipo · {{count}} miembro",
+      "teamCount_many": "Equipo · {{count}} miembros",
+      "teamCount_other": "Equipo · {{count}} miembros"
+    },
     "teamProgress": {
       "title": "Progreso de creación del equipo",
       "summary": "{{created}} de {{total}} miembros creados",
