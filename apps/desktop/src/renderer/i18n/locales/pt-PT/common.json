@@ -27660,6 +27660,8 @@
       "only": "A única disponível agora",
       "soonest": "Todas as fontes estão sem quota; esta recupera primeiro",
       "soonestUntil": "Todas as fontes estão sem quota; esta recupera primeiro ({{reset}})",
+      "creditsFallback": "A quota de todas as subscrições esgotou-se; a continuar com créditos",
+      "creditsFallbackSource": "A quota de todas as subscrições esgotou-se; a continuar com os créditos de {{source}}",
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da quota, que só é reposta {{reset}}, por isso fica guardada para depois",
       "off": "Desativada nesta rota",
@@ -27893,6 +27895,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",
       "sourceDisabled": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente",
+      "sourceDisabledCredits": "Desligou {{source}} no Roteamento inteligente; a fonte foi alterada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem inclui imagens; alterado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reavaliada pela rota"
     },

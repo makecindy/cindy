@@ -152,6 +152,7 @@ const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
   secondaryReserve: 'standby',
   tierFallback: 'order',
   tierReserve: 'standby',
+  creditsFallback: 'soonest',
 };
 
 type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
@@ -361,7 +362,7 @@ export type ModelGroupTraceState = 'picked' | 'standby' | 'skipped';
 export type ModelGroupTraceWhy =
   | 'expiring' | 'order' | 'rotate' | 'cheapest' | 'cheapestFree' | 'only' | 'soonest'
   | 'drain' | 'drainNext' | 'headroom' | 'weighted'
-  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback'
+  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback' | 'creditsFallback'
   | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
   | 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
 

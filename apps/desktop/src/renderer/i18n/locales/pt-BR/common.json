@@ -27661,6 +27661,8 @@
       "only": "A única disponível agora",
       "soonest": "Todas as fontes estão sem cota; esta se recupera primeiro",
       "soonestUntil": "Todas as fontes estão sem cota; esta se recupera primeiro ({{reset}})",
+      "creditsFallback": "A cota de todas as assinaturas acabou; continuando com créditos",
+      "creditsFallbackSource": "A cota de todas as assinaturas acabou; continuando com os créditos de {{source}}",
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da cota, que só é redefinida {{reset}}, por isso fica reservada para depois",
       "off": "Desativada nesta rota",
@@ -27894,6 +27896,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem cota; trocada antes de enviar",
       "sourceDisabled": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente",
+      "sourceDisabledCredits": "Você desligou {{source}} no Roteamento inteligente; a fonte foi trocada automaticamente. Desta vez, foram usados créditos",
       "imageInput": "A mensagem tem imagens; trocado para uma fonte com visão",
       "cacheExpired": "Tarefa retomada após uma longa pausa; fonte reescolhida pela rota"
     },

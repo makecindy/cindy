@@ -27336,6 +27336,8 @@
       "only": "The only one available now",
       "soonest": "Every source is out of quota; this one recovers first",
       "soonestUntil": "Every source is out of quota; this one recovers first ({{reset}})",
+      "creditsFallback": "All subscription quota is used up; continuing on credits",
+      "creditsFallbackSource": "All subscription quota is used up; continuing on {{source}}'s credits",
       "standby": "Not picked this time",
       "standbyQuota": "{{left}}% of its quota is left and does not reset until {{reset}}, so it is kept for later",
       "off": "Off in this route",
@@ -27563,6 +27565,7 @@
     "turnSwitch": {
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "sourceDisabled": "You turned off {{source}} in Smart routing; switched to another source automatically",
+      "sourceDisabledCredits": "You turned off {{source}} in Smart routing; switched to another source automatically. This session is using credits",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Session resumed after a long break; re-selected source by route"
     },
