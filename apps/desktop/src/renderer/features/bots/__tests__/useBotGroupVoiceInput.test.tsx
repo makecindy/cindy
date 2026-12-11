@@ -24,7 +24,10 @@ vi.mock('../botGroupOutbox', async importOriginal => {
     return actual.registerBotGroupComposer(groupId, handle);
   } };
 });
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
+vi.mock('react-i18next', async (original) => ({
+  ...(await original<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: mocks.t }),
+}));
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
   useCodexSessionExpiredPrompt: () => mocks.expired, isCodexSessionExpiredError: () => false,
 }));
