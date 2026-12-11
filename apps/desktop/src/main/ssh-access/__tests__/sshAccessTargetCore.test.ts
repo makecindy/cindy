@@ -159,6 +159,43 @@ describe('SSH access target: effective setting', () => {
   });
 });
 
+describe('SSH access target: the device-link tunnel', () => {
+  it('offers the tunnel only with a reachable sshd, and lets only an enrolled, allowed device reach this machine\'s sshd port', async () => {
+    const target = makeTarget();
+    await target.activate();
+    expect(await target.handleRemote('laptop', { action: 'status' })).not.toHaveProperty('transports');
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    await target.setEnabled(true);
+    expect(await target.handleRemote('laptop', { action: 'status' })).toMatchObject({ authorized: false, transports: ['tunnel'] });
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    let notified = 0;
+    const stop = target.subscribe(() => { notified += 1; });
+    await enroll(target, 'laptop', KEY_A);
+    expect(notified).toBeGreaterThan(0);
+    expect(await target.tunnelPort('laptop')).toBe(22);
+    expect([target.tunnelAllowed('laptop'), target.tunnelAllowed('studio')]).toEqual([true, false]);
+
+    h.settings = { ...h.settings, revokedControllers: ['laptop'] };
+    expect(target.tunnelAllowed('laptop')).toBe(false);
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    h.settings = { ...h.settings, revokedControllers: [] };
+    expect(target.tunnelAllowed('laptop')).toBe(true);
+
+    h.sshdReachable = false;
+    target.networkChanged();
+    await settle(target);
+    expect(await target.handleRemote('laptop', { action: 'status' })).not.toHaveProperty('transports');
+    expect(target.tunnelAllowed('laptop')).toBe(false);
+    stop();
+    notified = 0;
+    h.sshdReachable = true;
+    target.networkChanged();
+    await settle(target);
+    expect(notified).toBe(0);
+    expect(target.tunnelAllowed('laptop')).toBe(true);
+  });
+});
+
 describe('SSH access target: keys', () => {
   it('enrolls idempotently, replaces the caller\'s own key without ending its sessions, and refuses a key another device holds', async () => {
     h.settings.sshAccessEnabled = true;

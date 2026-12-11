@@ -2248,6 +2248,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       name: getControllerName(deviceId),
     }),
     backgroundInvoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
+    streamInvoke: (deviceId, channel, args) => remoteInvoke(deviceId, channel, args, { noResultCache: true }),
     notifyChanged: () => broadcastSshDeviceHostsChanged(),
   });
   const stopSshAccessSettingsWatch = onDeviceLinkSettingChanged(() => {
