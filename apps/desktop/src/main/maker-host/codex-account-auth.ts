@@ -19,7 +19,7 @@ import { legacyCodexAccountHome } from './codex-account-path.js';
 
 function publishedFileIdentity(file: string): string | null {
   try {
-    const stat = fs.statSync(file, { bigint: true });
+    const stat = fs.lstatSync(file, { bigint: true });
     return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}`;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -36,7 +36,7 @@ function physicalDirectoryIdentity(dir: string, trustedRoot: string): string | n
       let current = root;
       for (const segment of relative.split(path.sep)) {
         current = path.join(current, segment);
-        if (!fs.lstatSync(current).isDirectory()) return null;
+        if (!fs.lstatSync(current, { bigint: true }).isDirectory()) return null;
       }
     } else if (fs.realpathSync.native(path.dirname(resolved)) !== path.dirname(resolved)) {
       return null;
@@ -48,10 +48,12 @@ function physicalDirectoryIdentity(dir: string, trustedRoot: string): string | n
   }
 }
 
-function closeQuietly(fd: number): void {
+function closeQuietly(fd: number): boolean {
   try {
     fs.closeSync(fd);
+    return true;
   } catch {
+    return false;
   }
 }
 
@@ -87,26 +89,39 @@ function readOwnedRegularFile(dir: string, trustedRoot: string, dirIdentity: str
 function restoreOwnedFileIfAbsent(dir: string, trustedRoot: string, dirIdentity: string | null, name: string, bytes: Buffer): void {
   if (dirIdentity === null || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return;
   const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = fs.constants;
-  let fd: number;
+  const staged = path.join(dir, `.${name}.${randomUUID()}.tmp`);
+  let opened: fs.BigIntStats | undefined;
+  const ownsStagedFile = () => {
+    if (!opened?.isFile() || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return false;
+    const current = fs.lstatSync(staged, { bigint: true });
+    return current.isFile() && current.dev === opened.dev && current.ino === opened.ino;
+  };
   try {
-    fd = fs.openSync(path.join(dir, name), O_WRONLY | O_CREAT | O_EXCL | (O_NOFOLLOW ?? 0), 0o600);
-  } catch {
-    return;
-  }
-  try {
-    fs.writeFileSync(fd, bytes);
+    const fd = fs.openSync(staged, O_WRONLY | O_CREAT | O_EXCL | (O_NOFOLLOW ?? 0), 0o600);
+    let closed: boolean;
+    try {
+      opened = fs.fstatSync(fd, { bigint: true });
+      if (!ownsStagedFile()) return;
+      fs.writeFileSync(fd, bytes);
+    } finally {
+      closed = closeQuietly(fd);
+    }
+    if (closed && ownsStagedFile()) fs.linkSync(staged, path.join(dir, name));
   } catch {
   } finally {
-    closeQuietly(fd);
+    try {
+      if (ownsStagedFile()) fs.unlinkSync(staged);
+    } catch {
+    }
   }
 }
 
 function removeOwnedEntry(dir: string, trustedRoot: string, dirIdentity: string | null, name: string): void {
   if (dirIdentity === null || physicalDirectoryIdentity(dir, trustedRoot) !== dirIdentity) return;
   const file = path.join(dir, name);
-  let stat: fs.Stats;
+  let stat: fs.BigIntStats;
   try {
-    stat = fs.lstatSync(file);
+    stat = fs.lstatSync(file, { bigint: true });
   } catch {
     return;
   }

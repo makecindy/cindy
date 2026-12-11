@@ -394,7 +394,7 @@ describe('native Codex account credentials', () => {
     expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
     expect(fs.existsSync(cache)).toBe(false);
   });
-  it('still reports a completed credential rollback when the optional cache restore fails', async () => {
+  it.each(['write', 'close'] as const)('keeps credential rollback successful and leaves no partial cache on %s failure', async (failure) => {
     const originalCredentials = state.raw;
     await loginCodexAccount('account-a', () => true);
     const home = codexAccountHome('account-a');
@@ -403,22 +403,32 @@ describe('native Codex account credentials', () => {
     state.raw = credential('person-b');
     const result = await loginCodexAccount('account-a', () => true);
     expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const publishedFiles = fs.readdirSync(home).sort();
     const open = fs.openSync.bind(fs);
+    const write = fs.writeFileSync.bind(fs);
     const close = fs.closeSync.bind(fs);
     const cacheFds = new Set<number>();
     vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
       const fd = open(target, flags ?? 'r', mode);
-      if (target === cache) cacheFds.add(fd);
+      if (target === cache || String(target).startsWith(path.join(home, '.models_cache.json.'))) cacheFds.add(fd);
       return fd;
     }) as typeof fs.openSync);
+    vi.spyOn(fs, 'writeFileSync').mockImplementation((target, bytes, options) => {
+      if (failure === 'write' && typeof target === 'number' && cacheFds.has(target)) {
+        write(target, '{"models":');
+        throw Object.assign(new Error('cache write failed'), { code: 'EIO' });
+      }
+      write(target, bytes, options);
+    });
     vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
       close(fd);
-      if (cacheFds.has(fd)) throw Object.assign(new Error('cache close failed'), { code: 'EIO' });
+      if (failure === 'close' && cacheFds.has(fd)) throw Object.assign(new Error('cache close failed'), { code: 'EIO' });
     });
     expect(result.rollbackCredentials?.()).toBe(true);
     expect(cacheFds.size).toBe(1);
     expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(originalCredentials);
     expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+    expect(fs.readdirSync(home).sort()).toEqual(publishedFiles);
   });
   it('never opens the model cache when an ancestor of the account directory is a link', async () => {
     await loginCodexAccount('account-a', () => true);
@@ -462,6 +472,22 @@ describe('native Codex account credentials', () => {
     expect(result.rollbackCredentials?.()).toBe(false);
     expect(fs.readFileSync(marker, 'utf8')).toBe('refresh_token_revoked');
     expect(fs.readFileSync(path.join(codexAccountHome('account-a'), 'auth.json'), 'utf8')).toBe(state.raw);
+  });
+  it.each(['disconnected', 'invalidated'])('rejects rollback when an absent %s marker has been replaced by a link', async (name) => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const marker = path.join(home, name);
+    fs.writeFileSync(marker, 'previous marker');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(fs.existsSync(marker)).toBe(false);
+    const missing = path.join(state.root, 'absent-marker');
+    fs.symlinkSync(missing, marker, 'file');
+    expect(result.rollbackCredentials?.()).toBe(false);
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(state.raw);
   });
   it.each([false, true])('resynchronizes rollback quota reads only for the original owner (owner changed: %s)', async (ownerChanged) => {
     await loginCodexAccount('account-a', () => true);
