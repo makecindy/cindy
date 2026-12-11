@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 链接",
     "moveUp": "上移",
-    "strip": "此差事所系之 PR"
+    "strip": "此差事所系之 PR",
+    "capsule": {
+      "short": {
+        "failed": "查验未成",
+        "conflict": "有冲突",
+        "pending": "查验方行",
+        "passed": "查验已过",
+        "open": "开放",
+        "draft": "草",
+        "unavailable": "尚未取状态",
+        "merged": "已并",
+        "closed": "已阖"
+      },
+      "pendingProgress": "查验方行 {{completed}}/{{total}}",
+      "all": {
+        "failed": "查验皆未成",
+        "conflict": "皆有冲突",
+        "pending": "查验方行",
+        "passed": "查验皆过",
+        "open": "皆开放",
+        "draft": "皆为草",
+        "unavailable": "尚未取状态",
+        "merged": "皆已并",
+        "closed": "皆已阖"
+      },
+      "count": {
+        "failed": "{{count}} 个查验未成",
+        "conflict": "{{count}} 个有冲突",
+        "pending": "{{count}} 个查验方行",
+        "passed": "{{count}} 个查验已过",
+        "open": "{{count}} 个开放",
+        "draft": "{{count}} 个草",
+        "unavailable": "{{count}} 个未取状态",
+        "merged": "{{count}} 个已并",
+        "closed": "{{count}} 个已阖"
+      },
+      "accessibilityLabel_one": "{{count}} 个 PR，{{summary}}",
+      "accessibilityLabel_other": "{{count}} 个 PR，{{summary}}",
+      "expandHint": "展 PR 卡片",
+      "collapse": "收 PR 卡片"
+    }
   },
   "paneResize": {
     "label": "分栏之宽",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "欲自此机近录去「{{name}}」乎？既有任务及磁碟档案皆无损。",
     "removeRecentDirAction": "去之",
     "removeRecentDirFailed": "去近录未成",
+    "projectListIncomplete": "案录或有阙遗",
+    "projectListRetry": "再试",
+    "projectListRetryLabel": "复读案录",
     "recentDirRemoved": "已自近录去之"
   },
   "menu": {
@@ -782,6 +825,7 @@
     "legacyPlanRecovery": "此机暂不支持于计划模式下复原待遣之讯。请阖计划模式，或更新机上之 Cindy 后再试",
     "creationRecoveryRequired": "请先重试立差事，再删首讯；此讯尚存后续诸讯所需之差事复原信息。",
     "confirmationRequired": "此机暂不能确认是否收得此讯。请核对讯之记录，或更新机上之 Cindy 后再试。",
+    "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
     "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
     "taskInactive": "此差事今不能收讯。",
     "inputNotSupported": "此机尚不能向此差事传此类之讯。",

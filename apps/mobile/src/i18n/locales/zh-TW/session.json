@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR 或 GitLab MR 連結",
     "moveUp": "上移",
-    "strip": "本任務關聯的 PR"
+    "strip": "本任務關聯的 PR",
+    "capsule": {
+      "short": {
+        "failed": "檢查失敗",
+        "conflict": "有衝突",
+        "pending": "檢查中",
+        "passed": "檢查通過",
+        "open": "已開啟",
+        "draft": "草稿",
+        "unavailable": "尚未取得狀態",
+        "merged": "已合併",
+        "closed": "已關閉"
+      },
+      "pendingProgress": "檢查中 {{completed}}/{{total}}",
+      "all": {
+        "failed": "檢查都失敗",
+        "conflict": "都有衝突",
+        "pending": "檢查中",
+        "passed": "檢查都已通過",
+        "open": "都已開啟",
+        "draft": "都是草稿",
+        "unavailable": "尚未取得狀態",
+        "merged": "都已合併",
+        "closed": "都已關閉"
+      },
+      "count": {
+        "failed": "{{count}} 個檢查失敗",
+        "conflict": "{{count}} 個有衝突",
+        "pending": "{{count}} 個檢查中",
+        "passed": "{{count}} 個檢查通過",
+        "open": "{{count}} 個已開啟",
+        "draft": "{{count}} 個草稿",
+        "unavailable": "{{count}} 個尚未取得狀態",
+        "merged": "{{count}} 個已合併",
+        "closed": "{{count}} 個已關閉"
+      },
+      "accessibilityLabel_one": "{{count}} 個 PR，{{summary}}",
+      "accessibilityLabel_other": "{{count}} 個 PR，{{summary}}",
+      "expandHint": "展開 PR 卡片",
+      "collapse": "收起 PR 卡片"
+    }
   },
   "paneResize": {
     "label": "分欄寬度",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "從這台電腦的最近目錄清單中移除「{{name}}」？不會刪除既有任務或磁碟檔案。",
     "removeRecentDirAction": "移除",
     "removeRecentDirFailed": "移除最近目錄失敗",
+    "projectListIncomplete": "專案列表可能不完整",
+    "projectListRetry": "重試",
+    "projectListRetryLabel": "重新讀取專案列表",
     "recentDirRemoved": "已從最近目錄移除"
   },
   "menu": {
@@ -782,6 +825,7 @@
     "legacyPlanRecovery": "這臺電腦暫不支援在計畫模式下恢復待傳訊息。請關閉計畫模式，或更新電腦上的 Cindy 後重試。",
     "creationRecoveryRequired": "請先重試建立任務，再刪除首則訊息；這則訊息仍保存著後續訊息所需的任務恢復資訊。",
     "confirmationRequired": "電腦暫時無法確認是否收到這則訊息。請核對訊息記錄，或更新電腦上的 Cindy 後重試。",
+    "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
     "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
     "taskInactive": "這個任務目前無法接收訊息。",
     "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",

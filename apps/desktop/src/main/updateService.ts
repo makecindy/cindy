@@ -1,3 +1,4 @@
+import { holdSleepDecision, isSleepWorkHeld } from './sleepAware.js';
 import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -78,6 +79,7 @@ import {
 import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
+import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { buildMacOSUpdateScript } from './updateScriptMacOS';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
@@ -386,6 +388,7 @@ async function hasBusyTasks(): Promise<boolean> {
 }
 
 async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
   const initialSettings = readAutoUpdateSettings();
   if (!initialSettings.autoRelaunchOnIdle) return 'disabled';
   if (isDev()) return 'dev';
@@ -399,6 +402,7 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
     return 'outside-update-window';
   }
   const hasBusyTasksNow = await hasBusyTasks();
+  if (isSleepWorkHeld()) return 'busy';
 
   const currentSettings = readAutoUpdateSettings();
   const enabled = currentSettings.autoRelaunchOnIdle;
@@ -443,6 +447,7 @@ function getScheduledRelaunchBlockReasonForCurrentState(): AutoRelaunchBlockReas
 }
 
 async function getStartupRelaunchBlockReason(): Promise<AutoRelaunchBlockReason | null> {
+  if (isSleepWorkHeld()) return 'busy';
   if (isDev()) return 'dev';
   if (currentStatus !== 'ready') return 'not-ready';
   if (hasUserActionInstallBlocker()) return 'not-ready';
@@ -479,9 +484,16 @@ interface AutoRelaunchRequestResult {
 
 type AutoRelaunchPolicy = 'idle' | 'startup' | 'scheduled';
 
+function holdScheduledRelaunchForSleep(stage: 'due' | 'request' | 'apply'): boolean {
+  return holdSleepDecision('would-hold', { source: 'scheduled-relaunch', stage });
+}
+
 async function readAutoRelaunchBlockReason(policy: AutoRelaunchPolicy): Promise<AutoRelaunchBlockReason | null> {
   if (policy === 'startup') return getStartupRelaunchBlockReason();
-  if (policy === 'scheduled') return getScheduledRelaunchBlockReasonForCurrentState();
+  if (policy === 'scheduled') {
+    if (holdScheduledRelaunchForSleep('request')) return 'busy';
+    return getScheduledRelaunchBlockReasonForCurrentState();
+  }
   return getAutoRelaunchBlockReasonForCurrentState();
 }
 
@@ -523,14 +535,11 @@ async function requestAutoRelaunch(
       return { accepted: false, blockReason: 'not-ready' };
     }
 
+    if (isSleepWorkHeld()) return { accepted: false, blockReason: 'busy' };
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    if (policy === 'idle') {
-      void executeRelaunch(theme, { deferIfSubagentActive: true });
-    } else {
-      void executeRelaunch(theme);
-    }
+    void executeRelaunch(theme, { autoPolicy: policy });
     return { accepted: true };
   } finally {
     autoRelaunchDecisionDepth = Math.max(0, autoRelaunchDecisionDepth - 1);
@@ -623,7 +632,7 @@ function evaluateScheduledRelaunch(nowMs = Date.now()): void {
   if (step.arm && step.arm.dueAtMs !== previousArm?.dueAtMs) {
     log.info('scheduled relaunch armed for %s', new Date(step.arm.dueAtMs).toString());
   }
-  if (step.decision === 'missed') {
+  if (step.decision === 'missed' || (step.decision === 'fire' && holdScheduledRelaunchForSleep('due'))) {
     log.info('scheduled relaunch time passed while the computer was asleep or Cindy was not checking; waiting for the next selected day');
   } else if (step.decision === 'fire') {
     void runScheduledRelaunch();
@@ -683,12 +692,7 @@ export function getUpdateStatus(): UpdateStatus {
 }
 
 export function isUpdateRelaunchImminent(): boolean {
-  if (isRelaunching || autoRelaunchInProgress) return true;
-  if (currentStatus !== 'downloading' && currentStatus !== 'ready') return false;
-  if (isDev()) return false;
-  if (hasUserActionInstallBlocker()) return false;
-  if (!canApplyUnattendedAppUpdateNow()) return false;
-  return readAutoUpdateSettings().autoRelaunchOnIdle;
+  return isRelaunching || autoRelaunchInProgress;
 }
 
 export function setUpdateAutoRelaunchBusyProbe(
@@ -1513,6 +1517,7 @@ function executeUpdateWindows(zipPath: string, theme: 'light' | 'dark'): void {
 function forceQuit(): void {
   log.info('forceQuit() — destroying windows and exiting');
   noteExpectedExit('update-relaunch');
+  freezeSessionActiveTurnMarkers();
   disposeAndroidAdb();
   requestStopAllPiSubagentRunsSync(path.join(app.getPath('userData'), 'pi-agent-home'), {
     hostPid: process.pid,
@@ -1769,7 +1774,7 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
 
 interface RelaunchOptions {
   shouldProceed?: () => boolean;
-  deferIfSubagentActive?: boolean;
+  autoPolicy?: AutoRelaunchPolicy;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
@@ -1885,7 +1890,7 @@ async function executeRelaunchUnguarded(
   }
 
   const subagentGate = await reclaimSubagentRunnersForRelaunch({
-    deferIfActive: options?.deferIfSubagentActive,
+    deferIfActive: options?.autoPolicy === 'idle',
   });
   if (subagentGate === 'deferred') {
     log.info(
@@ -1906,7 +1911,11 @@ async function executeRelaunchUnguarded(
     return;
   }
 
-  if (options?.shouldProceed && !options.shouldProceed()) {
+  const autoPolicy = options?.autoPolicy;
+  const sleepHeld = autoPolicy === 'scheduled'
+    ? holdScheduledRelaunchForSleep('apply')
+    : autoPolicy !== undefined && isSleepWorkHeld();
+  if (sleepHeld || (options?.shouldProceed && !options.shouldProceed())) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
     isRelaunching = false;
     autoRelaunchInProgress = false;

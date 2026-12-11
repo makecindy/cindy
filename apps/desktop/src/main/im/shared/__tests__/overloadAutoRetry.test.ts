@@ -859,4 +859,49 @@ describe('createChannelModelGroupOverloadFallback', () => {
       unbindDisabled();
     }
   });
+
+  it('retries upstream-server-error on the same source twice before switching model group in IM channels', () => {
+    const errorData = {
+      reason: 'upstream-server-error',
+      message: 'The upstream model service returned a server error.',
+    };
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    })).toMatchObject({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 2,
+    });
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 2,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      cause: 'overload',
+      accountUnavailable: false,
+      forceContinuation: true,
+    });
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      allowBotFallback: true,
+    });
+  });
 });

@@ -14,6 +14,7 @@ import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, isAgentNet
 import { MobileAgentNetEngine } from './agentNetNative';
 import type { createMobileAgentNetWebRtc } from './agentNetWebRtc';
 import { ensureMobileAgentNetIdentity, clearMobileAgentNetIdentity, currentMobileAgentNetIdentity, type MobileAgentNetEnrollmentOptions } from './agentNetIdentity';
+import { resetMobileAgentNetMediaRoutes } from './agentNetMediaRouteStore';
 import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption, setMobileAgentNetPreferences, subscribeMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { clearMobileAgentNetNotifications, clearMobileAgentNetNotificationDelivery, refreshMobileAgentNetNotificationPreferences,
   mobileAgentNetNotificationScope, mutateMobileAgentNetNotificationRegistration, updateMobileAgentNetNotificationTrust,
@@ -58,12 +59,11 @@ export function clearMobileAgentNetIdentityRefusal(): void {
   clearMobileAgentNetRefusal();
   membership.reset();
 }
-function isMobileIdentityRefusal(error: unknown): boolean {
+function isMobileIdentityRefusal(error: unknown, requireExplicitReason = false): boolean {
   const message = error instanceof Error ? error.message : '';
   const status = (error as { status?: unknown } | null)?.status;
   const code = (error as { code?: unknown } | null)?.code;
-  return /^AGENT_NET_UPGRADE_(401|403)$/.test(message)
-    || status === 401 || status === 403
+  return (!requireExplicitReason && (/^AGENT_NET_UPGRADE_(401|403)$/.test(message) || status === 401 || status === 403))
     || code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
     || code === 'DEVICE_REVOKED';
 }
@@ -144,6 +144,8 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
     rememberedDirect.clear();
     lastKnownLocalIp = null;
   }
+  resetMobileAgentNetMediaRoutes();
+  currentMobileAgentNetIdentity()?.api.resetMediaRoutes();
   const socket = live();
   if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
 }
@@ -483,7 +485,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
   let rtc: ReturnType<typeof createMobileAgentNetWebRtc>;
   try {
     const socket = await AgentNetSocket.openWithBindings({
-      client: identity.api, assertCurrent: guard, userId: owner.accountId,
+      client: identity.api, assertCurrent: guard, userId: owner.accountId, verifyUpgradeRefusal: official,
       cachedDirectory, directoryExpiresAt: cached?.expiresAt,
       ...(initialCandidates.size > 0 ? { initialCandidates, deferRelay: true } : {}),
       ...(official ? { peerRule: membership.rule() } : {}),
@@ -685,7 +687,7 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
         if (!scopeCurrent() || current?.socket !== socket || mobileAgentNetIdentityRefused() || socket.relayConnected?.() !== false) return;
         try { await identity.api.directory!(); }
         catch (error) {
-          if (!scopeCurrent() || current?.socket !== socket || !isMobileIdentityRefusal(error)) return;
+          if (!scopeCurrent() || current?.socket !== socket || !isMobileIdentityRefusal(error, official)) return;
           if (official && isRevocation(error)) turnOffMobileAgentNetAfterRemoval();
           if (noteMobileIdentityRefused(refusalReason(error))) socket.close(1006);
           else if (official && isRevocation(error)) socket.close(4410);
@@ -697,6 +699,9 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     rtc?.dispose();
     if (mobileWebRtc === rtc) mobileWebRtc = undefined;
     await engine.destroy();
+    if (official && scopeCurrent() && isRevocation(error) && mobileAgentNetRequiresEncryption()) {
+      throw new DeviceLinkRegistrationRemovedError();
+    }
     if (scopeCurrent() && isMobileIdentityRefusal(error)) noteMobileIdentityRefused(refusalReason(error));
     throw error;
   }

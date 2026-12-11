@@ -9,11 +9,13 @@ export const companionProfileFamily = {
   family: 'companion-profile',
   ports: { companionProfile: 'lazy' },
   replyChannels: [
+    'local-db:bots:create',
     'local-db:bots:create-canonical-session',
     'local-db:bots:history',
     'local-db:bots:search-history',
     'local-db:bots:owns-project',
     'local-db:bots:project-repository',
+    'local-db:bots:retry-invitation',
   ],
   replyScope: ctx => captureCompanionProfileReplyScope(ctx.companionProfile),
   resultFields: {

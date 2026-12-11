@@ -191,7 +191,7 @@
     "checking": "Wird geprüft",
     "checkingAccessibility": "Suche nach Updates",
     "testFlightCheckingAccessibility": "Suche nach Inhaltsupdates",
-    "testFlightUpdateManaged": "Installiere neue Test-Builds über TestFlight.",
+    "testFlightUpdateManaged": "Installiere neue Test-Builds über TestFlight. Aktiviere dort automatische Updates für stille Hintergrund-Aktualisierungen.",
     "testFlightNoContentUpdate": "Kein Inhaltsupdate verfügbar.",
     "testFlightContentUpdateUnavailable": "Dieser Build kann nicht nach Inhaltsupdates suchen.",
     "googlePlayUpdateManaged": "Aktualisiere über Google Play auf neue Versionen.",
@@ -698,5 +698,41 @@
     "sectionTitle": "Community",
     "officialGroupLabel": "Cindy-Community",
     "officialGroupHint": "Tritt der offiziellen Gruppe in Cindy bei, um Feedback und Tipps mit dem Team und anderen Benutzern zu teilen."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnose & Feedback",
+    "toggle": "Absturz- und Fehlerdiagnosen senden",
+    "footer": "In Store-Versionen standardmäßig aus, in TestFlight-, Beta- und Canary-Builds standardmäßig an. Du kannst es jederzeit ausschalten. Gesendet werden nur anonymisierte Fehlertypen, Fehlercodes und Zähler – niemals deine Chats, Anhänge oder die detaillierten Debug-Logs auf diesem Telefon.",
+    "unconfigured": "Diagnose-Upload ist in diesem Build nicht verfügbar.",
+    "status": {
+      "idle": "Keine Diagnosen in der Warteschlange",
+      "uploading": "Wird gesendet…",
+      "pending": "{{n}} wartend",
+      "lastUpload": "Zuletzt gesendet {{time}}",
+      "lastUploadCode": "Zuletzt gesendet {{time}} · #{{code}}",
+      "waitingNetwork": "Wird gesendet, sobald du online bist"
+    },
+    "snapshot": "Status-Snapshot senden",
+    "upload": "Diagnosen hochladen",
+    "sending": "Wird gesendet…",
+    "enabledFeedback": "An. Bei Abstürzen und Fehlern werden Diagnosen automatisch gesendet.",
+    "disabledFeedback": "Aus. Wartende Diagnosen auf diesem Telefon wurden gelöscht.",
+    "saveFailed": "Einstellung konnte nicht gespeichert werden. Nach einem Neustart gilt eventuell der alte Wert.",
+    "result": {
+      "uploaded": "Gesendet. Referenz #{{code}}",
+      "uploadedCopied": "Gesendet. Referenz #{{code}} kopiert",
+      "uploadedNoCode": "Gesendet",
+      "queuedOffline": "Keine Verbindung. Wird gesendet, sobald du online bist.",
+      "queuedRetry": "Noch nicht gesendet. Wird automatisch erneut versucht.",
+      "offline": "Keine Verbindung. Versuche es erneut, wenn du online bist.",
+      "unconfigured": "Diagnose-Upload ist in diesem Build nicht verfügbar.",
+      "consentRequired": "Akzeptiere die Datenschutzerklärung, bevor du Diagnosen hochlädst.",
+      "consentUnknown": "Deine Datenschutzeinwilligung konnte nicht bestätigt werden. Versuche es gleich erneut.",
+      "authPending": "Anmeldung wird noch geprüft. Versuche es gleich erneut.",
+      "busy": "Wird bereits gesendet. Bitte warten.",
+      "disabled": "Schalte zuerst die Absturz- und Fehlerdiagnosen ein.",
+      "failed": "Senden fehlgeschlagen. Versuche es später erneut."
+    }
+
   }
 }

@@ -14,6 +14,7 @@ import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
+import type { HookRunOutcome } from '../dispatcher';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
 
 const h = vi.hoisted(() => {
@@ -2966,6 +2967,81 @@ describe('进度快照(turn.progress 链路)', () => {
     }
   });
 
+  it('任务进度清单与日常工具流水区分输出，并在终稿 process 记录中保留最终计划', async () => {
+    setMainLocale('zh-CN');
+    vi.useFakeTimers();
+    try {
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
+        makeManualSession(opts.id ?? 'sess-plan'),
+      );
+      const frames: Array<{ text: string; meta?: { textWithoutPlan: string; plan: unknown } }> = [];
+      const runner = createMakerHookSessionRunner({ log });
+      const p = runner.run(
+        baseReq({
+          source: { im: 'feishu' },
+          onProgress: (text, meta) => {
+            frames.push({ text, meta });
+          },
+        }),
+      );
+      await flush();
+      const cb = h.eventCbs.get('sess-new')!;
+      expect(cb).toBeTypeOf('function');
+
+      cb({
+        type: 'tool_use',
+        data: {
+          toolUseId: 'plan:t-hook',
+          toolName: 'update_plan',
+          input: {
+            plan: [
+              { step: '准备环境', status: 'completed' },
+              { step: '运行核对', status: 'in_progress' },
+            ],
+          },
+        },
+      });
+      cb({
+        type: 'tool_use',
+        data: { toolUseId: 'read-1', toolName: 'Read', input: { file_path: 'D:/repo/a.ts' } },
+      });
+      await vi.advanceTimersByTimeAsync(1500);
+
+      expect(frames.length).toBeGreaterThanOrEqual(1);
+      const latest = frames.at(-1)!;
+      expect(latest.text).toContain('**1/2 · 运行核对**');
+      expect(latest.text).toContain('☑ 准备环境');
+      expect(latest.text).toContain('◉ **运行核对**');
+      expect(latest.text).toContain('\n\n---\n⚙️ ');
+      expect(latest.meta?.plan).toEqual({
+        title: '1/2 · 运行核对',
+        items: [
+          { content: '准备环境', status: 'completed' },
+          { content: '运行核对', status: 'in_progress' },
+        ],
+      });
+      expect(latest.meta?.textWithoutPlan).toContain('> ▸ 读取 a.ts');
+      expect(latest.meta?.textWithoutPlan).not.toContain('☑ 准备环境');
+
+      cb({ type: 'text', data: { text: '全部完成。', isFinal: true } });
+      cb({
+        type: 'done',
+        data: {
+          plan: [
+            { step: '准备环境', status: 'completed' },
+            { step: '运行核对', status: 'completed' },
+          ],
+        },
+      });
+      const outcome = await p;
+      expect(outcome.status).toBe('ok');
+      expect(outcome.process?.plan?.title).toBe('2/2 · 运行核对');
+      expect(outcome.process?.lines).toEqual(['✓ 读取 a.ts']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('官方 Telegram 运行中累计多段正文，done 立即冲刷节流窗里的最后答案', async () => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();
@@ -5447,13 +5523,13 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
 
   function watchReq(overrides?: Partial<Record<string, unknown>>) {
     const events: string[] = [];
-    const ends: Array<{ status: string; finalText: string; errorMessage: string | null }> = [];
+    const ends: HookRunOutcome[] = [];
     const req = {
       sessionId: 'sess-live',
       workingDir: 'D:/repo',
       onClaim: () => events.push('claim'),
       onProgress: (text: string) => events.push(`progress:${text}`),
-      onEnd: (o: { status: string; finalText: string; errorMessage: string | null }) => {
+      onEnd: (o: HookRunOutcome) => {
         events.push(`end:${o.status}`);
         ends.push(o);
       },
@@ -5526,6 +5602,42 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       expect(outcome.attachments).toHaveLength(1);
       expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));
     } finally { snapshot.mockRestore(); read.mockRestore(); }
+  });
+
+  it('returns the continuation process record so official final delivery keeps the plan', async () => {
+    h.listMessagesForAgentHandoff.mockResolvedValueOnce([
+      {
+        clientId: 'plan-1',
+        role: 'tool_use',
+        content: { toolName: 'TaskCreate', input: { subject: '续跑任务' }, toolUseId: 'task-create-1' },
+        createdAt: 1_700_000_000_000,
+        agentMeta: null,
+      },
+      {
+        clientId: 'result-1',
+        role: 'tool_result',
+        content: { toolUseId: 'task-create-1', result: 'Task #1 created successfully: 续跑任务' },
+        createdAt: 1_700_000_001_000,
+        agentMeta: null,
+      },
+    ]);
+    fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+    const onEnd = vi.fn();
+    const runner = createMakerHookSessionRunner({ log });
+    runner.watchContinuation!(watchReq({ onEnd }).req as never);
+    await vi.waitFor(() => expect(h.listMessagesForAgentHandoff).toHaveBeenCalled());
+    await flush();
+    const emit = h.eventCbs.get('sess-live')!;
+    emit({
+      type: 'tool_use',
+      data: { toolName: 'TaskUpdate', toolUseId: 'task-update-1', input: { taskId: '1', status: 'in_progress' } },
+    });
+    emit({ type: 'text', data: { text: '续跑结果', isFinal: true } });
+    emit({ type: 'done', data: null });
+    await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+    expect(onEnd.mock.calls[0]![0].process?.plan?.items).toEqual([
+      { content: '续跑任务', status: 'in_progress' },
+    ]);
   });
 
   it('does not stat a rejected hostless network image while finalizing the reply', async () => {
@@ -5894,6 +6006,52 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     expect(events).toEqual(['claim', 'end:error']);
     expect(ends[0]?.errorMessage).toBe('又崩了');
     expect(ends[0]?.finalText).toBe('');
+  });
+
+  it('续跑轮失败时先等历史计划就绪再收口', async () => {
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    h.listMessagesForAgentHandoff.mockImplementationOnce(async () => {
+      await historyGate;
+      return [
+        {
+          clientId: 'plan-1',
+          role: 'tool_use',
+          content: { toolName: 'TaskCreate', input: { subject: '续跑任务' }, toolUseId: 'task-create-1' },
+          createdAt: 1_700_000_000_000,
+          agentMeta: null,
+        },
+        {
+          clientId: 'result-1',
+          role: 'tool_result',
+          content: { toolUseId: 'task-create-1', result: 'Task #1 created successfully: 续跑任务' },
+          createdAt: 1_700_000_001_000,
+          agentMeta: null,
+        },
+      ];
+    });
+    fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+    const runner = createMakerHookSessionRunner({ log });
+    const { req, ends } = watchReq();
+    runner.watchContinuation!(req as never);
+    const emit = h.eventCbs.get('sess-live')!;
+    emit({
+      type: 'tool_use',
+      data: { toolName: 'TaskUpdate', toolUseId: 'task-update-1', input: { taskId: '1', status: 'completed' } },
+    });
+    emit({ type: 'tool_result_full', data: { toolUseId: 'task-update-1', fullText: 'Updated task #1' } });
+    h.eventCbs.get('sess-live')!({ type: 'error', data: { message: '又崩了', isTerminal: true } });
+    await flush();
+    expect(ends).toHaveLength(0);
+
+    releaseHistory();
+    await vi.waitFor(() => expect(ends).toHaveLength(1));
+    expect(ends[0]?.status).toBe('error');
+    expect(ends[0]?.process?.plan?.items).toEqual([
+      { content: '续跑任务', status: 'completed' },
+    ]);
   });
 
   it('认领之后被撤销 -> 必须收口(否则渠道消息停在假的进行中)', async () => {

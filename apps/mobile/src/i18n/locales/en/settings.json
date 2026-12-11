@@ -191,7 +191,7 @@
     "checking": "Checking…",
     "checkingAccessibility": "Checking for updates",
     "testFlightCheckingAccessibility": "Checking for content updates",
-    "testFlightUpdateManaged": "Install new test builds from TestFlight.",
+    "testFlightUpdateManaged": "Install new test builds from TestFlight. Turn on Automatic Updates in TestFlight to update quietly in the background.",
     "testFlightNoContentUpdate": "No content update available.",
     "testFlightContentUpdateUnavailable": "This build can’t check for content updates.",
     "googlePlayUpdateManaged": "Update to new versions from Google Play.",
@@ -698,5 +698,40 @@
     "sectionTitle": "Community",
     "officialGroupLabel": "Cindy Community",
     "officialGroupHint": "Join the official group chat to share feedback and tips with the team and other users."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnostics & feedback",
+    "toggle": "Send crash and error diagnostics",
+    "footer": "Off by default in store releases and on by default in TestFlight, Beta and Canary builds. You can turn it off anytime. Only redacted error types, error codes and counts are sent—never your chats, attachments or the detailed debug logs on this phone.",
+    "unconfigured": "Diagnostic upload is unavailable in this build.",
+    "status": {
+      "idle": "No diagnostics waiting",
+      "uploading": "Sending…",
+      "pending": "{{n}} waiting",
+      "lastUpload": "Last sent {{time}}",
+      "lastUploadCode": "Last sent {{time}} · #{{code}}",
+      "waitingNetwork": "Will resend when back online"
+    },
+    "snapshot": "Send status snapshot",
+    "upload": "Upload diagnostics",
+    "sending": "Sending…",
+    "enabledFeedback": "On. Crashes and errors will send diagnostics automatically.",
+    "disabledFeedback": "Off. Diagnostics waiting on this phone were cleared.",
+    "saveFailed": "Couldn’t save this setting. It may revert after a restart.",
+    "result": {
+      "uploaded": "Sent. Reference #{{code}}",
+      "uploadedCopied": "Sent. Reference #{{code}} copied",
+      "uploadedNoCode": "Sent",
+      "queuedOffline": "No connection. It will be sent when you’re back online.",
+      "queuedRetry": "Not sent yet. It will retry automatically.",
+      "offline": "No connection. Try again when you’re online.",
+      "unconfigured": "Diagnostic upload is unavailable in this build.",
+      "consentRequired": "Accept the Privacy Policy before uploading diagnostics.",
+      "consentUnknown": "Couldn’t confirm your privacy consent. Try again shortly.",
+      "authPending": "Still confirming your sign-in. Try again shortly.",
+      "busy": "Already sending. Try again in a moment.",
+      "disabled": "Turn on crash and error diagnostics first.",
+      "failed": "Couldn’t send. Try again later."
+    }
   }
 }
