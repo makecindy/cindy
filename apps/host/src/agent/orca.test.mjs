@@ -28,6 +28,8 @@ import { createOrcaMcpServer } from '@cindy/mcps';
 
 import { commitVolatileAppSession, getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
+import { createOrcaSavedTeamsJsonService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsJsonCore.ts';
 import { MAKER_PUSH, MAKER_INVOKE } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
@@ -68,7 +70,8 @@ import { initializeOrcaAcrossDesktopRelease } from '../test-support/orca-permiss
 import { assertTeamStartCancelledDuringPermissionReload } from '../test-support/orca-team-start-cancellation.ts';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostOrca } from './orca.ts';
-import { createHostOrcaMcp } from './orca-mcp.ts';
+import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './orca-mcp.ts';
+import { createHostGroupToolAuthority } from './group-execution-local.ts';
 import { createHostProfileCoexistenceMonitor, createHostProfileHoldInput } from './profile-coexistence.ts';
 import { dispatchFactsForTurn, noteLeadDispatchFact } from '../../../desktop/src/main/maker-ipc/orcaDispatchClaims.ts';
 import { createHostRemoteWorker } from './orca-remote-worker.ts';
@@ -162,8 +165,8 @@ async function openController(url, id, topics, trace = []) {
   }
 }
 
-async function fromAgent(mcp, id, name, args) {
-  const server = createOrcaMcpServer(mcp.deps, { sessionId: id, agentKind: 'codex', workingDir: '/tmp',
+async function fromAgent(mcp, id, name, args, sessionInstanceId) {
+  const server = createOrcaMcpServer(mcp.deps, { sessionId: id, sessionInstanceId, agentKind: 'codex', workingDir: '/tmp',
     mcpCallerAttested: true, mcpCallerKind: 'root' });
   const client = new Client({ name: 'orca-test', version: '0.0.0' });
   const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
@@ -191,6 +194,86 @@ function orcaDatabase(sql) {
     CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);`);
   return createDbClientForHandle({ db: sql, drizzle: drizzle(sql) });
 }
+
+test('Host saved-team tools refresh the captured group input and do not delete after revocation', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-orca-saved-teams-'));
+  const sql = new Database(':memory:');
+  const db = orcaDatabase(sql);
+  setCurrentDbClient(db, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient(db);
+    sql.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const id = 'group-lead', instance = 'group-lead-instance', groupInputId = 'group-input';
+  const now = Date.now();
+  await db.drizzle.insert(sessions).values({
+    id, title: id, status: 'active', source: 'desktop', workspaceKind: 'project', workingDir: profile,
+    agentKind: 'codex', model: model.id, providerId: provider.id, effort: 'medium', permissionMode: 'auto',
+    createdAt: now, updatedAt: now,
+  });
+  const groupTools = createHostGroupToolAuthority(key => key);
+  let serverAllows = true;
+  const validate = t.mock.fn(async () => {
+    if (!serverAllows) throw groupTools.deny();
+  });
+  groupTools.registerGroupToolAuthority(id, {
+    botId: 'group-bot', mode: 'owner', sourceGroup: { groupId: 'group' }, validate, isCurrent: () => true,
+  }, groupInputId);
+  const captureAccountInput = (sessionId, sessionInstanceId) => captureHostSavedTeamsAccountInput({
+    current: () => true,
+    input: {
+      acceptedInputProvenance: () => ({ clientId: groupInputId }),
+      activeGroupInput: () => groupInputId,
+      canSettleTurnControls: () => true,
+      isActiveInputAccountScoped: () => true,
+    },
+    readSessionInstance: () => instance,
+    groupTools,
+  }, sessionId, sessionInstanceId);
+  const updates = t.mock.fn();
+  const service = createOrcaSavedTeamsJsonService({
+    profileDir: profile, owner: () => ({ dataOwnerId: ownerId, ownerGeneration: 1 }), canImport: false, onChange: updates,
+  });
+  const apply = t.mock.method(service(), 'apply');
+  let revokeAtConfirm = false;
+  const confirmDelete = t.mock.fn(async () => {
+    if (revokeAtConfirm) {
+      assert.ok(groupTools.readOwnerSource(id, groupInputId), 'local authority is still current');
+      assert.equal(validate.mock.callCount(), 9, 'only the admission check has run during confirmation');
+      serverAllows = false;
+    }
+    return true;
+  });
+  const mcp = createHostOrcaMcp({
+    orca: { team: {}, remoteWorkers: {}, captureAuthority: () => () => {}, async admitLead() {}, bindRestoredReportAcceptance() {} },
+    savedTeams: { service, captureAccountInput, confirmDelete },
+  });
+  const call = (name, args = {}) => fromAgent(mcp, id, name, args, instance);
+  const save = () => call('save_team', {
+    name: 'Review team', members: [{ role: 'reviewer', agent: 'codex', model: model.id, provider_id: provider.id }],
+  });
+  const remove = team => call('delete_saved_team', { saved_team_id: team.saved_team_id, expected_revision: team.revision });
+  assert.deepEqual(await call('list_saved_teams'), { ok: true, saved_teams: [] });
+  assert.equal(validate.mock.callCount(), 2);
+  const first = await save();
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(validate.mock.callCount(), 4);
+  assert.equal((await remove(first.saved_team)).ok, true);
+  assert.equal(validate.mock.callCount(), 6);
+
+  const second = await save();
+  assert.equal(second.ok, true, JSON.stringify(second));
+  assert.equal(validate.mock.callCount(), 8);
+  const file = ownerScopedPath(profile, ownerId, 'orca-saved-teams.json');
+  const before = await fs.readFile(file, 'utf8');
+  revokeAtConfirm = true;
+  assert.equal((await remove(second.saved_team)).errorCode, 'OWNER_SCOPE_CHANGED');
+  assert.equal(validate.mock.callCount(), 10);
+  assert.equal(apply.mock.callCount(), 3);
+  assert.equal(updates.mock.callCount(), 3);
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+});
 
 test('controllers share the authoritative Orca team, permission decisions and persisted report delivery', async t => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-orca-'));

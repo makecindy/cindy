@@ -242,7 +242,7 @@ import { reconcileSavepointRefsForDeletedSessions } from '../../desktop/src/main
 import { createHostMcpRuntime } from './agent/mcp-runtime.js';
 import { getHostOrcaSavedTeamsService } from './assembly/orca-saved-teams.js';
 import { createTaskActionConfirmation } from '../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
-import { createHostOrcaMcp } from './agent/orca-mcp.js';
+import { captureHostSavedTeamsAccountInput, createHostOrcaMcp } from './agent/orca-mcp.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession } from '../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { onProviderDisableChange, readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
 import { readProviderRunLocation } from '../../desktop/src/main/maker-host/provider-run-location-store.js';
@@ -1426,16 +1426,17 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     approval: orcaWorkerApproval,
     ...(hostSavedTeamsToolsEnabled(layout, process.env.VITE_CINDY_ORCA_TEAM_MODE) ? { savedTeams: {
       service: () => getHostOrcaSavedTeamsService(hostAssemblyContext),
-      captureAccountInput(id: string, instance: string) {
-        const inputId = inputQueue.acceptedInputProvenance(id)?.clientId;
-        const groupInput = inputQueue.activeGroupInput(id);
-        if (!inputId) return;
-        return () => toolOwnerCurrent() && inputQueue.canSettleTurnControls() &&
-          inputQueue.acceptedInputProvenance(id)?.clientId === inputId &&
-          inputQueue.activeGroupInput(id) === groupInput &&
-          (!groupInput || Boolean(hostGroupTools.readOwnerSource(id, groupInput))) &&
-          inputQueue.isActiveInputAccountScoped(id) && agentGraph?.maker.getSession(id)?.instanceId === instance;
-      },
+      captureAccountInput: (id, instance) => captureHostSavedTeamsAccountInput({
+        current: toolOwnerCurrent,
+        input: {
+          acceptedInputProvenance: sessionId => inputQueue.acceptedInputProvenance(sessionId),
+          activeGroupInput: sessionId => inputQueue.activeGroupInput(sessionId),
+          canSettleTurnControls: () => inputQueue.canSettleTurnControls(),
+          isActiveInputAccountScoped: sessionId => inputQueue.isActiveInputAccountScoped(sessionId),
+        },
+        readSessionInstance: sessionId => agentGraph?.maker.getSession(sessionId)?.instanceId,
+        groupTools: hostGroupTools,
+      }, id, instance),
       confirmDelete: (id: string, target: { id: string; name: string; revision: number }, signal?: AbortSignal) =>
         createTaskActionConfirmation({ getSession: sessionId => agentGraph?.maker.getSession(sessionId), t: i18n.t })(
           id, 'delete_saved_team', { saved_team_id: target.id, name: target.name, expected_revision: target.revision },

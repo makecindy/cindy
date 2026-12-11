@@ -34,15 +34,47 @@ import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/se
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import type { OrcaWorkerApprovalContext } from '../../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
+import type { createHostGroupToolAuthority } from './group-execution-local.js';
 import type { HostOrca } from './orca.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
+
+type HostSavedTeamsGroupTools = Pick<ReturnType<typeof createHostGroupToolAuthority>, 'readOwnerSource' | 'authorizeOwnerAction'>;
+
+interface HostSavedTeamsAccountInput {
+  isCurrent(): boolean;
+  captureGroupAccess(): Promise<Awaited<ReturnType<HostSavedTeamsGroupTools['authorizeOwnerAction']>> | null>;
+}
+
+export function captureHostSavedTeamsAccountInput(ports: {
+  current(): boolean;
+  input: {
+    acceptedInputProvenance(id: string): { clientId: string } | null | undefined;
+    activeGroupInput(id: string): string | undefined;
+    canSettleTurnControls(): boolean;
+    isActiveInputAccountScoped(id: string): boolean;
+  };
+  readSessionInstance(id: string): string | undefined;
+  groupTools: HostSavedTeamsGroupTools;
+}, id: string, instance: string): HostSavedTeamsAccountInput | undefined {
+  const inputId = ports.input.acceptedInputProvenance(id)?.clientId;
+  const groupInputId = ports.input.activeGroupInput(id);
+  if (!inputId) return;
+  return {
+    isCurrent: () => ports.current() && ports.input.canSettleTurnControls() &&
+      ports.input.acceptedInputProvenance(id)?.clientId === inputId &&
+      ports.input.activeGroupInput(id) === groupInputId &&
+      (!groupInputId || Boolean(ports.groupTools.readOwnerSource(id, groupInputId))) &&
+      ports.input.isActiveInputAccountScoped(id) && ports.readSessionInstance(id) === instance,
+    captureGroupAccess: () => groupInputId ? ports.groupTools.authorizeOwnerAction(id, groupInputId) : Promise.resolve(null),
+  };
+}
 
 interface OrcaMcpPorts {
   orca: HostOrca;
   approval?: OrcaWorkerApprovalContext;
   savedTeams?: {
     service(): OrcaSavedTeamsService | undefined;
-    captureAccountInput(id: string, instance: string): (() => boolean) | undefined;
+    captureAccountInput(id: string, instance: string): HostSavedTeamsAccountInput | undefined;
     confirmDelete(id: string, target: { id: string; name: string; revision: number }, signal?: AbortSignal): Promise<boolean>;
   };
   getMaker(): Maker;
@@ -104,10 +136,11 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       async admit(context) {
         if (!context.sessionInstanceId) return;
         const id = context.sessionId;
-        const inputCurrent = savedTeams.captureAccountInput(id, context.sessionInstanceId);
-        if (!inputCurrent?.()) return;
+        const input = savedTeams.captureAccountInput(id, context.sessionInstanceId);
+        if (!input?.isCurrent()) return;
         return admitOrcaSavedTeamsTask({
-          isAccountInputCurrent: inputCurrent,
+          isAccountInputCurrent: input.isCurrent,
+          captureGroupAccess: input.captureGroupAccess,
           assertOwner: orca.captureAuthority(),
           readTask: () => getSessionRowSnapshotStrict(id),
           assertTaskAllowed: async check => { await orca.admitLead(id, check); },
