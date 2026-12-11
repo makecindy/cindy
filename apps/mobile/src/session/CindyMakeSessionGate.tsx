@@ -159,13 +159,11 @@ export function CompanionHomeEntryResolver({
   deviceId,
   deviceName,
   botId,
-  routeSessionId,
   onResolved,
 }: {
   deviceId: string;
   deviceName: string;
   botId: string;
-  routeSessionId: string;
   onResolved: (sessionId: string) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -185,7 +183,7 @@ export function CompanionHomeEntryResolver({
   const [attempt, setAttempt] = useState(0);
   const language = i18n?.language;
   const key = JSON.stringify([
-    deviceId, botId, routeSessionId, accountGeneration, connectionEpoch, relayStatus, presence, focused, foreground, attempt, language ?? '',
+    deviceId, botId, accountGeneration, connectionEpoch, relayStatus, presence, focused, foreground, attempt, language ?? '',
   ]);
   const [lookup, setLookup] = useState<Lookup>({ key, status: 'loading' });
 
@@ -242,20 +240,24 @@ export function CompanionHomeEntryResolver({
       .catch((error) => {
         if (cancelled()) return;
         const code = (error as { code?: string })?.code;
-        if (code === 'CHANNEL_NOT_ALLOWED' || String(error).includes('[CHANNEL_NOT_ALLOWED]')) {
-          onResolvedRef.current(routeSessionId);
-          return;
-        }
-        const deniedCodes = ['NOT_FOUND', 'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_REVOKED', 'DEVICE_REVOKED'];
-        const denied = deniedCodes.includes(code ?? '') || deniedCodes.some((value) => String(error).includes(`[${value}]`));
-        setLookup({ key, status: denied ? 'missing' : 'failed' });
+        const missingCodes = [
+          'CHANNEL_NOT_ALLOWED',
+          'NOT_FOUND',
+          'FORBIDDEN',
+          'PERMISSION_DENIED',
+          'ACCESS_REVOKED',
+          'DEVICE_REVOKED',
+        ];
+        const missing = missingCodes.includes(code ?? '')
+          || missingCodes.some((value) => String(error).includes(`[${value}]`));
+        setLookup({ key, status: missing ? 'missing' : 'failed' });
       })
       .finally(() => clearTimeout(timeout));
     return () => {
       controller.abort();
       clearTimeout(timeout);
     };
-  }, [attempt, authOwner, botId, connectionEpoch, deviceId, deviceName, focused, foreground, invoke, key, language, openLink, presence, relayStatus, routeSessionId, router]);
+  }, [attempt, authOwner, botId, connectionEpoch, deviceId, deviceName, focused, foreground, invoke, key, language, openLink, presence, relayStatus, router]);
 
   const status = lookup.key === key ? lookup.status : 'loading';
   return (

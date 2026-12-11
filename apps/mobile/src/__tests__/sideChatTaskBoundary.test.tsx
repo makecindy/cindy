@@ -35,7 +35,7 @@ const state = vi.hoisted(() => ({
   companionHomeTarget: null as { deviceId: string; deviceName?: string; botId: string; sessionId?: string } | null,
   sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; canonicalDeviceId?: string; source?: string }>,
   gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
-  resolverCalls: [] as Array<{ deviceId: string; deviceName: string; botId: string; routeSessionId: string; onResolved: (sessionId: string) => void }>,
+  resolverCalls: [] as Array<{ deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void }>,
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
   mobileDurableOutbox: {
@@ -87,7 +87,7 @@ vi.mock('../session/CindyMakeSessionGate', () => ({
     return children;
   },
   CompanionHomeEntryResolver: (props: {
-    deviceId: string; deviceName: string; botId: string; routeSessionId: string; onResolved: (sessionId: string) => void;
+    deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void;
   }) => {
     state.resolverCalls.push(props);
     return null;
@@ -745,7 +745,6 @@ describe('side chat task lifecycle', () => {
       deviceId: 'new-mini',
       deviceName: 'New Mini',
       botId: 'bot-1',
-      routeSessionId: 'old-main',
     });
     expect(state.setParams).not.toHaveBeenCalled();
 

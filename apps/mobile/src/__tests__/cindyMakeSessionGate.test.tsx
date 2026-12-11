@@ -892,7 +892,6 @@ it('fetches the companion canonical session id before querying the gate when cac
         deviceId: 'new-mini',
         deviceName: 'New Mini',
         botId: 'bot-1',
-        routeSessionId: 'old-main',
         onResolved: setResolvedSessionId,
       });
     }
@@ -923,24 +922,47 @@ it('fetches the companion canonical session id before querying the gate when cac
   expect(container.textContent).toBe('Mounted:new-main');
 });
 
-it('retries transient failures and falls back to the route session id when an older host lacks remote-resources', async () => {
-  const onResolved = vi.fn();
+it('keeps an unverified old session id out of the gate on CHANNEL_NOT_ALLOWED and resolves after retry', async () => {
   state.getRemoteResource
     .mockRejectedValueOnce(new Error('temporary disconnect'))
-    .mockRejectedValueOnce(Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' }));
+    .mockRejectedValueOnce(Object.assign(new Error('[CHANNEL_NOT_ALLOWED] unsupported'), { code: 'CHANNEL_NOT_ALLOWED' }))
+    .mockResolvedValueOnce({
+      links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'new-main' } }],
+      blocks: [],
+    });
+  state.maker.getSession.mockResolvedValue({ id: 'new-main', source: 'bot' });
 
-  await act(async () => root.render(createElement(CompanionHomeEntryResolver, {
-    deviceId: 'new-mini',
-    deviceName: 'New Mini',
-    botId: 'bot-1',
-    routeSessionId: 'old-main',
-    onResolved,
-  })));
+  function EntryFlow() {
+    const [resolvedSessionId, setResolvedSessionId] = useState<string | null>(null);
+    if (!resolvedSessionId) {
+      return createElement(CompanionHomeEntryResolver, {
+        deviceId: 'new-mini',
+        deviceName: 'New Mini',
+        botId: 'bot-1',
+        onResolved: setResolvedSessionId,
+      });
+    }
+    return (
+      <CindyMakeSessionGate sessionId={resolvedSessionId} deviceId="new-mini" ownsSessionSubscription>
+        <span>{`Mounted:${resolvedSessionId}`}</span>
+      </CindyMakeSessionGate>
+    );
+  }
+
+  await act(async () => root.render(createElement(EntryFlow)));
   expect(container.textContent).toContain('session.entry.failed');
-  expect(onResolved).not.toHaveBeenCalled();
+  expect(state.maker.getSession).not.toHaveBeenCalled();
 
-  const retryButton = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
-  expect(retryButton).not.toBeNull();
-  await act(async () => retryButton!.click());
-  expect(onResolved).toHaveBeenCalledWith('old-main');
+  const firstRetry = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
+  expect(firstRetry).not.toBeNull();
+  await act(async () => firstRetry!.click());
+  expect(container.textContent).toContain('session.entry.missing');
+  expect(state.maker.getSession).not.toHaveBeenCalled();
+
+  const secondRetry = container.querySelector('[data-testid="session.entryRetry"]') as HTMLButtonElement | null;
+  expect(secondRetry).not.toBeNull();
+  await act(async () => secondRetry!.click());
+  expect(state.maker.getSession).toHaveBeenCalledTimes(1);
+  expect(state.maker.getSession).toHaveBeenCalledWith('new-main');
+  expect(container.textContent).toBe('Mounted:new-main');
 });
