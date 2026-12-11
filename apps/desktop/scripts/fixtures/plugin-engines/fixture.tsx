@@ -80,6 +80,9 @@ const engines: PluginEngineView[] = [
   },
 ];
 
+const DROID_FIXTURE_MARK = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="16" rx="6" fill="gray"/><path d="M12 2v3" stroke="gray" stroke-width="2"/><path d="M8 12h1m6 0h1" stroke="white" stroke-width="2" stroke-linecap="round"/></svg>',
+);
 const droidInstance = '_ns__acme__cindy-org-factory-droid';
 const boundModel = { id: 'sonnet', name: 'Sonnet 5.5', contextWindow: 200000, efforts: [], defaultEffort: null };
 const byokProvider: ProviderView = {
@@ -97,7 +100,7 @@ function BoundDroidPicker({ pluginOnly }: { pluginOnly: boolean }) {
   const provider = pluginOnly ? { ...byokProvider, agents: [], models: {}, routing: {} } : byokProvider;
   const view: PluginEngineView = {
     key: droidInstance + ':droid', providerId: 'acp-plugin:' + droidInstance + ':droid',
-    ghostId: droidInstance, harnessId: 'droid', name: 'Factory Droid',
+    ghostId: droidInstance, harnessId: 'droid', name: 'Factory Droid', iconDataUrl: DROID_FIXTURE_MARK,
     availability: pluginOnly ? {
       state: 'unavailable', reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。',
     } : {

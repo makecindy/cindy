@@ -27,10 +27,14 @@ export default {
         await row.hover();
         await row.locator('[data-row-customize]').click();
       }
-      const action = page.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });
+      const droid = page.getByRole('group', { name: 'Factory Droid', exact: true });
+      const engine = droid.getByRole('button', { name: 'Factory Droid', exact: true });
+      if (!(await engine.isDisabled()) || !(await engine.locator('img').isVisible()))
+        throw new Error('Droid must have its own disabled engine row and plugin icon');
+      const action = droid.getByRole('button', { name: await ui.t('pluginUi.settings'), exact: true });
       await action.waitFor();
       const reason = ui.case === 'byok-droid-not-installed' ? '未找到 Droid' : 'Droid 尚未登录';
-      if (!(await page.getByText(reason, { exact: false }).isVisible())) throw new Error('Droid’s reason is not visible');
+      if (!(await droid.getByText(reason, { exact: false }).isVisible())) throw new Error('Droid’s reason is not visible');
       const box = await action.boundingBox();
       const width = await page.evaluate(() => window.innerWidth);
       if (!box || box.height < 36 || box.width < 36 || box.x < 0 || box.x + box.width > width)

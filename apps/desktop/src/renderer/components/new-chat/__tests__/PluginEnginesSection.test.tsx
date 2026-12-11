@@ -1097,9 +1097,11 @@ describe('BYOK host-routed plugin engine trigger', () => {
   it.each([
     { reason: 'not-installed', message: '未找到 Droid。请先通过 Factory 官方渠道安装 Droid 1.27.0 或更高版本。', settings: true },
     { reason: 'not-signed-in', message: 'Droid 尚未登录。请在终端运行 droid 并选择 Login，然后重试。 <a href="https://example.invalid">Login</a>', settings: false },
+    { reason: 'not-signed-in', message: '<b>Sign in</b> ' + 'x'.repeat(185), settings: true, builtIn: true },
     { reason: 'not-signed-in', message: undefined, settings: true },
     { reason: 'not-installed', message: 'Droid CLI missing', settings: true, failed: true },
-  ])('shows an unavailable bound Droid ($reason, settings=$settings, message=$message)', async ({ reason, message, settings, failed }) => {
+  ])('shows an unavailable bound Droid ($reason, settings=$settings, message=$message)', async ({ reason, message, settings, failed, builtIn }) => {
+    const bindingModelId = builtIn ? 'claude-sonnet-5-5' : sonnetId;
     const wrongScopeId = 'byok-unrelated';
     const ghost: InstalledGhost = {
       manifest: { schemaVersion: 3, id: 'droid', name: 'Factory Droid', version: '1.0.0', kind: 'chip',
@@ -1110,13 +1112,18 @@ describe('BYOK host-routed plugin engine trigger', () => {
           byokModelRelay: { protocol: 'anthropic-messages' } }],
       },
       dir: 'plugins/_ns/acme/droid', namespace: 'acme', namespaceState: 'confirmed',
+      iconDataUrl: 'data:image/png;base64,ZmFrZS1kcm9pZC1pY29u',
       enabled: true, approval: { state: 'approved', revision: 'droid' }, approvedHarnesses: ['droid'],
     };
     const decoy: InstalledGhost = { ...ghost, dir: 'plugins/_ns/other/droid', namespace: 'other',
       manifest: { ...ghost.manifest, settingsHtml: 'settings.html' } };
     const instanceId = installedGhostStoragePart(ghost);
     const makeProvider = (id: string, models: CatalogModel[]): ProviderView => ({
-      ...byok, id, name: id, agents: [], routing: {}, models: {}, byokPluginInstallState: failed && id === byok.id ? 'failed' : 'installed',
+      ...byok, id, name: id,
+      ...(builtIn && id === byok.id
+        ? { models: { 'claude-code': models } }
+        : { agents: [], routing: {}, models: {} }),
+      byokPluginInstallState: failed && id === byok.id ? 'failed' : 'installed',
       byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
       byokPluginModels: models.map(model => ({ ...model, byokPluginEngine: { wireProtocol: 'anthropic-messages' } })),
     });
@@ -1133,7 +1140,7 @@ describe('BYOK host-routed plugin engine trigger', () => {
     const registry = {
       listGhosts: () => [decoy, ghost], isAvailable: () => true, uiLocale: () => 'en',
       readAvailability, spawn: vi.fn(async () => { throw new Error('Unexpected engine spawn'); }),
-      boundByokModels: (id: string) => id === instanceId ? { [byok.id]: [sonnetId] } : { [wrongScopeId]: ['other-model'] },
+      boundByokModels: (id: string) => id === instanceId ? { [byok.id]: [bindingModelId] } : { [wrongScopeId]: ['other-model'] },
     };
     configurePluginHarnessRegistry(registry);
     const onSelect = vi.fn();
@@ -1146,8 +1153,8 @@ describe('BYOK host-routed plugin engine trigger', () => {
         <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
           onModelChange={vi.fn()} onEffortChange={vi.fn()} remoteAgent={undefined}
           providersOverride={[
-            makeProvider(byok.id, [row(sonnetId, 'Bound Sonnet'), row('other-model', 'Other model')]),
-            makeProvider(wrongScopeId, [row(sonnetId, 'Other provider')]),
+            makeProvider(byok.id, [row(bindingModelId, 'Bound Sonnet'), row('other-model', 'Other model')]),
+            makeProvider(wrongScopeId, [row(bindingModelId, 'Other provider')]),
           ]}
           pluginEngines={{ engines: listPluginEngineViews(), active: null, onSelect }}
         />
@@ -1156,15 +1163,31 @@ describe('BYOK host-routed plugin engine trigger', () => {
       showAllModels();
       const list = within(screen.getByRole('listbox', { name: 'Models' }));
       expect(list.getByText('Bound Sonnet')).toBeTruthy();
+      const boundOption = builtIn && list.getByRole('option', { name: /Bound Sonnet/ });
+      if (boundOption) fireEvent.click(within(boundOption).getByRole('button', { name: 'Customize' }));
+      const flyout = builtIn ? await screen.findByRole('group', { name: 'Bound Sonnet Options' }) : null;
+      const scope = flyout ? within(flyout) : list;
       if (failed) {
         expect(list.getAllByText('Factory Droid · Plugin installation failed')).toHaveLength(2);
         expect(list.queryByText(message!, { exact: false })).toBeNull();
         await act(async () => { fireEvent.click(list.getAllByRole('button', { name: 'Retry installation' })[0]!); });
         expect(retryByok).toHaveBeenCalledExactlyOnceWith('c' + 'a'.repeat(24));
       } else {
-        const explanation = list.getAllByText(`Factory Droid · ${message ?? 'Unavailable'}`);
-        expect(explanation).toHaveLength(message ? 1 : 3);
-        expect(list.queryByRole('button', { name: 'Retry installation' })).toBeNull();
+        const droidRow = scope.getByRole('group', { name: 'Factory Droid' });
+        const droidOption = within(droidRow).getByRole<HTMLButtonElement>('button', { name: 'Factory Droid' });
+        expect(droidOption.disabled).toBe(true);
+        const reasonText = within(droidRow).getByText(message?.slice(0, 200) ?? 'Unavailable');
+        expect(reasonText.id).toBe(droidOption.getAttribute('aria-describedby'));
+        expect(droidOption.querySelector('img')?.getAttribute('src')).toBe(ghost.iconDataUrl);
+        expect(droidRow.querySelector('a, b')).toBeNull();
+        if (flyout) {
+          const claude = scope.getByRole('button', { name: /Claude Code/ });
+          expect(claude.getAttribute('aria-pressed')).toBe('true');
+          expect(claude.parentElement?.parentElement).toBe(droidRow.parentElement);
+          expect(claude.parentElement?.contains(droidRow)).toBe(false);
+        }
+        fireEvent.click(droidOption);
+        expect(scope.queryByRole('button', { name: 'Retry installation' })).toBeNull();
       }
       expect(list.getByText('Other model')).toBeTruthy();
       expect(list.getByText('Other provider')).toBeTruthy();
@@ -1172,10 +1195,11 @@ describe('BYOK host-routed plugin engine trigger', () => {
       expect(list.queryByRole('link')).toBeNull();
       expect(list.queryByRole('option', { name: 'Factory Droid' })).toBeNull();
       if (settings && !failed) {
-        fireEvent.click(list.getByRole('button', { name: 'Plugin settings' }));
+        const droidRow = scope.getByRole('group', { name: 'Factory Droid' });
+        fireEvent.click(within(droidRow).getByRole('button', { name: 'Plugin settings' }));
         expect(screen.getByLabelText('location').textContent).toBe(`/plugins?ghost=${instanceId}&section=settings&device=local`);
       } else {
-        expect(list.queryByRole('button', { name: 'Plugin settings' })).toBeNull();
+        expect(scope.queryByRole('button', { name: 'Plugin settings' })).toBeNull();
       }
       expect(onSelect).not.toHaveBeenCalled();
       expect(registry.spawn).not.toHaveBeenCalled();

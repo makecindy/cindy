@@ -53,7 +53,7 @@ import {
 import { toast } from '@/lib/toast';
 import { localizedBrandName, localizedModelName, matchesModelName, modelBrand } from '@/lib/modelDisplayNames';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { favoritesSyncFailureI18nKey } from './favoritesSyncFailure';
 import { Check, ChevronRight, History, LayoutGrid, Loader2, Sparkles, Star, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -352,16 +352,27 @@ function BoundByokPluginSettingsButton({ instanceId }: { instanceId: string }) {
   );
 }
 
-function BoundByokPluginUnavailable({ engine }: { engine: PluginEngineChoice }) {
+function BoundByokUnavailableEngineRow({ engine }: { engine: PluginEngineChoice }) {
   const { t } = useTranslation();
   const ghost = useInstalledGhostByInstance(engine.ghostId);
+  const reasonId = useId();
   const message = engine.availability.message?.trim().slice(0, 200);
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 text-12 text-[var(--text-secondary)]">
-      <span className="min-w-0 grow basis-44 [overflow-wrap:anywhere]">
-        {engine.name} · {message || t('newChat.pluginEngines.unavailable')}
-      </span>
-      {ghost?.manifest.settingsHtml && <BoundByokPluginSettingsButton instanceId={engine.ghostId} />}
+    <div role="group" aria-label={engine.name}
+      className="mt-1 rounded-lg border border-[var(--model-dropdown-border)] px-1.5 py-1">
+      <button type="button" disabled aria-describedby={reasonId}
+        className="flex min-h-7 w-full min-w-0 cursor-not-allowed items-center gap-1.5 text-left text-12 font-medium text-[var(--text-secondary)]">
+        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center grayscale" aria-hidden>
+          <PluginEngineIcon iconDataUrl={engine.iconDataUrl} size={12} />
+        </span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{engine.name}</span>
+      </button>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[22px]">
+        <p id={reasonId} className="min-w-0 grow basis-44 text-12 leading-4 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+          {message || t('newChat.pluginEngines.unavailable')}
+        </p>
+        {ghost?.manifest.settingsHtml && <BoundByokPluginSettingsButton instanceId={engine.ghostId} />}
+      </div>
     </div>
   );
 }
@@ -2132,7 +2143,7 @@ function UnifiedModelPanelContent({
       engine.boundByokModels?.[provider.id]?.includes(modelId) &&
       parsePluginInstanceId(engine.ghostId)?.ghostId === provider.byokPluginEngine?.ghostId,
     );
-    if (unavailable) return <BoundByokPluginUnavailable engine={unavailable} />;
+    if (unavailable) return <BoundByokUnavailableEngineRow engine={unavailable} />;
     return (
       <div className="flex items-center justify-between gap-2 px-2 py-1 text-12 text-[var(--text-secondary)]">
         <span className="min-w-0">
