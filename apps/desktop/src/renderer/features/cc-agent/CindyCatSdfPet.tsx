@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
 import { HIDDEN_ANIMATION_ATTR, isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { themeService } from '@/themes/theme-service';
 import { cn } from '@/lib/utils';
 import type { CompanionCatState } from '@/features/bots/companionCatState';
 export interface CindyCatSdfPetProps {
@@ -230,6 +231,10 @@ out vec4 fragColor;
 
 uniform vec2  u_res;
 uniform float u_dark;
+uniform vec4 u_body;
+uniform vec4 u_collar;
+uniform vec4 u_eyes;
+uniform vec4 u_outline;
 uniform float u_smoothK;
 uniform float u_exag;
 uniform int   u_phase;      // 0=cat face, 1=thinking 3-dot, 2=alert !, 3=voice wave
@@ -692,15 +697,14 @@ float evalMinimalCatPaws(vec2 p, float show) {
   return opUnion(dL, dR);
 }
 
+vec4 over(vec4 top, vec4 base) {
+  return top + base * (1.0 - top.a);
+}
+
 void main() {
   float minDim = min(u_res.x, u_res.y);
   vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / (minDim * 0.72);
   float px = 1.0 / (minDim * 0.72);
-
-  vec3 jetBlack  = mix(vec3(0.065, 0.065, 0.075), vec3(0.115, 0.118, 0.138), u_dark);
-  vec3 cindyRed  = vec3(0.955, 0.075, 0.175);
-  vec3 pureWhite = vec3(1.0,   1.0,   1.0);
-  vec3 rimColor  = vec3(0.92,  0.88,  0.83);
 
   if (u_phase == 1 || u_phase == 2 || u_phase == 3) {
     MorphResult mr;
@@ -714,27 +718,21 @@ void main() {
 
     float rMask = 1.0 - smoothstep(-px * 0.9, px * 0.9, mr.dRed);
     float bMask = 1.0 - smoothstep(-px * 0.9, px * 0.9, mr.dBlack);
-    float layeredAlpha = clamp(rMask + bMask * (1.0 - rMask), 0.0, 1.0);
-    vec3 bSurf = mix(jetBlack, pureWhite, mr.eyeMask);
+    vec4 bSurf = over(u_eyes * mr.eyeMask, u_body);
     if (u_dark > 0.5) {
       float rimB = 1.0 - smoothstep(0.0, px * 2.4, abs(mr.dBlack));
-      bSurf = mix(bSurf, rimColor, rimB * 0.42);
+      bSurf = over(u_outline * (rimB * 0.42), bSurf);
     }
-    vec3 layeredRgb = (layeredAlpha > 1e-4)
-      ? (cindyRed * rMask * (1.0 - bMask) + bSurf * bMask) / layeredAlpha
-      : vec3(0.0);
+    vec4 layered = over(bSurf * bMask, u_collar * rMask);
 
     float allAlpha = 1.0 - smoothstep(-px * 0.9, px * 0.9, mr.dAll);
-    vec3 liquidRgb = mix(jetBlack, cindyRed, mr.redBlend);
-    liquidRgb = mix(liquidRgb, pureWhite, mr.eyeMask);
+    vec4 liquid = over(u_eyes * mr.eyeMask, mix(u_body, u_collar, mr.redBlend));
     if (u_dark > 0.5) {
       float rimA = 1.0 - smoothstep(0.0, px * 2.4, abs(mr.dAll));
-      liquidRgb = mix(liquidRgb, rimColor, rimA * 0.42 * (1.0 - mr.redBlend));
+      liquid = over(u_outline * (rimA * 0.42 * (1.0 - mr.redBlend)), liquid);
     }
 
-    float outAlpha = mix(allAlpha, layeredAlpha, mr.chinLayerMix);
-    vec3 outRgb = mix(liquidRgb, layeredRgb, mr.chinLayerMix);
-    fragColor = vec4(outRgb * outAlpha, outAlpha);
+    fragColor = mix(liquid * allAlpha, layered, mr.chinLayerMix);
     return;
   }
 
@@ -756,16 +754,38 @@ void main() {
   float bodyAlpha = 1.0 - smoothstep(-px * 0.9, px * 0.9, dBodyFinal);
   float eyeMask = 1.0 - smoothstep(-px * 0.9, px * 0.9, cs.dEyes);
 
-  vec3 bodyRgb = mix(jetBlack, pureWhite, eyeMask);
+  vec4 body = over(u_eyes * eyeMask, u_body);
   if (u_dark > 0.5) {
     float rim = 1.0 - smoothstep(0.0, px * 2.4, abs(dBodyFinal));
-    bodyRgb = mix(bodyRgb, rimColor, rim * 0.44);
+    body = over(u_outline * (rim * 0.44), body);
   }
 
-  float outAlpha = bodyAlpha + collarAlpha * (1.0 - bodyAlpha);
-  vec3 premulRgb = bodyRgb * bodyAlpha + cindyRed * collarAlpha * (1.0 - bodyAlpha);
-  fragColor = vec4(premulRgb, outAlpha);
+  fragColor = over(body * bodyAlpha, u_collar * collarAlpha);
 }`;
+
+const paletteParts = ['body', 'collar', 'eyes', 'outline'] as const;
+
+function uploadCatPalette(gl: WebGL2RenderingContext, program: WebGLProgram, canvas: HTMLCanvasElement) {
+  const ctx = new OffscreenCanvas(paletteParts.length, 1).getContext('2d');
+  if (!ctx) return false;
+  const style = getComputedStyle(canvas);
+  paletteParts.forEach((part, index) => {
+    ctx.fillStyle = 'transparent';
+    const token = `companion-black-cat-${part}`;
+    const color = style.getPropertyValue(`--${token}`).trim() || themeService.getColor(token);
+    if (color) ctx.fillStyle = color.toLowerCase() === 'currentcolor' ? style.color : color;
+    ctx.fillRect(index, 0, 1, 1);
+  });
+  const { data } = ctx.getImageData(0, 0, paletteParts.length, 1);
+  paletteParts.forEach((part, index) => {
+    const offset = 4 * index;
+    const alpha = data[offset + 3] / 255;
+    const scale = alpha / 255;
+    gl.uniform4f(gl.getUniformLocation(program, `u_${part}`),
+      data[offset] * scale, data[offset + 1] * scale, data[offset + 2] * scale, alpha);
+  });
+  return true;
+}
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -1349,8 +1369,16 @@ export function CindyCatSdfPet({
     let prevMs = performance.now();
     let lastDrawMs = 0;
 
+    let paletteDirty = true;
     const drawFrame = (nowMs: number, staticOnly: boolean) => {
-      if (!gl) return;
+      if (!gl || !prog) return;
+      if (paletteDirty) {
+        paletteDirty = false;
+        if (!uploadCatPalette(gl, prog, canvas)) {
+          setWebglFallback(true);
+          return;
+        }
+      }
       const dt = staticOnly ? 0.016 : clamp((nowMs - prevMs) * 0.001, 0.001, 0.05);
       prevMs = nowMs;
       const t = nowMs * 0.001;
@@ -1924,11 +1952,16 @@ export function CindyCatSdfPet({
       }
     };
 
+    const unsubscribeTheme = themeService.onDidChangeTheme(() => {
+      paletteDirty = true;
+      syncRunState();
+    });
     syncRunStateRef.current = syncRunState;
     document.addEventListener('visibilitychange', syncRunState);
     syncRunState();
 
     return () => {
+      unsubscribeTheme();
       document.removeEventListener('visibilitychange', syncRunState);
       syncRunStateRef.current = null;
       resetDrag();

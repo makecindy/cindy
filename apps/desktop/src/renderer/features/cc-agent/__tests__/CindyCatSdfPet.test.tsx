@@ -3,6 +3,8 @@ import { StrictMode, useRef } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { defaultLight } from '@/themes/builtin/default-light';
+import { themeService } from '@/themes/theme-service';
 import { publicToolPhase } from '../../../../shared/workingStatus';
 import { BotAvatar, LIVE_BLACK_CAT_AVATAR } from '@/features/bots/BotAvatar';
 import {
@@ -34,6 +36,20 @@ import {
 } from '../CindyCatSdfPet';
 
 function mockWebGL() {
+  vi.stubGlobal('OffscreenCanvas', class {
+    private pixels = new Uint8ClampedArray(16);
+    getContext() {
+      const pixels = this.pixels;
+      return {
+        fillStyle: '',
+        fillRect(index: number) {
+          const hex = this.fillStyle.match(/^#([0-9a-f]{6})([0-9a-f]{2})?$/i);
+          if (hex) pixels.set((hex[1] + (hex[2] ?? 'ff')).match(/../g)!.map(v => parseInt(v, 16)), index * 4);
+        },
+        getImageData: () => ({ data: pixels }),
+      };
+    }
+  });
   const loseContext = vi.fn();
   const context = {
     createShader: () => ({}), createProgram: () => ({}), getShaderParameter: () => true,
@@ -41,7 +57,7 @@ function mockWebGL() {
     shaderSource: vi.fn(), compileShader: vi.fn(), attachShader: vi.fn(), linkProgram: vi.fn(),
     deleteShader: vi.fn(), useProgram: vi.fn(), createVertexArray: () => ({}), bindVertexArray: vi.fn(),
     getUniformLocation: (_program: unknown, name: string) => name, viewport: vi.fn(), deleteVertexArray: vi.fn(), deleteProgram: vi.fn(),
-    clearColor: vi.fn(), clear: vi.fn(), uniform2f: vi.fn(), uniform1f: vi.fn(), uniform1i: vi.fn(), drawArrays: vi.fn(),
+    clearColor: vi.fn(), clear: vi.fn(), uniform4f: vi.fn(), uniform2f: vi.fn(), uniform1f: vi.fn(), uniform1i: vi.fn(), drawArrays: vi.fn(),
   };
   const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
     .mockImplementation(() => context as unknown as WebGL2RenderingContext);
@@ -206,6 +222,38 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
 
     rerender(<CindyCatSdfPet size={44} companionState="error" testId="companion-cat" />);
     expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
+  });
+
+  it('updates all four shader colors when switching themes within the same light mode', () => {
+    const { context, getContext } = mockWebGL();
+    const previous = themeService.getCurrentTheme() ?? defaultLight;
+    const first = { ...defaultLight, id: 'cat-palette-a', colors: {
+      'companion-black-cat-body': '#ff0000', 'companion-black-cat-collar': '#00ff00',
+      'companion-black-cat-eyes': '#0000ff', 'companion-black-cat-outline': '#ffffff',
+    } };
+    try {
+      themeService.applyTheme(first);
+      const { unmount } = render(<CindyCatSdfPet still />);
+      expect(context.uniform4f.mock.calls).toEqual([
+        ['u_body', 1, 0, 0, 1], ['u_collar', 0, 1, 0, 1],
+        ['u_eyes', 0, 0, 1, 1], ['u_outline', 1, 1, 1, 1],
+      ]);
+      context.uniform4f.mockClear();
+      context.drawArrays.mockClear();
+      act(() => themeService.applyTheme({ ...first, id: 'cat-palette-b', colors: {
+        'companion-black-cat-body': '#00ff00', 'companion-black-cat-collar': '#0000ff',
+        'companion-black-cat-eyes': '#ffffff', 'companion-black-cat-outline': '#ff000080',
+      } }));
+      expect(context.uniform4f.mock.calls).toEqual([
+        ['u_body', 0, 1, 0, 1], ['u_collar', 0, 0, 1, 1],
+        ['u_eyes', 1, 1, 1, 1], ['u_outline', 128 / 255, 0, 0, 128 / 255],
+      ]);
+      expect(context.drawArrays).toHaveBeenCalledTimes(1);
+      expect(getContext).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      act(() => themeService.applyTheme(previous));
+    }
   });
 
   it.each([false, true])('pauses WebGL offscreen and resumes with still mode %s', (still) => {
