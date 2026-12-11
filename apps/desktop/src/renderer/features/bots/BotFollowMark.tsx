@@ -25,7 +25,7 @@ export function BotFollowMark({ followers }: { followers: readonly TaskBotIdenti
     <Tip text={label}>
       <span role="img" aria-label={label} className="inline-flex shrink-0 items-center justify-center" data-testid="bot-follow-mark">
         {showPawMark ? (
-          <CindyCatPawMark size={14} className="text-[var(--text-primary)] opacity-80" />
+          <CindyCatPawMark size={14} className="text-[var(--text-secondary)]" />
         ) : (
           <BotAvatar bot={first} size="xs" className="h-3.5 w-3.5 text-10" />
         )}
