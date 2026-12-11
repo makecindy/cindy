@@ -790,7 +790,7 @@ describe('CreateWorkerPopover', () => {
     expect(getCapabilities).not.toHaveBeenCalled();
   });
 
-  it.each(['same Lead', 'different Lead', 'account changed', 'generation changed', 'creation succeeded'])(
+  it.each(['same Lead', 'different Lead', 'account changed', 'generation changed', 'creation succeeded', 'cleared a different draft'])(
     'restores only the matching draft after closing the collaboration dialog (%s)', async (scenario) => {
       vi.stubEnv('DEV', true);
       const owner = 'favorite-reopen-owner';
@@ -877,10 +877,16 @@ describe('CreateWorkerPopover', () => {
         expect(screen.queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
         return;
       }
+      if (scenario === 'cleared a different draft') {
+        const reviewer = screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+        fireEvent.click(within(reviewer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+        expect(screen.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'orca.teamView.favorites.new' }).getAttribute('aria-pressed')).toBe('false');
+      }
       close();
       expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
 
-      if (scenario !== 'same Lead') {
+      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft') {
         if (scenario === 'different Lead') view.rerender(<Harness lead="other" />);
         else act(() => setDataOwnerGeneration(scenario === 'account changed' ? 'other-owner' : owner));
         open();
@@ -892,7 +898,8 @@ describe('CreateWorkerPopover', () => {
         view.rerender(<Harness />);
       }
       open();
-      expect(screen.getByRole('button', { name: 'Saved review' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Saved review' }).getAttribute('aria-pressed'))
+        .toBe(scenario === 'cleared a different draft' ? 'false' : 'true');
       const parked = screen.getByRole('button', { name: 'orca.teamView.favorites.new' }) as HTMLButtonElement;
       await waitFor(() => expect(parked.disabled).toBe(false));
       fireEvent.click(parked);

@@ -369,7 +369,10 @@ function CreateWorkerPopoverForm({
       const previous = memory.draft ?? EMPTY_TEAM;
       const next = typeof action === 'function' ? action(previous) : action;
       if (previous === next) return memory;
-      if (teamDraftScope && !next.members.length && (previous.members.length || !next.pinnedDevices.length)) return {};
+      if (teamDraftScope && !next.members.length && (previous.members.length || !next.pinnedDevices.length)) {
+        const scratch = memory.scratch;
+        return scratch && !scratch.editing && scratch.members.length ? { scratch } : {};
+      }
       return { ...memory, draft: next };
     });
   }, [teamDraftScope, updateTeamMemory]);
@@ -405,8 +408,8 @@ function CreateWorkerPopoverForm({
     if (open && teamAvailable) {
       if (editDraft) setTeamDraft(editDraft);
       if (newTaskTeam && !editDraft) return;
-      const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope).draft;
-      setTeamSelected(Boolean(editDraft || restored?.members.length));
+      const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope);
+      setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.scratch?.members.length));
       setShowPermissionConflicts(false);
     } else {
       setTeamSelected(false);
