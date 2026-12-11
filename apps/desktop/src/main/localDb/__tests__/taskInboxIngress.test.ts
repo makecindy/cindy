@@ -404,6 +404,53 @@ describe('persistent task inbox ingress', () => {
     } finally { db.close(); }
   });
 
+  it.each(['soft', 'hard'])('clears bound Hook input on %s delete and rejects late binding', async mode => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active'),('other','active')");
+      db.sqlite.exec('CREATE TABLE deleted_chat_vector_rows(rowid INTEGER); CREATE TABLE embedding_jobs(source TEXT, source_id TEXT); CREATE TABLE auto_review_projections(session_id TEXT, lead_id TEXT); CREATE TABLE mcp_app_view_states(session_id TEXT); CREATE TABLE subagent_runs(session_id TEXT); CREATE TABLE session_goals(session_id TEXT)');
+      for (const column of ['title TEXT', 'summary TEXT', 'list_preview TEXT', 'list_preview_role TEXT', 'list_message_count INTEGER', 'codex_plan_json TEXT', 'sdk_session_id TEXT']) db.sqlite.exec(`ALTER TABLE sessions ADD COLUMN ${column}`);
+      const inbox = getTaskInboxIngress();
+      const source = 'slack:account:telegram';
+      const payload = (sessionId: string, isNew = false) => JSON.stringify({ target: { sessionId, isNew }, prompt: 'secret' });
+      const bound = await inbox.retain(source, 'bound', 'binding', payload('task'));
+      const other = await inbox.retain(source, 'other', 'binding', payload('other'));
+      const unbound = await inbox.retain(source, 'unbound', 'binding', JSON.stringify({ prompt: 'secret' }));
+      const future = await inbox.retain(source, 'future', 'binding', payload('not-created', true));
+      const futureQueued = await inbox.retain(source, 'future-queued', 'binding', payload('not-created'));
+      db.sqlite.exec(mode === 'soft' ? "UPDATE sessions SET status = 'deleted' WHERE id = 'task'" : "DELETE FROM sessions WHERE id = 'task'");
+      expect(await inbox.read(source, 'bound')).toMatchObject({ phase: 'settled', payload: '' });
+      expect(await inbox.claim(bound, () => {}, bound.payload, { sessionId: 'task', clientId: 'client' })).toBe(false);
+      expect(await inbox.read(source, 'other')).toEqual(other);
+      expect(await inbox.read(source, 'future')).toEqual(future);
+      expect(await inbox.read(source, 'future-queued')).toEqual(futureQueued);
+      expect(await inbox.retain(source, 'late', 'binding', payload('task'))).toMatchObject({ phase: 'settled', payload: '' });
+      await inbox.updatePayload(unbound, payload('task'), () => {});
+      expect(await inbox.read(source, 'unbound')).toMatchObject({ phase: 'settled', payload: '' });
+    } finally { db.close(); }
+  });
+
+  it('invalidates bound inputs atomically at the task clear boundary', async () => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active'),('other','active')");
+      const inbox = getTaskInboxIngress();
+      const im = await inbox.retain('im:discord', 'old', 'binding', JSON.stringify({ sessionId: 'task', text: 'secret' }));
+      const imessage = await inbox.retain('imessage:connection', 'old', 'binding', JSON.stringify({ sessionId: 'task', clientId: 'client' }));
+      const hook = await inbox.retain('slack:account:telegram', 'old', 'binding', JSON.stringify({ target: { sessionId: 'task', isNew: false }, prompt: 'secret' }));
+      const other = await inbox.retain('im:discord', 'other', 'binding', JSON.stringify({ sessionId: 'other', text: 'keep' }));
+      const unbound = await inbox.retain('im:discord', 'unbound', 'binding', JSON.stringify({ text: 'keep' }));
+      db.sqlite.exec("UPDATE sessions SET cleared_at = 10 WHERE id = 'task'");
+      for (const row of [im, imessage, hook]) {
+        expect(await inbox.read(row.source, row.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+        expect(await inbox.claim(row, () => {}, row.payload, { sessionId: 'task', clientId: 'client' })).toBe(false);
+      }
+      expect(await inbox.read(other.source, other.messageId)).toEqual(other);
+      expect(await inbox.read(unbound.source, unbound.messageId)).toEqual(unbound);
+      expect(await inbox.retain('im:discord', 'new', 'binding', JSON.stringify({ sessionId: 'task', text: 'new' }))).toMatchObject({ phase: 'pending' });
+    } finally { db.close(); }
+  });
+
   it.each([false, true])('transfers claimed ingress ownership to an admitted task snapshot (update=%s)', async update => {
     const db = connect(':memory:', true);
     try {
@@ -464,7 +511,8 @@ describe('persistent task inbox ingress', () => {
       expect(db.sqlite.prepare('SELECT count(*) AS total FROM agent_input_queue_snapshots').get()).toEqual({ total: 2 });
       expect(db.sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE source IS NOT NULL').get()).toEqual({ payload: JSON.stringify([{ type: 'task-inbox-ingress', value: 'message' }]) });
       legacy.exec("DELETE FROM sessions WHERE id = 'task'");
-      expect(db.sqlite.prepare('SELECT count(*) AS total FROM agent_input_queue_snapshots').get()).toEqual({ total: 1 });
+      expect(db.sqlite.prepare('SELECT source, message_id, payload FROM agent_input_queue_snapshots WHERE source = ?').get('task-inbox:deleted')).toEqual({ source: 'task-inbox:deleted', message_id: 'task', payload: '[]' });
+      expect(db.sqlite.prepare('SELECT count(*) AS total FROM agent_input_queue_snapshots').get()).toEqual({ total: 2 });
       expect(await inbox.pending(row.source)).toEqual([row]);
     } finally {
       db.close(); legacy.close();

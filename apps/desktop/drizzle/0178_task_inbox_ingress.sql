@@ -44,9 +44,9 @@ BEGIN
   UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
     WHERE target_session_id = NEW.id AND phase = 'claimed';
   UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
-    WHERE source GLOB 'im:*' AND phase = 'pending' AND CASE
+    WHERE (source GLOB 'im:*' OR source GLOB 'imessage:*' OR source GLOB 'slack:*' OR source GLOB 'hook:*') AND phase = 'pending' AND CASE
       WHEN json_valid(payload) THEN CASE
-        WHEN json_valid(json_extract(payload, '$[0].value')) THEN json_extract(json_extract(payload, '$[0].value'), '$.sessionId') = NEW.id
+        WHEN json_valid(json_extract(payload, '$[0].value')) THEN COALESCE(json_extract(json_extract(payload, '$[0].value'), CASE WHEN source GLOB 'slack:*' OR source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END) = NEW.id, 0)
         ELSE 0 END
       ELSE 0 END;
   DELETE FROM agent_input_queue_snapshots WHERE session_id = NEW.id;
@@ -56,12 +56,14 @@ END;
 --> statement-breakpoint
 CREATE TRIGGER task_inbox_purge_pending_on_session_delete BEFORE DELETE ON sessions
 BEGIN
+  INSERT OR IGNORE INTO agent_input_queue_snapshots(source, message_id, authority, phase, payload, updated_at)
+    VALUES ('task-inbox:deleted', OLD.id, OLD.id, 'settled', '[]', 0);
   UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
     WHERE target_session_id = OLD.id AND phase = 'claimed';
   UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
-    WHERE source GLOB 'im:*' AND phase = 'pending' AND CASE
+    WHERE (source GLOB 'im:*' OR source GLOB 'imessage:*' OR source GLOB 'slack:*' OR source GLOB 'hook:*') AND phase = 'pending' AND CASE
       WHEN json_valid(payload) THEN CASE
-        WHEN json_valid(json_extract(payload, '$[0].value')) THEN json_extract(json_extract(payload, '$[0].value'), '$.sessionId') = OLD.id
+        WHEN json_valid(json_extract(payload, '$[0].value')) THEN COALESCE(json_extract(json_extract(payload, '$[0].value'), CASE WHEN source GLOB 'slack:*' OR source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END) = OLD.id, 0)
         ELSE 0 END
       ELSE 0 END;
 END;
@@ -71,11 +73,15 @@ WHEN (SELECT status FROM sessions WHERE id = NEW.session_id) = 'deleted'
 BEGIN SELECT RAISE(ABORT, 'Cannot write history to a deleted task'); END;
 --> statement-breakpoint
 CREATE TRIGGER task_inbox_pending_target_insert AFTER INSERT ON agent_input_queue_snapshots
-WHEN NEW.source GLOB 'im:*' AND NEW.phase = 'pending' AND CASE
+WHEN (NEW.source GLOB 'im:*' OR NEW.source GLOB 'imessage:*' OR NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*') AND NEW.phase = 'pending' AND CASE
   WHEN json_valid(NEW.payload) THEN CASE
     WHEN json_valid(json_extract(NEW.payload, '$[0].value')) THEN
-      json_type(json_extract(NEW.payload, '$[0].value'), '$.sessionId') = 'text'
-      AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), '$.sessionId') AND status IS NOT 'deleted')
+      json_type(json_extract(NEW.payload, '$[0].value'), CASE WHEN NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END) = 'text'
+      AND (
+        EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), CASE WHEN NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END) AND status = 'deleted')
+        OR EXISTS (SELECT 1 FROM agent_input_queue_snapshots WHERE source = 'task-inbox:deleted' AND message_id = json_extract(json_extract(NEW.payload, '$[0].value'), CASE WHEN NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END))
+        OR (NEW.source GLOB 'im:*' AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), '$.sessionId') AND status IS NOT 'deleted'))
+      )
     ELSE 0 END
   ELSE 0 END
 BEGIN
@@ -83,11 +89,15 @@ BEGIN
 END;
 --> statement-breakpoint
 CREATE TRIGGER task_inbox_pending_target_update AFTER UPDATE OF payload, phase ON agent_input_queue_snapshots
-WHEN NEW.source GLOB 'im:*' AND NEW.phase = 'pending' AND CASE
+WHEN (NEW.source GLOB 'im:*' OR NEW.source GLOB 'imessage:*' OR NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*') AND NEW.phase = 'pending' AND CASE
   WHEN json_valid(NEW.payload) THEN CASE
     WHEN json_valid(json_extract(NEW.payload, '$[0].value')) THEN
-      json_type(json_extract(NEW.payload, '$[0].value'), '$.sessionId') = 'text'
-      AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), '$.sessionId') AND status IS NOT 'deleted')
+      json_type(json_extract(NEW.payload, '$[0].value'), CASE WHEN NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END) = 'text'
+      AND (
+        EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), CASE WHEN NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END) AND status = 'deleted')
+        OR EXISTS (SELECT 1 FROM agent_input_queue_snapshots WHERE source = 'task-inbox:deleted' AND message_id = json_extract(json_extract(NEW.payload, '$[0].value'), CASE WHEN NEW.source GLOB 'slack:*' OR NEW.source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END))
+        OR (NEW.source GLOB 'im:*' AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), '$.sessionId') AND status IS NOT 'deleted'))
+      )
     ELSE 0 END
   ELSE 0 END
 BEGIN
@@ -231,6 +241,14 @@ END;
 CREATE TRIGGER task_inbox_wait_clear AFTER UPDATE OF cleared_at ON sessions
 WHEN OLD.cleared_at IS NOT NEW.cleared_at
 BEGIN
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+    WHERE phase = 'claimed' AND target_session_id = NEW.id AND (source GLOB 'im:*' OR source GLOB 'imessage:*' OR source GLOB 'slack:*' OR source GLOB 'hook:*');
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+    WHERE phase = 'pending' AND (source GLOB 'im:*' OR source GLOB 'imessage:*' OR source GLOB 'slack:*' OR source GLOB 'hook:*') AND CASE
+      WHEN json_valid(payload) THEN CASE
+        WHEN json_valid(json_extract(payload, '$[0].value')) THEN COALESCE(json_extract(json_extract(payload, '$[0].value'), CASE WHEN source GLOB 'slack:*' OR source GLOB 'hook:*' THEN '$.target.sessionId' ELSE '$.sessionId' END) = NEW.id, 0)
+        ELSE 0 END
+      ELSE 0 END;
   UPDATE task_inbox_waits SET state = 'cancelled', matched_event_id = NULL
   WHERE session_id = NEW.id;
   DELETE FROM task_inbox_observations WHERE session_id = NEW.id;
