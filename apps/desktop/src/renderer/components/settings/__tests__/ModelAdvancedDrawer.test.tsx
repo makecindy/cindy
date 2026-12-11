@@ -762,6 +762,43 @@ describe('model advanced editor', () => {
     } finally { Object.defineProperty(window, 'electronAPI', { configurable: true, value: previous }); }
   });
 
+  it('shows subscriptionEstimateHint in read-only reference pricing for built-in subscription providers', () => {
+    const subscriptionProvider: ProviderView = {
+      ...provider,
+      id: 'anthropic',
+      source: 'builtin',
+      access: { kind: 'subscription', product: 'Claude.ai' },
+      agents: ['claude-code'],
+      models: { 'claude-code': [model] },
+    };
+    render(
+      <ModelAdvancedDrawer
+        provider={subscriptionProvider}
+        row={{ id: model.id, name: model.name, avail: ['claude-code'], byAgent: { 'claude-code': model } }}
+        open
+        onOpenChange={vi.fn()}
+        pricePresentationOf={() => ({
+          kind: 'priced',
+          current: {
+            providerId: 'anthropic',
+            modelId: model.id,
+            currency: 'USD',
+            source: 'subscription-reference',
+            approximate: false,
+            inputPerMtok: 3,
+            outputPerMtok: 15,
+          },
+        })}
+        onDisable={vi.fn()}
+        disabled={false}
+        paymentRequired
+      />,
+    );
+    expect(screen.getByText('settings.providers.models.priceOverride.subscriptionEstimateHint')).toBeTruthy();
+    expect(screen.getByText('$3')).toBeTruthy();
+    expect(screen.getByText('$15')).toBeTruthy();
+  });
+
   it('lets a legacy api/route-only preset choice return to automatic', async () => {
     const update = vi.fn(async (...args: unknown[]) => {
       void args;

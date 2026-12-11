@@ -527,6 +527,10 @@ export function ModelAdvancedDrawer({
   const referencePricing = (model: CatalogModel, agent: AgentKind) => {
     const isPlanModel = !!subscriptionPlanModelDetails(provider, agent, model);
     const price = pricePresentationOf(agent, model);
+    const isSubscription =
+      isPlanModel ||
+      provider.access?.kind === 'subscription' ||
+      (price?.kind === 'priced' && price.current.source === 'subscription-reference');
     if (isPlanModel && price === null) {
       return (
         <Section title={t('settings.providers.models.advanced.pricing')}>
@@ -541,7 +545,7 @@ export function ModelAdvancedDrawer({
       model.costDiscount;
     return (
       <Section title={t('settings.providers.models.advanced.pricing')}>
-        {isPlanModel && price?.kind === 'priced' && (
+        {isSubscription && price?.kind === 'priced' && (
           <p className="mb-2 text-12 text-[var(--text-secondary)]">
             {t('settings.providers.models.priceOverride.subscriptionEstimateHint')}
           </p>

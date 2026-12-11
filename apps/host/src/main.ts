@@ -1111,6 +1111,16 @@ let claudeProxy: ReturnType<typeof createHostClaudeProxyRuntime> | null = null;
 let orca: HostOrca | null = null;
 let mcpRuntime: ReturnType<typeof createHostMcpRuntime> | null = null;
 let agentAuth: ReturnType<typeof createHostAgentAuth> | null = null;
+const broadcastReferenceModelPricingChanged = () => {
+  notifyUsagePricingChanged();
+  eventHub.publish({
+    type: 'plugin_push',
+    channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
+    payload: getReferenceModelPricing({
+      providers: agentGraph?.modelContext.getSelectableCatalog().providers,
+    }),
+  });
+};
 const usagePricing = createHostUsagePricing({
   profileDir,
   modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
@@ -1119,6 +1129,7 @@ const usagePricing = createHostUsagePricing({
     channel: MODEL_PRICING_CHANGED_CHANNEL,
     payload: pricing,
   }),
+  onLedgerCurrencyChanged: broadcastReferenceModelPricingChanged,
 });
 let flushPendingDefaultClaudeInvalidation: (() => Promise<void>) | null = null;
 let flushPendingDefaultXaiInvalidation: (() => Promise<void>) | null = null;
@@ -3225,16 +3236,7 @@ const hostProviderSettings = {
     eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PROVIDER_CHANGED, payload: {} });
     tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, {}, getActiveDataOwnerPushStamp());
   },
-  broadcastReferenceModelPricingChanged: () => {
-    notifyUsagePricingChanged();
-    eventHub.publish({
-      type: 'plugin_push',
-      channel: REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
-      payload: getReferenceModelPricing({
-        providers: agentGraph?.modelContext.getSelectableCatalog().providers,
-      }),
-    });
-  },
+  broadcastReferenceModelPricingChanged,
 };
 const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
 const hostProfile = createHostProfile({

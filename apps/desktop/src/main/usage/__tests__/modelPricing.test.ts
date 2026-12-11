@@ -53,6 +53,7 @@ vi.mock('../../secrets/providerSecretStore', () => ({
   resolveOwnerScopedSecretStorageKey: mocks.resolveOwnerScopedSecretStorageKey,
 }));
 
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { modelPricingKey, providerReferencePriceQuote } from '../../../shared/modelPriceQuote';
 import { getActiveCatalog } from '../../maker-host/active-catalog';
@@ -83,6 +84,8 @@ import {
   getCodexProviderSubscriptionValuePrice,
   getCodexSubscriptionValuePrice,
   getSubscriptionDirectValuePrice,
+  REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
+  setReferencePricingDisplayProviders,
 } from '../referenceModelPricing';
 import {
   __resetAccountCurrencyStoreForTesting,
@@ -393,6 +396,47 @@ describe('pricing cache lifecycle', () => {
 
     expect(currentLedgerCurrency()).toBe('USD');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('publishes refreshed reference model pricing when active ledger currency changes', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find((item) => item.id === 'moonshot-kimi-code')!;
+    const kimiPlan = buildUserProvider({
+      id: 'kimi-currency-test',
+      name: 'Kimi Code',
+      runtimes: {
+        codex: {
+          ...preset.runtimes.codex!,
+          catalogPresetId: preset.id,
+          models: [{ id: 'k3', name: 'K3' }],
+        },
+      },
+    });
+    setReferencePricingDisplayProviders(() => [kimiPlan]);
+    mocks.send.mockClear();
+    __resetActiveLedgerCurrencyForTesting();
+    try {
+      replaceGatewayModelPricing([
+        {
+          id: 'gpt-5.5',
+          currency: 'CNY',
+          inputCostPerToken: 0.00001,
+          outputCostPerToken: 0.00003,
+        },
+      ]);
+      await vi.waitFor(() => {
+        const refCall = mocks.send.mock.calls.find(
+          ([channel]) => channel === REFERENCE_MODEL_PRICING_CHANGED_CHANNEL,
+        );
+        expect(refCall).toBeDefined();
+        const pricing = refCall![1] as Record<string, Record<string, { currency: string; source: string }>>;
+        expect(pricing['kimi-currency-test']?.[modelPricingKey('k3', 'codex')]).toMatchObject({
+          currency: 'CNY',
+          source: 'subscription-reference',
+        });
+      });
+    } finally {
+      setReferencePricingDisplayProviders(null);
+    }
   });
 
   it('persists a startup snapshot under the authenticated user before localDb is ready', async () => {

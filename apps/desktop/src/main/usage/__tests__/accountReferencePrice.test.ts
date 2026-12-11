@@ -664,6 +664,18 @@ describe('API-key preset reference prices and static cost precedence', () => {
         },
       },
     });
+    const opencodeGoPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
+    const opencodeGoPlan = buildUserProvider({
+      id: 'opencode-go-plan',
+      name: 'OpenCode Go',
+      runtimes: {
+        'claude-code': {
+          ...opencodeGoPreset.runtimes['claude-code']!,
+          catalogPresetId: opencodeGoPreset.id,
+          models: [{ id: 'minimax-m2.5', name: 'MiniMax M2.5' }],
+        },
+      },
+    });
     const registryManagedApi = buildUserProvider({
       id: 'kimi-cn-api',
       name: 'Kimi CN API',
@@ -683,7 +695,7 @@ describe('API-key preset reference prices and static cost precedence', () => {
 
     const pricing = getReferenceModelPricing({
       at: '2026-11-21',
-      providers: [cnPlan, globalPlan, registryManagedApi],
+      providers: [cnPlan, globalPlan, opencodeGoPlan, registryManagedApi],
     });
     expect(getModelPriceQuote(pricing, cnPlan.id, 'glm-5.3', 'claude-code')).toMatchObject({
       currency: 'CNY',
@@ -695,6 +707,10 @@ describe('API-key preset reference prices and static cost precedence', () => {
     });
     expect(getModelPriceQuote(pricing, cnPlan.id, 'glm-4.7', 'claude-code')).toBeUndefined();
     expect(getModelPriceQuote(pricing, globalPlan.id, 'glm-5.3', 'claude-code')).toMatchObject({
+      currency: 'USD',
+      source: 'subscription-reference',
+    });
+    expect(getModelPriceQuote(pricing, opencodeGoPlan.id, 'minimax-m2.5', 'claude-code')).toMatchObject({
       currency: 'USD',
       source: 'subscription-reference',
     });

@@ -184,6 +184,19 @@ export const accountReferencePriceQuote: typeof providerReferencePriceQuote = (
   return undefined;
 };
 
+function findCaseInsensitiveBaseModel(registry: ModelRegistry, identity: string) {
+  const exact = findBaseModel(registry, identity);
+  if (exact) return exact;
+  const lowered = identity.toLowerCase();
+  const matches =
+    registry.baseModels?.filter(
+      (item) =>
+        item.id.toLowerCase() === lowered ||
+        item.aliases.some((alias) => alias.toLowerCase() === lowered),
+    ) ?? [];
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 function subscriptionPlanBaseModelPriceQuote(
   provider: Provider,
   modelId: string,
@@ -204,40 +217,29 @@ function subscriptionPlanBaseModelPriceQuote(
     baseModelId = matched.entry.modelRef;
   } else {
     const stripped = modelId.replace(/\[1m\]$/, '');
-    baseModelId = findBaseModel(registry, stripped)?.id;
+    baseModelId = findCaseInsensitiveBaseModel(registry, stripped)?.id;
   }
   if (!baseModelId) return undefined;
   const baseModel = findBaseModel(registry, baseModelId);
   const hasGroup = (groupId: string) =>
     baseModel?.referencePriceGroups?.some((group) => group.id === groupId) ?? false;
   const regionHint = plan?.preset.regionHint;
-  const preferredGroups: Array<string | undefined> =
+  const priceGroup =
     regionHint === 'cn'
-      ? [hasGroup('cn') ? 'cn' : undefined]
+      ? hasGroup('cn') ? 'cn' : undefined
       : regionHint === 'global'
-        ? [hasGroup('global') ? 'global' : undefined]
+        ? hasGroup('global') ? 'global' : undefined
         : (() => {
             const preferred = currentLedgerCurrency() === 'CNY' ? 'cn' : 'global';
-            if (hasGroup(preferred)) return [preferred];
-            if (hasGroup('global')) return ['global'];
-            return [undefined];
+            if (hasGroup(preferred)) return preferred;
+            if (hasGroup('global')) return 'global';
+            return undefined;
           })();
-  const tried = new Set<string | undefined>();
-  for (const priceGroup of preferredGroups) {
-    if (tried.has(priceGroup)) continue;
-    tried.add(priceGroup);
-    const quote = baseModelReferencePriceQuote(provider.id, modelId, baseModelId, registry, {
-      ...(priceGroup ? { priceGroup } : {}),
-      at,
-    });
-    if (quote) {
-      return {
-        ...quote,
-        source: 'subscription-reference',
-      };
-    }
-  }
-  return undefined;
+  const quote = baseModelReferencePriceQuote(provider.id, modelId, baseModelId, registry, {
+    ...(priceGroup ? { priceGroup } : {}),
+    at,
+  });
+  return quote ? { ...quote, source: 'subscription-reference' } : undefined;
 }
 
 function hasRegistryTariffStartingAfter(

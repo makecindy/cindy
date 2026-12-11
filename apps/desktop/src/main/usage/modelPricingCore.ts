@@ -49,7 +49,7 @@ export interface ModelPricingPorts {
   hydrateAccountCurrency(userId?: string): Promise<MoneyCurrency | null>;
   noteActiveAccount(userId: string | null | undefined): void;
   rememberAccountCurrency(userId: string | null | undefined, currency: MoneyCurrency | null): void;
-  onLedgerCurrencyChanged?: () => void;
+  onLedgerCurrencyChanged(): void;
 }
 
 export function createModelPricing(ports: ModelPricingPorts) {
@@ -308,7 +308,7 @@ async function hydrateFromDisk(scope: string): Promise<ModelPricingCatalog | nul
       setActiveLedgerCurrency(raw.accountCurrency);
       activeLedgerCurrencySnapshot = currentLedgerCurrency();
       if (previousLedgerCurrency !== activeLedgerCurrencySnapshot) {
-        onLedgerCurrencyChanged?.();
+        onLedgerCurrencyChanged();
       }
       rememberAccountCurrency(getCurrentDbClientUserId(), raw.accountCurrency);
       log.debug(`hydrated model pricing cache: ${Object.keys(pricing.xd ?? {}).length} XD quotes`);
@@ -365,7 +365,7 @@ function replaceGatewayModelPricing(
     );
   }
   if (previousEffectiveCurrency !== activeLedgerCurrencySnapshot) {
-    onLedgerCurrencyChanged?.();
+    onLedgerCurrencyChanged();
   }
   const persist = options?.persist !== false;
   if (persist) {
