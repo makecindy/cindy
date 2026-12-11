@@ -42,6 +42,8 @@ import { linuxClipboardVersion, linuxSelection } from './linuxClipboard';
 import {
   openWindowsDesktopConnection,
   readWindowsDesktopSupport,
+  resolveWindowsCargoExecutable,
+  windowsCargoTarget,
   type WindowsDesktopConnection,
 } from './windowsHost';
 import { holdSystemLockShortcut } from './systemLockShortcut';
@@ -139,13 +141,17 @@ async function resolveBinary(): Promise<string> {
         await fs.rm(buildDirectory, { recursive: true, force: true });
       }
     } else {
+      const cargoTarget = windowsCargoTarget();
+      const cargo = await resolveWindowsCargoExecutable();
       const manifest = path.join(sourceRoot, 'windows-input', 'Cargo.toml');
       await exec(
-        'cargo',
+        cargo,
         [
           'build',
           '--release',
           '--locked',
+          '--target',
+          cargoTarget,
           '--config',
           path.join(sourceRoot, '.cargo', 'config.toml'),
           '--manifest-path',
@@ -153,9 +159,12 @@ async function resolveBinary(): Promise<string> {
           '--target-dir',
           path.join(directory, 'build'),
         ],
-        { timeout: 180_000 },
+        { timeout: 180_000, windowsHide: true },
       );
-      await fs.copyFile(path.join(directory, 'build', 'release', inputBinaryName()), temporary);
+      await fs.copyFile(
+        path.join(directory, 'build', cargoTarget, 'release', inputBinaryName()),
+        temporary,
+      );
     }
     await fs.rename(temporary, binary);
     return binary;

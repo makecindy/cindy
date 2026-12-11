@@ -62,9 +62,25 @@ export function resetDevSnapshotBinaryCacheForTest(): void {
   devBinary = null;
 }
 
-function cargoCommand(): string {
-  const candidate = path.join(os.homedir(), '.cargo', 'bin', 'cargo.exe');
-  return candidate;
+export function windowsSnapshotCargoTarget(arch: NodeJS.Architecture = process.arch): string {
+  if (arch === 'arm64') return 'aarch64-pc-windows-msvc';
+  if (arch === 'x64') return 'x86_64-pc-windows-msvc';
+  throw new Error(`Unsupported Windows snapshot architecture: ${arch}`);
+}
+
+async function resolveCargoCommand(): Promise<string> {
+  const roots = [process.env.USERPROFILE, os.homedir()].filter(
+    (value, index, array): value is string => Boolean(value) && array.indexOf(value) === index,
+  );
+  for (const root of roots) {
+    const candidate = path.join(root, '.cargo', 'bin', 'cargo.exe');
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+    }
+  }
+  return 'cargo';
 }
 
 async function probeCachedBinary(): Promise<DevCacheProbeResult> {
@@ -114,18 +130,16 @@ async function compileFromSource(target: DevSourceTarget): Promise<string | null
   if (process.platform === 'darwin') {
     await exec('swiftc', [files[0], '-O', '-o', temporary], { timeout: 180_000 });
   } else {
-    let cargo = cargoCommand();
-    try {
-      await fs.access(cargo);
-    } catch {
-      cargo = 'cargo';
-    }
+    const cargoTarget = windowsSnapshotCargoTarget();
+    const cargo = await resolveCargoCommand();
     await exec(
       cargo,
       [
         'build',
         '--release',
         '--locked',
+        '--target',
+        cargoTarget,
         '--manifest-path',
         path.join(root, 'windows-snapshot', 'Cargo.toml'),
         '--target-dir',
@@ -133,7 +147,10 @@ async function compileFromSource(target: DevSourceTarget): Promise<string | null
       ],
       { timeout: 300_000, windowsHide: true },
     );
-    await fs.copyFile(path.join(directory, 'build', 'release', snapshotBinaryName()), temporary);
+    await fs.copyFile(
+      path.join(directory, 'build', cargoTarget, 'release', snapshotBinaryName()),
+      temporary,
+    );
   }
   await fs.rename(temporary, binary);
   return binary;
