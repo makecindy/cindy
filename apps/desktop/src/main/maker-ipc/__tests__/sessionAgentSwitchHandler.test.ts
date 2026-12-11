@@ -1148,6 +1148,55 @@ describe('same-harness native relocation', () => {
     })).toBe(true);
   });
 
+  it('revalidates SSH safety rebuild route before closing the live remote session', async () => {
+    const order: string[] = [];
+    let routeChecks = 0;
+    const assertModelRouteUsable = vi.fn(async () => {
+      routeChecks += 1;
+      order.push(`check:${routeChecks}`);
+      if (routeChecks === 2) {
+        throw new Error('SSH codex model list unavailable');
+      }
+      return undefined;
+    });
+    const closeSession = vi.fn(async () => {
+      order.push('close');
+    });
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        remoteHostId: 'ssh-host-1',
+        sdkSessionId: 'ssh-codex-1',
+      })),
+      getLiveSession: vi.fn(() => ({ isTurnRunning: () => false })),
+      assertModelRouteUsable,
+      closeSession,
+      listMessagesForHandoff: vi.fn(async () => [
+        { role: 'user', clientId: 'u1', content: 'Normal turn', createdAt: 1 },
+        { role: 'user', clientId: 'u2', content: 'Refused turn', createdAt: 2 },
+      ]),
+    });
+
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.3',
+      providerId: 'openai',
+      agentDeviceId: null,
+      applyNow: true,
+      cleanSafetyRebuild: true,
+      retryClientId: 'u2',
+      refusedTurnClientId: 'u2',
+    })).rejects.toThrow(/SSH codex model list unavailable/);
+
+    expect(order).toEqual(['check:1', 'check:2']);
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
   it('strips refused turn fragments while preserving normal history for later independent work', async () => {
     const { deps } = makeDeps({ listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Earlier fixture input', createdAt: 1 },

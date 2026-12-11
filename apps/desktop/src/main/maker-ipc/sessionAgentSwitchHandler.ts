@@ -1509,6 +1509,22 @@ export async function performSessionAgentSwitch(
     && targetAgentDeviceId !== currentAgentDeviceId;
 
   return deps.withCloseSuppressed(sessionId, async () => {
+    const revalidateRoute = async () => {
+      if (!builtinTarget) {
+        pluginTarget = await admitPluginTarget();
+        return;
+      }
+      if (!deps.assertModelRouteUsable) return;
+      const rerouteAtCommit = await readBeforeAgentSwitch(deps.assertModelRouteUsable(
+        builtinTarget, model, typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
+        sessionId, requestedAgentDeviceId,
+        ...(row.remoteHostId ? [row.remoteHostId] as const : []),
+      ), signal);
+      if (rerouteAtCommit && typeof normalizedProviderId !== 'string') normalizedProviderId = rerouteAtCommit;
+    };
+    if (sshSameEngineSafetyRebuild) {
+      await revalidateRoute();
+    }
     if (subscriptionAccountChanges || (params.providerGroupRelocation && row.source === 'bot')) {
       await params.beforeMutation?.();
     }
@@ -1601,21 +1617,10 @@ export async function performSessionAgentSwitch(
     }
     if (rebuildingRoute) assertTransferCurrent();
 
-    const revalidateRoute = async () => {
-      if (!builtinTarget) {
-        pluginTarget = await admitPluginTarget();
-        return;
-      }
-      if (!deps.assertModelRouteUsable) return;
-      const rerouteAtCommit = await deps.assertModelRouteUsable(
-        builtinTarget, model, typeof normalizedProviderId === 'string' ? normalizedProviderId : null,
-        sessionId, requestedAgentDeviceId,
-        ...(row.remoteHostId ? [row.remoteHostId] as const : []),
-      );
-      if (rerouteAtCommit && typeof normalizedProviderId !== 'string') normalizedProviderId = rerouteAtCommit;
-    };
-    await revalidateRoute();
-    if (rebuildingRoute) assertTransferCurrent();
+    if (!sshSameEngineSafetyRebuild) {
+      await revalidateRoute();
+      if (rebuildingRoute) assertTransferCurrent();
+    }
 
     if (probeQuotaNativeResume && relocatedNativeId) {
       await deps.applyAgentSwitchToDb(sessionId, {

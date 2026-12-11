@@ -9767,36 +9767,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const activeSessionModelGroupBinding = sessionModelGroupsEligible
     ? (currentSession?.modelGroupBinding ?? null)
     : null;
-  const sawStagedSafetyBindingRef = useRef<{ sessionId: string; errorKey: string } | null>(null);
-  useEffect(() => {
-    if (
-      !sessionId ||
-      !activeSafetyRefusalKey ||
-      safetyRefusalSwitchedModel?.source !== 'staged-model-group' ||
-      safetyRefusalSwitchedModel.sessionId !== sessionId ||
-      safetyRefusalSwitchedModel.errorKey !== activeSafetyRefusalKey
-    ) {
-      sawStagedSafetyBindingRef.current = null;
-      return;
-    }
-    if (activeSessionModelGroupBinding?.pendingSwitch) {
-      sawStagedSafetyBindingRef.current = { sessionId, errorKey: activeSafetyRefusalKey };
-      return;
-    }
-    if (
-      sawStagedSafetyBindingRef.current?.sessionId === sessionId &&
-      sawStagedSafetyBindingRef.current.errorKey === activeSafetyRefusalKey
-    ) {
-      sawStagedSafetyBindingRef.current = null;
-      clearStagedSafetyRefusalModelSwitch();
-    }
-  }, [
-    sessionId,
-    activeSafetyRefusalKey,
-    safetyRefusalSwitchedModel,
-    activeSessionModelGroupBinding?.pendingSwitch,
-    clearStagedSafetyRefusalModelSwitch,
-  ]);
   const { payload: sessionHostModelGroupsPayload, unsupported: sessionHostModelGroupsUnsupported } =
     useHostModelGroupsState(deviceId, maker, (sessionModelGroupsEligible && (modelSheetOpen || !!activeSessionModelGroupBinding)) || forkModelPickerOpen || pendingCreationModelPickerOpen);
   const sessionHostModelGroups = sessionHostModelGroupsPayload?.groups ?? null;

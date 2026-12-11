@@ -2961,36 +2961,6 @@ function CCAgentSessionContent({
   const effectiveManagedBinding = sessionManagedBinding && sessionManagedKey !== detachedBindingKey
     ? sessionManagedBinding
     : null;
-  const sawStagedSafetyBindingRef = useRef<{ sessionId: string; errorKey: string } | null>(null);
-  useEffect(() => {
-    if (
-      !sessionId ||
-      !activeSafetyRefusalKey ||
-      safetyRefusalSwitchedModel?.source !== 'staged-model-group' ||
-      safetyRefusalSwitchedModel.sessionId !== sessionId ||
-      safetyRefusalSwitchedModel.errorKey !== activeSafetyRefusalKey
-    ) {
-      sawStagedSafetyBindingRef.current = null;
-      return;
-    }
-    if (effectiveManagedBinding?.pendingSwitch) {
-      sawStagedSafetyBindingRef.current = { sessionId, errorKey: activeSafetyRefusalKey };
-      return;
-    }
-    if (
-      sawStagedSafetyBindingRef.current?.sessionId === sessionId &&
-      sawStagedSafetyBindingRef.current.errorKey === activeSafetyRefusalKey
-    ) {
-      sawStagedSafetyBindingRef.current = null;
-      clearStagedSafetyRefusalModelSwitch();
-    }
-  }, [
-    sessionId,
-    activeSafetyRefusalKey,
-    safetyRefusalSwitchedModel,
-    effectiveManagedBinding?.pendingSwitch,
-    clearStagedSafetyRefusalModelSwitch,
-  ]);
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
   const allowManagedSourceSwitch =
     (effectiveManagedBinding?.autoSwitch === true || effectiveManagedBinding?.pendingSwitch === true) &&
