@@ -19,6 +19,17 @@ export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
 export const CLIENT_USAGE_REL_PATH = 'docs/host/evidence/channel-usage-client-login.json';
 export const DEBT_BASELINE_REL_PATH = 'docs/host/channel-debt-baseline.json';
 
+const CINDY_MAKE_FEATURE_REL_PATH = 'packages/maker-shared/src/cindyMakeFeature.ts';
+const CINDY_MAKE_DISABLED = /^export const CINDY_MAKE_ENABLED = false;$/m
+  .test(fs.readFileSync(path.join(repoRoot, CINDY_MAKE_FEATURE_REL_PATH), 'utf8'));
+const CINDY_MAKE_GATED_INVOKES = [
+  'cancel-cindy-make-source', 'cancel-cindy-make-task', 'cindy-make-contribution', 'cindy-make-history',
+  'cindy-make-history-action', 'cindy-make-history-build', 'cindy-make-history-cancel-build',
+  'cindy-make-personal-remote', 'cindy-make-sync', 'cindy-make-test', 'cindy-versions-action', 'cindy-versions-state',
+  'get-cindy-make-settings', 'get-cindy-make-source-status', 'get-cindy-make-state', 'manage-cindy-make-task',
+  'open-cindy-make-source-dir', 'open-cindy-make-tools-dir', 'start-cindy-make-task',
+];
+
 const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置和远控界面随 Desktop；Host 以独立身份在线承担其任务的跨端能力。两端以不同设备 ID 同时在同一账号目录在线时，其他设备可能显示两条记录。最终由单一 Host 代表这台电脑，Desktop 作为控制端';
 
 export const OWNERSHIP_RULES = [
@@ -47,6 +58,40 @@ export const OWNERSHIP_RULES = [
   { owner: 'legacy', reason: '旧的桌面自定义项查询保留兼容', channel: /^maker:list-customizations$/ },
   { owner: 'legacy', reason: '旧的窗口导出入口保留本地保存对话框', channel: /^maker:export-session-html$/ },
   { owner: 'legacy', reason: '旧工作区扫描入口保留在 Desktop', channel: /^workspace:scan-(at-resources|slash-commands)$/ },
+  ...(CINDY_MAKE_DISABLED ? [{
+    owner: 'legacy', kind: 'invoke',
+    reason: `Cindy Make 已下线：${CINDY_MAKE_FEATURE_REL_PATH} 固定 CINDY_MAKE_ENABLED = false，处理器校验发送方后先调 assertCindyMakeEnabled（cindy-make/featureGate.ts）拒绝，不触发任何读写；开关改回 true 时本条自动失效，通道回到待迁`,
+    channel: new RegExp(`^app:(${CINDY_MAKE_GATED_INVOKES.join('|')})$`),
+  }] : []),
+  {
+    owner: 'legacy', kind: 'invoke',
+    reason: '预载桥无窗口调用：instance-claim 固定以 CLOUD_SETTINGS_ADMISSION_CLOSED 拒绝，instance-capacity 只读云端实例数（cloud-settings-client/onboarding.ts:129-134）；窗口用 instance-access、instance-list 等其余桥',
+    channel: /^cloud-settings-client:instance-(claim|capacity)$/,
+  },
+  {
+    owner: 'legacy', kind: 'invoke',
+    reason: '预载桥无窗口调用，处理器只调云端接口、不写本机：set-anonymity 发 PATCH 作者设置（plugin-contributions/api.ts:182），delete-my-review 发 DELETE 评价（plugin-market/api.ts:283）',
+    channel: /^(plugin-contributions:set-anonymity|plugin-market:delete-my-review)$/,
+  },
+  {
+    owner: 'B', kind: 'invoke',
+    reason: '独立窗口的外壳状态：只读本窗口内存中的代次与目标，或标记本窗口渲染、呈现就绪（resource-usage-window/controller.ts），不写数据',
+    channel: /^(cloud-login-window:(state|presented)|device-terminal:(state|ready|presented))$/,
+  },
+  { owner: 'W', kind: 'invoke', reason: '窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态', channel: /^legacy-migration:confirm$/ },
+  { owner: 'W', kind: 'invoke', reason: '启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业', channel: /^local-db:maintenance:startup-progress$/ },
+
+  { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
+  {
+    owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
+    reason: '窗口在访达／资源管理器打开对话或伙伴工作目录；客户端模式只注册 open，目录的读取、选择与重置已由 Host 合同承担',
+    channel: /^(dialogue|buddy)-workspace:open$/,
+  },
+  {
+    owner: 'C', sub: 'window', kind: 'invoke',
+    reason: '用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格，与 read-file-bytes 同一读取方式',
+    channel: /^(local-db:session-share:classify-path|read-spreadsheet-preview)$/,
+  },
   { owner: 'B', reason: '窗口标注和邮件预览通过可信的桌面图片读取入口取得字节', channel: /^media:read-image-bytes$/ },
   {
     owner: 'B',

@@ -26,6 +26,7 @@ import {
   type ReactNode,
 } from 'react';
 import { PausableSubscriptions } from './pausableSubscriptions';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 import {
   MAKER_EVENT_BATCH_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
@@ -2056,6 +2057,15 @@ function stamp(session: RemoteSession, deviceId: string, deviceName: string): Re
   return { ...session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName };
 }
 
+function resolveStoredDeviceName(deviceId: string, incoming: string, existing?: string): string {
+  const incomingKnown = knownMobileDeviceName(deviceId, incoming);
+  if (incomingKnown) return incomingKnown;
+  return knownMobileDeviceName(deviceId, existing)
+    ?? knownMobileDeviceName(deviceId, deviceDirectory?.devices.find((device) => device.deviceId === deviceId)?.name)
+    ?? knownMobileDeviceName(deviceId, deviceList?.find((device) => device.deviceId === deviceId)?.name)
+    ?? '';
+}
+
 function dropPendingTitlePreview(sessionId: string): void {
   pendingTitlePreview.delete(sessionId);
 }
@@ -3175,11 +3185,7 @@ function mergeRemoteTextEvent(
       : data?.isFullText === true
         ? text
         : existing && currentText
-        ? (text.startsWith(currentText)
-          ? text
-          : currentText.startsWith(text)
-            ? currentText
-            : `${currentText}${text}`)
+        ? (text.startsWith(currentText) ? text : currentText)
         : text)
     : reconcileRemoteText(currentText, text, { snapshot: isFullText, durable: matchedExistingIsPersisted,
       truncated: hasDeviceLinkTruncationMarker(event) || hasDeviceLinkTruncationMarker(data) });
@@ -3742,8 +3748,9 @@ export const remoteSessionStore = {
       sessionListRefreshArmed.delete(deviceId);
       for (const listener of sessionListRefreshListeners) listener(deviceId);
     }
-    let nextSessions = rawSessions.map((s) => stamp(s, deviceId, deviceName));
     const existing = shards.get(deviceId);
+    const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, existing?.deviceName);
+    let nextSessions = rawSessions.map((s) => stamp(s, deviceId, resolvedDeviceName));
     if (existing) {
       const localById = new Map(existing.sessions.map((session) => [session.id, session]));
       nextSessions = nextSessions.map((session) => preserveSessionRuntimeFields(
@@ -3786,12 +3793,12 @@ export const remoteSessionStore = {
     }
     if (
       existing
-      && existing.deviceName === deviceName
+      && existing.deviceName === resolvedDeviceName
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName, sessions: nextSessions });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions });
     recomputeSessions();
   },
 
@@ -3803,7 +3810,7 @@ export const remoteSessionStore = {
     const missing = rawSessions.filter((session) => !existingIds.has(session.id)
       && sessionPendingWrites.pendingFields(session.id).length === 0);
     if (missing.length === 0) return;
-    const currentDeviceName = existing?.deviceName ?? deviceName;
+    const currentDeviceName = resolveStoredDeviceName(deviceId, existing?.deviceName ?? '', deviceName);
     shards.set(deviceId, {
       deviceId,
       deviceName: currentDeviceName,
@@ -3814,8 +3821,9 @@ export const remoteSessionStore = {
   },
 
   upsertDeviceSession(deviceId: string, deviceName: string, rawSession: RemoteSession): void {
-    let stamped = stamp(rawSession, deviceId, deviceName);
     const shard = shards.get(deviceId);
+    const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, shard?.deviceName);
+    let stamped = stamp(rawSession, deviceId, resolvedDeviceName);
     const existing = shard?.sessions.find((s) => s.id === rawSession.id);
     const pendingFields = sessionPendingWrites.pendingFields(rawSession.id);
     if (pendingFields.length > 0) {
@@ -3837,7 +3845,7 @@ export const remoteSessionStore = {
       }
     }
     if (!shard) {
-      shards.set(deviceId, { deviceId, deviceName, sessions: [stamped] });
+      shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: [stamped] });
       recomputeSessions();
       return;
     }
@@ -3845,35 +3853,41 @@ export const remoteSessionStore = {
     stamped = preserveSessionRuntimeFields(stamped, existing);
     if (
       existing
-      && shard.deviceName === deviceName
+      && shard.deviceName === resolvedDeviceName
       && remoteSessionEqual(existing, stamped)
       && shard.sessions[0]?.id === rawSession.id
     ) {
       return;
     }
-    shard.deviceName = deviceName;
-    shard.sessions = [stamped, ...next];
+    const nameChanged = shard.deviceName !== resolvedDeviceName;
+    shard.deviceName = resolvedDeviceName;
+    shard.sessions = [
+      stamped,
+      ...(nameChanged ? next.map((session) => stamp(session, deviceId, resolvedDeviceName)) : next),
+    ];
     recomputeSessions();
   },
 
   renameDevice(deviceId: string, deviceName: string): void {
+    const normalizedName = knownMobileDeviceName(deviceId, deviceName);
+    if (!normalizedName) return;
     let directoryChanged = false;
-    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== deviceName)) {
+    if (deviceDirectory?.devices.some((device) => device.deviceId === deviceId && device.name !== normalizedName)) {
       deviceDirectory = {
         ...deviceDirectory,
         devices: deviceDirectory.devices.map((device) =>
-          device.deviceId === deviceId ? { ...device, name: deviceName } : device,
+          device.deviceId === deviceId ? { ...device, name: normalizedName } : device,
         ),
       };
       directoryChanged = true;
     }
     const shard = shards.get(deviceId);
-    if (!shard || shard.deviceName === deviceName) {
+    if (!shard || shard.deviceName === normalizedName) {
       if (directoryChanged) emit();
       return;
     }
-    shard.deviceName = deviceName;
-    shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, deviceName));
+    shard.deviceName = normalizedName;
+    shard.sessions = shard.sessions.map((session) => stamp(session, deviceId, normalizedName));
     recomputeSessions();
   },
 

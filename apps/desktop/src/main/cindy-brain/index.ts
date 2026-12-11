@@ -23,6 +23,7 @@ import { hasConversationChanges, readTaskArchiveHumanRevision } from '../localDb
 import { createPluginFileAccess } from '../mcp-apps/pluginFileAccess.js';
 import { ownsPersonalBuildMonitor } from '../personalBuildMonitor.js';
 import { importPickedFiles } from './pickedFiles.js';
+import { readBoundedHandleRange } from '../utils/readBoundedFile.js';
 import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
 import { ghostPermissionItems } from '../../shared/ghost.js';
@@ -7341,13 +7342,20 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
           libraryMime: mediaTypeForLibraryPath,
         }).describe(id, `library:${value}`))?.size;
       },
-      readLibraryFile: (id, relativePath, signal) => createPluginFileAccess({
+      readLibraryFile: (id, relativePath, signal, rangeHeader) => createPluginFileAccess({
         libraryPath: (instance, file) => getGhostLibrarySlot().resolvePanelFilePath(instance, file),
         libraryMime: mediaTypeForLibraryPath,
-      }).read(id, `library:${relativePath}`, new Request('https://cindy.invalid/', { signal })),
+      }).read(id, `library:${relativePath}`, new Request('https://cindy.invalid/', {
+        signal,
+        ...(rangeHeader ? { headers: { Range: rangeHeader } } : {}),
+      })),
       readHandoffFile: async (id, ref, signal) => {
         signal.throwIfAborted();
         return getGhostHandoffStore().read(id, ref);
+      },
+      readHandoffFileRange: async (id, ref, offset, length, maxBytes, signal) => {
+        signal.throwIfAborted();
+        return getGhostHandoffStore().readRange(id, ref, offset, length, maxBytes);
       },
       touchHandoffFiles: (id, refs) => getGhostHandoffStore().touch(id, refs),
       getGhost: (id) => {
@@ -7407,6 +7415,26 @@ export function getGhostNetworkSlot(): GhostNetworkSlot {
           return { buffer, mimeType: info.mimeType, ext: info.ext };
         } catch {
           return null;
+        }
+      },
+      readGhostMediaRange: async (ghostId, hash, offset, length, maxBytes, signal) => {
+        signal.throwIfAborted();
+        if (!(await ledger.ghostCanRead(hash, ghostId))) return null;
+        const info = await ledger.getBlobInfo(hash);
+        if (!info) return null;
+        signal.throwIfAborted();
+        let opened: Awaited<ReturnType<typeof blobStore.openBlobFile>>;
+        try {
+          opened = await blobStore.openBlobFile(blobStore.blobUrl(hash, info.ext));
+        } catch {
+          return null;
+        }
+        try {
+          const result = await readBoundedHandleRange(opened.file, opened.totalSize, offset, length, maxBytes);
+          if (typeof result === 'string') return result;
+          return { bytes: result.bytes, totalSize: result.totalSize, mimeType: info.mimeType || opened.mimeType };
+        } finally {
+          await opened.file.close();
         }
       },
       takeDirDeposit: (ghostId, token, callId) => getDirDepositVault().take(ghostId, token, callId),

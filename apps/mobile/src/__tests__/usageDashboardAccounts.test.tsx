@@ -78,6 +78,29 @@ describe('usage overview for different account types', () => {
   });
 });
 
+describe('daily ACP reference values', () => {
+  it.each([
+    { acpEstimate: 0.2, acpMissingPrice: true, expected: '¥0.20 · session.menu.usage.partialEstimate' },
+    { acpEstimate: 0.002, acpMissingPrice: false, expected: '<¥0.01' },
+    { acpEstimate: undefined, acpMissingPrice: true, expected: 'session.menu.usage.estimateUnavailable' },
+    { acpEstimate: 0, acpMissingPrice: false, expected: '¥0.00' },
+    { acpEstimate: 0, acpMissingPrice: true, expected: '¥0.00 · session.menu.usage.partialEstimate' },
+    { acpEstimate: undefined, acpMissingPrice: undefined, expected: 'session.menu.usage.estimateUnavailable' },
+  ])('shows $expected independently of the paid amount', ({ acpEstimate, acpMissingPrice, expected }) => {
+    const snapshot = snapshotOf([], {
+      moneySymbol: '¥',
+      usage: {
+        scope: 'local',
+        days: ['2026-12-11'],
+        daily: [{ tokens: [0, 0, 0, 0, 300000], money: [0, 0, 0], paid: 0, acpEstimate, acpMissingPrice }],
+      },
+    });
+    const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshot} />);
+    const text = new DOMParser().parseFromString(html, 'text/html').body.textContent;
+    expect(text).toContain('session.menu.usage.estimatedValue ' + expected + ' · session.menu.usage.actualCost ¥0.00');
+  });
+});
+
 describe('widget quota countdowns', () => {
   const strings = {
     'durationShort.days': '{{d}}d',
