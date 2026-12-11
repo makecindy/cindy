@@ -1588,7 +1588,7 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth } from './delegatedHostAuth.js';
+import { bindDelegatedMigrationAttachmentAuth, delegatedHostAuth, readDelegatedMigrationScope, refreshDelegatedMigrationAuth, shouldResetMigrationAttachment } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -2211,12 +2211,21 @@ function installHostClientMode(): boolean {
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
+      if (shouldResetMigrationAttachment({ status: 'connected', pinnedInstanceId: delegation.instanceId,
+        currentInstanceId: connectedInstance, nextInstanceId: instanceId })) {
+        migrationAttachment.abort();
+        migrationAttachment = new AbortController();
+      }
+      const attachment = migrationAttachment.signal;
       confirmedMigrationClient = () => signal.aborted ? undefined : eventClient;
       if (confirmedMigrationClient()?.instanceId) migrationConfirmations.emit('confirmed');
       ipcProxy.invalidate();
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
-      const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
-      if (!signal.aborted) {
+      const hostAuth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
+      if (!signal.aborted && !attachment.aborted && attachment === migrationAttachment.signal
+        && confirmedMigrationClient?.() === eventClient) {
+        const auth = bindDelegatedMigrationAttachmentAuth(hostAuth, eventClient,
+          () => confirmedMigrationClient?.(), attachment);
         connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
@@ -2234,8 +2243,10 @@ function installHostClientMode(): boolean {
     onConnectionState: (state) => {
       if (state.status !== 'connected') {
         confirmedMigrationClient = undefined;
-        migrationAttachment.abort();
-        migrationAttachment = new AbortController();
+        if (shouldResetMigrationAttachment({ status: 'disconnected', pinnedInstanceId: delegation.instanceId })) {
+          migrationAttachment.abort();
+          migrationAttachment = new AbortController();
+        }
       }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);

@@ -1,6 +1,12 @@
 import { afterEach, expect, it } from 'vitest';
 import { projectHostAuthState } from '../../../../host/src/auth-state.js';
-import { delegatedHostAuth, readDelegatedMigrationScope } from '../delegatedHostAuth';
+import {
+  bindDelegatedMigrationAttachmentAuth,
+  delegatedHostAuth,
+  readDelegatedMigrationScope,
+  refreshDelegatedMigrationAuth,
+  shouldResetMigrationAttachment,
+} from '../delegatedHostAuth';
 
 const scope = { owner: 'archived-input-owner', generation: 7, realm: 'cn' };
 const hostInstanceId = 'fixture-host-instance';
@@ -29,7 +35,14 @@ afterEach(() => {
   delegatedHostAuth.state = null;
 });
 
-it('allows progress for the matching signed-out Host snapshot before the owner database is installed', () => {
+it('keeps a pinned migration attachment through event loss and resets for detached or switched hosts', () => {
+  expect(shouldResetMigrationAttachment({ status: 'disconnected', pinnedInstanceId: 'host-a' })).toBe(false);
+  expect(shouldResetMigrationAttachment({ status: 'disconnected' })).toBe(true);
+  expect(shouldResetMigrationAttachment({ status: 'connected', currentInstanceId: 'host-a', nextInstanceId: 'host-a' })).toBe(false);
+  expect(shouldResetMigrationAttachment({ status: 'connected', currentInstanceId: 'host-a', nextInstanceId: 'host-b' })).toBe(true);
+});
+
+it('does not authorize an unbound signed-out Host snapshot', () => {
   const hostSnapshot = projectHostAuthState({
     account: { authenticated: true, realm: scope.realm },
     accountUser: null,
@@ -41,7 +54,124 @@ it('allows progress for the matching signed-out Host snapshot before the owner d
 
   expect(hostSnapshot.isAuthenticated).toBe(false);
   expect(hostSnapshot.owner).toBeNull();
-  expect(readDelegatedMigrationScope(scope, hostInstanceId)).toBe(true);
+  expect(readDelegatedMigrationScope(scope, hostInstanceId)).toBe(false);
+});
+
+it('binds signed-out event auth only to the current Host attachment', () => {
+  const firstAttachment = new AbortController();
+  const secondAttachment = new AbortController();
+  const firstHostClient = { instanceId: 'host-a', request: async () => undefined };
+  const secondHostClient = { instanceId: 'host-b', request: async () => undefined };
+  let currentHostClient = firstHostClient;
+
+  delegatedHostAuth.state = bindDelegatedMigrationAttachmentAuth(
+    createHostState(),
+    firstHostClient,
+    () => currentHostClient,
+    firstAttachment.signal,
+  );
+  expect(readDelegatedMigrationScope(scope, 'host-a')).toBe(firstAttachment.signal);
+
+  firstAttachment.abort();
+  expect(readDelegatedMigrationScope(scope, 'host-a')).toBe(false);
+  currentHostClient = secondHostClient;
+  delegatedHostAuth.state = bindDelegatedMigrationAttachmentAuth(
+    createHostState(),
+    firstHostClient,
+    () => currentHostClient,
+    secondAttachment.signal,
+  );
+  expect(readDelegatedMigrationScope(scope, 'host-a')).toBe(false);
+
+  delegatedHostAuth.state = bindDelegatedMigrationAttachmentAuth(
+    createHostState(),
+    secondHostClient,
+    () => currentHostClient,
+    secondAttachment.signal,
+  );
+  expect(readDelegatedMigrationScope(scope, 'host-b')).toBe(secondAttachment.signal);
+  secondAttachment.abort();
+  expect(readDelegatedMigrationScope(scope, 'host-b')).toBe(false);
+});
+
+it('does not bind a failed signed-out Host refresh', async () => {
+  const attachment = new AbortController();
+  const client = {
+    instanceId: hostInstanceId,
+    request: async () => ({
+      ...projectHostAuthState({
+        account: { authenticated: true, realm: scope.realm },
+        accountUser: null,
+        owner: null,
+        generation: scope.generation,
+        deviceId: 'fixture-device',
+      }),
+      ok: false,
+    }),
+  };
+  delegatedHostAuth.state = await refreshDelegatedMigrationAuth(client, () => undefined, attachment.signal);
+
+  expect(readDelegatedMigrationScope(scope, hostInstanceId)).toBe(false);
+});
+
+it('binds signed-out startup state to the current Host attachment across reconnects', async () => {
+  const firstAttachment = new AbortController();
+  const firstSnapshot = {
+    ...projectHostAuthState({
+      account: { authenticated: true, realm: scope.realm },
+      accountUser: null,
+      owner: null,
+      generation: scope.generation,
+      deviceId: 'fixture-device',
+    }),
+    ok: true,
+  } as NonNullable<typeof delegatedHostAuth.state>;
+  const firstHostClient = {
+    instanceId: 'host-a',
+    request: async () => firstSnapshot,
+  };
+  const firstState = await refreshDelegatedMigrationAuth(
+    firstHostClient,
+    () => undefined,
+    firstAttachment.signal,
+  );
+  delegatedHostAuth.state = firstState;
+  expect(readDelegatedMigrationScope(scope, 'host-a')).toBe(firstAttachment.signal);
+
+  firstAttachment.abort();
+  expect(readDelegatedMigrationScope(scope, 'host-a')).toBe(false);
+  expect(readDelegatedMigrationScope(scope, 'host-b')).toBe(false);
+
+  const secondAttachment = new AbortController();
+  const secondSnapshot = { ...firstSnapshot };
+  let unpinnedRequests = 0;
+  let currentHostRequests = 0;
+  const currentHostClient = {
+    instanceId: 'host-b',
+    request: async () => {
+      currentHostRequests += 1;
+      return secondSnapshot;
+    },
+  };
+  const unpinnedClient = {
+    request: async () => {
+      unpinnedRequests += 1;
+      return secondSnapshot;
+    },
+  };
+  const secondState = await refreshDelegatedMigrationAuth(
+    unpinnedClient,
+    () => currentHostClient,
+    secondAttachment.signal,
+  );
+  delegatedHostAuth.state = secondState;
+
+  expect(unpinnedRequests).toBe(0);
+  expect(currentHostRequests).toBe(1);
+  expect(readDelegatedMigrationScope(scope, 'host-b')).toBe(secondAttachment.signal);
+  expect(readDelegatedMigrationScope(scope, 'host-a')).toBe(false);
+  secondAttachment.abort();
+  expect(readDelegatedMigrationScope(scope, 'host-b')).toBe(false);
 });
 
 it('keeps signed-out startup progress inside the current realm, generation, Host, and auth boundary', () => {
