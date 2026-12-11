@@ -58,7 +58,7 @@ import {
   COPY_TEXT_TO_CLIPBOARD_CHANNEL,
   type CopyTextToClipboardParams,
 } from '../shared/textClipboard';
-import type { ByokStatus } from '../shared/modelAccess.js';
+import type { ByokRetryStatus, ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
 import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
@@ -79,6 +79,7 @@ import {
 } from '../shared/startupGateStall';
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { createRemoteReadBridge } from './remoteReadBridge';
+import { createRemoteControlConsentSubscriptions } from './remoteControlConsentSubscriptions';
 import { createChatFolderUpload } from './chatFolderUpload';
 import { DESKTOP_LOCAL, type RemoteDesktopApi } from '../shared/remoteDesktop';
 import { LOCAL_NETWORK_LOCAL, type LocalNetworkApi, type LocalNetworkState } from '../shared/localNetwork';
@@ -966,12 +967,7 @@ const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
 const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:control-target-changed');
 const fanOutDeviceLinkControlEnabledChanged = createIpcFanOut('device-link:control-enabled-changed');
-const fanOutDeviceLinkRemoteControlConsentRequest = createIpcFanOut(
-  DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_REQUEST,
-);
-const fanOutDeviceLinkRemoteControlConsentDismissed = createIpcFanOut(
-  DEVICE_LINK_PUSH.REMOTE_CONTROL_CONSENT_DISMISSED,
-);
+const remoteControlConsentSubscriptions = createRemoteControlConsentSubscriptions(ipcRenderer);
 const fanOutDeviceLinkRemoteTerminalEnabledChanged = createIpcFanOut('device-link:remote-terminal-enabled-changed');
 const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake-changed');
 const fanOutDeviceLinkRemotePowerControlChanged = createIpcFanOut('device-link:remote-power-control-changed');
@@ -1615,6 +1611,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         expectedPackageSha256: string;
         expectedInstalledApproval: string;
         expectedInstalledInstanceId: string;
+        alwaysConfirm?: boolean;
       },
     ): Promise<{ ghost: unknown }> => ipcRenderer.invoke('ghosts:update', lizFilePath, opts),
     errandPrefsSync: (
@@ -1878,7 +1875,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:record-view-activation', activation),
     usageHistory: (): Promise<{ subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]> => ipcRenderer.invoke('ghosts:usage-history'),
     usageHistorySummary: (subjectId: string): Promise<import('../shared/pluginUsage').PluginUsageSummary | null> => ipcRenderer.invoke('ghosts:usage-history-summary', subjectId),
-    clearUsage: (subjectId: string | null): Promise<void> => ipcRenderer.invoke('ghosts:usage-clear', subjectId),
     readme: (id: string, locale?: string): Promise<import('@cindy/plugin-protocol').GhostReadmeContent | null> =>
       ipcRenderer.invoke('ghosts:readme', id, locale),
     libraryOverview: (id: string): Promise<import('../shared/ghost').GhostLibraryOverview> =>
@@ -2639,7 +2635,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   modelAccess: {
     getByokStatus: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-status'),
-    retryByok: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-retry'),
+    retryByok: (pluginId?: string): Promise<ByokRetryStatus> => pluginId === undefined
+      ? ipcRenderer.invoke('model-access:byok-retry')
+      : ipcRenderer.invoke('model-access:byok-retry', pluginId),
     getStatus: (): Promise<ModelAccessStatusPayload> =>
       ipcRenderer.invoke('model-access:get-status'),
     retry: (): Promise<ModelAccessStatusPayload> => ipcRenderer.invoke('model-access:retry'),
@@ -5440,7 +5438,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       unresponsiveDeviceIds: string[];
       untrustedTransportDeviceIds?: string[];
     }> => ipcRenderer.invoke('device-link:get-state'),
-    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean }> =>
+    confirmMemberSettings: (id: string): Promise<{ pending: boolean }> => ipcRenderer.invoke('device-link:set-enabled', 'confirm-published', id),
+    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }> =>
       ipcRenderer.invoke('device-link:set-enabled', enabled),
     setRemoteTerminalEnabled: (enabled: boolean): Promise<{ remoteTerminalEnabled: boolean }> =>
       ipcRenderer.invoke('device-link:set-remote-terminal-enabled', enabled),
@@ -5523,9 +5522,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     unsubscribe: (deviceId: string, topics: string[]): Promise<{ ok: true }> =>
       ipcRenderer.invoke('device-link:topic-unsubscribe', { deviceId, topics }),
     disconnectAll: (): Promise<{ ok: true }> => ipcRenderer.invoke('device-link:disconnect-all'),
-    revoke: (deviceId: string): Promise<{ ok: true }> =>
+    revoke: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:revoke', { deviceId }),
-    restore: (deviceId: string): Promise<{ ok: true }> =>
+    restore: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:restore', { deviceId }),
     onPresenceChanged: fanOutDeviceLinkPresenceChanged,
     onStatusChanged: fanOutDeviceLinkStatusChanged,
@@ -5538,8 +5537,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onKeepAwakeChanged: fanOutDeviceLinkKeepAwakeChanged,
     onRemotePowerControlChanged: fanOutDeviceLinkRemotePowerControlChanged,
     onControlEnabledChanged: fanOutDeviceLinkControlEnabledChanged,
-    onRemoteControlConsentRequest: fanOutDeviceLinkRemoteControlConsentRequest,
-    onRemoteControlConsentDismissed: fanOutDeviceLinkRemoteControlConsentDismissed,
+    onRemoteControlConsentRequest: remoteControlConsentSubscriptions.onRequest,
+    onRemoteControlConsentDismissed: remoteControlConsentSubscriptions.onDismissed,
     answerRemoteControlConsent: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.REMOTE_CONTROL_CONSENT_ANSWER, requestId, confirmed),
     onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
@@ -5969,7 +5968,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       alias: string | null,
     ): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-provider-default-workspace', { provider, alias }),
-    bindStart: (): Promise<{ ok: true }> => ipcRenderer.invoke('maker:hook-control:bind-start', {}),
     bindRevoke: (): Promise<{ ok: true }> => ipcRenderer.invoke('maker:hook-control:bind-revoke'),
     addBinding: (): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:add-binding'),
@@ -7332,11 +7330,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:local-model:abort', reason, name),
     localModelEnsure: (): Promise<{ ok: true; created: boolean }> =>
       ipcRenderer.invoke('maker:local-model:ensure'),
-    localModelSetInPicker: (
-      name: string,
-      enabled: boolean,
-    ): Promise<{ ok: true; created: boolean }> =>
-      ipcRenderer.invoke('maker:local-model:set-in-picker', name, enabled),
     localModelDelete: (name: string): Promise<{ ok: true; created: boolean }> =>
       ipcRenderer.invoke('maker:local-model:delete', name),
     localModelDiscardPaused: (name: string): Promise<{ ok: true }> =>

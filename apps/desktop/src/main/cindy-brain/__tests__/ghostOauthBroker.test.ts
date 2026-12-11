@@ -27,20 +27,35 @@ describe('createGhostOauthBrokerClient', () => {
     }
   });
 
-  it('bootstrap:只有 feishu 向服务端取应用身份;回调地址回显不一致即拒绝', async () => {
-    const redirectUri = 'http://127.0.0.1:53684/callback';
+  it('bootstrap:feishu 校验 transactionId;slack 仅需 clientId 且不回传 transactionId;jira 不走 bootstrap', async () => {
+    const feishuRedirect = 'http://127.0.0.1:53684/callback';
+    const slackRedirect = 'https://broker.example.com/slack/bounce';
     const apiPost = vi.fn(async (path: string, body: Record<string, unknown>) => {
-      expect(path).toBe('/api/integrations/feishu/oauth/bootstrap');
-      expect(body).toEqual({ redirectUri });
-      return { clientId: 'cli-issued', transactionId: 'tx-1', redirectUri, expiresAt: '2026-10-30T00:10:00.000Z' };
+      if (path === '/api/integrations/feishu/oauth/bootstrap') {
+        expect(body).toEqual({ redirectUri: feishuRedirect });
+        return { clientId: 'cli-issued', transactionId: 'tx-1', redirectUri: feishuRedirect, expiresAt: '2026-10-30T00:10:00.000Z' };
+      }
+      if (path === '/api/integrations/slack/oauth/bootstrap') {
+        return { clientId: 'slack-client-1', redirectUri: slackRedirect };
+      }
+      throw new Error(`unexpected path: ${path}`);
     });
     const client = createGhostOauthBrokerClient({ apiPost, hasLoginToken: () => true });
 
-    await expect(client.bootstrap!('feishu', { redirectUri }))
+    await expect(client.bootstrap!('feishu', { redirectUri: feishuRedirect }))
       .resolves.toEqual({ ok: true, clientId: 'cli-issued', transactionId: 'tx-1' });
-    await expect(client.bootstrap!('jira', { redirectUri })).resolves.toBeNull();
-    expect(apiPost).toHaveBeenCalledTimes(1);
-    await expect(client.bootstrap!('feishu', { redirectUri: 'http://127.0.0.1:1/callback' }))
+    await expect(client.bootstrap!('slack', { redirectUri: slackRedirect }))
+      .resolves.toEqual({ ok: true, clientId: 'slack-client-1' });
+    await expect(client.bootstrap!('jira', { redirectUri: feishuRedirect })).resolves.toBeNull();
+    expect(apiPost).toHaveBeenCalledTimes(2);
+    await expect(client.bootstrap!('slack', { redirectUri: 'https://broker.example.com/other/bounce' }))
+      .resolves.toMatchObject({ ok: false, error: 'EXCHANGE_FAILED' });
+
+    const missingFeishuTx = createGhostOauthBrokerClient({
+      apiPost: vi.fn(async () => ({ clientId: 'cli-issued', redirectUri: feishuRedirect })),
+      hasLoginToken: () => true,
+    });
+    await expect(missingFeishuTx.bootstrap!('feishu', { redirectUri: feishuRedirect }))
       .resolves.toMatchObject({ ok: false, error: 'EXCHANGE_FAILED' });
   });
 
@@ -140,21 +155,53 @@ describe('createGhostOauthBrokerClient', () => {
     });
   });
 
-  it('未知 slug:不打请求直接拒;白名单认 feishu / jira(slack 已随意识退役)', async () => {
+  it('未知 slug:不打请求直接拒;白名单认 feishu / jira / slack', async () => {
     expect(SUPPORTED_TOKEN_BROKERS.has('jira')).toBe(true);
     expect(SUPPORTED_TOKEN_BROKERS.has('feishu')).toBe(true);
-    expect(SUPPORTED_TOKEN_BROKERS.has('slack')).toBe(false);
+    expect(SUPPORTED_TOKEN_BROKERS.has('slack')).toBe(true);
     const apiPost = vi.fn();
     const client = createGhostOauthBrokerClient({ apiPost, hasLoginToken: () => true });
     await expect(client.exchange('nope', { code: 'c', redirectUri: 'r' })).resolves.toMatchObject({
       ok: false,
       error: 'EXCHANGE_FAILED',
     });
-    await expect(client.exchange('slack', { code: 'c', redirectUri: 'r' })).resolves.toMatchObject({
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it('slack:exchange 省略无 transactionId,refresh 区分 401 SLACK_OAUTH_FAILED 与 502 暂态失败', async () => {
+    const apiPost = vi.fn(async () => ({ accessToken: 'xoxe.xoxp-1', refreshToken: 'xoxe-1', expiresIn: 43200, scope: 'search:read' }));
+    const client = createGhostOauthBrokerClient({ apiPost, hasLoginToken: () => true });
+    await expect(
+      client.exchange('slack', { code: 'code-1', redirectUri: 'https://broker.example.com/slack/bounce' }),
+    ).resolves.toMatchObject({ ok: true, bundle: { accessToken: 'xoxe.xoxp-1', refreshToken: 'xoxe-1' } });
+    expect(apiPost).toHaveBeenCalledWith('/api/integrations/slack/oauth/exchange', {
+      code: 'code-1',
+      redirectUri: 'https://broker.example.com/slack/bounce',
+    });
+
+    const revoked = createGhostOauthBrokerClient({
+      apiPost: vi.fn(async () => {
+        throw apiError('SLACK_OAUTH_FAILED', 401, 'token_revoked');
+      }),
+      hasLoginToken: () => true,
+    });
+    await expect(revoked.refresh('slack', { refreshToken: 'rt-1' })).resolves.toMatchObject({
       ok: false,
       error: 'EXCHANGE_FAILED',
+      invalidGrant: true,
     });
-    expect(apiPost).not.toHaveBeenCalled();
+
+    const transient = createGhostOauthBrokerClient({
+      apiPost: vi.fn(async () => {
+        throw apiError('SLACK_OAUTH_FAILED', 502, 'upstream_5xx');
+      }),
+      hasLoginToken: () => true,
+    });
+    await expect(transient.refresh('slack', { refreshToken: 'rt-1' })).resolves.toMatchObject({
+      ok: false,
+      error: 'SERVICE_UNAVAILABLE',
+      invalidGrant: false,
+    });
   });
 
   it('feishu:401 + FEISHU_OAUTH_FAILED(上游拒绝)→ invalidGrant:true;未知 401 码 → false', async () => {

@@ -5,7 +5,7 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
-import type { TeamEnableRun } from './orcaTeamEnableRun';
+import { orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, onEdit }: {
@@ -17,6 +17,9 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, o
 }) {
   const { t } = useTranslation();
   const { queue, members } = run;
+  const leadInputSent = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.hasSentLeadInput(run));
+  const firstAssignmentConfirmed = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.hasConfirmedFirstAssignment(run));
+  const appendedAssignmentReceipts = useSyncExternalStore(orcaTeamEnableRuns.subscribe, () => orcaTeamEnableRuns.getAppendedAssignmentReceipts(run));
   const snapshot = useSyncExternalStore(queue.subscribe, queue.getSnapshot);
   useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot);
   const [checking, setChecking] = useState(false);
@@ -56,7 +59,9 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, o
                 const failure = progress.status === 'not-created' || progress.status === 'uncertain';
                 const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
                 const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
-                const accepted = outcome?.kind === 'session-dispatch' && outcome.dispatched;
+                const accepted = (index === 0 && firstAssignmentConfirmed)
+                  || (progress.status === 'created' && appendedAssignmentReceipts.has(progress.workerSessionId))
+                  || (outcome?.kind === 'session-dispatch' && outcome.dispatched);
                 const rejected = outcome?.kind === 'host-send' && outcome.code !== 'DELIVERY_UNKNOWN'
                   || outcome?.kind === 'session-dispatch' && !outcome.dispatched;
                 return (
@@ -101,6 +106,9 @@ export function OrcaTeamEnableProgress({ run, onBackground, onDismiss, onDone, o
               </p>
             )}
             <footer className="flex flex-wrap items-center justify-end gap-2">
+              {leadInputSent && <p role="status" className="mr-auto text-12 text-[var(--text-secondary)]">
+                {t('orca.newTaskTeam.firstMessageSent')}
+              </p>}
               {!running && uncertain && (
                 <Button variant="secondary" size="sm" loading={checking} onClick={() => {
                   setChecking(true);

@@ -133,7 +133,7 @@ it.each(['Ultra', 'Max'])('weights the canonical Max 20x tier instead of the %s 
     onOpenRoute: () => {}, providerOpener: null,
     namesOf: () => ({ provider: undefined, modelName: 'Opus', sourceName: 'Anthropic', sourceLabel: 'Anthropic', known: true, connected: true }), t, locale: 'en',
   });
-  expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(5);
+  expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(9);
 });
 
 it.each([false, true])('counts each independent quota group of a verified plugin login once (reversed: %s)', (reversed) => {

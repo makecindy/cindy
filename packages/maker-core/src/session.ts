@@ -1,3 +1,4 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
   parseOutputLimitDetails,
@@ -137,6 +138,7 @@ export type SessionStartupPreferences = Readonly<Pick<StartSessionOptions,
 
 export interface SessionOptions {
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   hostStartupPreferences?: SessionStartupPreferences;
   id: string;
   sessionInstanceId?: string;
@@ -505,9 +507,11 @@ export class Session {
   private readonly asyncUserQuestions: AsyncUserQuestions;
 
   private readonly beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  private readonly assertUserInputSupported?: (session: Session, message: UserMessage) => void;
 
   constructor(opts: SessionOptions) {
     this.beforeTurn = opts.beforeTurn;
+    this.assertUserInputSupported = opts.assertUserInputSupported;
     this.hostStartupPreferences = opts.hostStartupPreferences
       ? Object.freeze({ ...opts.hostStartupPreferences }) : undefined;
     this.id = opts.id;
@@ -928,6 +932,7 @@ export class Session {
       }
       const cancelledAfterReservation = finishCancelledBeforeDispatch();
       if (cancelledAfterReservation !== null) return cancelledAfterReservation;
+      this.assertUserInputSupported?.(this, msg);
       this.handle.validateSendOptions?.(handleOpts);
       if (turnLifecycleObserver) {
         try {
@@ -1144,6 +1149,7 @@ export class Session {
     if (!this.handle.isTurnRunning?.()) {
       throw new Error(`Session ${this.id} has no active turn to steer`);
     }
+    this.assertUserInputSupported?.(this, msg);
     const steerTurnGeneration = this.getTurnGeneration();
     const autoReviewSourceContent = opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
     const { beforeProviderStart, ...handleOpts } = opts ?? {};
@@ -1843,11 +1849,11 @@ export class Session {
     await this.handle.setEffort(effort);
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
+  async setPermissionMode(mode: PermissionMode, assertCurrent?: () => void): Promise<void> {
     this.resolveSupportedPermissionMode(mode);
     this.externalPermissionModeChangesInFlight += 1;
     const operation = this.externalPermissionModeChangeChain.catch(() => undefined).then(async () => {
-      await this.setPermissionModeTracked(mode);
+      await this.setPermissionModeTracked(mode, assertCurrent);
     });
     const tracked = operation.finally(() => {
       this.externalPermissionModeChangesInFlight -= 1;
@@ -1859,12 +1865,13 @@ export class Session {
     await tracked;
   }
 
-  async setPermissionModeTracked(mode: PermissionMode): Promise<PermissionModeState> {
+  async setPermissionModeTracked(mode: PermissionMode, assertCurrent?: () => void): Promise<PermissionModeState> {
     const resolvedMode = this.resolveSupportedPermissionMode(mode);
     this.permissionModeChangesInFlight += 1;
     const operation = this.permissionModeChangeChain.catch(() => undefined).then(async () => {
       this.ensureActive();
       const fromMode = this.permissionModeStateValue.mode;
+      assertCurrent?.();
       await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = {
         mode,
@@ -1894,6 +1901,7 @@ export class Session {
   async setPermissionModeIfUnchanged(
     expected: PermissionModeState,
     mode: PermissionMode,
+    assertCurrent?: () => void,
   ): Promise<boolean> {
     const resolvedMode = this.resolveSupportedPermissionMode(mode);
     if (this.externalPermissionModeChangesInFlight > 0) return false;
@@ -1904,6 +1912,7 @@ export class Session {
       if (current.mode !== expected.mode || current.generation !== expected.generation) {
         return false;
       }
+      assertCurrent?.();
       await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = { mode, generation: current.generation + 1 };
       return true;
@@ -3360,7 +3369,10 @@ export class Session {
     this.runtimeInitiatedClose = true;
     this.terminationStarted = true;
     this.closePromise = Promise.resolve();
-    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event', 'session_event_loop_crashed');
+    const remoteRecoveryReason = handleDiag?.remoteRecoveryReason;
+    this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event',
+      remoteRecoveryReason === REMOTE_RUN_ENDED_REASON || remoteRecoveryReason === REMOTE_RUN_MANUAL_RECOVERY_REASON
+        ? remoteRecoveryReason : 'session_event_loop_crashed');
     this.clearTurnStallWatchdog();
     this.cancelSendReservation(this.sendReservation);
     this.sendReservation = null;

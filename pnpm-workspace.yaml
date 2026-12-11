@@ -25,14 +25,15 @@ overrides:
   "@anthropic-ai/sdk": 0.93.0
   js-yaml@^3.0.0: ^3.15.3
   js-yaml@^4.0.0: ^4.3.3
-  zod: 4.3.6
+  zod: 4.6.7
   tmp: ^0.2.7
   fast-uri: ^3.1.9
-  sharp: ^0.35.0
+  sharp: ^0.35.6
   "@esbuild-kit/core-utils>esbuild": ^0.25.0
   builder-util-runtime: ^9.7.0
   tinypool: ^2.2.0
   proxy-addr@^2.0.0: ^2.0.8
+  body-parser@^2.0.0: ^2.4.0
   axios@^1.0.0: ^1.20.0
   shell-quote@^1.0.0: ^1.11.0
   cross-spawn@^6.0.0: ^6.0.10
@@ -85,5 +86,6 @@ allowBuilds:
   sharp: true
   "@google/genai": false
   cpu-features: false
+  koffi: false
   protobufjs: false
   ssh2: false

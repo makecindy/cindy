@@ -1,8 +1,10 @@
 {
+  "local-db:bots:projects:list": "8dfda8015dcf11a2",
   "local-db:bots:skills:core": "5f3f11f5ba082aa1",
   "local-db:bots:skills:delete": "3c0048f69f7b3eeb",
   "local-db:bots:skills:list": "7bc54a83a0372067",
   "local-db:bots:skills:read": "072bac17f0c35741",
   "local-db:bots:skills:save": "ecac7137f8ddd4f5",
-  "local-db:bots:skills:set-enabled": "aec5b0777516fc42"
+  "local-db:bots:skills:set-enabled": "aec5b0777516fc42",
+  "maker:bot-delegations:list": "84aef8e17e649692"
 }

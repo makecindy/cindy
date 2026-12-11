@@ -150,6 +150,7 @@ import {
   type PushOwnerStamp,
   type Topic,
 } from '@cindy/device-link';
+import { projectDaemonWorkerCatalog, workerCatalogReferencesShare, workerCatalogShareId } from '@cindy/device-link';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -198,7 +199,9 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
-import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
+import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
+import { memberWriter, type MemberAccess } from './memberWriteFence.js';
+import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
@@ -346,12 +349,17 @@ interface RemoteTerminalAuthSnapshot {
   deviceEpoch: number;
   wireEpochs: readonly WsWireEpochCheck[];
 }
+interface MemberReplyGuard {
+  isLinkCurrent: () => boolean;
+  isAuthorized: () => boolean;
+}
 interface CachedRemoteInvokeResult {
   result: InvokeResultPayload;
   bytes: number;
   fingerprint: string;
   channel?: string;
   remoteTerminalOp?: string;
+  memberGuard?: MemberReplyGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
 }
 interface InFlightRemoteInvoke {
@@ -361,6 +369,7 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
+  memberGuard?: MemberReplyGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
   coalescedWaiters?: number;
@@ -374,6 +383,7 @@ interface QueuedRemoteInvokeResult {
   fingerprint?: string;
   bytes: number;
   queuedAt: number;
+  memberGuard?: MemberReplyGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
 }
@@ -426,6 +436,8 @@ export interface DaemonInboundBridge {
 }
 
 export interface InboundDispatchPorts {
+  captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
+  captureMemberAccess?: (peer: string, write: boolean) => MemberAccess;
   sameAccountCapabilities?: () => string[];
   allowBotGroupViewTopics?: boolean;
   readUsageWidgetSnapshot?: typeof readUsageWidgetSnapshot;
@@ -1158,6 +1170,8 @@ function projectInvokeResultForTunnel(
           ? { activityPhase: row.activityPhase, activityAttention: row.activityAttention } : {}),
         ...(typeof row.activityStartedAtMs === 'number' ? { activityStartedAtMs: row.activityStartedAtMs } : {}),
         ...(typeof row.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: row.activityLastActivityAtMs } : {}),
+        ...(typeof row.activityCurrentActionSummary === 'string' && row.activityCurrentActionSummary.trim()
+          ? { activityCurrentActionSummary: row.activityCurrentActionSummary.trim().slice(0, 120) } : {}),
         ...(row.worktreeProvisioningStatus === 'provisioning' || row.worktreeProvisioningStatus === 'failed'
           ? {
               worktreeProvisioningStatus: row.worktreeProvisioningStatus,
@@ -3785,6 +3799,37 @@ async function handleInvoke(
   if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const catalog = payload?.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
+  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context' || (catalog && !!workerCatalogShareId(payload.args?.[0])));
+  const assertMemberOrigin = (member || catalog) && ports.captureMemberAccess?.(src, false);
+  const assertMemberWrite = member && isOrcaMemberWrite(payload.channel) && ports.captureMemberAccess?.(src, true);
+  const link = (member || catalog) && captureInboundController(src);
+  const epoch = (member || catalog) && remoteInvokeEpoch(src);
+  const owner = (member || catalog) && broadcastTap.captureDataOwnerBroadcastScope();
+  const isMemberLinkCurrent = (): boolean =>
+    activeClient === client
+    && (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch
+    && remoteInvokeEpoch(src) === epoch
+    && !!link
+    && link();
+  const assertMemberAccess = () => {
+    if (assertMemberOrigin) assertMemberOrigin();
+    if (!isMemberLinkCurrent() || !isSameAccountController(src) ||
+        !owner || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner) || isControllerRevoked(src) ||
+        !readDeviceLinkSettings().remoteControlEnabled)
+      throw new Error('[PERMISSION_DENIED] Team member access changed');
+  };
+  let prepareMemberReply: (() => Promise<() => void>) | undefined;
+  let successfulWrite = false;
+  let checkProject: (() => void) | undefined;
+  const replyGuard: MemberReplyGuard = {
+    isLinkCurrent: isMemberLinkCurrent,
+    isAuthorized: () => {
+      try { assertMemberAccess(); if (successfulWrite && assertMemberWrite) assertMemberWrite(); checkProject?.(); return true; }
+      catch { return false; }
+    },
+  };
+  let memberGuard = member ? replyGuard : undefined;
   const payloadJson = JSON.stringify(payload) ?? '';
   const fingerprint =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -3848,6 +3893,7 @@ async function handleInvoke(
       fingerprint,
       queued.coalescedWaiter,
       queued.remoteTerminalAuth,
+      queued.memberGuard,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -3869,6 +3915,7 @@ async function handleInvoke(
       fingerprint,
       false,
       cached.remoteTerminalAuth,
+      cached.memberGuard,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'cached invoke-result could not be queued');
     }
@@ -3880,9 +3927,9 @@ async function handleInvoke(
       sendRequestIdReuseError(client, src, requestId, payload);
       return;
     }
-    if (inFlight.linkEpoch !== invokeLinkEpoch) return;
+    if (inFlight.linkEpoch !== invokeLinkEpoch || (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent())) return;
     const result = await inFlight.promise;
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch || (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent())) return;
     if (!await sendAuthorizedInvokeResultSafe(
       client,
       src,
@@ -3893,6 +3940,7 @@ async function handleInvoke(
       fingerprint,
       inFlight.coalescedWaiter,
       inFlight.remoteTerminalAuth,
+      inFlight.memberGuard,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'in-flight invoke-result could not be queued');
     }
@@ -4042,7 +4090,26 @@ async function handleInvoke(
   const invokeTerminalAuth =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL ? captureRemoteTerminalAuth(src) : undefined;
   const executionPromise = Promise.resolve()
-    .then(() => executeInvoke(src, payload, timing))
+    .then(() => (member || catalog) && payload ? runDeviceLinkInvokeContext({
+      channel: payload.channel, controllerDeviceId: src, assertOrcaMemberAccess: () => { assertMemberAccess(); if (assertMemberWrite) assertMemberWrite(); },
+      prepareMemberReply: prepare => { prepareMemberReply = prepare; },
+    }, async () => {
+      if (member) assertMemberAccess();
+      const execute = () => executeInvoke(src, payload, timing);
+      if (assertMemberWrite) assertMemberWrite();
+      const result = await (assertMemberWrite && assertMemberWrite.fence ? memberWriter.run(assertMemberWrite.fence, execute) : execute());
+      if (result.ok && assertMemberWrite) { assertMemberWrite(); successfulWrite = true; }
+      if (catalog && result.ok && (member || workerCatalogReferencesShare(result.result))) {
+        memberGuard = replyGuard;
+        if (!prepareMemberReply) return MEMBER_ACCESS_REVOKED_RESULT;
+        assertMemberAccess();
+      }
+      if (result.ok && memberGuard && prepareMemberReply) {
+        checkProject = await prepareMemberReply();
+        checkProject();
+      }
+      return result;
+    }) : executeInvoke(src, payload, timing))
     .catch((err): InvokeResultPayload => {
       const message = err instanceof Error ? err.message : String(err);
       log.error(`remote invoke escaped execution boundary from ${shortId(src)}: ${message}`);
@@ -4075,6 +4142,7 @@ async function handleInvoke(
     bytes: invokeBytes,
     fingerprint,
     linkEpoch: invokeLinkEpoch,
+    get memberGuard() { return memberGuard; },
     ...(invokeTerminalAuth !== undefined ? { remoteTerminalAuth: invokeTerminalAuth } : {}),
   };
   inFlightRemoteInvokeResults.set(cacheKey, inFlightEntry);
@@ -4091,9 +4159,12 @@ async function handleInvoke(
       log.debug(`remote invoke slow execution ${slowResultLabel}`
         + ` executionWaitMs=${executionWaitMs} ok=${result.ok} stagesMs=${JSON.stringify(timing.stages)}`);
     }
-    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch || (member && !isMemberLinkCurrent())) {
       if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=link-reset`);
       return;
+    }
+    if (member) {
+      try { assertMemberAccess(); } catch { result = MEMBER_ACCESS_REVOKED_RESULT; }
     }
   } finally {
     if (inFlightRemoteInvokeResults.get(cacheKey) === inFlightEntry) {
@@ -4120,6 +4191,7 @@ async function handleInvoke(
     fingerprint,
     false,
     invokeTerminalAuth,
+    memberGuard,
   );
   if (slowResultLabel) log.debug(`remote invoke slow result handed off ${slowResultLabel} accepted=${accepted}`);
   if (!accepted) {
@@ -4316,6 +4388,7 @@ function rememberRemoteInvokeResult(
   channel?: string,
   remoteTerminalOp?: string,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
+  memberGuard?: MemberReplyGuard,
 ): void {
   const serialized = safeJsonStringify(result);
   if (!serialized) return;
@@ -4331,6 +4404,7 @@ function rememberRemoteInvokeResult(
     fingerprint,
     ...(channel !== undefined ? { channel } : {}),
     ...(remoteTerminalOp !== undefined ? { remoteTerminalOp } : {}),
+    memberGuard,
     ...(remoteTerminalAuthAtCapture !== undefined
       ? { remoteTerminalAuth: remoteTerminalAuthAtCapture }
       : {}),
@@ -4466,11 +4540,20 @@ async function sendAuthorizedInvokeResultSafe(
   ...args: Parameters<typeof sendInvokeResultSafe>
 ): Promise<boolean> {
   if (!hasRemoteBotSessionLookup()) return sendInvokeResultSafe(...args);
-  const [client, src] = args;
+  const [client, src, requestId] = args;
+  const memberGuard = args[9];
+  if (memberGuard && !memberGuard.isLinkCurrent()) {
+    removeRemoteInvokeResultOutboxEntry(`${src}\u0000${requestId}`, false);
+    return true;
+  }
   const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   args[3] = await authorizeRemoteBotResult(args[4], args[5], args[3]);
   if (activeClient !== client || (remoteInvokeLinkEpoch.get(src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return true;
+  if (memberGuard && !memberGuard.isLinkCurrent()) {
+    removeRemoteInvokeResultOutboxEntry(`${src}\u0000${requestId}`, false);
+    return true;
+  }
   const admission = currentRemoteInvokeAdmissionFailure(src);
   if (admission) args[3] = admission;
   return sendInvokeResultSafe(...args);
@@ -4486,6 +4569,7 @@ function sendInvokeResultSafe(
   fingerprint?: string,
   coalescedWaiter = false,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
+  memberGuard?: MemberReplyGuard,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -4525,7 +4609,12 @@ function sendInvokeResultSafe(
     args,
     !retryingQueued,
     remoteTerminalAuthAtCapture,
+    memberGuard,
   );
+  if (attempt.dropped) {
+    removeRemoteInvokeResultOutboxEntry(key, false);
+    return true;
+  }
   const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
     fingerprint !== undefined
@@ -4546,6 +4635,7 @@ function sendInvokeResultSafe(
       channel,
       remoteTerminalOp,
       remoteTerminalAuthAtCapture,
+      memberGuard,
     );
   }
   if (attempt.sent) {
@@ -4561,6 +4651,7 @@ function sendInvokeResultSafe(
     fingerprint,
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
+    memberGuard,
     ...(remoteTerminalAuthAtCapture !== undefined
       ? { remoteTerminalAuth: remoteTerminalAuthAtCapture }
       : {}),
@@ -4577,7 +4668,11 @@ function trySendInvokeResult(
   args?: unknown[],
   logFailure = true,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
-): { sent: true; result: InvokeResultPayload } | { sent: false; result: InvokeResultPayload } {
+  memberGuard?: MemberReplyGuard,
+): { sent: true; dropped?: false; result: InvokeResultPayload } | { sent: false; dropped?: boolean; result: InvokeResultPayload } {
+  if (memberGuard && !memberGuard.isLinkCurrent()) {
+    return { sent: false, dropped: true, result };
+  }
   if (isSharedTaskPeer(src)) {
     const sharedTask = captureSharedTaskPeer(src);
     try {
@@ -4618,7 +4713,15 @@ function trySendInvokeResult(
     };
   }
   let candidate = result;
-  let sendGuard = terminalSendGuard;
+  let sendGuard: OutboundSendGuard | undefined = terminalSendGuard;
+  if (memberGuard) {
+    if (!memberGuard.isAuthorized()) {
+      candidate = MEMBER_ACCESS_REVOKED_RESULT;
+      sendGuard = { isAuthorized: memberGuard.isLinkCurrent };
+    } else {
+      sendGuard = { isAuthorized: () => memberGuard.isLinkCurrent() && memberGuard.isAuthorized() };
+    }
+  }
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
     const blockSignal = viewPackageBlocks.signalFor(src, requestId);
@@ -4647,11 +4750,15 @@ function trySendInvokeResult(
       log.warn(`invoke-result send failed for ${channel ?? '?'} from ${shortId(src)}: ${message}`);
     }
     if (code === 'PAYLOAD_TOO_LARGE') {
+      if (memberGuard && !memberGuard.isLinkCurrent()) {
+        return { sent: false, dropped: true, result: candidate };
+      }
       const compactResult = compactInvokeResultForDeviceLink(channel, result, { dst: src, requestId }, args);
       if (compactResult) {
         candidate = compactResult;
         try {
-          client.sendInvokeResult(src, requestId, candidate);
+          if (memberGuard) client.sendInvokeResult(src, requestId, candidate, sendGuard);
+          else client.sendInvokeResult(src, requestId, candidate);
           log.warn(`sent compact message invoke-result for ${channel ?? '?'} to ${shortId(src)}`);
           return { sent: true, result: candidate };
         } catch (compactErr) {
@@ -4667,7 +4774,8 @@ function trySendInvokeResult(
         ? { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_SESSION_BATCH_TOO_LARGE' } }
         : { ok: false, error: { code, message } };
       try {
-        client.sendInvokeResult(src, requestId, candidate);
+        if (memberGuard) client.sendInvokeResult(src, requestId, candidate, { isAuthorized: memberGuard.isLinkCurrent });
+        else client.sendInvokeResult(src, requestId, candidate);
         return { sent: true, result: candidate };
       } catch (fallbackErr) {
         if (logFailure) {
@@ -4885,6 +4993,10 @@ function flushMakerEventBatchesOnReconnect(): void {
 const botInvokeOutboxChecks = new Set<string>();
 function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeResult, client: PeerLinks): void {
   if (botInvokeOutboxChecks.has(key)) return;
+  if (queued.memberGuard && !queued.memberGuard.isLinkCurrent()) {
+    removeRemoteInvokeResultOutboxEntry(key, false);
+    return;
+  }
   botInvokeOutboxChecks.add(key);
   const owner = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = remoteInvokeLinkEpoch.get(queued.src) ?? 0;
@@ -4892,6 +5004,10 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
   void authorizeRemoteBotResult(queued.channel, queued.args, queued.result).then((result) => {
     if (remoteInvokeResultOutbox.get(key) !== queued || activeClient !== client ||
         (remoteInvokeLinkEpoch.get(queued.src) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner)) return;
+    if (queued.memberGuard && !queued.memberGuard.isLinkCurrent()) {
+      removeRemoteInvokeResultOutboxEntry(key, false);
+      return;
+    }
     sendInvokeResultSafe(
       client,
       queued.src,
@@ -4902,6 +5018,7 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
       queued.fingerprint,
       queued.coalescedWaiter,
       capturedTerminalAuth,
+      queued.memberGuard,
     );
   }).catch(() => log.warn('remote Bot reply authorization failed')).finally(() => {
     botInvokeOutboxChecks.delete(key);
@@ -4924,6 +5041,10 @@ function flushRemoteInvokeResultOutbox(
   const fastRetryByPeer = fastRetry === undefined ? null : new Map<string, boolean>();
   for (const [key, queued] of remoteInvokeResultOutbox) {
     if (onlySrc && queued.src !== onlySrc) continue;
+    if (queued.memberGuard && !queued.memberGuard.isLinkCurrent()) {
+      removeRemoteInvokeResultOutboxEntry(key, false);
+      continue;
+    }
     if (fastRetryByPeer) {
       let peerNeedsFastRetry = fastRetryByPeer.get(queued.src);
       if (peerNeedsFastRetry === undefined) {
@@ -4959,7 +5080,12 @@ function flushRemoteInvokeResultOutbox(
       queued.args,
       false,
       queued.remoteTerminalAuth,
+      queued.memberGuard,
     );
+    if (attempt.dropped) {
+      removeRemoteInvokeResultOutboxEntry(key, false);
+      continue;
+    }
     if (!attempt.sent) {
       blockedPeers.add(queued.src);
       if (attempt.result !== queued.result) {
@@ -5549,8 +5675,9 @@ function noteDaemonEdgeOffline(): void {
   deactivateAllControllers('relay-disconnected', 'all');
 }
 
-function sameAccountCapabilities(): string[] {
+function sameAccountCapabilities(embeddedLink = true): string[] {
   return ports.sameAccountCapabilities?.() ?? [
+    ...(ports.captureMemberAccess ? [embeddedLink ? ORCA_MEMBER_WRITE_V1 : ORCA_MEMBER_DAEMON_ROUTE] : []),
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
     DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
@@ -5613,6 +5740,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   if (channel === REMOTE_DESKTOP_CHANNEL || !REMOTE_INVOKE_ALLOWLIST.has(channel)) {
     throw new Error(`REMOTE_INVOKE_CHANNEL_FORBIDDEN: ${channel}`);
   }
+  if (channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL) projectDaemonWorkerCatalog(args[0]);
   if (channel === DL_REMOTE_TERMINAL_CHANNEL) {
     throw new Error('[REMOTE_TERMINAL_UNAVAILABLE] remote terminal is not available in remote daemon mode');
   }
@@ -5633,7 +5761,10 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     ? acquireRemoteInvokeBusyLease()
     : () => undefined;
   try {
-    let result: InvokeResultPayload;
+    const isMemberWrite = isOrcaMemberWrite(channel);
+    const isMember = isMemberWrite || channel === 'maker:worker:project-context';
+    let result = isMember ? currentRemoteInvokeAdmissionFailure(src) : null;
+    let checkMemberReply: (() => void) | undefined;
     if (isSubscriptionChannel(channel)) {
       const linkIsCurrent = captureInboundController(src);
       const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
@@ -5642,12 +5773,42 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
         throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
       }
       result = subscription;
+    } else if (!result && isMember) {
+      const link = captureInboundController(src);
+      const access = ports.captureMemberAccess?.(src, isMemberWrite);
+      let prepareMemberReply: (() => Promise<() => void>) | undefined;
+      const check = () => {
+        if (!isSameAccountController(src) || !link() || !ownerIsCurrent() || !access)
+          throw new Error('[PERMISSION_DENIED] Member bridge authority changed');
+        access();
+      };
+      check();
+      if (isMemberWrite && !access?.fence) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
+      result = await runDeviceLinkInvokeContext(
+        {
+          controllerDeviceId: src,
+          channel,
+          assertOrcaMemberAccess: check,
+          ...(isMemberWrite ? {} : { prepareMemberReply: prepare => { prepareMemberReply = prepare; } }),
+        },
+        () => (isMemberWrite ? memberWriter.run(access!.fence!, () => runInvoke(src, payload)) : runInvoke(src, payload)),
+      );
+      if (result.ok) {
+        check();
+        const checkProject = prepareMemberReply ? await prepareMemberReply() : undefined;
+        checkProject?.();
+        checkMemberReply = () => {
+          check();
+          checkProject?.();
+        };
+      }
     } else {
-      result = await runInvoke(src, payload);
+      result ??= await runInvoke(src, payload);
     }
     if (!ownerIsCurrent()) {
       throw new Error('[NOT_FOUND] Session does not exist');
     }
+    if (result.ok) checkMemberReply?.();
     const admission = result.ok ? currentRemoteInvokeAdmissionFailure(src) : null;
     const reply = sanitizeMessageInvokeResult(normalizeInvokeResultForWire(admission ?? result), channel, isSharedTaskPeer(src));
     if (!reply.ok) {
@@ -5655,12 +5816,17 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
       const wireMessage = message.startsWith('[') ? message : `[${code}] ${message}`;
       throw code === 'IPC_ERROR' ? new Error(wireMessage) : new DeviceLinkError(code, wireMessage);
     }
-    return reply.result;
+    return channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL ? projectDaemonWorkerCatalog(args[0], reply.result) : reply.result;
   } finally {
     releaseAdmission();
     releaseBusyLease();
   }
 }
+
+const MEMBER_ACCESS_REVOKED_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'ACCESS_REVOKED', message: 'Member reply is no longer authorized' },
+};
 
 const PROVIDER_SHARE_ACCESS_FAILURE: InvokeResultPayload = {
   ok: false,
@@ -6141,6 +6307,8 @@ async function abortProviderShareReshareRuns(
 async function runAuthorizedInvoke(
   src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
 ): Promise<InvokeResultPayload> {
+  if (payload && isOrcaMemberWrite(payload.channel) && (!ports.captureMemberAccess || !getDeviceLinkInvokeContext()?.assertOrcaMemberAccess))
+    return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Team member write admission is unavailable' } };
   return withRemoteDbAdmission(payload?.channel, () => executeRemoteInvoke(src, payload, timing));
 }
 
@@ -6491,7 +6659,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
 
   if (payload.channel === DL_MEDIA_FETCH_CHANNEL) {
     try {
-      const result = await fetchLocalMediaToOss((payload.args ?? [])[0]);
+      const result = await withAgentNetMediaTarget(src, () => fetchLocalMediaToOss(payload.args?.[0]));
       return { ok: true, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -6715,6 +6883,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
     const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
       ? ports.captureMessageDeleteAccess?.(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
@@ -6788,6 +6957,9 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        memberNotification,
+        assertOrcaMemberAccess: getDeviceLinkInvokeContext()?.assertOrcaMemberAccess,
+        prepareMemberReply: getDeviceLinkInvokeContext()?.prepareMemberReply,
         ...(assertMessageDeleteAccess ? { assertMessageDeleteAccess } : {}),
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||

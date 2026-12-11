@@ -306,6 +306,14 @@ describe('Bot candidate recovery', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(true);
   });
 
+  it('allows companion fallback on a confirmed Codex request budget error only for a configured backup', () => {
+    const signals = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
+    const companion = harness();
+    const ordinary = harness(false);
+    expect(companion.isResumableTurnErrorCandidate(signals, companion.item)).toBe(true);
+    expect(ordinary.isResumableTurnErrorCandidate(signals, ordinary.item)).toBe(false);
+  });
+
   it.each([
     { errorStatus: 429, message: 'Too Many Requests' },
     { errorStatus: 429, message: 'rate limit exceeded, retry after 3s' },
@@ -529,6 +537,7 @@ describe('model group failure handling', () => {
     ['an HTTP 529 overload', { errorStatus: 529 }, 'overload'],
     ['a capacity message', { message: 'Selected model is at capacity. Please try a different model.' }, 'overload'],
     ['a provider 5xx', { reason: 'provider_server_error' }, 'transient'],
+    ['a verified Codex SSE server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'transient'],
     ['an idle upstream', { reason: 'upstream_response_idle_timeout' }, 'transient'],
     ['a turn without events', { reason: 'turn_no_event_timeout' }, 'transient'],
     ['a stalled Codex reconnect', { reason: 'codex_reconnect_stalled' }, 'transient'],
@@ -578,6 +587,8 @@ describe('model group failure handling', () => {
     ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a transient ACP upstream invalid-argument 400 without status', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, 'transient'],
     ['a transient ACP upstream invalid-argument 400 with status', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, 'transient'],
+    ['an Antigravity stale model catalog is not eligible for generic model-group recovery', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found' }, null],
+    ['a non-Antigravity engine reporting the same model key text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__other:dsh', message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found' }, 'model'],
     ['a non-Antigravity ACP 400 with the same text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__other:dsh', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, null],
     ['a deterministic ACP invalid-argument 400 with field detail', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', errorStatus: 400, message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument: unsupported tool' }, null],
     ['an explicit invalid_request tag alongside Antigravity 400 text', { reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', sdkError: 'invalid_request', message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.' }, null],
@@ -698,9 +709,10 @@ describe('model group failure handling', () => {
   });
 
   it.each([
-    ['an unclassified provider error', { message: 'weird upstream boom' }],
-    ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }],
-  ] as const)('retries twice and then switches on %s', async (_name, signals) => {
+    ['an unclassified provider error', { message: 'weird upstream boom' }, 'failed'],
+    ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }, 'failed'],
+    ['a verified upstream server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'overload'],
+  ] as const)('retries twice and then switches on %s', async (_name, signals, expectedCause) => {
     const h = groupHarness('enabled', false);
     for (let retry = 0; retry < 2; retry += 1) {
       expect(await h.fail(signals)).toMatchObject({ requireRouteChange: false, progress: { recoveryAction: 'retry-source', attempt: retry + 1, maxAttempts: 2 }, recovery: { retrySameSource: true } });
@@ -711,8 +723,26 @@ describe('model group failure handling', () => {
     expect(await h.fail(signals)).toMatchObject({ requireRouteChange: true, progress: { recoveryAction: 'switch-source' }, recovery: { retrySameSource: false } });
     expect(h.delays).toEqual([3000, 6000, 0]);
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
-      agentSwitch: { from: 'Model · A', to: 'Model · B', cause: 'failed' },
+      agentSwitch: { from: 'Model · A', to: 'Model · B', cause: expectedCause },
     }]);
+  });
+
+  it('recognizes upstream-server-error for companion bot fallback and bounds disabled-group consecutive retries to 2', async () => {
+    const signals = { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' };
+    expect(isBotCandidateUnavailable(signals)).toBe(true);
+    const h = groupHarness('disabled', true);
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: false,
+      progress: { attempt: 1, maxAttempts: 2 },
+      recovery: { retrySameSource: true },
+    });
+    expect(await h.fail(signals)).toMatchObject({
+      requireRouteChange: false,
+      progress: { attempt: 2, maxAttempts: 2 },
+      recovery: { retrySameSource: true },
+    });
+    expect(await h.fail(signals)).toBeNull();
+    expect(h.resume).toHaveBeenCalledTimes(2);
   });
 
   it('retries a translator-enriched 429 twice on the same source before switching with cause overload', async () => {
@@ -784,6 +814,23 @@ describe('model group failure handling', () => {
     const h = groupHarness('disabled', false);
     expect(await h.fail({ errorStatus: 503 })).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it.each(['switched', 'unchanged', 'exhausted'] as const)('requires a new source for a confirmed Codex request budget error when fallback is %s', async outcome => {
+    const h = groupHarness();
+    h.fallback.mockResolvedValueOnce({
+      session: null, outcome,
+      ...(outcome === 'switched' && { sourceSwitch: { from: 'A', to: 'B' } }),
+    });
+    const result = await h.fail({ reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' });
+    expect(result).toMatchObject({ requireRouteChange: true, recovery: { retrySameSource: false, accountUnavailable: true } });
+    expect(h.delays).toEqual([0]);
+    if (outcome === 'switched') {
+      expect(h.resume.mock.calls).toEqual([['s', 1, { agentSwitch: { from: 'A', to: 'B', cause: 'usage-limit' } }]]);
+    } else {
+      expect(h.resume).not.toHaveBeenCalled();
+      expect(h.finalize).toHaveBeenCalledWith('s', 1, { surfaceBanner: true });
+    }
   });
 
   it.each([

@@ -16,7 +16,7 @@ import {
 } from '../../shared/providerGroup.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
 export interface ExhaustedProviderGroupScope {

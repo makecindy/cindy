@@ -73,6 +73,7 @@ interface CuaMcpSessionEntry {
     motion: CursorSetupState;
     style: CursorSetupState;
   };
+  connectionClosed?: boolean;
 }
 type CursorSetupState = 'pending' | 'applied' | 'unavailable';
 type CursorCapabilityState = 'unknown' | 'unavailable';
@@ -2275,6 +2276,12 @@ function shouldCleanupCuaMcpSessionAfterError(err: unknown): boolean {
   );
 }
 
+function isDriverDisconnectedBeforeSend(err: unknown): boolean {
+  const completedChars = (err as { inputProgress?: { completed_chars?: unknown } } | null)?.inputProgress?.completed_chars;
+  return err instanceof Error && !(err instanceof ComputerDriverError) && err.message === 'Not connected'
+    && !(typeof completedChars === 'number' && completedChars > 0);
+}
+
 function shouldRetryWithFreshCuaSession(name: ComputerMcpToolName, err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return (getComputerTool(name)?.readOnly === true && (
@@ -2456,6 +2463,15 @@ function createCuaMcpSession(sessionId: string): CuaMcpSessionEntry {
       throw err;
     }),
   };
+  client.onclose = () => {
+    entry.connectionClosed = true;
+    if (cuaMcpSessions.get(sessionId) !== entry) return;
+    logger.info('cua-driver MCP connection closed; the next call starts a fresh driver session', {
+      sessionId,
+      driverSessionId: entry.driverSessionId,
+    });
+    void cleanupCuaMcpSessionAfterError(sessionId, entry).catch(() => undefined);
+  };
   cuaMcpSessions.set(sessionId, entry);
   return entry;
 }
@@ -2524,6 +2540,19 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
 }
 
 const AX_ACTION_MAY_HAVE_ACTED_RE = /AXUIElementPerformAction\([^)]{0,64}\) returned -252(?:00|05|06)\b/;
+const STALE_DRIVER_ELEMENT_TOKEN_RE = /\belement_token is stale\b/i;
+const MENU_WINDOW_NOT_KEY_RE = /did not become stably key and frontmost/i;
+const MENU_WINDOW_NOT_KEY_ADVICE = 'Next: The app did not bring this window to the front in time. It may be busy or waiting on a sheet or dialog, so the menu path can still be right. Read the window with get_window_state, finish any sheet or dialog first, then retry the same path once.';
+
+function normalizeDriverFailure(name: string, message: string, code: string): { message: string; code: string } {
+  if (code === 'COMPUTER_DRIVER_ERROR' && STALE_DRIVER_ELEMENT_TOKEN_RE.test(message)) {
+    return { message, code: 'STALE_SNAPSHOT' };
+  }
+  if (name === 'invoke_menu' && MENU_WINDOW_NOT_KEY_RE.test(message)) {
+    return { message: `${message.split(/\n\s*Next:/)[0].trimEnd()}\n${MENU_WINDOW_NOT_KEY_ADVICE}`, code };
+  }
+  return { message, code };
+}
 
 async function callCuaMcpTool(
   entry: CuaMcpSessionEntry,
@@ -2564,13 +2593,14 @@ async function callCuaMcpTool(
     const message = typeof details?.message === 'string'
       ? details.message
       : (text ?? `cua-driver mcp tool ${name} returned an error`);
-    const reportedCode = typeof details?.code === 'string'
+    const failure = normalizeDriverFailure(name, message, typeof details?.code === 'string'
       ? details.code
       : typeof details?.error === 'string' && /^[A-Za-z][A-Za-z0-9_]+$/.test(details.error)
         ? details.error
-        : 'COMPUTER_DRIVER_ERROR';
+        : 'COMPUTER_DRIVER_ERROR');
+    const reportedCode = failure.code;
     throw new ComputerDriverError(
-      message,
+      failure.message,
       name === 'launch_app' && reportedCode !== 'APP_NOT_INSTALLED'
         && /^No installed macOS app found (?:for |with )?name\b/i.test(message)
         ? 'APP_NOT_INSTALLED'
@@ -3034,6 +3064,17 @@ async function getComputerDriverStatus(
 
 let driverInstallInFlightCount = 0;
 let grantPermissionsInFlightCount = 0;
+const POST_INSTALL_STATUS_ATTEMPTS = 4;
+const POST_INSTALL_STATUS_RETRY_MS = 2_000;
+
+async function readDriverStatusAfterInstall(): Promise<ComputerDriverStatus> {
+  let status = await getComputerDriverStatus();
+  for (let attempt = 1; attempt < POST_INSTALL_STATUS_ATTEMPTS && !status.installed; attempt += 1) {
+    await new Promise<void>((resolve) => setTimeout(resolve, POST_INSTALL_STATUS_RETRY_MS));
+    status = await getComputerDriverStatus();
+  }
+  return status;
+}
 
 async function installComputerDriver(
   onSpawn?: (pid: number | undefined) => void,
@@ -3042,7 +3083,7 @@ async function installComputerDriver(
   driverInstallInFlightCount += 1;
   try {
     const res = await runInstallCommand(onSpawn, targetVersion);
-    const status = await getComputerDriverStatus();
+    const status = res.exitCode === 0 ? await readDriverStatusAfterInstall() : await getComputerDriverStatus();
     if (res.exitCode !== 0 || !status.installed) {
       logger.warn('cua-driver install did not complete cleanly', {
         exitCode: res.exitCode,
@@ -4115,6 +4156,9 @@ async function callComputerDriverToolImpl(
       if (getComputerTool(name)?.readOnly !== true) {
         cleanupManagedWindowScreenshot();
         await cleanup.catch(() => undefined);
+        if (isDriverDisconnectedBeforeSend(err)) {
+          throw new ComputerDriverError('The driver connection had already closed, so this action was not sent. A new driver connection starts with the next call: take fresh state for this window, then retry the action.', 'STALE_SNAPSHOT');
+        }
         throw Object.assign(new ComputerDriverError('Driver connection failed during an action. Its outcome is unknown; the action was not replayed. Take fresh state before continuing.', 'ACTION_OUTCOME_UNKNOWN', true),
           { inputProgress: (err as { inputProgress?: unknown })?.inputProgress });
       }
@@ -4188,18 +4232,20 @@ async function cleanupComputerDriverSessionEntry(sessionId: string, entry: CuaMc
     await entry.ready;
   } catch {
   }
-  try {
-    await callCuaMcpTool(
-      entry,
-      'end_session',
-      { session: entry.driverSessionId },
-      MCP_END_SESSION_TIMEOUT_MS,
-    );
-  } catch (err) {
-    logger.warn('cua-driver MCP end_session failed', {
-      sessionId,
-      error: err instanceof Error ? err.message : String(err),
-    });
+  if (!entry.connectionClosed) {
+    try {
+      await callCuaMcpTool(
+        entry,
+        'end_session',
+        { session: entry.driverSessionId },
+        MCP_END_SESSION_TIMEOUT_MS,
+      );
+    } catch (err) {
+      logger.warn('cua-driver MCP end_session failed', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   try {
     await entry.client.close();

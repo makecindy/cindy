@@ -783,4 +783,45 @@ describe('RsbWebviewAutomation act', () => {
     ).rejects.toThrow(/unknown or stale snapshot ref/);
     expect(harness.detach).toHaveBeenCalledTimes(1);
   });
+
+  it('rejects drag before dispatching mouse events when guest viewport is zero-sized', async () => {
+    const harness = debuggerHarness(async (method) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'button' }, name: { value: 'Start' }, backendDOMNodeId: 11 },
+            { nodeId: '2', role: { value: 'button' }, name: { value: 'End' }, backendDOMNodeId: 12 },
+          ],
+        };
+      }
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { resources: [] } } };
+      }
+      if (method === 'DOM.resolveNode') {
+        return { object: { objectId: 'obj-drag' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return { result: { value: { ok: true } } };
+      }
+      if (method === 'DOM.getBoxModel') {
+        return { model: { content: [10, 10, 50, 10, 50, 50, 10, 50] } };
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: { clientWidth: 0, clientHeight: 0 } };
+      }
+      return {};
+    });
+
+    const auto = automation();
+    await auto.snapshot('tab-1', harness.wc, { action: 'snapshot' });
+    harness.sendCommand.mockClear();
+
+    await expect(
+      auto.act('tab-1', harness.wc, { kind: 'drag', startRef: 'e1', endRef: 'e2' }),
+    ).rejects.toThrow(/viewport has zero size \(0x0\)/);
+    expect(harness.sendCommand).not.toHaveBeenCalledWith(
+      'Input.dispatchMouseEvent',
+      expect.anything(),
+    );
+  });
 });

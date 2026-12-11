@@ -1,3 +1,14 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { validateGhostManifest } from '../../../shared/ghost.js';
+import { GhostInstallReceiptStore, createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
+import { PluginMarketLedger } from '../../plugin-market/ledger.js';
+import { createByokSync } from '../../model-access/byokSync.js';
+import { boundByokModelsForRecord } from '../../model-access/byokCredentials.js';
+import { waitForRevokedByokEngineStops } from '../../cindy-brain/pluginHarnesses.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import type { ByokProvider } from '@cindy/model-providers';
 import { EventEmitter, once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
@@ -20,11 +31,11 @@ const upstreamKey = 'invalid-fixture-"key/a?b"';
 
 function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false,
   upstreamUrl = 'https://example.invalid/v1/messages') {
-  const state = { current: true, upstreamReady: true, changed: () => {} };
+  const state = { current: true, upstreamReady: true, changed: () => {}, readCurrent: undefined as (() => boolean) | undefined };
   const recordUsage = vi.fn();
   const open = () => openByokModelRelay({
     metadata: { modelId: model, protocol: 'anthropic-messages', contextWindow: 10000 },
-    current: () => state.current,
+    current: () => state.readCurrent?.() ?? state.current,
     resolveUpstream: () => state.upstreamReady ? { url: upstreamUrl, key: upstreamKey } : null,
     outboundFetch,
     beginUsage: () => recordUsage,
@@ -804,6 +815,50 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
       }), { headers: { 'content-type': 'text/event-stream' } });
     });
     const { open, state } = fixture(send);
+    const root = scenario === 'streaming revocation' ? fs.mkdtempSync(path.join(os.tmpdir(), 'byok-revocation-')) : undefined;
+    let publishUnbound: ((acknowledged: boolean) => Promise<void>) | undefined;
+    if (root) {
+      const manifest = validateGhostManifest({ schemaVersion: 3, minCindyVersion: '0.1.61', id: 'fixture', name: 'Fixture', version: '1.0.0',
+        entry: 'main.js', node: { entry: 'worker.js', entries: ['engine.js'], protocol: 'json-rpc-stdio' },
+        harnesses: [{ id: 'engine', name: 'Fixture', protocol: 'acp', entry: 'engine.js', byokModelRelay: { protocol: 'anthropic-messages' } }] });
+      if (!manifest.ok) throw new Error(manifest.reason);
+      const receipts = new GhostInstallReceiptStore(() => path.join(root, 'receipts'));
+      const digest = 'a'.repeat(64);
+      const pluginId = 'c' + 'a'.repeat(24);
+      await receipts.write(createGhostInstallReceipt({
+        manifest: manifest.manifest, namespace: 'org', enabled: true, localeResources: {}, skillContentSha256: {},
+        trust: { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false },
+        packageSha256: digest, approvedHarnesses: ['engine'],
+      }));
+      const ledger = new PluginMarketLedger(path.join(root, 'ledger.json'));
+      ledger.upsertInstallation({ pluginId, ghostId: 'fixture', namespace: 'org', scope: 'organization', organizationId: 'org-fixture',
+        source: 'market', installed: true, byokManaged: true, byokBindingId: pluginId, byokBindingProviderIds: ['byok-fixture'],
+        releaseId: 'release', version: '1.0.0', sha256: digest, updatedAt: new Date().toISOString() });
+      let directory = { organizationId: 'org-fixture', live: false, authoritative: false, providers: [] as readonly ByokProvider[] };
+      let bound = true;
+      let acknowledged = true;
+      const supplier = { id: 'byok-fixture', name: 'Fixture supplier', connectionRevision: 1,
+        pluginEngine: { market: 'organization', pluginId, ghostId: 'fixture', name: 'Fixture' },
+        models: [{ id: model, name: 'Fixture', mode: 'chat', agents: [], perAgent: {}, contextWindow: 10000, pluginEngine: { wireProtocol: 'anthropic-messages' } }] };
+      const sync = createByokSync({
+        fetch: async endpoint => endpoint.includes('/providers?') ? { schemaVersion: 3, ...(acknowledged ? { capabilities: ['byok_plugin_engines'] } : {}), organizationId: 'org-fixture', revision: bound ? '1' : '2', providers: bound ? [supplier] : [] }
+          : { schemaVersion: 1, organizationId: 'org-fixture', credentials: [{ providerId: 'byok-fixture', connectionRevision: 1, status: 'ready', endpoint: 'https://example.invalid/v1', apiKey: upstreamKey }] },
+        replace: (owner, _connections, providers = [], live = false, authoritative = false) => {
+          directory = { organizationId: owner?.organizationId ?? '', live, authoritative, providers };
+          state.changed();
+        },
+      });
+      state.readCurrent = () => {
+        const receipt = receipts.read('_ns/org/fixture');
+        const record = ledger.installationForAuthorization({ ghostId: 'fixture', namespace: 'org' });
+        return receipt.state === 'approved' && !!record?.installed && record.sha256 === receipt.receipt.packageSha256
+          && receipt.receipt.approvedHarnesses?.includes('engine') === true
+          && boundByokModelsForRecord(record, directory)?.['byok-fixture']?.includes(model) === true;
+      };
+      sync.setOwner({ scope: 'fixture-owner', organizationId: 'org-fixture' });
+      await sync.sync();
+      publishUnbound = async (ack) => { bound = false; acknowledged = ack; await sync.sync(); };
+    }
     const proxy = await open();
     const logger: Logger = { child: () => logger, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
     const child = new EventEmitter();
@@ -842,7 +897,7 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
     }) as unknown as NodeWorkerProcess);
     const agent = buildAcpAgentCore({
       logger, appVersion: '0.0.0', preparePiExtraSpawnConfig: async () => ({}),
-      supportsByokModelRelay: true, openHostModelProxy: async () => proxy, spawnHarness: spawn,
+      supportsByokModelRelay: true, openHostModelProxy: async () => state.readCurrent && !state.readCurrent() ? open() : proxy, spawnHarness: spawn,
     });
     let restoreClock: (() => void) | undefined;
     try {
@@ -852,7 +907,7 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
       const events: AgentEvent[] = [];
       const drained = (async () => { for await (const event of handle.events()) events.push(event); })();
       if (streaming) {
-        await handle.send({ type: 'user', content: [{ type: 'text', text: 'test' }] });
+        await runDeviceLinkInvokeContext({ channel: 'maker:input:enqueue', controllerDeviceId: 'phone', controllerPlatform: 'ios' }, () => handle.send({ type: 'user', content: [{ type: 'text', text: 'test' }] }));
         await promptStarted;
         const response = await request(proxy);
         expect(response.status).toBe(200);
@@ -864,6 +919,10 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
         restoreClock = () => clock.mockRestore();
         await request(proxy).then(response => expect(response.status).toBe(403), () => {});
+      } else if (publishUnbound) {
+        await publishUnbound(false);
+        expect(proxy.byokRelay?.current()).toBe(true);
+        await publishUnbound(true);
       } else {
         state.current = false;
         state.changed();
@@ -885,8 +944,15 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
       await expect(request(proxy)).rejects.toThrow();
       expect(send).toHaveBeenCalledTimes(streaming ? 1 : 0);
       expect(spawn).toHaveBeenCalledOnce();
+      if (root) {
+        await waitForRevokedByokEngineStops('org__fixture');
+        await expect(runDeviceLinkInvokeContext({ channel: 'maker:input:enqueue', controllerDeviceId: 'phone', controllerPlatform: 'ios' },
+          () => agent.startSession({ sessionId: 'fixture-task', workingDir: process.cwd(), model, providerId: 'acp-plugin:org__fixture:engine@byok-fixture' }))).rejects.toThrow();
+        expect(spawn).toHaveBeenCalledOnce();
+      }
     } finally {
       restoreClock?.();
+      if (root) fs.rmSync(root, { recursive: true, force: true });
       await proxy.close();
     }
   },

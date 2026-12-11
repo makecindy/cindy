@@ -23,6 +23,7 @@ import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createSkillhubIpcService } from '../skills/skillhub-ipc-service.ts';
 import { skillhubIpcBindings } from './skillhub.ts';
 
 function fingerprint(root) {
@@ -628,4 +629,221 @@ test('rereading a saved Skill during the rescan it triggered is authorized by th
   const result = await reread;
   assert.equal(result.success, true);
   assert.match(result.content, /Updated/);
+});
+
+test('SkillHub grants on a device with a fixed zero inode', async t => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-zero-ino-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  configureUserDataDir(path.join(root, 'profile'));
+  configureAppDataDir(path.join(root, 'app-data'));
+  const project = path.join(root, 'project');
+  const linkedProject = path.join(root, 'linked-project');
+  const commands = path.join(project, '.claude', 'commands');
+  let skill = path.join(project, '.claude', 'skills', 'original');
+  fs.mkdirSync(commands, { recursive: true });
+  fs.mkdirSync(skill, { recursive: true });
+  fs.symlinkSync(project, linkedProject, process.platform === 'win32' ? 'junction' : 'dir');
+  const files = ['first.md', 'other.md'].map(name => path.join(commands, name));
+  for (const file of [...files, path.join(skill, 'SKILL.md')]) fs.writeFileSync(file, 'Original');
+  for (const method of ['statSync', 'lstatSync']) {
+    const native = fs[method];
+    t.mock.method(fs, method, (file, options) => {
+      const stat = native(file, options);
+      if (stat && options?.bigint && typeof file === 'string'
+        && [project, linkedProject].some(dir => file.startsWith(dir + path.sep))) {
+        stat.dev = 37n;
+        stat.ino = 0n;
+      }
+      return stat;
+    });
+  }
+
+  let extraSkills = [];
+  const service = createSkillhubIpcService({
+    getMaker: () => ({ listCustomizations: async () => ({ errors: [], items: [
+      ...files.map(file => ({ kind: 'command', name: path.basename(file, '.md'), absolutePath: file, mdPath: file })),
+      ...[skill, ...extraSkills].map(dir => ({ kind: 'skill', name: path.basename(dir), absolutePath: dir, mdPath: path.join(dir, 'SKILL.md') })),
+    ].map(item => ({ ...item, engine: 'claude-code', scope: 'project', workingDir: project })) }) }),
+    getBuiltInSkills: () => [], getManagedSkillRoots: () => [],
+    getProjectRoots: async () => [project], getProjectRootsSync: () => [project],
+    isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false, assertWritable: () => {},
+    profileHoldGeneration: () => 0, onLocalStateChanged: () => {},
+  });
+  const [a, b] = ['window-a', 'window-b'].map(callerDocument => ({
+    callerDocument, owner: { dataOwnerId: 'test-user', ownerGeneration: 1 }, signal: new AbortController().signal,
+  }));
+  const scan = ctx => service.scan(ctx, { projects: [{ projectRoot: project, hash: 'fixture' }] });
+  const write = (ctx, filePath, content) => service.writeFile(ctx, { filePath, content });
+  const denied = { code: 'PERMISSION_DENIED' };
+
+  await t.test('atomic save consumes old grants for that file across documents until each rescans', async () => {
+    await scan(a);
+    await scan(b);
+    assert.equal((await write(a, files[0], 'First save')).success, true);
+    for (const doc of [a, b]) {
+      await assert.rejects(write(doc, files[0], 'Stale save'), denied);
+      assert.deepEqual(fs.readFileSync(files[0]), Buffer.from('First save'));
+    }
+    assert.equal((await write(b, files[1], 'Independent file')).success, true);
+    await scan(a);
+    await assert.rejects(write(b, files[0], 'Stale document'), denied);
+    assert.equal((await write(a, files[0], 'Rescanned')).success, true);
+    assert.deepEqual(fs.readFileSync(files[0]), Buffer.from('Rescanned'));
+  });
+
+  await t.test('rename revokes affected paths in both documents and preserves unrelated grants', async () => {
+    await scan(a);
+    await scan(b);
+    const oldSkill = skill;
+    const renamed = await service.renameSkill(a, { absolutePath: skill, newName: 'renamed' });
+    assert.equal(renamed.success, true);
+    skill = renamed.newAbsolutePath;
+    fs.mkdirSync(oldSkill);
+    fs.writeFileSync(path.join(oldSkill, 'SKILL.md'), 'Replacement');
+    const moved = path.join(skill, 'SKILL.md');
+    const bytes = fs.readFileSync(moved);
+    for (const doc of [a, b]) {
+      await assert.rejects(write(doc, moved, 'Stale rename'), denied);
+      await assert.rejects(write(doc, path.join(oldSkill, 'SKILL.md'), 'Stale root'), denied);
+    }
+    assert.deepEqual(fs.readFileSync(moved), bytes);
+    assert.equal(fs.readFileSync(path.join(oldSkill, 'SKILL.md'), 'utf8'), 'Replacement');
+    assert.equal((await write(b, files[1], 'Still granted')).success, true);
+    await scan(a);
+    await assert.rejects(write(b, moved, 'Stale document'), denied);
+    assert.equal((await write(a, moved, 'Rescanned')).success, true);
+    assert.equal(fs.readFileSync(moved, 'utf8'), 'Rescanned');
+  });
+
+  for (const [previousName, newName] of [['dest', 'dest'], ['CASE-DEST', 'case-dest']]) {
+    await t.test(`renaming onto ${newName} respects historical ${previousName} grants and sibling boundaries`, async () => {
+      const parent = path.dirname(skill);
+      const previous = path.join(parent, previousName);
+      const dest = path.join(parent, newName);
+      const sibling = dest + '-other';
+      const alias = dest + '-alias';
+      for (const dir of [previous, sibling]) {
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, 'SKILL.md'), 'Previous content');
+      }
+      fs.symlinkSync(previous, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      extraSkills = [previous, sibling, alias];
+      await scan(b);
+      const previousFile = path.join(previous, 'SKILL.md');
+      assert.equal((await write(b, previousFile, 'Previous object')).success, true);
+      const reusesPath = fs.existsSync(dest);
+      if (reusesPath) fs.renameSync(previous, dest + '-retired');
+      extraSkills = [sibling];
+      await scan(a);
+      assert.deepEqual(await service.renameSkill(a, { absolutePath: skill, newName }),
+        { success: true, newAbsolutePath: dest });
+      skill = dest;
+      const target = path.join(dest, 'SKILL.md');
+      const bytes = fs.readFileSync(target);
+      for (const dir of new Set(reusesPath ? [dest, previous, alias] : [dest])) {
+        const file = path.join(dir, 'SKILL.md');
+        await assert.rejects(service.readGrant(b, file), denied);
+        await assert.rejects(write(b, file, 'Stale document'), denied);
+        assert.deepEqual(fs.readFileSync(target), bytes);
+      }
+      if (reusesPath && previous !== dest) {
+        fs.renameSync(dest, dest + '-temp');
+        fs.renameSync(dest + '-temp', previous);
+        await assert.rejects(service.readGrant(b, previousFile), denied);
+        assert.deepEqual(fs.readFileSync(previousFile), bytes);
+      }
+      if (!reusesPath) assert.equal((await write(b, previousFile, 'Distinct directory')).success, true);
+      assert.equal((await write(b, path.join(sibling, 'SKILL.md'), 'Sibling edit')).success, true);
+      await scan(b);
+      assert.equal((await write(b, target, 'Rescanned destination')).success, true);
+    });
+  }
+
+  await t.test('rename revokes both destination spellings under a linked ancestor', async t => {
+    const source = skill;
+    const linkedSource = path.join(linkedProject, path.relative(project, source));
+    const name = 'linked-destination';
+    const destination = path.join(path.dirname(source), name);
+    const linkedDestination = path.join(path.dirname(linkedSource), name);
+    const target = path.join(destination, 'SKILL.md');
+    const linkedTarget = path.join(linkedDestination, 'SKILL.md');
+    fs.mkdirSync(destination);
+    fs.writeFileSync(target, 'Previously scanned');
+    extraSkills = [destination];
+    await scan(b);
+    assert.equal((await service.readGrant(b, target)).access.grantedRoot, destination);
+    fs.renameSync(destination, destination + '-retired');
+    extraSkills = [];
+    skill = linkedSource;
+    const realpath = fs.realpathSync;
+    t.mock.method(fs, 'realpathSync', (value, ...args) => value === linkedSource ? linkedSource : realpath(value, ...args));
+    const listing = await scan(a);
+    assert.ok(listing.skills.some(item => item.absolutePath === linkedSource));
+    assert.deepEqual(await service.renameSkill(a, { absolutePath: linkedSource, newName: name }),
+      { success: true, newAbsolutePath: linkedDestination });
+    skill = destination;
+    const bytes = fs.readFileSync(target);
+    for (const file of [target, linkedTarget]) {
+      await assert.rejects(service.readGrant(b, file), denied);
+      await assert.rejects(write(b, file, 'Stale document'), denied);
+      assert.deepEqual(fs.readFileSync(file), bytes);
+    }
+    await scan(b);
+    assert.equal((await write(b, target, 'Rescanned destination')).success, true);
+  });
+
+  await t.test('a disconnected save still consumes the other document’s grant', async t => {
+    await scan(a);
+    await scan(b);
+    const caller = new AbortController();
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to);
+      if (to === files[0]) caller.abort();
+    });
+    await assert.rejects(write({ ...a, signal: caller.signal }, files[0], 'Saved'), { name: 'AbortError' });
+    await assert.rejects(write(b, files[0], 'Stale save'), denied);
+    assert.deepEqual(fs.readFileSync(files[0]), Buffer.from('Saved'));
+  });
+
+  await t.test('both rename grants expire before unlock even when the caller disconnects', async t => {
+    const source = skill;
+    const dest = path.join(path.dirname(source), 'disconnected');
+    fs.mkdirSync(dest);
+    fs.writeFileSync(path.join(dest, 'SKILL.md'), 'Previous target');
+    extraSkills = [dest];
+    await scan(b);
+    fs.renameSync(dest, dest + '-retired');
+    extraSkills = [];
+    await scan(a);
+    const caller = new AbortController();
+    const unlocking = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const rename = fs.promises.rename;
+    t.mock.method(fs.promises, 'rename', async (from, to) => {
+      if (path.basename(path.dirname(from)) === 'shared-skill-mutation-locks' && to.startsWith(from + '.release-')) {
+        caller.abort();
+        unlocking.resolve();
+        await release.promise;
+      }
+      return rename(from, to);
+    });
+    const request = service.renameSkill({ ...a, signal: caller.signal }, { absolutePath: source, newName: 'disconnected' });
+    try {
+      await Promise.race([unlocking.promise, request.then(() => assert.fail('expected a pending unlock'))]);
+      assert.equal(fs.existsSync(source), false);
+      fs.mkdirSync(source);
+      fs.writeFileSync(path.join(source, 'SKILL.md'), 'Replacement');
+      for (const dir of [source, dest]) {
+        const file = path.join(dir, 'SKILL.md');
+        const bytes = fs.readFileSync(file);
+        await assert.rejects(service.readGrant(b, file), denied);
+        await assert.rejects(write(b, file, 'Stale write'), denied);
+        assert.deepEqual(fs.readFileSync(file), bytes);
+      }
+    } finally {
+      release.resolve();
+      await assert.rejects(request, { name: 'AbortError' });
+    }
+  });
 });

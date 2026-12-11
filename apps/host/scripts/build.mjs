@@ -273,6 +273,9 @@ try {
   packages.set('playwright-core', packageRoot('playwright-core', hostRequire));
   packages.set('semver', packageRoot('semver', desktopRequire));
   packages.set('picomatch', packageRoot('picomatch', desktopRequire));
+  if (process.platform === 'win32') {
+    packages.set('koffi', packageRoot('koffi', desktopRequire));
+  }
   for (const [name, source] of packages) {
     const ancestors = new Map(packages);
     ancestors.delete(name);

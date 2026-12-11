@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { worktreeCreationStore } from '@/lib/worktreeCreationStore';
 import { shouldApplyControlledDraftMirror } from '../draftModelPending';
 import { describe, expect, it, vi } from 'vitest';
 import { Schema } from '@tiptap/pm/model';
@@ -16,6 +17,8 @@ import {
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, providerOffersModel, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
 import { createWorkerLabel } from '../workerLabel';
+import { createWorkerDraft } from '../workerFormDraft';
+import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck } from '../newTaskTeamDraft';
 import * as draftStore from '@/state/newMakerDraft';
 import type { CollabDraft } from '@/state/newMakerDraft';
 import * as workdirModelMemory from '@/state/workdirModelMemory';
@@ -35,6 +38,7 @@ import {
 import { prepareLocalGoalWorktree } from '../localGoalWorktree';
 import { parseReleasedRemoteWorktreeCreateResult } from './releasedRemoteWorktreeCreateParser';
 import { create as createSessionViaIpc } from '@/lib/sessionService';
+import type { makerChatStore } from '@/lib/makerChatStore';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
 import { plainTextToTiptapDoc, type BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
@@ -301,6 +305,7 @@ async function submit(options: {
   directoryFails?: boolean;
   selectedSlashCommand?: UnifiedCommand;
   createFailure?: boolean;
+  goalRejected?: boolean;
   sourceBranch?: string;
   defaultSourceBranch?: string;
   returnFromExistingWorktree?: boolean;
@@ -319,7 +324,8 @@ async function submit(options: {
   >;
   remoteModelListStatus?: 'ready' | 'loading' | 'error';
   rememberedPluginEngineDeviceId?: string;
-  localAlternate?: boolean;
+  localAlternate?: boolean | AlternateDraftModel['recentScope'];
+  presetEffort?: Effort;
   effort?: Effort;
   submittedEffort?: Effort;
   permissionModeOverride?: PermissionMode;
@@ -358,6 +364,10 @@ async function submit(options: {
   collab?: CollabDraft;
   collabPolicy?: { enabled: boolean; loading?: boolean; unavailable?: boolean; refresh?: () => Promise<{ enabled: boolean; unavailable?: boolean }> };
   collabFailure?: boolean;
+  teamFirstUnconfirmed?: boolean;
+  revealTeamSidebarFails?: boolean;
+  currentRoutePath?: string;
+  waitForFirstTeamReceipt?: () => Promise<void>;
   slashCommandRanges?: Array<{ start: number; end: number }>;
   worktree?: {
     enabled: boolean;
@@ -400,6 +410,7 @@ async function submit(options: {
     prefs: { model: selectedModel, providerId: selectedProviderId, effort: options.effort ?? 'medium' },
     fast: false,
     favoriteUid: null,
+    ...(typeof options.localAlternate === 'string' && { recentScope: options.localAlternate }),
     agentDevice: options.agentDeviceId ? { deviceId: options.agentDeviceId, name: options.agentDeviceId } : null,
   } : null;
   const chatPrefs = Object.freeze({ effort: options.effort ?? 'medium' });
@@ -438,6 +449,7 @@ async function submit(options: {
     return { ...body, ...admit(body), id: 'created', workingDir: '/isolated/dialogue' };
   });
   const setGoal = vi.fn(async () => {
+    if (options.goalRejected) throw new Error('Goal rejected');
     admit(await ipcCreate.mock.results[0].value);
   });
   const baseRepo = '/fixture/repo';
@@ -514,7 +526,7 @@ async function submit(options: {
     }
     catch (error) { errors.push(error); return null; }
   });
-  const sendMessage = vi.fn(async (_id, _text, model, effort) => {
+  const sendMessage = vi.fn<typeof makerChatStore.sendMessage>(async (_id, _text, model, effort) => {
     if (!options.activePluginEngine) {
       admit({ model, effort, agentKind, providerId: createSession.mock.calls.at(-1)?.[0]?.providerId ?? selectedProviderId });
     }
@@ -541,7 +553,23 @@ async function submit(options: {
     if (options.leaveDuringPreflight) activeDraftPage.current = null;
     return { proceed: options.authCatalogKey === undefined || params.deviceId === options.authCatalogKey };
   });
+  const startNewTaskTeam = vi.fn(async () => {
+    await options.waitForFirstTeamReceipt?.();
+    return options.teamFirstUnconfirmed ? undefined : { workerSessionId: 'worker-first' };
+  });
+  const target = options.deviceId ?? null;
+  const team = options.collab?.team;
+  const teamNeedsReview = team ? getNewTaskTeamMembersToRecheck(team, target).length > 0 : false;
+  const effectiveCollab = options.collab && team && !teamNeedsReview
+    ? { ...options.collab, team: followNewTaskTeamHost(team, target) } : options.collab;
+  const noteLeadInputSent = vi.fn();
   const environment = {
+    startNewTaskTeam, teamNeedsReview, setCreateWorkerOpen: vi.fn(),
+    orcaTeamEnableRuns: {
+      noteLeadInputSent,
+      captureLeadInputAcceptance: (id: string) => () => noteLeadInputSent(id),
+      captureLeadInputRejection: () => undefined,
+    },
     checkDraftBranchBeforeStart, activeDraftPage, extractIpcError,
     setWtExistingWorktree,
     resolveTaskWorktreeName, getWorktreeModelNamingEnabled: () => options.modelNaming ?? false,
@@ -616,12 +644,12 @@ async function submit(options: {
     sshCodexDraftHostId: agentKind === 'codex' ? options.remoteHostId : null,
     sshDraftSelection: { model: selectedModel, effort: options.effort ?? 'medium', fastMode: false },
     capabilityAgentKind: agentKind, persistedAgentKind: agentKind,
-    calibratedDraftModel: selectedModel, chatPrefs, getProviderModelEffort: () => undefined,
+    calibratedDraftModel: selectedModel, chatPrefs, getProviderModelEffort: () => options.presetEffort,
     chatInitialProviderId: selectedProviderId, chatInitialPermissionMode: options.submittedPermissionMode ?? 'default',
     effectiveSourceId: selectedProviderId,
     sendInFlightRef: { current: false }, directoryRecoveryRef: { current: { isSelecting: () => false } },
     createSessionErrorHandledRef: { current: false },
-    effectiveCollab: options.collab ?? { enabled: !!options.worktreeSkillsAfterCollab },
+    effectiveCollab: effectiveCollab ?? { enabled: !!options.worktreeSkillsAfterCollab },
     collabPolicy: options.collabPolicy ?? { enabled: true }, collabPolicyEligible: true,
     usesDeviceCatalog: !!options.agentDeviceId || !!options.deviceId, deviceLinkInitial: null,
     explicitDraftProviderId: null,
@@ -714,7 +742,7 @@ async function submit(options: {
     sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
-    worktreeCreationStore: { clear: finishWorktree, set: (_id: string, state: { status: string }) => {
+    worktreeCreationStore: { holdFirstInputHandoff: worktreeCreationStore.holdFirstInputHandoff, clear: finishWorktree, set: (_id: string, state: { status: string }) => {
       if (state.status === 'failed') finishWorktree();
     } },
     saveComposerDraft: vi.fn(),
@@ -730,9 +758,11 @@ async function submit(options: {
     ) => void,
     draftEnableOrcaOptions: () => ({}), createDeferredUiAssignment: () => undefined,
     getCollaborationStartErrorMessage: () => 'collaboration failed',
-    revealOrcaWorkersTab: vi.fn(),
+    revealOrcaWorkersTab: vi.fn(async () => {
+      if (options.revealTeamSidebarFails) throw new Error('sidebar unavailable');
+    }),
     isOmittedHostAcpCollabIncompatibleWithLead: draftStore.isOmittedHostAcpCollabIncompatibleWithLead,
-    rememberDeferredUiAssignment: () => {}, getCurrentRoutePath: () => '/elsewhere',
+    rememberDeferredUiAssignment: () => {}, getCurrentRoutePath: () => options.currentRoutePath ?? '/elsewhere',
     dispatchDeferredUiAssignment: async () => {},
     isRemotePrecreatedWorktreeOwnerChangedError,
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
@@ -823,6 +853,305 @@ async function submit(options: {
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
+
+describe('new-task team submission', () => {
+  const members = ['developer', 'reviewer'].map(role => ({
+    id: role,
+    form: { role, agent: 'codex' as const, model: 'gpt-5.5', providerId: null, initialTask: '' },
+  }));
+  const team = {
+    version: 1 as const,
+    draft: {
+      members: members.map(({ id }) => ({ id, values: { ...createWorkerDraft(false), selectedRole: id } })),
+      pinnedDevices: [],
+      customRoles: [],
+    },
+    members,
+  };
+  const collab = { enabled: true, worker: 'codex' as const, team };
+
+  it.each([
+    ['ordinary', { entry: 'send' }],
+    ['worktree', { entry: 'send', worktreeSkills: [] }],
+    ['goal', { entry: 'goal' }],
+  ] as const)('starts the configured team before delivering a local %s submission', async (_path, params) => {
+    const refresh = vi.fn(async () => ({ enabled: true, unavailable: false }));
+    const result = await submit({
+      entry: params.entry,
+      ...('worktreeSkills' in params ? { worktreeSkills: [] } : {}),
+      workingDir: '/fixture/repo',
+      collab,
+      collabPolicy: { enabled: false, unavailable: true, refresh },
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+    const delivery = params.entry === 'goal' ? result.setGoal : result.sendMessage;
+    const input = params.entry === 'goal' ? 'hello goal' : 'hello';
+
+    expect(result.errors).toEqual([]);
+    expect(result.enableOrca).not.toHaveBeenCalled();
+    if (params.entry === 'goal') {
+      expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input, {
+        goalInputBeforeMs: expect.any(Number),
+      });
+    } else {
+      const options = result.sendMessage.mock.calls[0][8];
+      expect(options?.firstMessageIdentity).toEqual({ clientId: expect.any(String), createdAt: expect.any(String) });
+      expect(result.environment.startNewTaskTeam).toHaveBeenCalledExactlyOnceWith('created', team, input, {
+        firstMessageIdentity: options?.firstMessageIdentity,
+      });
+    }
+    expect(delivery).toHaveBeenCalledOnce();
+    expect(vi.mocked(result.environment.navigate).mock.invocationCallOrder[0]).toBeLessThan(result.environment.startNewTaskTeam.mock.invocationCallOrder[0]);
+    expect(result.environment.startNewTaskTeam.mock.invocationCallOrder[0]).toBeLessThan(delivery.mock.invocationCallOrder[0]);
+    expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).toHaveBeenCalledWith('created');
+  });
+
+  it.each(['send', 'goal'] as const)('enters the new task and sends a local %s once even if the user leaves while the first reply is pending', async entry => {
+    const started = Promise.withResolvers<void>();
+    const firstReceipt = Promise.withResolvers<void>();
+    const navigate = vi.fn();
+    const pending = submit({
+      entry, collab, workingDir: '/fixture/repo', navigate, currentRoutePath: '/cc-agent/other',
+      teamFirstUnconfirmed: true,
+      waitForFirstTeamReceipt: () => {
+        started.resolve();
+        return firstReceipt.promise;
+      },
+    });
+
+    await started.promise;
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/created', expect.objectContaining({ replace: true }));
+    firstReceipt.resolve();
+    const result = await pending;
+
+    expect(result.errors).toEqual([]);
+    expect(entry === 'goal' ? result.setGoal : result.sendMessage).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(result.environment.revealOrcaWorkersTab).not.toHaveBeenCalled();
+  });
+
+  it.each(['send', 'goal'] as const)('preserves the draft if the local %s task cannot be created', async entry => {
+    const result = await submit({ entry, collab, workingDir: '/fixture/repo', createFailure: true });
+
+    expect(result.ipcCreate).toHaveBeenCalledOnce();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.navigate).not.toHaveBeenCalled();
+    expect(result.environment.startNewTaskTeam).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+  });
+
+  it('recovers the local Goal text after entering the new task if the Host rejects the Goal', async () => {
+    const result = await submit({ entry: 'goal', collab, workingDir: '/fixture/repo', goalRejected: true });
+
+    expect(result.setGoal).toHaveBeenCalledOnce();
+    expect(result.environment.navigate).toHaveBeenCalledOnce();
+    expect(result.clearDraft).not.toHaveBeenCalled();
+    expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).not.toHaveBeenCalled();
+    expect(worktreeCreationStore.get('created')).toBeUndefined();
+    expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledExactlyOnceWith('created', expect.objectContaining({
+      text: plainTextToTiptapDoc('hello goal'),
+    }));
+  });
+
+  it.each(['send', 'goal'] as const)('preserves every row for the remote %s handoff', async entry => {
+    const remoteTeam = { ...team, hostDeviceId: 'host-b' };
+    const refresh = vi.fn(async () => ({ enabled: true, unavailable: false }));
+    const result = await submit({
+      entry, deviceId: 'host-b', workingDir: '/host-b/project',
+      collab: { ...collab, team: remoteTeam }, collabPolicy: { enabled: false, unavailable: true, refresh },
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+    const handoff = entry === 'goal' ? result.setPendingGoal : result.setPending;
+
+    expect(result.errors).toEqual([]);
+    expect(result.environment.startNewTaskTeam).not.toHaveBeenCalled();
+    expect(result.enableOrca).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+    expect(handoff).toHaveBeenCalledExactlyOnceWith('remote-created', expect.objectContaining({
+      remoteCollab: { deviceId: 'host-b', pendingLeadInput: entry === 'goal' ? 'hello goal' : 'hello', team: remoteTeam },
+    }));
+  });
+
+  it.each([
+    { entry: 'send' }, { entry: 'send', worktreeSkills: [] }, { entry: 'send', deviceId: 'host-b' },
+    { entry: 'goal' }, { entry: 'goal', deviceId: 'host-b' },
+  ] as const)('blocks task creation when refreshing policy denies collaboration (%j)', async route => {
+    const refresh = vi.fn(async () => ({ enabled: false, unavailable: false }));
+    const result = await submit({
+      ...route, worktreeSkills: 'worktreeSkills' in route ? [] : undefined,
+      workingDir: '/fixture/repo', collab,
+      collabPolicy: { enabled: false, unavailable: true, refresh },
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.createWorktree).not.toHaveBeenCalled();
+    expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'maker:create-session')).toBe(false);
+    expect(result.enableOrca).not.toHaveBeenCalled();
+    expect(result.environment.startNewTaskTeam).not.toHaveBeenCalled();
+    expect(result.setPending).not.toHaveBeenCalled();
+    expect(result.setPendingGoal).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(result.setGoal).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Lead input moving after the first Worker reply is unconfirmed', async () => {
+    const result = await submit({ entry: 'send', collab, workingDir: '/fixture/repo', teamFirstUnconfirmed: true });
+
+    expect(result.errors).toEqual([]);
+    expect(result.environment.startNewTaskTeam).toHaveBeenCalledOnce();
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).toHaveBeenCalledWith('created');
+    expect(result.enableOrca).not.toHaveBeenCalled();
+  });
+
+  it('delivers the Lead input after a worktree and first member exist even if the sidebar fails', async () => {
+    const result = await submit({
+      entry: 'send', collab, worktreeSkills: [], workingDir: '/fixture/repo',
+      currentRoutePath: '/cc-agent/created', revealTeamSidebarFails: true,
+    });
+
+    expect(result.environment.revealOrcaWorkersTab).toHaveBeenCalledExactlyOnceWith('created', {
+      focusWorkerSessionId: 'worker-first',
+    });
+    expect(result.sendMessage).toHaveBeenCalledOnce();
+    expect(result.environment.orcaTeamEnableRuns.noteLeadInputSent).toHaveBeenCalledWith('created');
+    expect(result.errors).toEqual([[
+      '[draft worktree send] could not open collaboration sidebar', expect.any(Error),
+    ]]);
+  });
+
+  it.each([undefined, 'host-b'])('does not mark a successfully dispatched desktop review as a Lead message (device: %s)', async deviceId => {
+    const message = '/review inspect';
+    const targetTeam = deviceId ? { ...team, hostDeviceId: deviceId } : team;
+    const result = await submit({
+      entry: 'send', message, deviceId, workingDir: '/fixture/repo', collab: { ...collab, team: targetTeam },
+    });
+    const [sessionId, pending] = result.setPending.mock.calls[0];
+    if (!deviceId) {
+      expect(result.environment.startNewTaskTeam).not.toHaveBeenCalled();
+      expect(result.environment.navigate).toHaveBeenCalledExactlyOnceWith(`/cc-agent/${sessionId}`, expect.objectContaining({ replace: true }));
+      expect(pending.newTaskTeam).toEqual(team);
+    }
+    const finished = Promise.withResolvers<void>();
+    const send = vi.fn(async () => true);
+    const startReview = vi.fn(async () => {});
+    const noteLeadInputSent = vi.fn();
+    const releaseLeadInput = vi.fn();
+    const startTeam = vi.fn(async () => ({ workerSessionId: 'worker-first' }));
+    const errors = vi.fn();
+    const env = {
+      sessionId, session: { id: sessionId, agentKind: 'codex', workingDir: '/fixture/repo' },
+      agentDeviceId: null, rightSidebarDeviceLinkDeviceId: deviceId,
+      awaitingCreation: false, creationPreview: null, historyLoaded: true,
+      pendingConsumedRef: { current: false }, consumePending: () => pending,
+      getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
+      worktreeCreationStore, restoreRecoverableHandoff: vi.fn(),
+      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      startNewTaskTeam: startTeam, orcaTeamEnableRuns: {
+        captureLeadInputAcceptance: () => noteLeadInputSent,
+        captureLeadInputRejection: () => releaseLeadInput,
+      },
+      revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
+      deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
+      sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,
+      PI_RUNTIME_SKILL_RETRY_DELAYS_MS: [], dbToMakerAgentKind, remoteDeviceId: deviceId,
+      window: { electronAPI: {} }, CINDY_MAKE_ENABLED: true,
+      allCommandsRef: { current: [{ kind: 'desktop', name: 'review' }] }, getHelpCommandsSnapshot: async () => [],
+      reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch, rewriteAgentSkillInvocationForDispatch,
+      t: (key: string) => key, toast: { error: errors },
+    };
+    runInNewContext(sessionExecutable('pending'), {
+      ...env, maybeDispatchDesktopSlashCommand: runInNewContext(sessionExecutable('dispatch'), env),
+    })();
+    await finished.promise;
+
+    expect(errors).not.toHaveBeenCalled();
+    expect(startTeam).toHaveBeenCalledExactlyOnceWith(sessionId, targetTeam, message, {
+      deviceId, firstMessageIdentity: pending.firstMessageIdentity,
+    });
+    expect(startReview).toHaveBeenCalledExactlyOnceWith({ sourceSessionId: sessionId, focus: 'inspect' }, deviceId);
+    expect(send).not.toHaveBeenCalled();
+    expect(noteLeadInputSent).not.toHaveBeenCalled();
+    expect(releaseLeadInput).toHaveBeenCalledOnce();
+    expect(env.dispatchDeferredUiAssignment).not.toHaveBeenCalled();
+  });
+
+  it('blocks sending a previously selected companion after changing computers but forwards portable members', async () => {
+    const withCompanion = {
+      ...team,
+      members: [{ ...team.members[0], form: { ...team.members[0].form, botId: 'local-companion' } }, team.members[1]],
+    };
+    const blocked = await submit({
+      entry: 'send', collab: { ...collab, team: withCompanion },
+      deviceId: 'host-b', workingDir: '/host-b/project',
+    });
+    expect(blocked.toastWarning).toHaveBeenCalledWith('orca.newTaskTeam.recheckTeam');
+    expect(blocked.environment.setCreateWorkerOpen).toHaveBeenCalledWith(true);
+    expect(blocked.invokeRemote).not.toHaveBeenCalled();
+    expect(blocked.setPending).not.toHaveBeenCalled();
+
+    const portable = await submit({ entry: 'send', collab, deviceId: 'host-b', workingDir: '/host-b/project' });
+    expect(portable.setPending).toHaveBeenCalledExactlyOnceWith('remote-created', expect.objectContaining({
+      remoteCollab: expect.objectContaining({
+        deviceId: 'host-b',
+        team: expect.objectContaining({
+          hostDeviceId: 'host-b',
+          members: members.map(member => expect.objectContaining({
+            id: member.id, form: expect.objectContaining({ model: '', providerId: null, initialTask: member.form.initialTask }),
+          })),
+        }),
+      }),
+    }));
+  });
+
+  it('reopens the saved team before sending a model pinned to the previous computer', async () => {
+    const withPinnedModel = {
+      ...team,
+      members: [{ ...team.members[0], form: { ...team.members[0].form, agentDeviceId: 'host-a' } }, team.members[1]],
+    };
+    const result = await submit({
+      entry: 'send', collab: { ...collab, team: withPinnedModel },
+      deviceId: 'host-b', workingDir: '/host-b/project',
+    });
+    expect(result.environment.setCreateWorkerOpen).toHaveBeenCalledWith(true);
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.setPending).not.toHaveBeenCalled();
+  });
+
+  it.each(['host-b', undefined])('blocks sending a default permission pinned on the previous computer (target: %s)', async deviceId => {
+    const [developer, reviewer] = members;
+    const third = { ...reviewer, id: 'tester', form: { ...reviewer.form, role: 'tester', workerPermissionMode: 'bypassPermissions' as const } };
+    const switched = {
+      ...team,
+      hostDeviceId: 'host-a',
+      members: [
+        { ...developer, form: { ...developer.form, workerPermissionMode: 'auto' as const } },
+        { ...reviewer, form: { ...reviewer.form, followsWorkerPermissionDefault: true as const, workerPermissionMode: 'bypassPermissions' as const } },
+        third,
+      ],
+      draft: {
+        ...team.draft,
+        members: [...team.draft.members, { id: third.id, values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      },
+    };
+    expect(getNewTaskTeamMembersToRecheck(switched, deviceId ?? null)).toEqual([reviewer.id]);
+    const result = await submit({
+      entry: 'send', collab: { ...collab, team: switched }, deviceId, workingDir: '/fixture/project',
+    });
+    expect(result.environment.setCreateWorkerOpen).toHaveBeenCalledWith(true);
+    expect(result.ipcCreate).not.toHaveBeenCalled();
+    expect(result.invokeRemote).not.toHaveBeenCalled();
+    expect(result.setPending).not.toHaveBeenCalled();
+    expect(result.sendMessage).not.toHaveBeenCalled();
+    expect(getNewTaskTeamMembersToRecheck({
+      ...switched, members: switched.members.map(member => ({
+        ...member, form: { ...member.form, workerPermissionMode: undefined, followsWorkerPermissionDefault: true as const },
+      })),
+    }, deviceId ?? null)).toEqual([]);
+  });
+});
 
 describe('homepage submission to Main admission and first-message handoff', () => {
   it('renders /help from the client directory before creating a task', async () => {
@@ -1659,6 +1988,19 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.createSession.mock.calls[0][0].effort).toBe('high');
     expect(result.sendMessage.mock.calls[0][3]).toBe('high');
+  });
+  it.each([
+    { localAlternate: 'effort-only', expected: 'medium' },
+    { localAlternate: 'task-only-model', expected: 'medium' },
+    { localAlternate: false, expected: 'max' },
+  ] as const)('uses $expected for creation and first send when localAlternate=$localAlternate', async ({ localAlternate, expected }) => {
+    const result = await submit({
+      localAlternate, effort: 'medium', presetEffort: 'max',
+      providers: [provider(providerId, ['medium', 'max'])],
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.createSession.mock.calls[0][0]).toMatchObject({ providerId, effort: expected });
+    expect(result.sendMessage.mock.calls[0][3]).toBe(expected);
   });
   it('still rejects an explicitly invalid effort on a model with supported levels', async () => {
     const result = await submit({ providers: [provider(providerId, ['high'])], submittedEffort: 'medium' });
@@ -2670,6 +3012,45 @@ describe('homepage submission to Main admission and first-message handoff', () =
     if (entry === 'send') expect(kept.toastError).toHaveBeenCalledWith('newChat.modelSelector.remoteLoadFailed');
     else expect(String(kept.errors.at(-1))).toContain('newChat.modelSelector.remoteLoadFailed');
   });
+  describe.each(['send', 'goal'] as const)('%s with credits excluded from the route', entry => {
+    const providers = [provider(), provider('independent')];
+    const unavailable: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Saved',
+      trace: [{
+        agentKind: 'pi', providerId, accountId: 'spent', model: 'another-model',
+        modelName: 'Another model', sourceName: 'Spent account', state: 'skipped', why: 'limited', quota: null,
+      }],
+      creditsExcludedSources: [{ providerId, accountId: 'spent', soleAccount: true }],
+    };
+    it('keeps the draft when another model would use the same sole account', async () => {
+      const result = await submit({ entry, providers, modelGroupRoute: unavailable });
+      expect(result.ipcCreate).not.toHaveBeenCalled();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.sendMessage).not.toHaveBeenCalled();
+      if (entry === 'send') expect(result.toastError).toHaveBeenCalledWith('newChat.modelSelector.source.emptyTitle');
+      else expect(String(result.errors.at(-1))).toContain('newChat.modelSelector.source.emptyTitle');
+    });
+    it('can still fall back to a different provider', async () => {
+      const result = await submit({ entry, providerId: 'independent', providers, modelGroupRoute: unavailable });
+      expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'independent' }));
+    });
+    it('uses the routed account once credits are approved', async () => {
+      const result = await submit({ entry, providers, modelGroupRoute: {
+        outcome: 'routed', groupName: 'Saved', route: { agentKind: 'pi', providerId, accountId: 'spent', model: modelId },
+        modelName: modelId, sourceName: 'Spent account', why: 'creditsFallback', quota: null, trace: [],
+      } });
+      expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ providerId, model: modelId }));
+    });
+  });
+
+  it('does not infer an account from the provider alone when the provider has several accounts', () => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'unavailable', groupName: 'Saved', trace: [],
+      creditsExcludedSources: [{ providerId, accountId: 'spent' }],
+    };
+    expect(isExcludedDraftFallback([provider()], { providerId, model: modelId, persistedAgentKind: 'pi' }, result)).toBe(false);
+  });
+
   describe.each(['send', 'goal'] as const)('%s with no eligible route accounts', entry => {
     const providers: ProviderView[] = [
       provider(), { ...provider('old-b'), subscriptionPoolAlias: true, subscriptionPoolTarget: providerId }, provider('independent'),

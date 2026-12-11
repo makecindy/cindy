@@ -7,6 +7,7 @@ import {
   isOrcaLeadSession,
   isOrcaWorkerSession,
   isArchivedOrcaWorkerSession,
+  isSearchableSession,
   isTaskListSession,
   orcaWorkerSessionRoute,
   resolveSessionRoute,
@@ -75,7 +76,7 @@ describe('orcaSessionIdentity', () => {
     expect(formatOrcaWorkerTitle('Implement task')).toBe('Orca Worker: Implement task');
   });
 
-  it('keeps archived Worker history in the task list without exposing live or deleted Workers', () => {
+  it('excludes all Workers from the sidebar task list while keeping archived Worker history searchable', () => {
     const rows = [
       { id: 'ordinary', orcaRole: null, status: 'active' },
       { id: 'lead', orcaRole: 'lead' as const, status: 'active' },
@@ -85,6 +86,9 @@ describe('orcaSessionIdentity', () => {
       { id: 'deleted-worker', orcaRole: 'worker' as const, status: 'deleted' },
     ];
     expect(rows.filter(isTaskListSession).map(row => row.id)).toEqual([
+      'ordinary', 'lead',
+    ]);
+    expect(rows.filter(isSearchableSession).map(row => row.id)).toEqual([
       'ordinary', 'lead', 'archived-root', 'archived-child',
     ]);
     expect(rows.filter(isArchivedOrcaWorkerSession).map(row => row.id)).toEqual(['archived-root', 'archived-child']);

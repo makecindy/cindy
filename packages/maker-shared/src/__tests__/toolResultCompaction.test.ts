@@ -91,6 +91,9 @@ describe('tool result diagnostics', () => {
     'element_outside_target_window', 'type_text_incomplete', 'select_menu_would_raise_window',
     'minimized_or_hidden_window', 'target_focus_unconfirmed', 'off_space_or_ax_unresolved', 'tool_invocation_failed',
     'BROWSER_RUNTIME_NOT_CONFIGURED', 'BROWSER_RUNTIME_UNAVAILABLE', 'BROWSER_SCREENSHOT_INVALID',
+    'no_focused_text_input', 'window_not_key', 'delivery_failed', 'target_occluded', 'px_frame_mismatch', 'screen_locked',
+    'app_unresponsive', 'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SECURE_FIELD_CHECK_UNAVAILABLE',
+    'COMPUTER_DRIVER_UPDATING', 'POSTCONDITION_UNVERIFIABLE',
   ])(
     'retains the audited tool failure without retaining its private message: %s', errorCode => {
       const diagnostics = extractToolResultDiagnostics({
