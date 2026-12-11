@@ -1224,7 +1224,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     }
 
-    if (schedule.source !== 'bot' && schedule.targetSessionId && this.canDefer(schedule, ctx)) {
+    const deferBusyBoundTarget = async (): Promise<FireResult | undefined> => {
+      if (schedule.source === 'bot' || !schedule.targetSessionId || !this.canDefer(schedule, ctx)) return;
       if (this.deps.schedulerQueue?.hasQueuedPrompt(schedule.targetSessionId, schedule.id)) {
         return this.deferFire(schedule, schedule.targetSessionId, 'already-queued');
       }
@@ -1257,6 +1258,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
         }
       }
+    };
+    const checkPrBeforeBusyDeferral = decoupledPrHook && Boolean(this.deps.onPreRunHookReport)
+      && schedule.source !== 'bot' && boundTarget?.status === 'active' && boundTarget.orcaRole === 'worker'
+      && !boundTarget.agentDeviceId && !boundTarget.remoteHostId && !boundTarget.orcaRemoteLead;
+    if (!checkPrBeforeBusyDeferral) {
+      const deferred = await deferBusyBoundTarget();
+      if (deferred) return deferred;
     }
 
     if (effectiveHookCommand) {
@@ -1371,6 +1379,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         durationMs: hook.durationMs,
         stdout: hook.stdout.slice(0, 200),
       });
+      if (checkPrBeforeBusyDeferral) {
+        const deferred = await deferBusyBoundTarget();
+        if (deferred) return deferred;
+      }
       if (decoupledPrHook && schedule.source !== 'bot' && schedule.targetSessionId) {
         ctx.assertFireContext?.();
         throwIfFireAborted(ctx.signal, 'bound target restoration');
