@@ -1055,8 +1055,7 @@ function mutateTableModel(
   };
 
   if (action === 'add-row-above' || action === 'add-row-below') {
-    const base = rowIndex <= 0 ? 0 : Math.min(rowIndex - 1, next.rows.length);
-    const insertAt = action === 'add-row-above' ? base : base + 1;
+    const insertAt = Math.max(0, action === 'add-row-above' ? rowIndex - 1 : rowIndex);
     next.rows.splice(insertAt, 0, createEmptyTableRow(columnCount));
     return next;
   }
