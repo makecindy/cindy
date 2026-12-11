@@ -369,6 +369,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
   async function resumeInterruptedScheduleRun(
     sessionId: string,
     enqueuePrompt: SchedulerQueueDeps['enqueuePrompt'],
+    expectedRunId?: string,
   ) {
     const runner = _promptRunner;
     if (!_scheduler || !runner) return null;
@@ -376,7 +377,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const continuation = withPluginAutomationHost({
       fire: (schedule, ctx) => scope.run(() => runner.fireManualContinuation(schedule, ctx, enqueuePrompt)),
     }, runtime.automationAccount);
-    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation);
+    return _scheduler.resumeInterruptedRun(sessionId, runtime.wrapInterruptedRunner?.(continuation) ?? continuation, expectedRunId);
   }
 
   function getSchedulerIfInitialized(): Scheduler | null {

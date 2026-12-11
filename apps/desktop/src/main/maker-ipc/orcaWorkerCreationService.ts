@@ -6,6 +6,7 @@ import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
+import { isWindowsPathLike, stripWindowsLongPathPrefix } from '../../shared/workingDir.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
@@ -32,6 +33,8 @@ export interface OrcaLeadSessionSnapshot {
   agentKind: EngineKind;
   workspaceKind: 'project' | 'dialogue';
   workingDir: string | null;
+  projectDir?: string | null;
+  hiddenAt?: number | null;
   model: string;
   effort: string | null;
   permissionMode: string;
@@ -47,6 +50,8 @@ export interface OrcaLeadSessionRowInput {
   agentKind: EngineKind;
   workspaceKind: 'project' | 'dialogue';
   workingDir: string | null;
+  projectDir?: string | null;
+  hiddenAt?: number | null;
   model: string;
   effort: string | null;
   permissionMode: string;
@@ -54,6 +59,82 @@ export interface OrcaLeadSessionRowInput {
   providerId?: string | null;
   remoteHostId?: string | null;
   agentDeviceId?: string | null;
+}
+
+function normalizeContainmentPath(dir: string): string {
+  const stripped = stripWindowsLongPathPrefix(dir);
+  const isWin = isWindowsPathLike(dir) || isWindowsPathLike(stripped);
+  const slashes = isWin ? stripped.replace(/\\/g, '/') : stripped;
+  if (slashes.startsWith('//')) {
+    const normalizedTail = path.posix.normalize(slashes.slice(2)).replace(/^\/+/, '').replace(/\/+$/, '');
+    const unc = normalizedTail ? `//${normalizedTail}` : '//';
+    return isWin ? unc.toLowerCase() : unc;
+  }
+  const normalized = path.posix.normalize(slashes);
+  const trimmed = normalized.replace(/\/+$/, '');
+  if (!trimmed) return normalized.startsWith('/') ? '/' : '';
+  if (/^[A-Za-z]:$/.test(trimmed)) return `${trimmed.toLowerCase()}/`;
+  return isWin ? trimmed.toLowerCase() : trimmed;
+}
+
+async function canonicalizeDirectoryForContainment(
+  dir: string | null | undefined,
+  remoteHostId: string | null | undefined,
+  canonicalizeDirectory?: (dir: string) => Promise<string>,
+): Promise<string | null> {
+  if (!dir) return null;
+  if (remoteHostId || !canonicalizeDirectory) return dir;
+  try {
+    return await canonicalizeDirectory(dir);
+  } catch {
+    return dir;
+  }
+}
+
+function isPathEqualOrWithin(targetDir: string, parentDir: string | null | undefined): boolean {
+  if (!parentDir) return false;
+  const target = normalizeContainmentPath(targetDir);
+  const parent = normalizeContainmentPath(parentDir);
+  if (!target || !parent) return false;
+  if (target === parent) return true;
+  if (parent === '/' || /^[a-z]:\/$/.test(parent)) return target.startsWith(parent);
+  return target.startsWith(`${parent}/`);
+}
+
+async function resolveWorkerWorkspacePlacement(
+  params: Pick<OrcaWorkerCreateInTeamParams, 'workerDialogue' | 'workingDir'>,
+  lead: Pick<OrcaLeadSessionSnapshot, 'workspaceKind' | 'workingDir' | 'projectDir' | 'remoteHostId'>,
+  resolvedBaseDir: string,
+  canonicalizeDirectory?: (dir: string) => Promise<string>,
+): Promise<{ workspaceKind: 'project' | 'dialogue'; projectDir?: string }> {
+  if (params.workerDialogue === true) return { workspaceKind: 'dialogue' };
+  if (params.workingDir === undefined) {
+    return {
+      workspaceKind: lead.workspaceKind,
+      ...(lead.workspaceKind === 'project' && lead.projectDir ? { projectDir: lead.projectDir } : {}),
+    };
+  }
+  if (lead.workspaceKind === 'dialogue') {
+    const canonicalLeadDir = await canonicalizeDirectoryForContainment(
+      lead.workingDir,
+      lead.remoteHostId,
+      canonicalizeDirectory,
+    );
+    if (isPathEqualOrWithin(resolvedBaseDir, canonicalLeadDir)) {
+      return { workspaceKind: 'dialogue' };
+    }
+    return { workspaceKind: 'project' };
+  }
+  const leadProjectDir = lead.projectDir ?? lead.workingDir;
+  const canonicalLeadProjectDir = await canonicalizeDirectoryForContainment(
+    leadProjectDir,
+    lead.remoteHostId,
+    canonicalizeDirectory,
+  );
+  if (leadProjectDir && isPathEqualOrWithin(resolvedBaseDir, canonicalLeadProjectDir)) {
+    return { workspaceKind: 'project', projectDir: leadProjectDir };
+  }
+  return { workspaceKind: 'project' };
 }
 
 export function buildOrcaLeadSessionSnapshot(
@@ -67,6 +148,8 @@ export function buildOrcaLeadSessionSnapshot(
     agentKind: leadRow.agentKind,
     workspaceKind: leadRow.workspaceKind,
     workingDir: leadRow.workingDir,
+    ...(leadRow.projectDir ? { projectDir: leadRow.projectDir } : {}),
+    ...(leadRow.hiddenAt != null ? { hiddenAt: leadRow.hiddenAt } : {}),
     model: leadRow.model,
     effort: isAcpLead ? '' : leadRow.effort,
     permissionMode: leadRow.permissionMode,
@@ -194,6 +277,7 @@ export type OrcaWorkerCreationResult =
       workerId: string;
       workerSessionId: string;
       workingDir: string;
+      hidden?: boolean;
       worktree?: WorkerOwnedWorktree;
       worktreeSource?: WorkerWorktreeSourceSelection;
       softLimitExceeded?: boolean;
@@ -286,6 +370,7 @@ export interface OrcaWorkerCreationDeps {
   getCreationSelection?(): WorkerCreationSelection | null;
   getWorkerPermissionMode(): OrcaWorkerPermissionMode;
   resolveWorkerWorkingDir(dir: string, lead: OrcaLeadSessionSnapshot): Promise<string>;
+  canonicalizeDirectory?(dir: string): Promise<string>;
   resolveWorkerWorktreeSource?(directory: string, sourceBranch?: string, leadDirectory?: string | null): Promise<string | WorkerWorktreeSourceSelection>;
   getWorkerWorktree?(sessionId: string): WorkerOwnedWorktree | undefined;
   createWorkerWorktree?(sessionId: string, directory: string, sourceBranch: string): Promise<string>;
@@ -384,6 +469,7 @@ export interface OrcaWorkerCreationDeps {
     permissionMode: OrcaWorkerPermissionMode;
     workingDir?: string;
     title: string;
+    hidden?: boolean;
   }): Promise<OrcaRemoteWorkerOpenResult>;
   recordRemoteWorker?(input: {
     workerId: string;
@@ -892,6 +978,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           permissionMode,
           ...(requestedDir ? { workingDir: requestedDir } : {}),
           title: orcaWorkerTitle(role, label),
+          ...(lead.hiddenAt != null ? { hidden: true } : {}),
         });
         if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message };
         opened = result;
@@ -919,7 +1006,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           teamId: params.teamId,
           leadSessionId: params.leadSessionId,
           proxySessionId: opened.proxySessionId,
-          proxySession: opened.proxySession,
+          proxySession: lead.hiddenAt != null ? { ...opened.proxySession, hiddenAt: Date.now() } : opened.proxySession,
           deviceId,
           remoteSessionId: opened.remoteSessionId,
           label,
@@ -942,6 +1029,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         workerId,
         workerSessionId: opened.proxySessionId,
         workingDir: opened.workingDir,
+        ...(lead.hiddenAt != null ? { hidden: true } : {}),
         executionDeviceId: deviceId,
         softLimitExceeded,
         limit: limitSnapshot(settings.workerHardLimit, reservation.occupiedSlotsBefore + 1),
@@ -1700,12 +1788,19 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           ...(params.botId ? { collabBotId: params.botId } : {}),
         };
 
+        const workspacePlacement = await resolveWorkerWorkspacePlacement(
+          params,
+          workerLead,
+          route.workingDir,
+          deps.canonicalizeDirectory,
+        );
         const workerOpts = deps.buildCreateOptsWithStderr({
           id: workerSessionId,
           ...(modelGroup ? { modelGroupStart: modelGroup.token } : {}),
           agentKind: params.agent,
-          workspaceKind: params.workerDialogue === true ? 'dialogue' : params.workingDir === undefined ? workerLead.workspaceKind : 'project',
+          ...workspacePlacement,
           workingDir,
+          ...(workerLead.hiddenAt != null ? { hiddenAt: Date.now() } : {}),
           ...(workerLead.remoteHostId ? { remoteHostId: workerLead.remoteHostId } : {}),
           ...(workerAgentDeviceId ? { agentDeviceId: workerAgentDeviceId } : {}),
           model: resolved.model,
@@ -1781,6 +1876,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           workerId,
           workerSessionId: workerSession.id,
           workingDir,
+          ...(workerLead.hiddenAt != null ? { hidden: true } : {}),
           ...(ownedWorktree ? { worktree: ownedWorktree, worktreeSource: worktreeSourceSelection } : {}),
           softLimitExceeded,
           limit: limitSnapshot(settings.workerHardLimit, reservation.occupiedSlotsBefore + 1),

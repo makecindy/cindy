@@ -203,7 +203,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   setSessionOpeningModelAdmission(async body => ({ ...body, model: body.model ?? model.id,
     providerId: body.providerId ?? provider.id }));
   const insert = (id, opts = {}) => db.drizzle.insert(sessions).values({
-    id, title: opts.title ?? id, status: 'active', source: 'desktop', workingDir: profile, workspaceKind: 'project',
+    id, title: opts.title ?? id, status: 'active', source: 'desktop',
+    workingDir: opts.workingDir ?? profile,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    workspaceKind: opts.workspaceKind ?? 'project',
+    ...(opts.hiddenAt !== undefined ? { hiddenAt: opts.hiddenAt } : {}),
     agentKind: 'codex', model: model.id, providerId: provider.id, effort: 'medium', permissionMode: opts.permissionMode ?? 'auto',
     createdAt: Date.now(), updatedAt: Date.now(),
   });
@@ -1991,6 +1995,23 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       t.mock.timers.reset();
     }
     await call(phone, MAKER_INVOKE.WORKER_ARCHIVE, { leadSessionId: 'lead', workerId });
+  });
+
+  await t.test('propagates hiddenAt and dialogue workspaceKind from a hidden dialogue Lead to subdirectory Workers', async () => {
+    const hiddenLeadId = 'hidden-dialogue-lead';
+    const leadDir = path.join(profile, 'hidden-dialogue-workspace');
+    const runDir = path.join(leadDir, 'eval-runs', 'run-uuid-1');
+    await fs.mkdir(runDir, { recursive: true });
+    await insert(hiddenLeadId, { workingDir: leadDir, workspaceKind: 'dialogue', hiddenAt: Date.now() });
+    assert.equal((await fromAgent(runtime.mcp, hiddenLeadId, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
+    const created = await fromAgent(runtime.mcp, hiddenLeadId, 'create_worker', {
+      agent: 'codex', model: model.id, provider_id: provider.id, role: 'developer', label: 'eval-run-1', working_dir: runDir,
+    });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    const workerRow = sql.prepare('SELECT hidden_at, workspace_kind, working_dir FROM sessions WHERE id = ?').get(created.worker_session_id);
+    assert.equal(typeof workerRow.hidden_at, 'number');
+    assert.equal(workerRow.workspace_kind, 'dialogue');
+    assert.equal(workerRow.working_dir, await fs.realpath(runDir));
   });
 
   await call(phone, 'device-link:subscribe', { topics: ['session:unattended'] });

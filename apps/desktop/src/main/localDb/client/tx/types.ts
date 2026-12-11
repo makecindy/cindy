@@ -229,6 +229,7 @@ export interface OrcaRemoteWorkerProxySessionSeed {
   fastMode: boolean | 'ultrafast';
   providerId?: string | null;
   agentDeviceId?: string | null;
+  hiddenAt?: number | null;
 }
 
 export interface OrcaUpsertWorkerArgs {
