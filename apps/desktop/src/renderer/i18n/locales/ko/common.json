@@ -3999,6 +3999,7 @@
         "imported": "이미 가져온 작업",
         "sourceError": "{{name}} 기록을 읽을 수 없습니다"
       },
+      "directoryUnconfirmed": "폴더 상태 미확인",
       "missingDir": "원래 폴더 없음",
       "groupTasks_other": "작업 {{count}}개",
       "dialogue": "대화",
@@ -14883,6 +14884,7 @@
         "description": "로그인 정보, 비밀번호, 인증 코드처럼 본인 입력이 필요할 때 이 동반자가 어느 기기에서든 입력을 요청할 수 있습니다. 입력한 내용은 동반자에게 전달되지 않습니다."
       },
       "intro": "이 동반자가 쓸 수 있는 스킬, 도구, MCP를 선택하세요. 다음 메시지부터 적용됩니다.",
+      "projectIntro": "이 동반자는 소속 프로젝트에서 로컬 플러그인 스킬을 상속받습니다.",
       "alwaysOn": "항상 켜짐",
       "core": {
         "group": "핵심 스킬",
@@ -18520,6 +18522,7 @@
       "acpImagePromptTooLarge": "메시지를 보내지 못했습니다. 한 번에 보내는 이미지 수를 줄이거나 이미지 크기를 줄인 후 다시 보내세요.",
       "piRetryHistoryTooLarge": "메시지를 보내지 못했습니다. Pi가 재시도에 필요한 기록을 읽는 동안 데이터 프레임이 로컬 한도인 16 MiB를 초과했습니다. 새 작업에서 계속할 수 있습니다.",
       "piRetryHistoryUnavailable": "메시지를 보내지 못했습니다. Pi가 전송에 필요한 기록을 읽지 못했습니다. 다시 시도하거나 새 작업에서 계속할 수 있습니다.",
+      "requestBudgetExceeded": "이 요청은 사용 가능한 예산을 초과합니다.",
       "upstreamServerError": "모델 프로바이더 서비스가 오류(server_error)를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "upstreamStatusError": "모델 프로바이더 서비스가 오류(HTTP {{status}})를 반환했습니다. 이번 응답이 완료되지 않았습니다.",
       "messageNotSent": "메시지를 보내지 못했습니다.",
