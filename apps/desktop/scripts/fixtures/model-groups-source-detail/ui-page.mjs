@@ -20,10 +20,26 @@ export default {
     weighted: { about: 'Weighted strategy with one local account toggled off and skipped in Test preview', data: { mode: 'weighted' } },
     'source-tasks': { about: 'Managed sessions on a local provider and a shared provider with the task list open', data: { mode: 'source-tasks' } },
     credits: { about: 'Exhausted subscription accounts with and without credits authorization', data: { mode: 'credits' } },
+    'credits-quota-ready': { about: 'Credits authorization does not displace an account with subscription quota', data: { mode: 'credits', firstAccountHasQuota: true } },
     'mixed-tier': { about: 'The priority selector follows a source with different per-engine billing, or pins any tier', data: { mode: 'mixed-tier' } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.case === 'credits-quota-ready') {
+      const label = await ui.t('modelGroups.settings.allowCredits');
+      const checkbox = page.locator('[data-source-route-member="1"]').getByRole('checkbox', { name: label });
+      const button = page.locator('[data-settings-search-action="Previews which source a route would pick; changes no setting"]');
+      const preview = page.getByTestId('model-group-preview');
+      for (const checked of [true, false]) {
+        await checkbox.setChecked(checked);
+        await button.click();
+        const picked = preview.locator('[data-model-group-trace="picked"]').filter({ hasText: 'account-a@example.com' });
+        await picked.waitFor();
+        assert.equal(await picked.count(), 1);
+        await ui.capture(checked ? 'quota-ready-opt-in' : 'quota-ready-default');
+      }
+      return;
+    }
     if (ui.case === 'credits') {
       const first = page.locator('[data-source-route-member="0"]');
       const second = page.locator('[data-source-route-member="1"]');
@@ -55,6 +71,7 @@ export default {
       assert.equal(initialRouting.disabled.cause, 'source-disabled');
       assert.equal(initialRouting.disabled.target.accountId, 'second');
       assert.equal(initialRouting.disabled.usesCredits, true);
+      if (ui.role === 'before') return;
       await secondBox.uncheck();
       await previewButton.click();
       await preview.getByText(await ui.t('modelGroups.settings.try.unavailable')).waitFor();

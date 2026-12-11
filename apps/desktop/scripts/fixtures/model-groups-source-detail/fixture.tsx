@@ -99,6 +99,7 @@ const fixtureSessions = [
 const creditsWindow = () => ({ usedPercent: 100, resetAtMs: Date.now() + 86_400_000, windowMs: 604_800_000 });
 
 let creditsRoute: ModelGroupsConfig['routes'][number] | undefined;
+let firstAccountHasQuota = false;
 type CreditsPersistenceFixture = {
   read(): Promise<ModelGroupsConfig>;
   write(config: ModelGroupsConfig): Promise<ModelGroupsConfig>;
@@ -113,7 +114,7 @@ function demoCandidateFacts(candidate: ModelGroupsConfig['routes'][number]['cand
     modelName: 'GPT-6.2-Sol',
     sourceName: candidate.accountId === 'default' ? 'OpenAI · account-a@example.com'
       : candidate.accountId === 'second' ? 'OpenAI · account-b@example.com' : candidate.providerId,
-    windows: candidate.accountId ? [creditsWindow()] : null,
+    windows: candidate.accountId ? [{ ...creditsWindow(), usedPercent: candidate.accountId === 'default' && firstAccountHasQuota ? 20 : 100 }] : null,
     ...(candidate.accountId ? { credits: true } : {}),
   };
 }
@@ -252,12 +253,13 @@ void mountPage({
     const weighted = ctx.data.mode === 'weighted';
     const now = Date.parse('2026-11-28T10:00:00Z');
     const creditsDemo = ctx.data.mode === 'credits';
+    firstAccountHasQuota = ctx.data.firstAccountHasQuota === true;
     if (creditsDemo) Object.assign(window, { inspectCreditsRouting, inspectTurnRouting });
-    const usage = (balance: string) => ({
+    const usage = (balance: string, usedPercent = 100) => ({
       codex: {
         buckets: { codex: {
           limitId: 'codex', limitName: null, updatedAt: Date.now(), secondary: null,
-          primary: { usedPercent: 100, windowMinutes: 10080, resetsAt: Math.floor(creditsWindow().resetAtMs / 1000) },
+          primary: { usedPercent, windowMinutes: 10080, resetsAt: Math.floor(creditsWindow().resetAtMs / 1000) },
         } },
         credits: { hasCredits: true, unlimited: false, balance },
       },
@@ -267,7 +269,7 @@ void mountPage({
       providerId: 'openai',
       strategy: 'expiring',
       accounts: [
-        { id: 'default', identity: 'account-a@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('32400') } : {}), running: 0, weight: 1, limit: 4, paused: false },
+        { id: 'default', identity: 'account-a@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('32400', firstAccountHasQuota ? 20 : 100) } : {}), running: 0, weight: 1, limit: 4, paused: false },
         { id: 'second', identity: 'account-b@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('12600') } : {}), running: 0, weight: 1, limit: 4, paused: false },
       ],
     };

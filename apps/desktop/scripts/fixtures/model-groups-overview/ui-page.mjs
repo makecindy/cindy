@@ -21,6 +21,7 @@ export default {
     'exhausted-openai-credits': { about: 'OpenAI subscription with a spent weekly window that keeps running on its credits balance', data: { sourceStatus: true, exhausted: true, codex: true, credits: true }, viewport: { width: 1024, height: 1080 } },
     'credits-disabled': { about: 'Exhausted subscription account whose smart routes have not enabled its credits', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 1024, height: 1080 } },
     'credits-disabled-narrow': { about: 'The full disabled credits balance on a narrow routing map', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true }, viewport: { width: 560, height: 1080 } },
+    'credits-quota-ready': { about: 'Credits do not change the map when subscription quota is available', data: { sourceStatus: true, exhausted: true, codex: true, credits: true, creditsDisabled: true, creditsQuotaReady: true }, viewport: { width: 1024, height: 1080 } },
     exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-billing': { about: 'Billing hold on a local key with no pool membership', data: { sourceStatus: true, standalone: true }, viewport: { width: 1024, height: 1080 } },
     'standalone-custom': { about: 'Standalone billing hold in a weighted custom route', data: { sourceStatus: true, standalone: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
@@ -49,17 +50,25 @@ export default {
     if (ui.data.exhausted) {
       const spent = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'week@example.com' });
       await spent.waitFor();
-      if (ui.data.credits && ui.role !== 'before') {
+      if (ui.data.creditsQuotaReady) {
+        const left = spent.locator('[data-model-group-node-left]');
+        await spent.getByText('75%', { exact: true }).waitFor();
+        assert.match(await left.getAttribute('class'), /quota-bar-warn/);
+        assert.equal(await spent.locator('[data-model-group-node-credits]').count(), 0);
+        await ui.capture('subscription-quota-ready');
+        return;
+      }
+      if (ui.data.credits) {
         const left = spent.locator('[data-model-group-node-credits]');
         await left.waitFor();
         assert.match(await left.textContent(), /^0% · \S/);
-        const disabled = ui.data.creditsDisabled;
+        const disabled = ui.data.creditsDisabled && ui.role !== 'before';
         assert.match(await left.getAttribute('class'), disabled ? /quota-bar-crit/ : /quota-bar-warn/);
         const balanceText = disabled
           ? await ui.t('modelGroups.overview.balance.creditsDisabled', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) })
           : await ui.t('modelGroups.overview.balance.creditsLeft', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(33804.31) });
         assert.equal(await left.textContent(), balanceText);
-        assert.ok(await left.evaluate(el => {
+        if (ui.role !== 'before' || ui.case !== 'credits-disabled-narrow') assert.ok(await left.evaluate(el => {
           const bounds = el.closest('button').getBoundingClientRect();
           const range = document.createRange();
           range.selectNodeContents(el);
@@ -72,11 +81,13 @@ export default {
         await spent.hover();
         const tooltip = page.locator('[data-smart-routing-quota-tooltip]:visible');
         await tooltip.getByTestId('quota-hover-card').first().waitFor();
-        const hint = tooltip.getByText(await ui.t('modelGroups.overview.balance.creditsDisabledHint'), { exact: true });
-        if (disabled) await hint.first().waitFor();
-        else assert.equal(await hint.count(), 0);
+        if (ui.role !== 'before') {
+          const hint = tooltip.getByText(await ui.t('modelGroups.overview.balance.creditsDisabledHint'), { exact: true });
+          if (disabled) await hint.first().waitFor();
+          else assert.equal(await hint.count(), 0);
+        }
         await ui.capture('subscription-tip');
-        if (disabled) return;
+        if (ui.data.creditsDisabled) return;
         await page.mouse.move(4, 4);
         await page.locator('[data-model-group-node="route:auto:openai"]').click();
         const row = page.locator('[data-source-route-member="0"]');
@@ -86,6 +97,9 @@ export default {
         await ui.capture('subscription-detail');
         return;
       }
+      const left = spent.locator('[data-model-group-node-left]');
+      assert.equal(await left.textContent(), '0%');
+      assert.match(await left.getAttribute('class'), /quota-bar-crit/);
       assert.match(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
       assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');
       await ui.capture('subscription-map');
