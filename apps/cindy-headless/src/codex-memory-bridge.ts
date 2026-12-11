@@ -146,7 +146,6 @@ export async function startCodexMemoryBridge(options: {
     url,
     extraEnv: { [TOKEN_ENV]: token },
     extraArgs: [
-      // Do not inherit Desktop/plugin MCP entries from a user's CODEX_HOME.
       '-c', 'mcp_servers={}',
       '-c', `mcp_servers.${SERVER_NAME}.url="${url}"`,
       '-c', `mcp_servers.${SERVER_NAME}.bearer_token_env_var="${TOKEN_ENV}"`,

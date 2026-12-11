@@ -9,7 +9,6 @@ export interface UsageLimitRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
-  /** Stored members behind a failed batch head; older readers ignore this optional field. */
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
 }
 
@@ -32,7 +31,6 @@ export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
   route: string;
 }
 
-/** Reuse the owner-scoped atomic file store, including its cross-process lock. */
 export function createUsageLimitRecoveryStore(options: {
   filePath(): string;
   scopeKey(): string;
@@ -93,7 +91,6 @@ export function createUsageLimitRecoveryStore(options: {
       }));
       return saved;
     },
-    /** Delete before dispatch: a second instance or restart cannot replay a claimed turn. */
     async take(sessionId: string, id: string): Promise<boolean> {
       let taken = false;
       await track(file.updateAtomic(current => {

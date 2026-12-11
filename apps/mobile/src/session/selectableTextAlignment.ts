@@ -3,13 +3,6 @@ export interface SelectableTextTypography {
   lineHeight?: number;
 }
 
-/**
- * Optical correction for the existing iOS UITextView renderer. Its fixed line
- * height leaves the extra leading above the glyphs. Move the view, not the
- * line boxes, so wrapping, list measurements and native selection stay intact.
- * iOS system fonts have a natural line height of approximately 1.2 × font size;
- * this is a JS layout correction, not an exact replacement for UIFont metrics.
- */
 export function selectableTextVerticalOffset(
   typography: readonly SelectableTextTypography[],
   fontScale: number,

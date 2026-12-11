@@ -17,6 +17,19 @@ import {
 } from '../modelsSyncRefresh.js';
 
 describe('parseModelsSyncPayload', () => {
+  it('hands the negotiated USD→CNY rate to the caller', () => {
+    const exchangeRate = { base: 'USD', quote: 'CNY', rate: '7.2', publishedAt: '2026-12-05T00:00:00Z' };
+    expect(parseModelsSyncPayload({ schemaVersion: 5, accountTier: 'paid', models: [], exchangeRate }))
+      .toEqual({
+        ok: true,
+        accountTier: 'paid',
+        models: [],
+        exchangeRate: { base: 'USD', quote: 'CNY', rate: 7.2, publishedAt: '2026-12-05T00:00:00Z' },
+      });
+    expect(parseModelsSyncPayload({ schemaVersion: 5, accountTier: 'paid', models: [] }))
+      .toEqual({ ok: true, accountTier: 'paid', models: [] });
+  });
+
   it.each(['available', 'requires_payment'] as const)(
     'accepts standalone speech from the opted-in v5 catalog (%s)',
     (availability) => {
@@ -50,7 +63,6 @@ describe('parseModelsSyncPayload', () => {
       id: 'example-video', name: 'Example Video', mode: 'video_generation',
       currency: 'USD', agents: [], availability: 'available',
     };
-    // Unit contract: refresh must preserve an optional summary, not only the existing table.
     const quote = { items: [{ label: 'Output', price: 0.5, unit: 'second', quantity: 1 }], summary: {
       output: [{ price: 6, maxPrice: 10, unit: 'token', quantity: 1000000, tier: '480P/720P', component: 'video' }],
     } };
@@ -273,7 +285,7 @@ describe('waitForModelsSyncRefresh', () => {
         baseUrl: 'https://model-access.example.com',
         timeoutMs: 20_000,
         cache: 'no-store',
-        headers: { 'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,realtime,realtime_aliases,rerank' },
+        headers: { 'X-Cindy-Model-Capabilities': 'audio_speech,display_pricing,evaluation,exchange_rate,realtime,realtime_aliases,realtime_guides,realtime_endpoints,realtime_protocol:dashscope.realtime,rerank' },
       },
     });
     expect(Number.isFinite(XD_MODELS_SYNC_TIMEOUT_MS)).toBe(true);
@@ -312,8 +324,6 @@ describe('waitForModelsSyncRefresh', () => {
       await vi.advanceTimersByTimeAsync(25);
       await rejection;
 
-      // Token rotation is deliberately non-abortable; it may settle safely after the
-      // model single-flight has already been released for a later retry.
       resolveOperation('late-safe-result');
       await expect(operation).resolves.toBe('late-safe-result');
     } finally {

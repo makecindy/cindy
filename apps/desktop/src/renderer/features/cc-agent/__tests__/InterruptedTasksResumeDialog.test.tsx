@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 启动「继续上次中断的任务」弹窗:只对仍勾选、且提交时仍处于中断态的任务发续跑指令。
- *
- * 依据:产品决策(2026-10-19)默认全选、可去掉不想继续的;没勾选的任务不得被续跑,
- * 它们的中断横幅留给用户之后单独处理。续跑复用横幅的 CONTINUE_AFTER_APP_EXIT_PROMPT。
- * 弹窗打开期间任务可能已被其它窗口继续(PR #6390 review),提交前必须重新取中断集合,
- * 否则会对已恢复的任务重复续跑一轮。
- */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,7 +7,6 @@ import { InterruptedTasksResumeDialog } from '../InterruptedTasksResumeDialog';
 
 const sendUiTrigger = vi.hoisted(() => vi.fn<(id: string, prompt: string) => Promise<void>>(async () => {}));
 const toastError = vi.hoisted(() => vi.fn());
-// 弹窗按数据所有者缓存加载结果并记「已处理」,每个用例用独立所有者。
 const auth = vi.hoisted(() => ({ dataOwnerId: 'owner-1' }));
 
 vi.mock('react-i18next', () => ({
@@ -47,7 +38,6 @@ describe('InterruptedTasksResumeDialog', () => {
         { sessionId: 's-b', interruptedAt: now - 60_000, activity: null },
         { sessionId: 's-c', interruptedAt: now - 30_000, activity: null },
       ])
-      // 提交时 s-c 已在别处被继续,不再中断。
       .mockResolvedValueOnce([
         { sessionId: 's-a', interruptedAt: now - 120_000, activity: '运行测试' },
         { sessionId: 's-b', interruptedAt: now - 60_000, activity: null },

@@ -30,14 +30,10 @@ import {
 const COMMIT = /^[0-9a-f]{40}$/i;
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Only well-formed values survive; anything else is a fresh start. */
 export function parseSyncRecord(raw: string | null): PersonalSyncRecord {
   let saved: { waiting?: unknown; done?: unknown } = {};
   try {
     const parsed: unknown = JSON.parse(raw ?? '{}');
-    // A truncated or otherwise malformed record is a fresh start, never a throw:
-    // `load` runs at bootstrap, and the fresh record the contract promises must
-    // not depend on a caller catching for it.
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
       saved = parsed as { waiting?: unknown; done?: unknown };
   } catch {
@@ -68,12 +64,10 @@ export function parseSyncRecord(raw: string | null): PersonalSyncRecord {
 const log = createLogger('cindy-make');
 let sync: PersonalSync | undefined;
 
-/** Called at bootstrap after the source-merge lifecycle and the GitHub binding. */
 export function configurePersonalSync(): void {
   const userData = app.getPath('userData');
   const root = makeSourceRoot(userData);
   const source = makeSourceCheckoutPath(userData);
-  // Beside the checkout like the other source-operation records; not owner data.
   const recordFile = path.join(root, 'sync.json');
   const git = async (args: string[]) => {
     const signal = AbortSignal.timeout(60_000);
@@ -101,24 +95,16 @@ export function configurePersonalSync(): void {
     base: async () => {
       const recorded = await readCommit(PERSONAL_UPSTREAM_REF);
       const personal = await readCommit(`refs/heads/${CINDY_PERSONAL_BRANCH}`);
-      // The recorded base is trusted only as the personal tip's ancestor — the
-      // same clamp as the source-status and merge-runtime reads: an interrupted
-      // move leaves "old tip + new base", and Sync seeing that base would skip
-      // the update it needs while the source stays old. The shared history of
-      // the two recovers the base the tip really sits on.
       if (recorded && (!personal || (await isAncestor(recorded, personal)))) return recorded;
       const clamped =
         recorded && personal
           ? (await git(['merge-base', personal, recorded]).catch(() => '')).trim()
           : '';
       if (COMMIT.test(clamped)) return clamped;
-      // Sources prepared before the base was recorded: the official commit they were made
-      // from (the same fallback the status uses). Recorded once so the combine reads it too.
       const tools = await createMakeToolchainEnvironment(userData);
       const derived = (await readCurrentCindySourceStatus(root, tools)).baseCommit;
       if (!derived || !COMMIT.test(derived) || !personal || !(await isAncestor(derived, personal)))
         return undefined;
-      // Create-only: never overwrites a base recorded meanwhile.
       await git(['update-ref', PERSONAL_UPSTREAM_REF, derived, '']).catch(() => undefined);
       return readCommit(PERSONAL_UPSTREAM_REF);
     },
@@ -146,11 +132,9 @@ export function configurePersonalSync(): void {
     log,
   });
   cindyMakeManager.setPersonalSync(sync.state());
-  // A conflict task Sync waited for was adopted (or abandoned): continue or report.
   cindyMakeManager.subscribe((state) => sync?.operationChanged(state.upstreamMerge));
 }
 
-/** IPC body for `app:cindy-make-sync`; local Desktop only, no device-link grant. */
 export async function actPersonalSync(raw: unknown): Promise<CindyMakeSyncState> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throwIpcError('INVALID_PARAMS', 'Invalid sync request');

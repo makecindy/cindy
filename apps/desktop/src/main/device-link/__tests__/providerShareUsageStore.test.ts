@@ -46,8 +46,6 @@ describe('provider share usage store', () => {
     await store.flush();
   });
 
-  // Unit, real ledger entry: personal ratios must isolate identity/provider/date and exclude cache.
-  // Existing range tests do not cover midnight recovery or a failed ledger becoming a false 0%.
   it('reconstructs only one member/provider over seven local dates and advances at midnight', async () => {
     let now = new Date(2026, 9, 22, 10).getTime();
     const file = path.join(dir, 'usage.json');
@@ -79,9 +77,6 @@ describe('provider share usage store', () => {
     expect(createProviderShareUsageStore(file).memberTokenSnapshot(new Set(['s']), 'p', 'alice').available).toBe(false);
   });
 
-  // Unit: production snapshot/flush/reload must stop pausing once missing data leaves the window.
-  // Regression #7666/r4398894972: the prior corrupt-file case only checked fail-closed, not recovery.
-  // Minimal input: one corruption marker, a complete new row, restart next day, then advance seven dates.
   it.each(['corrupt-json', 'legacy-marker', 'dated-invalid-row'] as const)(
     'recovers after incomplete data leaves seven local dates, including reloads (%s)', async (damage) => {
       let now = new Date(2026, 9, 22, 12).getTime();
@@ -94,8 +89,6 @@ describe('provider share usage store', () => {
       const snapshot = () => store.memberTokenSnapshot(new Set(['s']), 'p', 'alice');
       expect(snapshot().available).toBe(false);
       if (damage === 'corrupt-json') {
-        // A damaged whole ledger may contain cleanup fences: only a repaired
-        // valid image can recover; usage rollover cannot erase security state.
         await expect(store.flush()).rejects.toThrow('ledger');
         expect(fs.readFileSync(file, 'utf8')).toBe('{broken');
         fs.writeFileSync(file, JSON.stringify({ version: 1, rows: [], incompleteThroughDay: '2026-10-22' }));
@@ -111,10 +104,6 @@ describe('provider share usage store', () => {
       expect(snapshot()).toMatchObject({ available: true, models: [{ model: 'model', tokens: 15 }] });
     },
   );
-  // Unit tier / security review #2+#3: production load/reconcile/commit/flush.
-  // A single failed read previously cached emptiness, erased old M cleanup and
-  // admitted a reapproved member. Existing corrupt-file coverage expected that
-  // unsafe reset; these faults must preserve disk and allow the SAME store to retry.
   it.each(['EACCES', 'EIO', 'EBUSY'])('keeps unread %s safety state closed and retries after recovery', async (code) => {
     const file = path.join(dir, 'unread-ledger.json');
     const route = { ...directRoute(Date.now()), memberJoinedAt: 'g1' };
@@ -220,8 +209,6 @@ describe('provider share usage store', () => {
     await expect(store.registerDirectReceiptRoute({ ...route, sessionId: 'new-task' })).rejects.toThrow('ledger is full');
   });
 
-  // Unit tier, production durable ledger: active g1 -> O restart -> active g2
-  // with the same memberId is absent from the original receipt/cleanup coverage.
   it('fences a reapproved member across restart until local and every executor cleanup ACK', async () => {
     const file = path.join(dir, 'membership.json');
     const now = Date.now();
@@ -231,7 +218,6 @@ describe('provider share usage store', () => {
     await store.reconcileMemberGenerations(route.ownerScope, route.ownerDeviceId, snapshot('server-g1'));
     await store.registerDirectReceiptRoute(route);
     await store.commitDirectReceiptRoute(route);
-    // Pause/resume has the same joinedAt and must preserve task affinity.
     expect(await store.reconcileMemberGenerations(route.ownerScope, route.ownerDeviceId, snapshot('server-g1'))).toEqual([]);
     expect(store.findDirectTaskLocation(route)?.executorDeviceId).toBe('member-pc-1');
     store = createProviderShareUsageStore(file, { now: () => now });
@@ -275,7 +261,6 @@ describe('provider share usage store', () => {
     await store.rememberMemberCleanupScopes(removed!, [{ controller: 'old-peer', relay: 'old-relay' }]);
     store = createProviderShareUsageStore(file);
     expect(store.listPendingMemberCleanup('a', 'O')[0]?.cleanupScopes).toEqual([{ controller: 'old-peer', relay: 'old-relay' }]);
-    // Even a reappearance with an equal joinedAt cannot undo an observed removal.
     const [rejoined] = await store.reconcileMemberGenerations('a', 'O', snapshot);
     await store.acknowledgeMemberCleanup(removed!);
     expect(store.memberGenerationReady(member, 'g1')).toBe(false);
@@ -286,10 +271,6 @@ describe('provider share usage store', () => {
     expect(createProviderShareUsageStore(file).memberGenerationReady(member, 'g1')).toBe(true);
   });
 
-  // Production ledger commit/find/cleanup entries, unit tier. The previous receipt-only tests
-  // could not protect native-session affinity: one committed task lost M after its 30m lease.
-  // These inputs also cover durable failure, migration, capacity and the six identity boundaries;
-  // none grants execution permission. Fake time avoids real lease waits.
   it('keeps a committed task location beyond lease/grace expiry and fences stale relay or renewal updates', async () => {
     const file = path.join(dir, 'locations.json');
     let now = new Date(2026, 9, 27, 12).getTime();
@@ -321,7 +302,6 @@ describe('provider share usage store', () => {
     location.executorDeviceId = 'mutated-copy';
     expect(store.findDirectTaskLocation(route)?.executorDeviceId).toBe('member-pc-1');
     expect(await store.markDirectTaskRelayed(renewed, renewed.generation)).toBe(true);
-    // A retried old commit must not restore a task that has explicitly moved to relay.
     await store.commitDirectReceiptRoute(renewed);
     expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(route)).toBeNull();
   });
@@ -331,7 +311,6 @@ describe('provider share usage store', () => {
     const now = new Date(2026, 9, 27, 12).getTime();
     const route = directRoute(now);
     const store = createProviderShareUsageStore(file, { now: () => now });
-    // Registration never trusts caller-supplied committedAt.
     await store.registerDirectReceiptRoute({ ...route, committedAt: now });
     expect(store.findDirectTaskLocation(route)).toBeNull();
     expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(route)).toBeNull();
@@ -348,7 +327,6 @@ describe('provider share usage store', () => {
     const renewed = { ...route, model: 'gpt-new', generation: '22222222-2222-4222-8222-222222222222' };
     await store.registerDirectReceiptRoute(renewed);
     rename.mockRejectedValueOnce(new Error('replacement denied'));
-    // Another queued write must never serialize the failed commit's tentative location.
     const failed = expect(store.commitDirectReceiptRoute(renewed)).rejects.toThrow('replacement denied');
     const receipt = store.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId,
       { ...route, usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', samples: [sample('gpt', 1, 0)] });
@@ -377,7 +355,6 @@ describe('provider share usage store', () => {
     expect(store.findDirectTaskLocation(route)).toBeNull();
     const pending = store.listPendingDirectCleanup(route.ownerScope);
     expect(pending).toHaveLength(2);
-    // Failed replacement left the complete old image on disk, never half of the deletion.
     const oldImage = createProviderShareUsageStore(file, { now: () => now });
     expect(oldImage.findDirectTaskLocation(route)).not.toBeNull();
     expect(oldImage.listPendingDirectCleanup(route.ownerScope)).toEqual([]);
@@ -522,10 +499,6 @@ describe('provider share usage store', () => {
     expect(store.recordOnce(id(20_000), 'share', 'guest', input)).toBe(true);
   });
 
-  // Regression: O may restart, switch M, or let a lease expire while M retries a completed turn's receipt.
-  // These unit tests exercise memory receipt acceptance, checkpoint/reload and authenticated M binding.
-  // The metadata incident exposed a full write per ACK; older tests did not distinguish acceptance
-  // from checkpointing. Minimal inputs: two receipts, a replay and a failed concurrent transaction.
   it('keeps a concurrent receipt when a standby usage transaction rolls back', async () => {
     const file = path.join(dir, 'rollback-usage.json');
     const now = new Date(2026, 9, 27, 12).getTime();
@@ -578,14 +551,12 @@ describe('provider share usage store', () => {
       expect(restarted.query(new Set([route.shareId]), 'all')[0]?.models[0]?.inputTokens).toBe(21);
       await vi.advanceTimersByTimeAsync(120_000);
       await store.flush();
-      expect(rename).toHaveBeenCalledTimes(1); // No dirty state, no idle checkpoint.
+      expect(rename).toHaveBeenCalledTimes(1);
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });
 
-  // Unit: the shared entry awaited by Desktop quit. One accepted
-  // receipt held at rename proves shutdown cannot finish before the real checkpoint.
   it('awaits the shared shutdown checkpoint and propagates failure without losing accepted usage', async () => {
-    await flushProviderShareUsageStore(); // Partial startup need not have installed a ledger.
+    await flushProviderShareUsageStore();
     const store = installProviderShareUsageStore(dir);
     const file = path.join(dir, 'remote-agent', 'provider-share-usage.json');
     const route = directRoute(Date.now());
@@ -610,8 +581,6 @@ describe('provider share usage store', () => {
     await flushProviderShareUsageStore();
   });
 
-  // Unit: memory ACK is explicitly not a disk promise. A failed checkpoint must retain
-  // both counters and retry IDs; previous immediate-ACK tests did not cover this contract.
   it('retains acknowledged counters after checkpoint failure and retries without recounting', async () => {
     const file = path.join(dir, 'usage.json');
     const route = directRoute(Date.now());
@@ -681,7 +650,7 @@ describe('provider share usage store', () => {
     const renewed = { ...receipt, generation: '33333333-3333-4333-8333-333333333333',
       usageId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', samples: [sample('gpt', 2, 1)] };
     expect(await restarted.recordDirectReceipt('global:owner-1', 'owner-pc', 'member-pc-1', renewed)).toBe(true);
-    await restarted.flush(); // Memory acceptance becomes restart-safe at the explicit checkpoint.
+    await restarted.flush();
     const afterAck = createProviderShareUsageStore(file, { now: () => now });
     expect(await afterAck.recordDirectReceipt('global:owner-1', 'owner-pc', 'member-pc-1', receipt)).toBe(false);
     expect(afterAck.query(new Set(['share-1']), 'all')[0]?.models.map((row) => [row.memberKey, row.inputTokens]))
@@ -691,8 +660,6 @@ describe('provider share usage store', () => {
       { ...receipt, usageId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })).rejects.toThrow();
   });
 
-  // A member can leave long after the 30-minute direct lease and receipt grace
-  // expire. O must still know every M that may hold this G's guest-home (unit tier).
   it('retains direct cleanup destinations until M acknowledges deletion, scoped to the owner', async () => {
     const file = path.join(dir, 'cleanup.json');
     let now = new Date(2026, 9, 27, 12).getTime();
@@ -720,13 +687,12 @@ describe('provider share usage store', () => {
     const afterAck = createProviderShareUsageStore(file, { now: () => now });
     expect(afterAck.listPendingDirectCleanup('global:owner-a').map((target) => target.executorDeviceId))
       .toEqual(['executor-b']);
-    // A rejoin on M must first settle its old deletion, then advance the fence.
     const renewed = { ...route, sessionId: 'task-4', executorDeviceId: 'executor-b',
       generation: '22222222-2222-4222-8222-222222222222', expiresAt: now + 30 * 60_000 };
     await expect(afterAck.registerDirectReceiptRoute(renewed)).rejects.toThrow('cleanup is still pending');
     await afterAck.acknowledgeDirectCleanup(pending[1]!);
     expect(await afterAck.registerDirectReceiptRoute(renewed)).toBe(2);
-    await afterAck.acknowledgeDirectCleanup(pending[1]!); // stale ACK cannot clear a new grant
+    await afterAck.acknowledgeDirectCleanup(pending[1]!);
     expect(afterAck.listPendingDirectCleanup('global:owner-a')).toEqual([]);
     await afterAck.enqueueDirectCleanup('global:owner-a', (target) => target.memberId === 'member-a');
     expect(afterAck.listPendingDirectCleanup('global:owner-a')).toMatchObject([{
@@ -738,7 +704,6 @@ describe('provider share usage store', () => {
   it('splits each row by computer in the group without changing the row key, so older versions keep the totals', async () => {
     const now = new Date(2026, 9, 11, 12).getTime();
     const file = path.join(dir, 'usage.json');
-    // 加组内电脑之前记的一行：合计 3 轮，没有区分电脑。
     fs.writeFileSync(file, JSON.stringify({
       version: 1,
       rows: [{
@@ -755,13 +720,11 @@ describe('provider share usage store', () => {
     );
     expect(models).toHaveLength(3);
 
-    // 文件里仍是同一行(旧版本的键)，合计包含全部；各台的分布在 byMember 里。
     await store.flush();
     const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { rows: Array<Record<string, unknown>> };
     expect(saved.rows).toHaveLength(1);
     expect(saved.rows[0]).toMatchObject({ turns: 5, inputTokens: 60, byMember: { local: { turns: 1 }, 'device:studio:a2': { turns: 1 } } });
 
-    // 降级期间旧版本只加了合计：多出来的算没区分电脑，不会让某台超过合计。
     saved.rows[0]!.turns = 7;
     saved.rows[0]!.inputTokens = 80;
     fs.writeFileSync(file, JSON.stringify(saved));
@@ -769,7 +732,6 @@ describe('provider share usage store', () => {
     expect(after.find((model) => model.memberKey === null)).toMatchObject({ turns: 5, inputTokens: 50 });
   });
 
-  // 「用量」块按天筛选(provider-groups.md §7)：每天按组内电脑拆开，拆法与 query 相同。
   it('lists daily usage per member split by computer, newest day first and only for requested shares', () => {
     let now = new Date(2026, 9, 10, 12).getTime();
     const file = path.join(dir, 'usage.json');
@@ -794,7 +756,6 @@ describe('provider share usage store', () => {
       ['2026-10-11', 'local', 5],
       ['2026-10-10', 'local', 10],
       ['2026-10-10', 'device:studio:a2', 20],
-      // 加组内电脑之前记的：没有区分电脑。
       ['2026-10-09', null, 30],
     ]);
   });
@@ -845,7 +806,6 @@ describe('provider share usage store', () => {
     });
     for (let i = 0; i < 512; i++) store.record('s', 'm', usage(`device:d${i}:anthropic`));
     store.record('s', 'm', usage('device:overflow:anthropic', 2));
-    // 满容量后已有键仍能更新，不能因为新键溢出而丢掉已记的电脑。
     store.record('s', 'm', usage('device:d0:anthropic', 3));
     const before = store.query(new Set(['s']), 'all');
     expect(before[0]!.models).toHaveLength(513);
@@ -918,10 +878,6 @@ describe('provider share usage store', () => {
     expect(providerShareUsageRangeStart('7d', now)).toBe('2026-10-01');
   });
 
-  // Unit, production ledger entry: large ledgers must persist hot route/location/usage mutations
-  // through a tiny atomic delta overlay instead of re-serializing the full multi-MB base snapshot,
-  // while preserving restart recovery, compaction on threshold/flush, and legacy v1 format.
-  // Minimal input: 120 seeded base locations + 40 rows, then hot route/cleanup/usage mutations.
   it('persists large-ledger hot mutations via atomic delta overlay and compacts on threshold and flush', async () => {
     const now = new Date(2026, 9, 27, 12).getTime();
     const file = path.join(dir, 'large-ledger.json');
@@ -959,14 +915,12 @@ describe('provider share usage store', () => {
     const store = createProviderShareUsageStore(file, { now: () => now, maxDeltaEntries: 6 });
     const writeFileSpy = vi.spyOn(fsp, 'writeFile');
 
-    // First write on a legacy base without snapshotId stamps snapshotId once onto base.
     const route1 = { ...baseRoute, sessionId: 'hot-1', generation: '11111111-1111-4111-8111-111111111112' };
     await store.registerDirectReceiptRoute(route1);
     const firstWriteBytes = Buffer.byteLength(String(writeFileSpy.mock.calls[0]?.[1] ?? ''), 'utf8');
     expect(firstWriteBytes).toBeGreaterThan(Math.floor(baseBytes * 0.8));
     writeFileSpy.mockClear();
 
-    // Subsequent hot writes must hit the tiny atomic delta overlay, never rewriting the full base.
     await store.commitDirectReceiptRoute(route1);
     expect(fs.existsSync(deltaFile)).toBe(true);
     expect(writeFileSpy).toHaveBeenCalledTimes(1);
@@ -975,7 +929,6 @@ describe('provider share usage store', () => {
     expect(deltaWritePath).toContain(`${path.basename(deltaFile)}.`);
     expect(deltaWriteBytes).toBeLessThan(Math.floor(firstWriteBytes / 8));
 
-    // Record usage + revoke route in delta mode and verify full state survives restart WITHOUT flush.
     expect(await store.recordDirectReceipt(route1.ownerScope, route1.ownerDeviceId, route1.executorDeviceId, {
       ...route1,
       usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -989,14 +942,12 @@ describe('provider share usage store', () => {
     expect(restarted.listActiveDirectReceiptRoutes(route1.ownerScope)).toEqual([]);
     expect(restarted.query(new Set(['share-1']), 'all').find((m) => m.memberId === route1.memberId)?.models[0])
       .toMatchObject({ inputTokens: 17, outputTokens: 9 });
-    // Deduplication ID persisted in delta must reject replays after restart.
     expect(await restarted.recordDirectReceipt(route1.ownerScope, route1.ownerDeviceId, route1.executorDeviceId, {
       ...route1,
       usageId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       samples: [sample('gpt', 17, 9)],
     })).toBe(false);
 
-    // Exceeding maxDeltaEntries compacts back into the base file and removes the delta file.
     const baseSnapshotBefore = JSON.parse(fs.readFileSync(file, 'utf8')).snapshotId;
     for (let i = 2; i <= 5; i++) {
       const next = {
@@ -1010,7 +961,6 @@ describe('provider share usage store', () => {
     const baseSnapshotAfter = JSON.parse(fs.readFileSync(file, 'utf8')).snapshotId;
     expect(baseSnapshotAfter).not.toBe(baseSnapshotBefore);
 
-    // Explicit flush compacts any remaining delta and leaves a single clean v1 base file.
     await restarted.flush();
     expect(fs.existsSync(deltaFile)).toBe(false);
     const finalDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1018,9 +968,6 @@ describe('provider share usage store', () => {
     expect(finalDisk.directTaskLocations).toHaveLength(125);
   });
 
-  // Unit, production ledger entry: delta mode must preserve rollback atomicity, fail closed on
-  // corrupt/orphan/ambiguous-downgrade deltas, recover cleanupPersistenceFailed, and ignore
-  // provably superseded deltas left by a crash between base compaction rename and delta unlink.
   it('preserves rollback, fail-closed safety, and crash/downgrade compatibility in delta mode', async () => {
     const now = new Date(2026, 9, 27, 12).getTime();
     const file = path.join(dir, 'delta-safety.json');
@@ -1040,9 +987,8 @@ describe('provider share usage store', () => {
 
     const store = createProviderShareUsageStore(file, { now: () => now });
     const route = { ...baseRoute, sessionId: 'delta-tx', generation: '22222222-2222-4222-8222-222222222221' };
-    await store.registerDirectReceiptRoute(route); // stamps snapshotId on base
+    await store.registerDirectReceiptRoute(route);
 
-    // 1. Failed delta rename during commit must neither publish in memory nor corrupt delta or lose dirty usage.
     store.record('share-1', 'guest-1', { kind: 'codex', providerId: 'openai', memberKey: 'local', samples: [sample('gpt', 5, 2)] });
     const renameSpy = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('delta rename denied'));
     await expect(store.commitDirectReceiptRoute(route)).rejects.toThrow('delta rename denied');
@@ -1053,7 +999,6 @@ describe('provider share usage store', () => {
     expect(createProviderShareUsageStore(file, { now: () => now }).query(new Set(['share-1']), 'all')[0]?.models[0])
       .toMatchObject({ inputTokens: 5, outputTokens: 2 });
 
-    // 2. Failed delta cleanup write sets cleanupPersistenceFailed; retry forces full base persistence.
     renameSpy.mockRejectedValueOnce(new Error('delta cleanup denied'));
     await expect(store.enqueueDirectCleanup(route.ownerScope, (t) => t.memberId === route.memberId)).rejects.toThrow('delta cleanup denied');
     expect(store.findDirectTaskLocation(route)).toBeNull();
@@ -1063,14 +1008,12 @@ describe('provider share usage store', () => {
     expect(afterCleanup.findDirectTaskLocation(route)).toBeNull();
     expect(afterCleanup.listPendingDirectCleanup(route.ownerScope)).toHaveLength(1);
 
-    // 3. Corrupt delta fails closed without overwriting disk and recovers on the same store once repaired.
     fs.writeFileSync(deltaFile, '{corrupt-delta');
     const guarded = createProviderShareUsageStore(file, { now: () => now });
     expect(() => guarded.listPendingDirectCleanup(route.ownerScope)).toThrow('ledger');
     await expect(guarded.flush()).rejects.toThrow('ledger');
     expect(fs.readFileSync(deltaFile, 'utf8')).toBe('{corrupt-delta');
 
-    // 4. Superseded delta (crash between base rename and delta unlink) is ignored safely.
     fs.writeFileSync(deltaFile, JSON.stringify({
       version: 1,
       baseSnapshotId: '99999999-9999-4999-8999-999999999999',
@@ -1080,8 +1023,6 @@ describe('provider share usage store', () => {
     await guarded.flush();
     expect(fs.existsSync(deltaFile)).toBe(false);
 
-    // 5. Downgrade rewrite with an uncompacted revocation/cleanup delta must fail closed so
-    // an older v1 base rewrite without snapshotId can never discard the delta and revive a route.
     const downgradeFile = path.join(dir, 'downgrade-revocation-delta.json');
     const downgradeDeltaFile = `${downgradeFile}.delta.json`;
     const activeRoute = {
@@ -1113,7 +1054,6 @@ describe('provider share usage store', () => {
     await liveBeforeCrash.markDirectReceiptRouteRevoked(activeRoute);
     await liveBeforeCrash.enqueueDirectCleanup(cleanupRoute.ownerScope, (t) => t.memberId === cleanupRoute.memberId);
     expect(fs.existsSync(downgradeDeltaFile)).toBe(true);
-    // Simulate crash before compaction followed by an older v1 client rewriting the base without snapshotId.
     const oldClientBase = JSON.parse(fs.readFileSync(downgradeFile, 'utf8')) as Record<string, unknown>;
     delete oldClientBase.snapshotId;
     fs.writeFileSync(downgradeFile, JSON.stringify(oldClientBase));
@@ -1127,8 +1067,6 @@ describe('provider share usage store', () => {
     await expect(afterDowngradeCrash.flush()).rejects.toThrow('ledger');
     expect(fs.readFileSync(downgradeDeltaFile, 'utf8')).toBe(deltaSnapshotBeforeReload);
 
-    // By contrast, a clean shutdown flush compacts base and removes the sidecar, so a subsequent
-    // old-client v1 rewrite without snapshotId reloads cleanly with revocation & cleanup preserved.
     await liveBeforeCrash.flush();
     expect(fs.existsSync(downgradeDeltaFile)).toBe(false);
     const cleanDowngradedBase = JSON.parse(fs.readFileSync(downgradeFile, 'utf8')) as Record<string, unknown>;
@@ -1139,7 +1077,6 @@ describe('provider share usage store', () => {
     expect(afterCleanDowngrade.findDirectTaskLocation(cleanupRoute)).toBeNull();
     expect(afterCleanDowngrade.listPendingDirectCleanup(cleanupRoute.ownerScope)).toHaveLength(1);
 
-    // 6. Orphan delta without base file fails closed rather than silently starting empty.
     fs.writeFileSync(deltaFile, JSON.stringify({
       version: 1,
       baseSnapshotId: '99999999-9999-4999-8999-999999999999',
@@ -1149,8 +1086,6 @@ describe('provider share usage store', () => {
     expect(() => createProviderShareUsageStore(file, { now: () => now }).query(new Set(['share-1']), 'all')).toThrow('ledger');
   });
 
-  // Unit, production ledger entry: crash leftovers (<file>.<pid>.<ts>.tmp / delta tmp) must be
-  // swept asynchronously on write/flush without touching disk on read-only paths or active tmps.
   it('cleans stale tmp leftovers on write/flush without deleting fresh in-flight tmps', async () => {
     const file = path.join(dir, 'tmp-sweep.json');
     const store = createProviderShareUsageStore(file);
@@ -1164,7 +1099,6 @@ describe('provider share usage store', () => {
     const oldTime = new Date(Date.now() - 15 * 60_000);
     fs.utimesSync(agedSamePidTmp, oldTime, oldTime);
 
-    // Read-only query must not touch disk.
     expect(store.query(new Set(['s']), 'all')).toEqual([]);
     expect(fs.existsSync(deadLegacyTmp)).toBe(true);
 
@@ -1178,9 +1112,6 @@ describe('provider share usage store', () => {
     expect(fs.existsSync(file)).toBe(true);
   });
 
-  // Unit, production ledger entry: Greptile PR #14833 P2 regression — pruned expired rows/standby
-  // watermarks must not reappear after a failed delta write + same-day retry, and a standby row
-  // evicted by MAX_ROWS pruning must never be resurrected into the delta file.
   it('retains pruned deletions across failed delta retries and never resurrects capacity-evicted standby rows', async () => {
     let now = new Date('2026-11-08T12:00:00Z').getTime();
     const file = path.join(dir, 'prune-delta.json');
@@ -1213,16 +1144,13 @@ describe('provider share usage store', () => {
 
     const store = createProviderShareUsageStore(file, { now: () => now });
     const route = { ...baseRoute, sessionId: 'retry-prune', generation: '44444444-4444-4444-8444-444444444444' };
-    // First write on this day prunes expired row + standby watermark, then fails on rename.
     vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('delta prune failed'));
     await expect(store.registerDirectReceiptRoute(route)).rejects.toThrow('delta prune failed');
-    // Same-day retry skips prune() (lastPrunedDay === today) yet must still persist the pruned deletions.
     await store.registerDirectReceiptRoute(route);
     expect(fs.existsSync(deltaFile)).toBe(true);
     const restarted = createProviderShareUsageStore(file, { now: () => now });
     expect(restarted.query(new Set(['share-1']), 'all')).toEqual([]);
 
-    // Part 2: At MAX_ROWS (20,000), importing an older standby row evicted by prune() must not appear in delta.
     const capFile = path.join(dir, 'prune-cap-delta.json');
     const capDeltaFile = `${capFile}.delta.json`;
     const newerRows = Array.from({ length: 20_000 }, (_, i) => ({
@@ -1247,9 +1175,6 @@ describe('provider share usage store', () => {
     expect(capRestarted.query(new Set(['share-cap']), 'all').find((m) => m.memberId === 'evicted-member')).toBeUndefined();
     expect(capRestarted.query(new Set(['share-cap']), 'all')).toHaveLength(20_000);
 
-    // Part 3 (Codex P1): Revoked route in delta whose overlay expires after a forward clock jump
-    // must leave a tombstone in routesDel so correcting the clock back before restart never revives
-    // the older unrevoked copy stored in the base snapshot.
     let skewNow = new Date('2026-11-08T12:00:00Z').getTime();
     const skewFile = path.join(dir, 'route-tombstone.json');
     const skewDeltaFile = `${skewFile}.delta.json`;
@@ -1269,25 +1194,18 @@ describe('provider share usage store', () => {
     const skewStore = createProviderShareUsageStore(skewFile, { now: () => skewNow });
     await skewStore.markDirectReceiptRouteRevoked(baseUnrevokedRoute);
     expect(fs.existsSync(skewDeltaFile)).toBe(true);
-    // Wall clock jumps forward past lease + grace; next delta write prunes the expired route.
     skewNow = baseUnrevokedRoute.expiresAt + 31 * 60_000;
     await skewStore.registerDirectReceiptRoute({
       ...directRoute(skewNow),
       sessionId: 'newer-session',
       generation: '55555555-5555-4555-8555-555555555555',
     });
-    // Wall clock is corrected backward before restart: the revoked base route must stay tombstoned.
     const correctedNow = baseUnrevokedRoute.expiresAt - 10 * 60_000;
     const afterClockCorrection = createProviderShareUsageStore(skewFile, { now: () => correctedNow });
     expect(afterClockCorrection.listActiveDirectReceiptRoutes(baseUnrevokedRoute.ownerScope)
       .some((r) => r.sessionId === 'revoked-session')).toBe(false);
   });
 
-  // Unit, production ledger entry (Codex PR #14833 P1 + symmetric load-discard audit):
-  // Previous test only covered overlay routes expiring after an in-process write. Base-only
-  // routes discarded as expired during load() and base-only locations discarded due to a
-  // cleaned target must also emit delta tombstones (surviving a failed delta retry) so neither
-  // can resurrect on restart after a backward clock correction or a later cleanup-epoch reset.
   it('tombstones base-only routes and cleanup-cleared locations discarded during load across delta writes and retries', async () => {
     const baseTime = new Date('2026-11-08T12:00:00Z').getTime();
     const file = path.join(dir, 'load-discard-tombstones.json');
@@ -1323,16 +1241,11 @@ describe('provider share usage store', () => {
       ],
     }));
 
-    // Load under a forward clock jump past baseExpiredRoute's lease + grace so load() discards
-    // both the base-only expired route and the cleaned guest's stale base location.
     let jumpedNow = baseExpiredRoute.expiresAt + 31 * 60_000;
     const store = createProviderShareUsageStore(file, { now: () => jumpedNow });
     expect(store.listActiveDirectReceiptRoutes(baseExpiredRoute.ownerScope)).toEqual([]);
     expect(store.findDirectTaskLocation(cleanedGuestRoute)).toBeNull();
 
-    // Register a new route for the previously cleaned guest (which clears `cleaned` on its
-    // cleanup target via delta): fail the first rename once to verify load-time tombstones
-    // survive write rollback and are still emitted on the retry.
     const nextRouteForCleanedGuest = {
       ...directRoute(jumpedNow),
       memberId: cleanedGuestRoute.memberId,
@@ -1345,8 +1258,6 @@ describe('provider share usage store', () => {
     await store.registerDirectReceiptRoute(nextRouteForCleanedGuest);
     expect(fs.existsSync(deltaFile)).toBe(true);
 
-    // Process restarts after wall clock is corrected backward before baseExpiredRoute.expiresAt:
-    // neither the load-discarded base route nor the pre-cleanup base location may resurrect.
     const correctedNow = baseExpiredRoute.expiresAt - 10 * 60_000;
     const restarted = createProviderShareUsageStore(file, { now: () => correctedNow });
     expect(restarted.listActiveDirectReceiptRoutes(baseExpiredRoute.ownerScope)
@@ -1354,10 +1265,6 @@ describe('provider share usage store', () => {
     expect(restarted.findDirectTaskLocation(cleanedGuestRoute)).toBeNull();
   });
 
-  // Unit, production ledger entry (MagicLizi PR #14833 P1 / engineering-conventions.md §8.5):
-  // Cold-start device-link receipt handling (`recordDirectReceipt`) and startup `preload()` must
-  // load both base snapshot and matching delta sidecar asynchronously off Electron's main thread,
-  // never invoking `fs.readFileSync` on the request path.
   it('loads base and delta sidecar asynchronously on cold-start recordDirectReceipt and preload without fs.readFileSync', async () => {
     const now = new Date('2026-11-08T12:00:00Z').getTime();
     const file = path.join(dir, 'cold-start-async-delta.json');
@@ -1376,7 +1283,6 @@ describe('provider share usage store', () => {
       directCleanupTargets: [{ ...seedRoute, cleanupEpoch: 1 }],
     }));
 
-    // Write a committed route into the delta sidecar (without compacting into base).
     const writer = createProviderShareUsageStore(file, { now: () => now });
     const deltaRoute = {
       ...seedRoute,
@@ -1387,8 +1293,6 @@ describe('provider share usage store', () => {
     await writer.commitDirectReceiptRoute(deltaRoute);
     expect(fs.existsSync(deltaFile)).toBe(true);
 
-    // 1. Cold-start `recordDirectReceipt` (called directly by service.ts device-link usage handler)
-    // must load base + delta asynchronously with zero `fs.readFileSync` calls.
     const coldReceiptStore = createProviderShareUsageStore(file, { now: () => now });
     const readSyncSpy = vi.spyOn(fs, 'readFileSync');
     try {
@@ -1413,8 +1317,6 @@ describe('provider share usage store', () => {
         .toMatchObject({ inputTokens: 19, outputTokens: 11 });
       expect(readSyncSpy).not.toHaveBeenCalled();
 
-      // 2. Cold-start `preload()` warms base + delta asynchronously so subsequent synchronous
-      // getters execute with zero `fs.readFileSync` calls.
       const preloadedStore = createProviderShareUsageStore(file, { now: () => now });
       await preloadedStore.preload();
       expect(readSyncSpy).not.toHaveBeenCalled();

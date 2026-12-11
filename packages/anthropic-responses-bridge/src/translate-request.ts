@@ -1,24 +1,3 @@
-/**
- * 请求翻译 —— Anthropic Messages API → OpenAI Responses API。
- *
- * 映射总览:
- *   system                    → instructions
- *   messages[]                → input[](按 block 顺序拆成 message / function_call /
- *                               function_call_output / reasoning 四种 item)
- *   tools[].input_schema      → function tools[].parameters
- *   (provider 声明)            → 追加在 function tools 之后的上游服务端工具(如 xAI x_search)
- *   tool_choice               → tool_choice
- *   thinking.budget_tokens    → reasoning.effort
- *   max_tokens                → max_output_tokens
- *   (恒定)                    → store:false + include:[reasoning.encrypted_content]
- *
- * reasoning 往返约定(与 translate-sse.ts 对称):
- *   - Anthropic `thinking` block  ↔ Responses `reasoning` item(summary=可见文本,
- *     encrypted_content 存在 thinking.signature 里)
- *   - Anthropic `redacted_thinking` block ↔ 无可见 summary 的 reasoning item
- *     (encrypted_content 存在 redacted_thinking.data 里)
- */
-
 import { isStrictCompatibleSchema } from './strict-schema.js';
 import type {
   AnthropicContentBlock,
@@ -35,7 +14,6 @@ import type {
   ResponsesToolChoice,
 } from './types.js';
 
-/** system(string 或 text block 数组)拍平成 instructions 字符串。 */
 function systemToInstructions(system: AnthropicMessagesRequest['system']): string | undefined {
   if (system == null) return undefined;
   if (typeof system === 'string') return system;
@@ -48,7 +26,6 @@ function systemToInstructions(system: AnthropicMessagesRequest['system']): strin
   return undefined;
 }
 
-/** Responses 支持多模态工具结果；图片保留在原 call_id 下，纯文字沿用字符串。 */
 function toolResultToOutput(content: unknown): string | ResponsesInputContentPart[] {
   if (content == null) return '';
   if (typeof content === 'string') return content;
@@ -77,7 +54,6 @@ function toolResultToOutput(content: unknown): string | ResponsesInputContentPar
   }
 }
 
-/** Anthropic image block → Responses input_image 的 data URL。 */
 function imageToDataUrl(block: Extract<AnthropicContentBlock, { type: 'image' }>): string | null {
   const src = block.source;
   if (!src) return null;
@@ -89,23 +65,11 @@ function imageToDataUrl(block: Extract<AnthropicContentBlock, { type: 'image' }>
   return null;
 }
 
-/**
- * reasoning 回放控制:encrypted blob 是各上游私有状态,只回放「出处 = 当前 provider」的
- * (signature 带 provider 前缀,见 translate-sse 的 signaturePrefix);别家的(其它 bridge
- * provider / Anthropic 原生 thinking)整个 item 丢弃 —— 回放过去必被上游 400 拒收,
- * 丢 reasoning 不破坏会话正文。dropAll:模型不支持 reasoning(effort 'none')时全部不回放。
- */
 interface ReasoningReplayOpts {
   providerPrefix: string;
   dropAll: boolean;
 }
 
-/**
- * 解 signature blob(去 provider 前缀后):可选 `#id=<rs_...>#` 头 + encrypted_content。
- * id 头由 translate-sse 发射时编入 —— OpenAI stateless 回放约定要求把完整 output item
- * (含原始 reasoning item id)带回 input,丢 id 上游可能拒收/忽略回放的 reasoning 状态。
- * 无头 blob(老会话 / 上游没给 id)向后兼容:整段即 encrypted_content。
- */
 function splitReasoningBlob(blob: string): { id?: string; encrypted: string } {
   if (blob.startsWith('#id=')) {
     const end = blob.indexOf('#', 4);
@@ -114,19 +78,11 @@ function splitReasoningBlob(blob: string): { id?: string; encrypted: string } {
   return { encrypted: blob };
 }
 
-/**
- * 单条 message 的 content blocks → 有序的 Responses input items。
- *
- * text/image 会累积进一个「待 flush」的 content-part 缓冲,遇到 tool_use / tool_result /
- * thinking 这类需要独立 item 的 block 时先 flush,保证 item 间的时序与原始 block 顺序一致。
- */
 function messageToInputItems(msg: AnthropicMessage, reasoning: ReasoningReplayOpts): ResponsesInputItem[] {
   const items: ResponsesInputItem[] = [];
-  // codex /responses 拒绝 role:"system" → 映射到 "developer"(OpenAI 的 system 等价角色,实测 200)。
   const role: 'user' | 'assistant' | 'developer' = msg.role === 'system' ? 'developer' : msg.role;
   const isAssistant = role === 'assistant';
 
-  // string content → 单一 message item
   if (typeof msg.content === 'string') {
     if (msg.content.length === 0) return items;
     const part: ResponsesContentPart = isAssistant
@@ -180,10 +136,6 @@ function messageToInputItems(msg: AnthropicMessage, reasoning: ReasoningReplayOp
         flush();
         if (reasoning.dropAll) break;
         const th = block as Extract<AnthropicContentBlock, { type: 'thinking' }>;
-        // signature 里回存的是上游给的 encrypted_content(带出处前缀,见 translate-sse)。
-        // 出处不匹配(别家 provider / Anthropic 原生 thinking)→ 整个 item 不回放。
-        // 无 signature 的 thinking(Anthropic 兼容源的可见思考 / 上游没给 encrypted_content)
-        // 出处无法证明,与出处不匹配同样处理:整个 item 不回放,不合成 summary-only reasoning。
         if (!th.signature) break;
         if (!reasoning.providerPrefix || !th.signature.startsWith(reasoning.providerPrefix)) break;
         {
@@ -212,7 +164,6 @@ function messageToInputItems(msg: AnthropicMessage, reasoning: ReasoningReplayOp
         break;
       }
       default:
-        // 未知 block 类型:忽略(不阻断整条请求)。
         break;
     }
   }
@@ -236,30 +187,15 @@ function toolChoiceToResponses(tc: AnthropicToolChoice | undefined): ResponsesTo
   }
 }
 
-/** thinking.budget_tokens → reasoning effort 档位。无 thinking / 无 budget 时默认 medium。 */
 function budgetToEffort(thinking: AnthropicMessagesRequest['thinking']): 'low' | 'medium' | 'high' {
   if (!thinking || thinking.type !== 'enabled') return 'medium';
   const b = thinking.budget_tokens ?? 0;
-  if (b <= 0) return 'medium'; // enabled 但没给 budget:不知深浅,保持默认档,别烧 high
+  if (b <= 0) return 'medium';
   if (b <= 4096) return 'low';
   if (b <= 16384) return 'medium';
   return 'high';
 }
 
-/**
- * 解析最终下发的 `tool_choice`,在**不动摇工具声明**的前提下尽量保住「强制调用本地工具」语义。
- *
- * Anthropic `tool_choice:{type:'any'}` → Responses `required`,意为「必须调用所提供工具之一」。
- * 但 Responses 的 required 作用于**整个** tools 数组:同时声明了服务端工具(如 x_search)时,
- * 上游可以靠跑一次搜索就满足 required,调用方强制要的那次本地 function call 永远不发生。
- *
- * 处理方式是收窄 tool_choice、而不是把服务端工具摘掉(摘掉会破坏 tools 前缀的跨轮稳定性):
- *   - 恰好只有一个 function tool → 直接指名它,语义完全等价且不可能被服务端工具顶替;
- *   - 有多个 function tool → Responses 无法表达「required 但只限这几个」,保留 required。
- *     残余风险:模型可能用服务端工具满足 required。相比让 tools 声明在会话中途变动(缓存全程
- *     失效、且违反 §3.1),这里选择保留声明稳定性并接受该残余风险。
- *   - `{type:'tool',name}` / `auto` / `none` 本就不会被服务端工具顶替,原样透传。
- */
 function resolveToolChoice(
   raw: AnthropicToolChoice | undefined,
   functionTools: ResponsesFunctionTool[],
@@ -271,60 +207,20 @@ function resolveToolChoice(
   return choice;
 }
 
-/** Responses reasoning effort 的并集；各通道只接受自身声明的档位。 */
 export type ResponsesReasoningEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
 export interface TranslateRequestOptions {
-  /** 发给上游的真实 model id(已 strip 掉 bridge 前缀)。 */
   model: string;
-  /** 稳定的 prompt cache key(同一会话跨轮复用,提升命中率);省略则不发。 */
   promptCacheKey?: string;
-  /**
-   * 上游是否支持 `max_output_tokens`。默认 false —— ChatGPT 订阅的
-   * chatgpt.com/backend-api/codex 端点会对该参数返回 "Unsupported parameter: max_output_tokens" 400
-   * (它自行管理输出长度)。标准 OpenAI Responses / 其它上游支持时可置 true。
-   */
   maxOutputTokensSupported?: boolean;
-  /**
-   * reasoning 档控制:
-   *   - 具体档(由通道能力限定)→ 发 `reasoning: { effort, summary:'auto' }`(用户选的思维深度经此流入);
-   *   - `'none'` → **完全不发** reasoning 字段(某些模型如 xAI grok-code-fast 会对 reasoningEffort 报 400);
-   *   - 省略(undefined)→ 回退到按 thinking.budget_tokens 推断(默认 medium),与旧行为一致。
-   */
   reasoningEffort?: ResponsesReasoningEffort | 'none';
-  /**
-   * Fast 模式的 `service_tier` 值(如 codex 的 'priority');省略 = 不发该字段。
-   * 由 bridge 层按「fast 头 × provider.fastServiceTier」解析后传入。
-   */
   serviceTier?: string;
-  /**
-   * 当前 provider 的 model 前缀(如 'chatgpt/'),用于 reasoning blob 出处过滤(见
-   * ReasoningReplayOpts):只回放本 provider 发出的 encrypted_content,别家的丢弃。
-   * 省略 = 不回放任何带 signature 的 reasoning(保守:无法证明出处即不回放)。
-   */
   providerPrefix?: string;
-  /** Preserve connection-scoped native tool state when thinking is disabled. */
   preserveReasoningState?: boolean;
-  /**
-   * 上游自带的服务端工具声明(如 xAI 的 `{ type: 'x_search' }`),由 provider 配置按 model 决定。
-   * 恒定追加在 function tools **之后**,顺序稳定,保证请求前缀在会话内逐轮一致。
-   * 请求本身没有任何 function tool 时也会单独下发(纯服务端工具轮)。
-   */
   serverSideTools?: ResponsesServerTool[];
-  /**
-   * provider 级 strict 约束解码开关(bridge 层按 BridgeProviderConfig.strictFunctionTools(model)
-   * 解析后传入)。开启后仍**逐工具**做 strict 子集兼容检查(见 strict-schema.ts):
-   * 不合规工具(如 Edit 的可选 replace_all、复杂 MCP schema)回落 strict:false,不改写 schema。
-   * 省略 / false = 全部 strict:false(所有非启用 provider 的默认行为)。
-   */
   strictFunctionTools?: boolean;
 }
 
-/**
- * Anthropic Messages 请求 → Responses 请求。
- *
- * `opts.model` 是已去前缀的真实 model id(bridge 层负责 strip),不直接用 req.model。
- */
 export function translateRequest(
   req: AnthropicMessagesRequest,
   opts: TranslateRequestOptions,
@@ -338,24 +234,14 @@ export function translateRequest(
     input.push(...messageToInputItems(msg, reasoningReplay));
   }
 
-  // 显式用 ResponsesFunctionTool(而非放宽后的 ResponsesTool 联合):function tool 的
-  // name / parameters 等必填字段要在编译期被校验,别被服务端工具那个 `type: string`
-  // 兜底分支放过去。
   const strictEnabled = opts.strictFunctionTools === true;
   const functionTools: ResponsesFunctionTool[] = (req.tools ?? []).map((t) => ({
     type: 'function',
     name: t.name,
     description: t.description,
-    // strict 逐工具判定:provider 开关 × schema 兼容(纯函数,同会话内稳定,前缀不抖)。
-    // 不合规回落 false,避免上游 400 或 optional→nullable 改写造成工具语义漂移。
     strict: strictEnabled && isStrictCompatibleSchema(t.input_schema),
     parameters: t.input_schema ?? { type: 'object', properties: {} },
   }));
-  // 服务端工具的声明**只由 model 决定**,不受任何单轮请求态(含 tool_choice)影响 ——
-  // 这是 BridgeProviderConfig.serverSideTools 的契约,也是 prompt 前缀稳定性的前提:
-  // 若某一轮因 tool_choice 把它摘掉、下一轮又装回来,同一会话的 tools 前缀就会来回变化,
-  // 缓存全程失效(见 docs/dev-rules/maker-core-and-agent-behavior.md §3.1)。
-  // 恒定排在 function tools 之后,位置固定。
   const serverSideTools = opts.serverSideTools ?? [];
   const tools: ResponsesTool[] = [...functionTools, ...serverSideTools];
   const toolChoice = resolveToolChoice(req.tool_choice, functionTools, serverSideTools.length > 0);
@@ -364,16 +250,10 @@ export function translateRequest(
     model: opts.model,
     input,
     store: false,
-    // 上游**恒流式**,与调用方的 stream 无关。chatgpt.com/backend-api/codex 对
-    // stream:false 直接 400 `{"detail":"Stream must be set to true"}`(2026-08-10 实测,
-    // gpt-5.5 与 gpt-5.6-sol 一致),SSE 是这些订阅上游唯一可用的响应形态。
-    // 调用方的非流式需求(Claude Code stream watchdog 的 fallback)由 handler 在**下游**
-    // 把整流缓冲成单个 Anthropic Message JSON 满足,不靠上游换模式。
     stream: true,
     include: ['reasoning.encrypted_content'],
   };
 
-  // reasoning:'none' → 完全不发(模型不支持 reasoningEffort);具体档 → 用它;undefined → 回退 budget 推断。
   if (opts.reasoningEffort !== 'none') {
     out.reasoning = { effort: opts.reasoningEffort ?? budgetToEffort(req.thinking), summary: 'auto' };
   }
@@ -382,14 +262,7 @@ export function translateRequest(
   const instructions = systemToInstructions(req.system);
   if (instructions) out.instructions = instructions;
   if (tools.length > 0) out.tools = tools;
-  // parallel_tool_calls 只描述**本地 function tool** 的并行策略,纯服务端工具轮不发。
   if (functionTools.length > 0) out.parallel_tool_calls = true;
-  // tool_choice:
-  //   - 有 function tool → 原样下发(含 required / 指名 function / auto / none);
-  //   - 没有 function tool → 只下发 `none`。`none` 是调用方**显式禁止用工具**,而我们仍会
-  //     声明服务端工具(声明只由 model 决定,见上),不把 none 传下去就等于放开 x_search、
-  //     把调用方的禁令反过来了。其余档在无 function tool 时不发:指名 function 会指向不存在
-  //     的工具;required 则会把「必须用工具」落到服务端工具上,等于替调用方决定去搜一次。
   if (toolChoice && (functionTools.length > 0 || toolChoice === 'none')) {
     out.tool_choice = toolChoice;
   }

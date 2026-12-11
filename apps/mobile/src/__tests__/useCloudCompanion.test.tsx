@@ -65,9 +65,6 @@ it('publishes the companion roster before a slow optional computer-name request 
   expect(result.error).toBeNull();
 });
 
-// Tier: behavior. A successful actor refresh plus a failed optional directory read
-// previously replaced a known computer name with its ID. Pure row tests miss this
-// async failure path; drive the actual hook and its account fence.
 it('retains known names on directory failure while accepting a changed home, without leaking across accounts', async () => {
   await render();
   expect(result.deviceNames.get('studio')).toBe('Mac Studio');
@@ -96,7 +93,6 @@ it('ignores a late directory result after a newer refresh wins', async () => {
   expect(result.deviceNames.get('studio')).toBe('New name');
 });
 
-// Unit: delayed cloud identity must enrich without replacing independently read names.
 it('retains preset identities alongside computer labels and drops them across accounts', async () => {
   let finish: (ids: string[]) => void = () => {};
   h.cindyCompanionIds.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -112,7 +108,6 @@ it('retains preset identities alongside computer labels and drops them across ac
   expect(result.cindyIds).toEqual([]);
 });
 
-// Behavior/performance: unrelated task/chat writes must not repaint the companion header.
 it('isolates companion renders from ten unrelated roster updates and still publishes real changes', async () => {
   await render();
   const before = renders;

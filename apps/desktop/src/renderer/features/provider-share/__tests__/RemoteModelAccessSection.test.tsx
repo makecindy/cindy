@@ -6,13 +6,10 @@ import type { RemoteModelAccessView } from '../../../../shared/remoteModelAccess
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { percent?: string }) => options?.percent ? `${key} ${options.percent}` : key, i18n: { language: 'en' } }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
-/* 测试价值：用户新增的勾选授权保存、个人上限、失败保留草稿及旧端禁写。现有管理页 fixture 不单独驱动此弹窗；
- * 最小输入：两个型号，仅开放一个，再清空个人选择。unit；真实组件与同账号管理 adapter，使用独立 jsdom。 */
 const local = vi.fn();
 const remote = vi.fn();
 const value = (): RemoteModelAccessView => ({ version: 1, models: null, providerModels: null,
   availableModels: [{ id: 'small', name: 'Small' }, { id: 'large', name: 'Large' }] });
-// Budget fields are shared Selects: open with the keyboard, then pick the option.
 async function chooseOption(field: string, option: string) {
   fireEvent.keyDown(screen.getByRole('combobox', { name: field }), { key: 'ArrowDown' });
   fireEvent.click(await screen.findByRole('option', { name: option }));
@@ -28,9 +25,6 @@ beforeEach(() => {
 });
 afterEach(() => cleanup());
 describe('remote model settings', () => {
-  // Regression: the real dialog listed Codex and Pi/Claude bridge IDs twice. Existing
-  // fixtures had no aliases. Unit: two wire IDs must render once, but both must be
-  // sent on an explicit grant/revoke; distinct context profiles stay independent.
   const gptModels = [
     { id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol' },
     { id: 'chatgpt/gpt-6.1-sol', name: 'GPT-6.1-Sol' },
@@ -78,7 +72,6 @@ describe('remote model settings', () => {
     })));
     if (deviceId) expect(remote).toHaveBeenCalledWith(expect.objectContaining({ action: 'remote-manage', deviceId }));
   });
-  // Unit: a member limit edit must preserve the existing model grant on save.
   it('saves member limits in the model access panel without broadening the model grant', async () => {
     local.mockResolvedValue({ ...value(), models: ['small'], budgetSupported: true, budgetAvailable: true });
     render(<RemoteModelAccessDialog providerId="p" memberId="alice" onClose={() => {}} />);
@@ -88,7 +81,6 @@ describe('remote model settings', () => {
     await waitFor(() => expect(local).toHaveBeenCalledWith(expect.objectContaining({ action: 'set-model-access', providerId: 'p', memberId: 'alice', models: ['small'],
       memberBudget: expect.objectContaining({ enabled: false, rules: [expect.objectContaining({ models: ['small'], maxPercent: 30 })] }) })));
   });
-  // Unsaved model changes must recompute from the real snapshot, not keep another model's ratio.
   it('shows recorded ratios immediately when adding and changing an unsaved model limit', async () => {
     local.mockResolvedValue({ ...value(), budgetSupported: true, budgetAvailable: true,
       budgetStatus: { state: 'recorded', totalTokens: 100, modelUsage: [{ model: 'small', tokens: 20 }, { model: 'large', tokens: 80 }], rules: [] } });
@@ -140,8 +132,6 @@ describe('remote model settings', () => {
     expect(local).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-model-access' }));
   });
 
-  // Percent/recommendation must travel atomically with grants and survive failed persistence.
-  // The existing tests above exercise grants only. Minimal input: one group + changed recommendation; unit.
   it('retains a single-model percentage budget and recommendation after failed save, then retries the same values', async () => {
     const memberBudget = { rules: [{ id: 'premium', models: ['large'], maxPercent: 30 }], recommendedModel: 'small', basis: 'member-input-output-7d' as const, enabled: false };
     let fail = true;

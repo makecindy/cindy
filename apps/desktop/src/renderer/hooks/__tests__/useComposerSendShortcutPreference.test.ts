@@ -309,8 +309,6 @@ describe('useComposerSendShortcutPreference', () => {
     });
   });
 
-  // The Send button's delivery tip names modifier+Enter as the key for the other
-  // mode; the key must deliver what the tip says, and only where the tip exists.
   describe('resolveComposerEnterIntent where one message can go either way', () => {
     const cmd = { metaKey: true };
     const cases: Array<[ComposerSendShortcutPreference, 'queue' | 'steer', boolean, string, KeyboardEvent, string | null]> = [
@@ -335,12 +333,40 @@ describe('useComposerSendShortcutPreference', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：resolveComposerEnterIntent 在 smart 模式下按单行/多行状态返回发送或原生换行意图。
-  // - Bug／规则依据：三档智能发送模式需保证单行 Enter 发送、多行 Enter 换行且仅修饰键+Enter 发送，同时保持 repeat/IME/Shift/followUp 语义不退化。
-  // - 现有覆盖缺口：此前 resolver 只覆盖 enter 与 modifier-enter，缺少 multiline 维度的状态矩阵。
-  // - 最小失败输入：smart 模式下多行草稿按 Enter 或 repeat Enter，或运行中按 Cmd+Enter。
-  // - tier：unit/jsdom。
+  describe('resolveComposerEnterIntent while idle with a paused queue', () => {
+    const cmd = { metaKey: true };
+    const ctrl = { ctrlKey: true };
+    const cases: Array<[
+      ComposerSendShortcutPreference,
+      'queue' | 'steer' | undefined,
+      'darwin' | 'win32',
+      string,
+      KeyboardEvent,
+      string | null,
+    ]> = [
+      ['enter', 'queue', 'darwin', 'Enter queues behind paused items', enterEvent(), 'queue'],
+      ['enter', 'queue', 'darwin', 'Cmd+Enter steers past paused queue on macOS', enterEvent(cmd), 'steer'],
+      ['enter', 'queue', 'win32', 'Ctrl+Enter steers past paused queue on Windows', enterEvent(ctrl), 'steer'],
+      ['enter', 'steer', 'darwin', 'Enter honors steer default when queue is paused', enterEvent(), 'steer'],
+      ['enter', 'steer', 'darwin', 'Cmd+Enter alternates to queue when steer is default', enterEvent(cmd), 'queue'],
+      ['enter', undefined, 'darwin', 'legacy Cmd+Enter steers past paused queue', enterEvent(cmd), 'steer'],
+      ['modifier-enter', 'steer', 'darwin', 'modifier-enter honors steer default when queue is paused', enterEvent(cmd), 'steer'],
+      ['smart', 'steer', 'darwin', 'smart single-line honors steer default when queue is paused', enterEvent(), 'steer'],
+    ];
+
+    it.each(cases)('%s / %s (%s): %s', (preference, followUpBehavior, platform, _label, event, expected) => {
+      expect(
+        resolveComposerEnterIntent(event, preference, {
+          turnRunning: false,
+          queuePaused: true,
+          platform,
+          followUpBehavior,
+          alternateOnModifier: true,
+        }),
+      ).toBe(expected);
+    });
+  });
+
   describe('resolveComposerEnterIntent in smart mode', () => {
     const cmd = { metaKey: true };
     const ctrl = { ctrlKey: true };

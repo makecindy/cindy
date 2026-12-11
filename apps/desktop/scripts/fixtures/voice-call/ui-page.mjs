@@ -95,8 +95,6 @@ export default {
     );
     assert.ok(Math.abs(popoverBox.width - barBox.width) < 1, 'popover follows the toolbar width');
     if ((await page.locator('[data-voice-placement="top"]').count()) > 0) {
-      // At the top of the content there is no room above: the popover flips below
-      // the bar, over the timeline, without pushing it down.
       assert.ok(popoverBox.y >= barBox.y + barBox.height, 'transcript opens below the top toolbar');
       assert.ok(popoverBox.y + popoverBox.height <= 900, 'transcript stays inside the window');
       assert.ok(barBox.y < 40, 'top toolbar sits above the content');
@@ -122,8 +120,6 @@ export default {
     await page.getByText('今天想聊聊周末怎么安排。').first().waitFor();
     assert.equal(await details.getAttribute('aria-expanded'), 'true');
     const transcript = page.locator('[data-voice-call-transcript]');
-    // Both current ASR and retained failure share the transcript, never a
-    // second paragraph/caption. These fixture originals are not translations.
     const retained = transcript.getByText('还有一个想法，请先记下来。');
     if (await retained.count()) assert.equal(await retained.count(), 1);
     else if (ui.data.mode === 'speech' || ui.data.mode === 'speechTimeout') {
@@ -183,7 +179,6 @@ export default {
     await transcript.locator('button').first().click();
     assert.equal(await page.locator('[data-focused-task="true"]').count(), 1);
     assert.equal(await details.getAttribute('aria-expanded'), 'false');
-    // End is the last control in the compact bar. Expansion never called it.
     await page.locator('.companion-voice-actions > button').last().click();
     await page.locator('[data-voice-call-card]').waitFor();
     const card = page.locator('[data-voice-call-card] button[aria-expanded]');

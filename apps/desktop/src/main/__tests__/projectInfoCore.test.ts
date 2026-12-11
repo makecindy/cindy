@@ -1,5 +1,3 @@
-// Unit tier: project settings mutations must reject stale accounts and controller identities;
-// the old alias tests did not cover icon writes or the new remote entry point.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../projectCreation.js', () => ({
   projectCreationRoot: async () => '/Projects',
@@ -20,6 +18,8 @@ const h = vi.hoisted(() => ({
   register: vi.fn(),
   validateRoot: vi.fn(),
   directories: {} as Record<string, Array<{ path: string; access: 'read' | 'write' }>>,
+  mutedProjects: [] as string[],
+  setMuted: vi.fn(),
 }));
 vi.mock('../appSessionState.js', () => ({
   ownerScopedUserDataPath: (file: string) => '/mock/' + file,
@@ -35,6 +35,7 @@ vi.mock('../device-link/crossProcessLock.js', () => ({
 }));
 vi.mock('../projectDirectoryStore.js', () => ({
   readProjectDirectories: () => h.directories,
+  readProjectDirectoryIdentities: () => [],
   setProjectDirectories: h.setDirectories,
 }));
 vi.mock('../localDb/ipc/recentWorkdirsCore.js', () => ({
@@ -48,8 +49,6 @@ vi.mock('../projectDirectoryValidation.js', async (original) => ({
   validateProjectDirectories: h.validateDirectories,
 }));
 vi.mock('../projectDirectoryRoot.js', () => ({
-  // Production normalizes separators before comparing project identity; the
-  // Windows allocator hands back native `C:\\` paths.
   validateLocalProjectDirectory: (workingDir: string) => ({
     ok: true,
     workingDir: workingDir.replace(/\\/g, '/'),
@@ -64,6 +63,11 @@ vi.mock('../projectIconMedia.js', () => ({
 vi.mock('../projectIconStore.js', () => ({
   readProjectIcons: () => h.icons,
   setProjectIcon: h.set,
+}));
+vi.mock('../projectNotificationMuteStore.js', () => ({
+  readMutedProjects: () => h.mutedProjects,
+  isProjectKeyMutedSync: (key: string) => h.mutedProjects.includes(key),
+  setProjectNotificationsMuted: h.setMuted,
 }));
 vi.mock('../localDb/ipc/projectAliasesCore.js', () => ({
   listProjectAliases: h.read,
@@ -85,6 +89,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   clearWritableDirectoryPickerGrantsForTesting();
   h.directories = {};
+  h.mutedProjects = [];
+  h.setMuted.mockReset().mockResolvedValue(undefined);
   h.cleanup.mockResolvedValue(undefined);
   h.register.mockResolvedValue(true);
   h.validateRoot.mockImplementation(async (workingDir) => ({ ok: true, workingDir }));
@@ -222,6 +228,16 @@ it('reads only the image attached to the requested project', async () => {
   h.icons['local:/repo'] = `cindy-media://blobs/${'a'.repeat(64)}.png`;
   expect(await readProjectIconImage({ projectKey: 'local:/different' })).toBeNull();
   expect(h.readImage).not.toHaveBeenCalled();
+
+  h.readImage.mockResolvedValueOnce('data:image/png;base64,PNG');
+  expect(await readProjectIconImage({ projectKey: 'local:/repo' })).toBe('data:image/png;base64,PNG');
+  expect(h.readImage).toHaveBeenLastCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
+
+  h.readImage.mockResolvedValueOnce('data:image/png;base64,PNG');
+  expect(
+    await readProjectIconImage({ projectKey: 'local:/repo', format: 'webp', maxSize: 96 }),
+  ).toBe('data:image/png;base64,PNG');
+  expect(h.readImage).toHaveBeenLastCalledWith(`cindy-media://blobs/${'a'.repeat(64)}.png`);
 });
 it('never returns image bytes after the account changes during a read', async () => {
   h.icons['local:/repo'] = `cindy-media://blobs/${'a'.repeat(64)}.png`;
@@ -350,11 +366,6 @@ it('allocates an automatic project and returns its real identity', async () => {
   expect(h.register).toHaveBeenCalled();
 });
 
-// Regression #11632: on Windows the allocator returns a native backslash path.
-// The recursive save normalizes `projectKey` but compared the raw
-// `authorizedCreation`, so a directory Main had just created for this request
-// re-entered picker authorization and was rejected. Tier 1, minimum input:
-// renderer-authorized automatic creation returning a `C:\\` path.
 it('keeps an auto-allocated Windows path authorized through the recursive save', async () => {
   vi.mocked(prepareNewProject).mockResolvedValueOnce({
     directory: 'C:\\Projects\\Demo',
@@ -375,9 +386,6 @@ it('keeps an auto-allocated Windows path authorized through the recursive save',
   expect(h.register.mock.calls[0]![0]).toBe('C:/Projects/Demo');
 });
 
-// PR #11126: actual core writes previously trusted arbitrary Renderer paths.
-// Existing profile tests checked validation/rollback, not caller authority. Unit tier:
-// fake realpath is the filesystem boundary; the real Main picker ledger is exercised.
 it('rejects forged caller flags and clone requests before any side effect', async () => {
   const request = {
     ...h.stamp,
@@ -434,7 +442,6 @@ it('consumes only this window, form and account generation picker proof', async 
     request.value.directories,
     expect.any(Function),
   );
-  // The fake store does not retain the directory: a second write needs fresh proof.
   await expect(updateProjectInfo(request, authorization)).rejects.toThrow('AUTHORIZATION_REQUIRED');
 });
 
@@ -495,7 +502,6 @@ it('authorizes supplied roots before cloning, then saves the same complete profi
   expect(h.set).toHaveBeenCalledWith(result.createdProjectKey, '🚀', expect.any(Function));
 });
 
-// Unit: the profile entry must bind native SSH consent to the actual save and access level.
 it('confirms only new SSH access and never writes a cancelled or stale request', async () => {
   const key = 'remote:build%20host:/work/project';
   const read = { path: '/data/art', access: 'read' as const };
@@ -518,4 +524,40 @@ it('confirms only new SSH access and never writes a cancelled or stale request',
   expect(h.setDirectories).not.toHaveBeenCalled();
   await save([write]);
   expect(h.setDirectories).toHaveBeenCalledWith(key, [write], expect.any(Function));
+});
+
+it('toggles notificationsMuted directly and rolls back profile mute changes if alias write fails', async () => {
+  await expect(
+    saveFromHost({ ...h.stamp, projectKey: 'local:/repo', field: 'notificationsMuted', value: 'yes' }),
+  ).rejects.toThrow('INVALID_PARAMS');
+  expect(h.setMuted).not.toHaveBeenCalled();
+
+  h.setMuted.mockImplementationOnce(async (key: string, muted: boolean) => {
+    h.mutedProjects = muted ? [key] : [];
+  });
+  const saved = await saveFromHost({
+    ...h.stamp,
+    projectKey: 'local:/repo',
+    field: 'notificationsMuted',
+    value: true,
+  });
+  expect(h.setMuted).toHaveBeenCalledWith('local:/repo', true, expect.any(Function));
+  expect(saved.mutedProjects).toEqual(['local:/repo']);
+  expect(h.rename).not.toHaveBeenCalled();
+
+  h.setMuted.mockClear();
+  h.mutedProjects = [];
+  h.rename.mockRejectedValueOnce(new Error('DB unavailable'));
+  await expect(
+    saveFromHost({
+      ...h.stamp,
+      projectKey: 'local:/repo',
+      field: 'profile',
+      value: { name: 'Renamed', notificationsMuted: true },
+    }),
+  ).rejects.toThrow('DB unavailable');
+  expect(h.setMuted.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+    ['local:/repo', true],
+    ['local:/repo', false],
+  ]);
 });

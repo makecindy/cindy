@@ -52,7 +52,10 @@
     "expandPrompt": "Tampilkan instruksi lengkap",
     "collapsePrompt": "Tampilkan lebih sedikit",
     "loadMoreRuns": "Muat lebih banyak eksekusi",
-    "loadConfigError": "Tidak dapat memuat pengaturan otomasi lengkap. Coba lagi."
+    "loadConfigError": "Tidak dapat memuat pengaturan otomasi lengkap. Coba lagi.",
+    "groupDelivery": "Kirim ke grup",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "Rekan"
   },
   "form": {
     "createTitle": "Otomasi baru",

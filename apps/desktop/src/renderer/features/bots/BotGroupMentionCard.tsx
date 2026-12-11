@@ -4,28 +4,17 @@ import type { BotGroupMemberView, BotGroupMention } from '../../../shared/botGro
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { chatGroupOwnedCompanionLabels } from '@cindy/maker-shared/botGroupPresentation';
+import { BOT_GROUP_BOT_BROADCAST_LABELS } from '@cindy/maker-shared/botGroupMentions';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
-// Keep sent broadcasts intact across reader locales and the Buddy rename.
-// The timeline and identity resolver must recognize the same complete labels.
-export const BOT_GROUP_BOT_BROADCAST_LABELS = [
-  '所有伙伴', '所有夥伴', 'すべての仲間', '모든 동반자', 'All buddies',
-  'Alle Freunde', 'Tous les amis', 'Todos los amigos', 'Todos os amigos', '诸同伴', '諸同伴',
-  'All teammates', '모든 동료', 'Alle Teammitglieder', 'Tous les coéquipiers',
-  'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚', 'bots',
-] as const;
+export { BOT_GROUP_BOT_BROADCAST_LABELS };
 
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 
-/**
- * Prefer explicit mention ids. Server snapshots currently omit those ids, so they may
- * fall back to a unique roster name; ambiguous names and broadcast labels never guess.
- */
 export function botGroupMentionMember(label: string, members: readonly BotGroupMemberView[],
   mentions: BotGroupMention, allLabel: string, serverBacked = false): BotGroupMemberView | undefined {
   const name = label.replace(/^@/, '').trim();
   const fallback = serverBacked && !mentions.all && !mentions.allBots && mentions.botIds.length === 0;
-  // The sender's locale can differ from the reader's; cover every shipped broadcast label.
   const broadcast = [allLabel, '所有人', '全員', '모두', 'all', 'everyone'].some((label) => label.toLowerCase() === name.toLowerCase());
   if ((mentions.all || fallback) && broadcast) return undefined;
   const botBroadcast = BOT_GROUP_BOT_BROADCAST_LABELS.some(label => label.toLowerCase() === name.toLowerCase());
@@ -37,13 +26,8 @@ export function botGroupMentionMember(label: string, members: readonly BotGroupM
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/**
- * Who a mention names, shown while the pointer rests on it: avatar, name and what they are in the
- * group (a teammate and whose it is, or a person's role). Read-only; the pointer can move onto it.
- */
 export function BotGroupMentionCard({ member, anchor, onPointerEnter, onPointerLeave }: {
   member: BotGroupMemberView | null;
-  /** The mention's box, relative to the message text. */
   anchor: { left: number; top: number; width: number; height: number } | null;
   onPointerEnter: () => void;
   onPointerLeave: () => void;

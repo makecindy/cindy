@@ -21,8 +21,6 @@ const ERROR_CODES = new Set([
   'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
 ]);
 
-// SDK upgrade failures encode the HTTP status in the code. Accept the whole
-// bounded family, never arbitrary suffixes or a match before a trailing newline.
 function upgradeStatus(value: unknown): number | undefined {
   const match = typeof value === 'string' ? /^AGENT_NET_UPGRADE_([1-5]\d{2})$/.exec(value) : null;
   return match && match[0] === value ? Number(match[1]) : undefined;
@@ -43,10 +41,6 @@ export interface AgentNetSharingDiagnostic {
   error?: unknown;
 }
 
-/** Fixed fields only: never log grants, keys, URLs, account identities or exception text.
- * The existing exact device-link scope retains these records in normal INFO uploads.
- * A guest connection accumulates repeated failures without another timer.
- * Host requests report outcomes without retaining cross-request state. */
 export function createAgentNetSharingDiagnostics(context: {
   kind: GrantKind; resourceId: string; role: 'host' | 'guest';
 }, emit: (message: string) => void = message => log.info(message)) {

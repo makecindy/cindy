@@ -4,26 +4,23 @@ import { requestSessionArchiveSync } from './sessionArchiveSync.js';
 type SessionRuntimeCleanup = (sessionId: string) => void;
 
 let sessionRuntimeCleanup: SessionRuntimeCleanup | null = null;
+let onTerminalStatusAdmitted: SessionRuntimeCleanup | undefined;
 
-/** Composition-root injection for Host-owned runtime routing state. */
-export function setSessionRuntimeCleanup(cleanup: SessionRuntimeCleanup | null): void {
+export function setSessionRuntimeCleanup(cleanup: SessionRuntimeCleanup | null, beforeTerminalStatus?: SessionRuntimeCleanup): void {
   sessionRuntimeCleanup = cleanup;
+  onTerminalStatusAdmitted = beforeTerminalStatus;
 }
 
-/**
- * Runtime model/provider/axis overrides survive ordinary process release, but
- * not task archive/delete boundaries. Call this while holding the task route
- * lock that commits the terminal status so a queued mutation cannot recreate
- * state between the DB write and cleanup.
- */
+export function notifySessionTerminalStatusAdmitted(sessionId: string): void {
+  onTerminalStatusAdmitted?.(sessionId);
+}
+
 export function cleanupSessionRuntimeForTerminalStatus(sessionId: string, status: unknown): void {
   if (status !== 'deleted' && status !== 'archived') return;
   sessionRuntimeCleanup?.(sessionId);
   requestSessionArchiveSync();
 }
 
-// Only live creation attempts are retained. The DB client identifies the owner;
-// the async context identifies the exact attempt, including late preparation.
 interface SessionCreationAttempt {
   sessionId: string;
   owner: object;
@@ -47,7 +44,6 @@ export function assertSessionCreationCurrent(): void {
   attempt.controller.signal.throwIfAborted();
 }
 
-/** Call only after validating the terminal request against this owner's DB. */
 export function captureSessionCreationCancellation(owner: object, sessionId: string): () => void {
   const snapshot = [...creations].filter(attempt => attempt.owner === owner && attempt.sessionId === sessionId);
   return () => {
@@ -59,7 +55,6 @@ export function captureSessionCreationCancellation(owner: object, sessionId: str
   };
 }
 
-/** Held inside the existing route lock; cancellation releases it before late preparation completes. */
 export async function runSessionCreationAttempt<T>(
   sessionId: string,
   readOwner: () => object,

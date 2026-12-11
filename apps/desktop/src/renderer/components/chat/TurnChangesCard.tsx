@@ -78,7 +78,7 @@ function TurnChangeFileRow({
         <span className="min-w-0 flex-1 truncate text-13 text-[var(--text-primary)]">
           {file.path}
         </span>
-        <span className="shrink-0 whitespace-nowrap font-mono text-12 tabular-nums">
+        <span className="shrink-0 whitespace-nowrap text-12 tabular-nums">
           {file.additions > 0 && (
             <span className="text-[var(--diff-add-fg)]">+{file.additions}</span>
           )}{' '}
@@ -129,7 +129,9 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   const hiddenCount = changeSet.fileCount - visibleFiles.length;
   const omittedCount = Math.max(0, changeSet.fileCount - files.length);
   const workspaceState = workspaceStateOverride ?? changeSet.workspaceState;
-  const appliesCapturedSubset = changeSet.state === 'partial' && changeSet.isReversible;
+  const isPartial = changeSet.state === 'partial';
+  const showsRecordedCount = isPartial && files.length > 0;
+  const appliesCapturedSubset = isPartial && changeSet.isReversible;
 
   useEffect(() => {
     setWorkspaceStateOverride(null);
@@ -140,8 +142,6 @@ export const TurnChangesCard = memo(function TurnChangesCard({
     setApplying(false);
   }, [changeSet.id]);
 
-  // 内嵌在 RSB(协同 worker 面板)里时把 review tab 开到宿主(lead)的可见桶;
-  // 主实例 hostSessionId 为 null,openTurnReview 落到本会话桶,行为不变。
   const hostSessionId = useSidebarHostSessionId();
   const openReview = (selectedDiffId?: string): void => {
     void openTurnReview(sessionId, [changeSet.id], {
@@ -182,8 +182,6 @@ export const TurnChangesCard = memo(function TurnChangesCard({
       notifyApplied();
     } catch (error) {
       if (!current()) return;
-      // A lost response does not prove the host failed to write. Reconcile once;
-      // never replay the mutation. Reconnect also refreshes the cards.
       if (deviceId) {
         try {
           const summaries = await turnChangeReadApiFor(deviceId).listTurnChangeSets(sessionId);
@@ -197,7 +195,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({
               return;
             }
           }
-        } catch { /* Reconnect refresh in useTurnChangeSets remains authoritative. */ }
+        } catch { }
       }
       if (!current()) return;
       const code = extractIpcError(error)?.code;
@@ -223,20 +221,20 @@ export const TurnChangesCard = memo(function TurnChangesCard({
           <FileDiff size={18} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-14 font-medium text-[var(--text-primary)]">
+          <div className={cn('text-14 font-medium text-[var(--text-primary)]', showsRecordedCount ? 'break-words' : 'truncate')}>
             {files.length > 0
-              ? t('chat.turnChanges.title', { count: changeSet.fileCount })
+              ? t(showsRecordedCount ? 'chat.turnChanges.recordedTitle' : 'chat.turnChanges.title', {
+                  count: changeSet.fileCount,
+                })
               : t('chat.turnChanges.partialTitle')}
           </div>
           {files.length > 0 && (
-            // 零文件卡的语义是「发生了变更但没录下内容」,+0 −0 会被误读成
-            // 「没有变化」,所以增删统计只在录到文件时显示。
-            <div className="mt-0.5 font-mono text-12 tabular-nums">
+            <div className="mt-0.5 text-12 tabular-nums">
               <span className="text-[var(--diff-add-fg)]">+{changeSet.additions}</span>{' '}
               <span className="text-[var(--diff-del-fg)]">-{changeSet.deletions}</span>
             </div>
           )}
-          {changeSet.state === 'partial' && (
+          {isPartial && (
             <div className="mt-1 flex items-center gap-1 text-11 text-[var(--warning-fg)]">
               <AlertTriangle size={12} />
               <span>{t(
@@ -272,7 +270,9 @@ export const TurnChangesCard = memo(function TurnChangesCard({
               onClick={() => void applyTurnChange()}
             >
               {applying ? (
-                <LoaderCircle size={15} className="animate-spin" />
+                <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                  <LoaderCircle size={15} />
+                </span>
               ) : workspaceState === 'undone' ? (
                 <Redo2 size={15} />
               ) : (
@@ -282,8 +282,6 @@ export const TurnChangesCard = memo(function TurnChangesCard({
             </Button>
           )}
           {files.length > 0 && (
-            // 零文件卡没有可展示的 diff,审查面板必然为空;这类卡只承担
-            // 「有变更但未记录」的警示职责,不提供死路入口。
             <Button variant="secondary" size="md" compact type="button" onClick={() => openReview()}>
               {t('chat.turnChanges.review')}
             </Button>

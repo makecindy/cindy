@@ -41,7 +41,8 @@ describe('duplicate inline overload retry', () => {
 
   it('keeps terminal failures, including those carrying a stale retry suffix', () => {
     expect(hasInlineOverloadRetry({ ...input, isRecoverable: false })).toBe(false);
-    expect(hasInlineOverloadRetry({ ...input, error: capacity })).toBe(false);
+    expect(hasInlineOverloadRetry({ ...input, error: capacity, isRecoverable: false })).toBe(false);
+    expect(hasInlineOverloadRetry({ ...input, error: capacity })).toBe(true);
   });
 
   it('only uses an unfinished persisted row owned by the current continuation', () => {

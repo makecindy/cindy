@@ -75,8 +75,6 @@ function subscribe(listener: () => void): () => void {
       },
     );
   }
-  // Subscribe before re-reading so a write racing the first render is observed
-  // either through the broadcast or through this authoritative snapshot.
   refreshFromMain(true);
   return () => {
     listeners.delete(listener);
@@ -92,7 +90,6 @@ function getSnapshot(): number {
   return revision;
 }
 
-/** Unknown owners and absent overrides preserve the default-visible behavior. */
 export function readMainViewSidebarVisible(ownerId: string | null, ghostId: string): boolean {
   ensureCurrentSnapshot();
   const owner = getDataOwnerGeneration();
@@ -107,7 +104,6 @@ export function readMainViewSidebarVisible(ownerId: string | null, ghostId: stri
   return !snapshot.hiddenGhostIds.has(ghostId);
 }
 
-/** Persist through Main so concurrent windows and account generations cannot overwrite each other. */
 export async function writeMainViewSidebarVisible(
   owner: DataOwnerGeneration,
   ghostId: string,
@@ -128,7 +124,6 @@ export async function writeMainViewSidebarVisible(
   return true;
 }
 
-/** Re-render every main-view projection after the authoritative preference changes. */
 export function useMainViewVisibilityRevision(): number {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

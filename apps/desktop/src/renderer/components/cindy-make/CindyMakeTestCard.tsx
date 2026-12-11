@@ -111,7 +111,6 @@ export function CindyMakeTestCard({
           else setSharedBuild(undefined);
         }
       } catch {
-        /* The persisted completion remains available when refresh fails. */
       } finally {
         reading = false;
       }

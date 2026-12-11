@@ -62,8 +62,6 @@ afterEach(() => {
 });
 
 describe('mobile provider visibility readiness', () => {
-  // P1-4: the existing reconnect cases retain RAM. Here a mounted picker receives
-  // disk before the host and must show the model without unlocking the submit guard. Unit.
   it('renders a late disk snapshot immediately and marks only the live response ready', async () => {
     const disk = await import('@/session/mobileColdStartCache');
     let saved: string | null = null;
@@ -127,7 +125,6 @@ describe('mobile provider visibility readiness', () => {
         await waitForModelVisibilityMirror(100);
         return { providers: [], modelVisibilityOverrides: getModelVisibilityMirrorSnapshot() };
       } catch (error) {
-        // dispatch sends only err.message in IPC_ERROR; mobile unwraps it as a plain Error.
         throw new Error((error as Error).message);
       }
     });

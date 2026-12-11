@@ -4,21 +4,6 @@ import type {
   HeartbeatLogger,
 } from './types.js';
 
-/**
- * 创建一个心跳客户端实例并立刻开始 tick。
- *
- * 设计契约 (与 apps/heartbeat-server 配套):
- *  - 单次失败 (网络错 / 5xx / 超时) 一律静默,只记 warn 不抛
- *  - 首次启动时**立刻**触发一次 tick,而不是等满 intervalMs 才发
- *    —— 否则用户打开 App 后最多要等一个 interval 才被算"在线"
- *  - host.getUid() 返回 null 时跳过本次 tick (不算失败),适用于登录态切换间隙
- *  - 没有 schedule jitter / no backoff / no retry —— 反正下一个 tick 还会再来,
- *    重试只会浪费电
- *  - 不依赖 Electron / Node 子系统,仅用注入的 fetchImpl(缺省 globalThis.fetch)
- *    + AbortSignal.timeout
- *
- * 调用方负责生命周期 (stop()) 与 uid 来源切换 (通过 getUid 动态返回不同 id)。
- */
 export function createHeartbeatClient(opts: HeartbeatClientOptions): HeartbeatHandle {
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const fetchImpl = opts.fetchImpl ?? fetch;
@@ -60,12 +45,10 @@ export function createHeartbeatClient(opts: HeartbeatClientOptions): HeartbeatHa
       }
       log?.debug?.('[heartbeat] ok');
     } catch (err) {
-      // 一律 warn,绝不 error。统计场景下失败不算事故。
       log?.warn?.('[heartbeat] failed', toErrorSummary(err));
     }
   };
 
-  // 立刻 fire 一次,而不是等满 interval
   void tick();
   timer = setInterval(() => {
     void tick();
@@ -99,5 +82,4 @@ function toErrorSummary(err: unknown): string {
   }
 }
 
-// 仅用于类型,避免被 tree-shake 删除 HeartbeatLogger
 export type { HeartbeatLogger };

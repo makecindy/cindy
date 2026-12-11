@@ -29,8 +29,6 @@ describe("isRemoteCompactEncryptedContentError", () => {
     ).toBe(false);
   });
 
-  // Older translators discarded additionalDetails after assigning the overflow
-  // reason. Only that persisted evidence can recover a missing ciphertext code.
   it.each([
     ['context-overflow', 'Error running remote compact task', true],
     ['context-overflow', 'Error running remote compact task: maximum context length exceeded', false],

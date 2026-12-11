@@ -1,11 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：@cindy/device-link 导出的 deviceRemoteSettings、peerAppUpdate（含 AutoUpdateWindow）
- *   与 allowlist/timeout 路由规则。
- * - Bug/规则依据：2026-12-02 全设备远程设置与跨设备更新时段能力；保证跨午夜更新时段判定正确、
- *   set-policy 与 remote-settings 校验严格拒绝畸形入参，且新频道只进入同账号远程白名单。
- * - tier：unit（纯函数进程内测试，无 I/O）。
- */
 import { describe, expect, it } from 'vitest';
 import {
   DEVICE_REMOTE_SETTINGS_CHANNEL,
@@ -133,14 +125,12 @@ describe('peerAppUpdate policy & AutoUpdateWindow', () => {
     expect(parsePeerAppUpdateRequest({ action: 'set-policy' })).toBeNull();
     expect(parsePeerAppUpdateRequest({ action: 'set-policy', autoRelaunchOnIdle: 'true' })).toBeNull();
 
-    // Legacy minimal status still parses cleanly.
     expect(parsePeerAppUpdateStatus({ version: 1, state: 'up-to-date', currentVersion: '0.2.0' })).toEqual({
       version: 1,
       state: 'up-to-date',
       currentVersion: '0.2.0',
     });
 
-    // Extended status preserves policy & runtimeKind.
     expect(
       parsePeerAppUpdateStatus({
         version: 1,
@@ -168,7 +158,6 @@ describe('peerAppUpdate policy & AutoUpdateWindow', () => {
       hasNonResumableBackgroundWork: false,
     });
 
-    // Rejects invalid negative/float activeTaskCount cleanly.
     const invalidCount = parsePeerAppUpdateStatus({
       version: 1,
       state: 'available',

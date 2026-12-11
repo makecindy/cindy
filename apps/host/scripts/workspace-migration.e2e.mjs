@@ -1,8 +1,3 @@
-/** #10568 integration: real exited requester, SQLite WAL, logical script path,
- * and production owner-DB startup with an unavailable target / unwritable receipt.
- * Only mkdtemp fixtures; no client, account, network or model calls. Run manually
- * with the Host TS loaders and a Node matching better-sqlite3's ABI (see docs).
- */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -32,7 +27,6 @@ delete childEnv.XDT_OFFICIAL_SHARED_PROFILE;
 
 if (process.argv[2] === '--prepare') {
   const profile = process.argv[3];
-  // The child accepts only its parent's disposable sample directory.
   assert.equal(path.dirname(profile), await fs.realpath(os.tmpdir()));
   assert.ok(path.basename(profile).startsWith('cindy-workspace-migration-e2e-'));
   const source = sourceFor(profile);
@@ -49,7 +43,6 @@ process.stdout.write(process.argv[1]);
   memory.pragma('wal_autocheckpoint = 0');
   memory.exec("CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES ('wal-data');");
   await requestWorkspaceMove(ownerScopedPath(profile, ownerId), botId, path.join(profile, 'data-disk'), () => {});
-  // Deliberately leave SQLite open: the parent must migrate/recover its WAL.
   process.exit(0);
 }
 

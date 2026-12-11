@@ -8,6 +8,7 @@ import {
 } from '../browser-managed-config.js';
 
 import type {
+  BrowserControlCallOptions,
   BrowserControlRequest,
   BrowserControlResult,
   BrowserControlRuntime,
@@ -39,7 +40,6 @@ import {
 } from './types.js';
 
 export interface RealProfileLaunchDeps {
-  /** Port assigned by the host for its isolated profile; never relocate implicitly. */
   isolatedCdpPort?: number;
   isEnabled: () => boolean;
   getRuntimeDir: () => string;
@@ -52,9 +52,7 @@ export interface RealProfileLaunchDeps {
   snapshot?: typeof snapshotRealProfile;
   cleanup?: typeof cleanupRealProfileSnapshots;
   platform?: NodeJS.Platform;
-  /** Return a free CDP port at or after `preferred`. Injected in tests. */
   pickCdpPort?: (preferred: number) => Promise<number>;
-  /** Cindy-real CDP port from the existing complete marker. Injected in tests. */
   readRememberedCdpPort?: (runtimeDir: string) => number | null;
 }
 
@@ -70,7 +68,6 @@ function isHeadless(data: unknown): boolean {
   return asRecord(data).headless === true;
 }
 
-/** True when status.userDataDir lives under this Cindy's browser-runtime tree. */
 export function isOurManagedBrowser(data: unknown, runtimeDir: string): boolean {
   if (!runtimeDir) return false;
   const userDataDir = asRecord(data).userDataDir;
@@ -80,13 +77,6 @@ export function isOurManagedBrowser(data: unknown, runtimeDir: string): boolean 
   return dir === root || dir.startsWith(root + path.sep);
 }
 
-/**
- * True only when this Cindy process itself launched the Chrome that status sees.
- * `running` alone is not enough: the vendored status probes the configured CDP
- * port, so another instance's Chrome on 18800 looks "running". Until we spawn,
- * `userDataDir`/`pid` are also missing (config does not set userDataDir), so
- * occupancy must require a live pid plus our user-data-dir.
- */
 export function isOwnLiveManagedBrowser(data: unknown, runtimeDir: string): boolean {
   const pid = asRecord(data).pid;
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false;
@@ -97,12 +87,6 @@ export function activeManagedProfileName(useRealProfile: boolean): string {
   return useRealProfile ? REAL_MANAGED_PROFILE : MANAGED_PROFILE;
 }
 
-/**
- * The vendored control service captures `defaultProfile` before hot-reloading
- * config. After we swap Cindy → Cindy-real, a start without `profile` looks up
- * the stale name and throws BrowserProfileNotFoundError. Pin the active name
- * on every call except when the caller already chose one.
- */
 export function withActiveBrowserProfile(
   request: BrowserControlRequest,
   useRealProfile: boolean,
@@ -170,20 +154,19 @@ export function wrapRuntimeWithRealProfile(
 
   const hint = (): RealProfileStatusHint => ({
     enabled: deps.isEnabled(),
-    // Launch and copy metadata cannot confirm a website session.
     applied: false,
     source: deps.isEnabled() ? lastApplied : null,
     ...(deps.isEnabled() && lastApplied && lastWarnings.length ? { warnings: lastWarnings } : {}),
   });
 
   return {
-    async call(request: BrowserControlRequest): Promise<BrowserControlResult> {
-      // Vendored open/tabs/snapshot/… call ensureBrowserAvailable() without
-      // /start. Consent-on sessions must snapshot before those implicit
-      // launches, or the next explicit start short-circuits on our live pid.
+    async call(
+      request: BrowserControlRequest,
+      options?: BrowserControlCallOptions,
+    ): Promise<BrowserControlResult> {
       if (shouldPrepareCopiedLogins(request.action, deps.isEnabled())) {
         let prepared = false;
-        const result = await startWithSnapshot(inner, request, {
+        const result = await startWithSnapshot(inner, request, options, {
           ...deps,
           resolveSource,
           snapshot,
@@ -216,12 +199,8 @@ export function wrapRuntimeWithRealProfile(
         return result;
       }
 
-      const result = await inner.call(withActiveBrowserProfile(request, deps.isEnabled()));
+      const result = await inner.call(withActiveBrowserProfile(request, deps.isEnabled()), options);
       if (request.action === 'status' && result.ok) {
-        // Do not treat vendored running:false as process-gone. Readiness can
-        // drop while Chrome is still alive after stop signals; proving gone is
-        // ExternalChromeBackend.resolveLiveness. Diagnostics stay until the
-        // next launch prep that does not see own-live occupancy.
         return {
           ...result,
           data: annotateStatusData(result.data, hint()),
@@ -240,13 +219,6 @@ export function shouldPrepareCopiedLogins(
   return action === 'start' || enabled;
 }
 
-/**
- * Crash restart can see `running: true` on the remembered Cindy-real port
- * without pid/userDataDir (vendored status only fills those from in-process
- * state). Occupancy of 18800 without a marker is some other instance — relocate
- * rather than stop. A marker means this runtime already launched Cindy-real on
- * that port, so stop the leftover before copying onto the same user-data.
- */
 export function shouldStopRememberedLeftover(input: {
   enabled: boolean;
   running: boolean;
@@ -261,6 +233,7 @@ export function shouldStopRememberedLeftover(input: {
 async function startWithSnapshot(
   inner: Pick<BrowserControlRuntime, 'call'>,
   request: BrowserControlRequest,
+  options: BrowserControlCallOptions | undefined,
   deps: RealProfileLaunchDeps & {
     resolveSource: () => InstalledChromium;
     snapshot: typeof snapshotRealProfile;
@@ -272,20 +245,44 @@ async function startWithSnapshot(
 ): Promise<BrowserControlResult> {
   const enabled = deps.isEnabled();
   const managedProfile = activeManagedProfileName(enabled);
+  let refused: unknown;
+  let preparedSnapshot: SnapshotResult | undefined;
+  let realConfigApplied = false;
+  const assertGuard = () => {
+    try {
+      options?.assertBeforeStart?.();
+    } catch (err) {
+      refused = err;
+      throw err;
+    }
+  };
+  const guardedOptions = options?.assertBeforeStart ? { ...options, assertBeforeStart: assertGuard } : options;
   const status = await inner.call({ action: 'status', profile: managedProfile });
+  assertGuard();
   const runtimeDir = deps.getRuntimeDir();
   const revertToIsolated = () => {
     if (runtimeDir) deps.cleanup(runtimeDir);
     deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
     deps.setLastApplied(null);
-    return inner.call(withActiveBrowserProfile(request, false));
+    return inner.call(withActiveBrowserProfile(request, false), guardedOptions);
+  };
+  const discardRefusedCopy = () => {
+    try {
+      preparedSnapshot?.discard?.();
+    } finally {
+      try {
+        if (realConfigApplied) {
+          deps.applyConfig({ useRealProfile: false, cdpPort: deps.isolatedCdpPort ?? MANAGED_CDP_PORT });
+        }
+      } finally {
+        deps.setLastApplied(null);
+      }
+    }
   };
   if (isOwnLiveManagedBrowser(status.data, runtimeDir)) {
-    return inner.call(withActiveBrowserProfile(request, enabled));
+    return inner.call(withActiveBrowserProfile(request, enabled), guardedOptions);
   }
 
-  // No live browser is using the previous snapshot. Do not expose stale
-  // diagnostics while preparing a new launch, including early failure paths.
   deps.setLastApplied(null);
 
   if (!enabled) {
@@ -301,7 +298,9 @@ async function startWithSnapshot(
       rememberedCdpPort: readRemembered(runtimeDir),
     })
   ) {
-    const stop = await inner.call({ action: 'stop', profile: managedProfile });
+    assertGuard();
+    const stop = await inner.call({ action: 'stop', profile: managedProfile }, options);
+    assertGuard();
     try {
       assertManagedBrowserStopped({ status, stop });
     } catch (err) {
@@ -311,11 +310,12 @@ async function startWithSnapshot(
   }
 
   let cdpPort = MANAGED_CDP_PORT;
-  let preparedSnapshot: SnapshotResult;
   try {
     const pick = deps.pickCdpPort ?? ((preferred: number) => pickManagedCdpPort(preferred));
     cdpPort = await pick(MANAGED_CDP_PORT);
+    assertGuard();
   } catch (err) {
+    if (refused !== undefined) throw refused;
     if (isRealProfileError(err)) return failure(request.action, err.code, err.message);
     return failure(request.action, FOREIGN_AGENT_BROWSER_ERROR, FOREIGN_AGENT_BROWSER_ERROR);
   }
@@ -334,11 +334,14 @@ async function startWithSnapshot(
 
   try {
     const source = deps.resolveSource();
-    const result: SnapshotResult = await deps.snapshot({
+    assertGuard();
+    preparedSnapshot = await deps.snapshot({
       source,
       destDir: realProfileDestDir(runtimeDir),
       platform: deps.platform,
+      ...(options?.assertBeforeStart ? { assertBeforePublish: assertGuard } : {}),
     });
+    assertGuard();
     if (!deps.isEnabled()) {
       return revertToIsolated();
     }
@@ -347,9 +350,12 @@ async function startWithSnapshot(
       executablePath: source.executablePath,
       cdpPort,
     });
-    preparedSnapshot = result;
+    realConfigApplied = true;
     rememberCopiedLoginsCdpPort(runtimeDir, cdpPort);
   } catch (err) {
+    if (refused !== undefined) {
+      try { discardRefusedCopy(); } finally { throw refused; }
+    }
     deps.setLastApplied(null);
     if (isRealProfileError(err)) {
       return failure(request.action, err.code, err.message);
@@ -365,13 +371,8 @@ async function startWithSnapshot(
     return revertToIsolated();
   }
 
-  // Snapshot state tracks this Cindy's live managed browser, not the original
-  // action result. Implicit open/tabs/snapshot can spawn Chrome and then fail;
-  // ExternalChromeBackend keeps that process. Publishing only on `launched.ok`
-  // would lose the copy diagnostics for the rest of the browser lifetime, so later
-  // calls reuse the live pid without restoring diagnostics.
   const publishIfOwnLive = async () => {
-    if (!deps.isEnabled() || !runtimeDir) return;
+    if (!deps.isEnabled() || !runtimeDir || !preparedSnapshot) return;
     const after = await inner.call({ action: 'status', profile: managedProfile });
     if (isOwnLiveManagedBrowser(after.data, runtimeDir)) {
       deps.setLastApplied(preparedSnapshot.sourceKind, preparedSnapshot.warnings);
@@ -379,22 +380,24 @@ async function startWithSnapshot(
   };
 
   try {
-    const launched = await inner.call(withActiveBrowserProfile(request, true));
+    assertGuard();
+    const launched = await inner.call(withActiveBrowserProfile(request, true), guardedOptions);
     if (launched.ok && deps.isEnabled()) {
       deps.setLastApplied(preparedSnapshot.sourceKind, preparedSnapshot.warnings);
     } else if (!launched.ok) {
       try {
         await publishIfOwnLive();
       } catch {
-        // Keep the original action failure.
       }
     }
     return launched;
   } catch (err) {
+    if (refused !== undefined) {
+      try { discardRefusedCopy(); } finally { throw refused; }
+    }
     try {
       await publishIfOwnLive();
     } catch {
-      // Keep the original launch error.
     }
     throw err;
   }

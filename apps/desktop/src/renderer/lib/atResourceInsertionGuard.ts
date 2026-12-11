@@ -3,12 +3,6 @@ interface AtResourceInsertEditor {
   state: { doc: unknown };
 }
 
-/**
- * Native resource picking is asynchronous. Only apply its result while the
- * originating editor and document are still current, so a late picker result
- * cannot replace text typed after the picker opened or content from another
- * task that reused the composer.
- */
 export function isAtResourceInsertTargetCurrent(
   originEditor: AtResourceInsertEditor,
   currentEditor: AtResourceInsertEditor | null,

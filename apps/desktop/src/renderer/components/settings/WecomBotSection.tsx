@@ -3,10 +3,10 @@ import { Button } from '@/components/ui/button';
 import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Eye, EyeOff, Send, Trash2 } from 'lucide-react';
+import { Check, Eye, EyeOff, RefreshCw, Send, Trash2 } from 'lucide-react';
 
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
+import { SettingsBlock, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { useWecomBot } from '@/hooks/useWecomBot';
 import { useWecomGroupNotificationSettings } from '@/hooks/useWecomGroupNotificationSettings';
@@ -18,6 +18,7 @@ import {
   useImChannelSettingsSummary,
 } from './ImChannelSettingsCard';
 import { ImDefaultSettingsSection } from './ImDefaultSettingsSection';
+import { ImLifecycleAnnouncementSection } from './ImLifecycleAnnouncementSection';
 import {
   ImBotBlockCard,
   ImBotPersonalWay,
@@ -30,6 +31,14 @@ import {
 import { ImChatSettingsCard } from './ImChatSettingsSection';
 import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
+import { WecomBotQrConfig } from './WecomBotQrConfig';
+
+const WECOM_ADMIN_CONSOLE_URL = 'https://work.weixin.qq.com/wework_admin/frame#apps';
+
+function maskTail(value: string): string {
+  if (value.length <= 8) return value;
+  return `${value.slice(0, 8)}••••${value.slice(-4)}`;
+}
 
 const STATUS_KEY: Record<WecomBotTransportStatus['kind'], string> = {
   idle: 'settings.wecomBot.status.needsConfig',
@@ -69,7 +78,6 @@ export function WecomBotSection({
 }) {
   const controller = useWecomBot();
   const [routeSummary, setRouteSummary] = useImChannelSettingsSummary('wecom');
-  // The card body unmounts while collapsed; state read here and the unsaved URL outlive it.
   const wecomGroup = useWecomGroupNotificationSettings();
   const webhookDraft = useState('');
   return (
@@ -101,7 +109,10 @@ export function WecomBotSectionView({
 }: {
   idPrefix?: string;
   canDisconnect?: boolean;
-  controller: ReturnType<typeof useWecomBot>;
+  controller: Omit<
+    ReturnType<typeof useWecomBot>,
+    'lifecycleAnnouncement' | 'setLifecycleAnnouncement' | 'isReconnecting' | 'savedBotId' | 'hasSavedCreds'
+  > & { hasSavedCreds?: boolean };
   routeSummary: import('./ImDefaultSettingsSection').ImDefaultSettingsSummary | null;
   defaultSettings: React.ReactNode;
   connectionDetails?: React.ReactNode;
@@ -112,6 +123,7 @@ export function WecomBotSectionView({
 }) {
   const {
     botId,
+    hasSavedCreds = Boolean(botId.trim()),
     setBotId,
     secret,
     setSecret,
@@ -268,7 +280,7 @@ export function WecomBotSectionView({
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            {botId.trim() && !secret.trim() ? (
+            {hasSavedCreds && !secret.trim() ? (
               <ImReconnectButton
                 variant="cta"
                 size="lg"
@@ -294,7 +306,7 @@ export function WecomBotSectionView({
                 {t('settings.wecomBot.connect')}
               </Button>
             )}
-            {botId.trim() ? (
+            {hasSavedCreds ? (
               <Button data-setting-id={imBotSettings.wecom.id}
                 variant="secondary"
                 size="lg"
@@ -318,16 +330,13 @@ export function WecomBotSectionView({
   );
 }
 
-/** Shared group-webhook control; the cloud surface supplies a target-scoped controller. */
 export function WecomGroupNotificationSectionView({
   wecomGroup,
   webhookDraft,
   hint,
 }: {
   wecomGroup: ReturnType<typeof useWecomGroupNotificationSettings>;
-  /** Draft owned by a host that remounts this view (e.g. after a cloud list reload). */
   webhookDraft?: [string, (next: string) => void];
-  /** Replaces the unconfigured hint, e.g. to name the instance that stores the URL. */
   hint?: string;
 }) {
   const { t } = useTranslation();
@@ -453,14 +462,29 @@ const STATUS_TONE: Record<WecomBotTransportStatus['kind'], ImBotStatusTone> = {
 };
 
 export function useWecomListStatus(): { configured: boolean; tone: ImBotStatusTone; labelKey: string } {
-  const { status, botId } = useWecomBot();
-  return { configured: !!botId || status.kind !== 'idle', tone: STATUS_TONE[status.kind], labelKey: STATUS_KEY[status.kind] };
+  const { status, botId, isReconnecting } = useWecomBot();
+  const displayKind = isReconnecting ? 'connecting' : status.kind;
+  return {
+    configured: Boolean(botId.trim()) || status.kind !== 'idle',
+    tone: STATUS_TONE[displayKind],
+    labelKey: STATUS_KEY[displayKind],
+  };
 }
 
-/** 设置 → IM 机器人 → 企业微信。只有「你自己的机器人」一种方式; 群通知(群机器人 Webhook)与机器人连接相互独立。 */
 export function WecomBotSettings() {
   const bot = useWecomBot();
-  const { ownerUserId, status, isDisconnecting, disconnect } = bot;
+  const {
+    ownerUserId,
+    status,
+    hasSavedCreds,
+    isDisconnecting,
+    isReconnecting,
+    reconnect,
+    disconnect,
+    lifecycleAnnouncement,
+    setLifecycleAnnouncement,
+  } = bot;
+  const [setupMode, setSetupMode] = useState<'qr' | 'manual'>('qr');
   const nav = useImBotNav();
   const replyTarget = useImReplyTarget('wecom');
   const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
@@ -479,11 +503,23 @@ export function WecomBotSettings() {
     if (approved) await disconnect();
   }, [confirm, disconnect, t]);
 
-  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
-  const connected = status.kind === 'connected';
   useEffect(() => {
-    if (connected && nav.page === 'setup') nav.open('personal');
-  }, [connected, nav]);
+    if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
+  }, [hasSavedCreds, nav]);
+
+  if (nav.page === 'notifications') {
+    return (
+      <ImBotSubPage title={t('settings.imBot.rows.notifications')} description={name}>
+        <ImLifecycleAnnouncementSection
+          label={t('settings.wecomBot.lifecycleAnnouncement.label')}
+          cellLabel={t('settings.wecomBot.lifecycleAnnouncement.cellLabel')}
+          hint={t('settings.wecomBot.lifecycleAnnouncement.hint')}
+          checked={lifecycleAnnouncement}
+          onCheckedChange={setLifecycleAnnouncement}
+        />
+      </ImBotSubPage>
+    );
+  }
 
   if (nav.page === 'groupNotify') {
     return (
@@ -502,14 +538,27 @@ export function WecomBotSettings() {
     />
   );
 
-  if (status.kind !== 'connected') {
+  if (!hasSavedCreds) {
     return (
       <ImBotPersonalWay id={imBotSettings.wecom.targetId}>
-        <ImBotBlockCard><WecomSetupForm bot={bot} onDisconnect={handleDisconnect} /></ImBotBlockCard>
+        <ImBotBlockCard>
+          {setupMode === 'qr' ? (
+            <WecomBotQrConfig onSwitchToManual={() => setSetupMode('manual')} />
+          ) : (
+            <WecomSetupForm
+              bot={bot}
+              onDisconnect={handleDisconnect}
+              onSwitchToQr={() => setSetupMode('qr')}
+            />
+          )}
+        </ImBotBlockCard>
         <SettingsCard>{groupNotifyRow}</SettingsCard>
       </ImBotPersonalWay>
     );
   }
+
+  const displayKind = isReconnecting ? 'connecting' : status.kind;
+  const hasError = !isReconnecting && (displayKind === 'error' || displayKind === 'conflict');
 
   return (
     <ImPersonalBotLayout
@@ -518,32 +567,87 @@ export function WecomBotSettings() {
       receive={<ImReplyTargetField target={replyTarget} setting="wecom" />}
       defaults={<ImBotDefaultsCard channel="wecom" appName={name} settingId={imBotSettings.wecom.id} />}
       chats={<ImChatSettingsCard channel="wecom" />}
-      more={groupNotifyRow}
-      connection={(
-        <SettingsCard>
+      more={(
+        <>
           <SettingsRow
-            title={bot.botId}
-            hint={<ImBotStatusText tone="connected">
-              {[t(STATUS_KEY.connected), ownerUserId
+            title={t('settings.imBot.rows.notifications')}
+            chevron
+            onClick={() => nav.open('notifications')}
+          />
+          {groupNotifyRow}
+        </>
+      )}
+      connection={(
+        <SettingsCard data-wecom-connection-card="">
+          <SettingsRow
+            wrap
+            title={maskTail(bot.savedBotId)}
+            hint={<ImBotStatusText tone={STATUS_TONE[displayKind]}>
+              {[t(STATUS_KEY[displayKind]), ownerUserId
                 ? t('settings.wecomBot.connected.ownerBound', { ownerUserId })
                 : t('settings.wecomBot.connected.awaitingOwner')].join(' · ')}
             </ImBotStatusText>}
+            trailing={
+              <ImReconnectButton
+                variant="secondary"
+                size="sm"
+                loading={isReconnecting}
+                onReconnect={reconnect}
+                disabled={isDisconnecting || displayKind === 'connecting'}
+                aria-label={t('settings.wecomBot.saved.reconnect')}
+              >
+                <RefreshCw size={14} />
+                {t('settings.wecomBot.saved.reconnect')}
+              </ImReconnectButton>
+            }
           />
+          {hasError ? (
+            <SettingsBlock>
+              <ImConnectionError
+                role="status"
+                message={t('settings.wecomBot.saved.errorHeading')}
+                description={t(
+                  displayKind === 'conflict'
+                    ? 'settings.wecomBot.saved.conflictNote'
+                    : 'settings.wecomBot.saved.errorNote',
+                )}
+                details={status.kind === 'error' ? status.reason : undefined}
+              />
+            </SettingsBlock>
+          ) : null}
           <SettingsRow data-setting-id={imBotSettings.wecom.id} danger title={t('settings.imBot.rows.unbind')}
-            disabled={isDisconnecting} onClick={() => void handleDisconnect()} />
+            disabled={isDisconnecting || isReconnecting} onClick={() => void handleDisconnect()} />
         </SettingsCard>
       )}
     />
   );
 }
 
-function WecomSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useWecomBot>; onDisconnect: () => Promise<void> }) {
-  const { botId, setBotId, secret, setSecret, status, validationError, isSaving, isDisconnecting, canConnect, canReconnect, connect, reconnect } = bot;
+function WecomSetupForm({
+  bot,
+  onDisconnect,
+  onSwitchToQr,
+}: {
+  bot: ReturnType<typeof useWecomBot>;
+  onDisconnect: () => Promise<void>;
+  onSwitchToQr?: () => void;
+}) {
+  const { botId, hasSavedCreds, setBotId, secret, setSecret, status, validationError, isSaving, isReconnecting, isDisconnecting, canConnect, canReconnect, connect, reconnect } = bot;
   const [showSecret, setShowSecret] = useState(false);
   const { t } = useTranslation();
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-12 leading-[1.6] text-[var(--settings-section-desc)]">{t('settings.wecomBot.setupHint')}</p>
+      <p className="text-12 leading-[1.6] text-[var(--settings-section-desc)]">
+        {t('settings.wecomBot.setupHint')}{' '}
+        <button
+          type="button"
+          data-settings-search-action="Open the WeCom admin console in the browser"
+          onClick={() => void window.electronAPI.openExternal?.(WECOM_ADMIN_CONSOLE_URL)}
+          className="cursor-pointer bg-transparent p-0 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
+        >
+          {t('settings.wecomBot.qr.openConsole')}
+        </button>
+      </p>
       <label className="text-12 font-medium text-[var(--settings-section-desc)]">{t('settings.wecomBot.botIdLabel')}</label>
       <input data-setting-id={imBotSettings.wecom.id}
         type="text"
@@ -584,8 +688,8 @@ function WecomSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useWecom
         <p className="text-12 text-[var(--settings-source-meta)]">{t('settings.wecomBot.ownerHint')}</p>
       )}
       <div className="flex flex-wrap gap-2">
-        {botId.trim() && !secret.trim() ? (
-          <ImReconnectButton variant="cta" size="lg" compact loading={isSaving || status.kind === 'connecting'}
+        {hasSavedCreds && !secret.trim() ? (
+          <ImReconnectButton variant="cta" size="lg" compact loading={isReconnecting || status.kind === 'connecting'}
             onReconnect={reconnect} disabled={!canReconnect} className="flex-1">
             {t('settings.wecomBot.reconnect')}
           </ImReconnectButton>
@@ -595,7 +699,7 @@ function WecomSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useWecom
             {t('settings.wecomBot.connect')}
           </Button>
         )}
-        {botId.trim() ? (
+        {hasSavedCreds ? (
           <Button data-setting-id={imBotSettings.wecom.id} variant="secondary" size="lg" compact loading={isDisconnecting}
             type="button" onClick={() => void onDisconnect()} disabled={isDisconnecting} className="flex-1">
             <Trash2 size={13} />
@@ -603,6 +707,18 @@ function WecomSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useWecom
           </Button>
         ) : null}
       </div>
+      {onSwitchToQr ? (
+        <div className="flex justify-center pt-1">
+          <button
+            type="button"
+            data-settings-search-action="Return to WeCom QR onboarding"
+            onClick={onSwitchToQr}
+            className="cursor-pointer bg-transparent p-0 text-12 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
+          >
+            {t('settings.wecomBot.qr.switchToQr')}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

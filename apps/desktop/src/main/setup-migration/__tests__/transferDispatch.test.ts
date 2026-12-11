@@ -1,11 +1,3 @@
-/**
- * Unit regression: `maker:setup-transfer` remote error code preservation across the real
- * `device-link/dispatch.ts` boundary (`docs/product-rules/new-device-setup-migration.md` §4).
- *
- * Production entry points: `requestSetupTransfer` → real `createInboundDispatch().runInvoke` on
- * `SETUP_TRANSFER_CHANNEL` → real `createSetupTransferSource`. Minimal inputs: oversized skill
- * (> 10 MiB), missing skill, unexpected pack FS error, and unexpected internal error.
- */
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -132,7 +124,6 @@ describe('setup transfer error-code mapping across real device-link dispatch', (
     await expect(outcome.fetchSkillArchive!('gone')).rejects.toThrow('SKILL_NOT_FOUND');
     await expect(outcome.fetchSkillArchive!('unreadable')).rejects.toThrow('SKILL_TRANSFER_FAILED');
 
-    // Arbitrary internal errors outside SETUP_*/SKILL_* stay sanitized without leaking message details.
     dispatch.setSetupTransferRemoteHandler({
       handle: async () => {
         throw new Error('sqlite secret internal detail');

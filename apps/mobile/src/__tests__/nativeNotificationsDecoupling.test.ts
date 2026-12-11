@@ -1,11 +1,9 @@
-/** SDK imports stay at the platform adapters; Android now has an actual FCM receiver. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it, vi } from 'vitest';
 
-// Native calls are mocked at the SDK boundary; adapter surface remains checked.
 vi.mock('expo-notifications', () => ({
   setNotificationHandler: vi.fn(), getPermissionsAsync: vi.fn(), requestPermissionsAsync: vi.fn(),
   setBadgeCountAsync: vi.fn(), dismissAllNotificationsAsync: vi.fn(),
@@ -21,19 +19,12 @@ const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const APP_ROOT = path.resolve(SRC_ROOT, '..', 'app');
 const NOTIFICATIONS_DIR = path.join(SRC_ROOT, 'notifications');
 
-/** 唯一允许出现 'expo-notifications' 的两个文件:真接入点与它的纯类型契约。 */
 const SDK_ALLOWLIST = new Set([
   path.join(NOTIFICATIONS_DIR, 'nativeNotifications.ts'),
   path.join(NOTIFICATIONS_DIR, 'nativeNotifications.android.ts'),
   path.join(NOTIFICATIONS_DIR, 'nativeNotifications.types.ts'),
 ]);
 
-/**
- * 只认真正的模块引用形态,散文里提到 SDK 名(注释)不算违规。
- *
- * 关键字必须带 `\b`:否则 `perform('expo-notifications')` 之类会把 `form` 当成 `from`
- * 误判。引号两种都收:漏掉一种会让守门在双引号写法下静默失效(漏判比误判更糟)。
- */
 const SDK_MODULE_REFERENCE =
   /\b(?:from|import|require)\s*\(?\s*['"]expo-notifications(?:\/[^'"]*)?['"]/;
 const NATIVE_NOTIFICATIONS_IMPORT =
@@ -56,7 +47,6 @@ function allSourceFiles(): string[] {
 }
 
 describe('通知 SDK 只由平台适配层访问', () => {
-  // 守门自身的判据要有用例:正则悄悄失配会让上面两条断言变成永绿的假保险。
   it('模块引用正则认得各种写法,且不被散文/相似词误命中', () => {
     for (const violation of [
       "import * as Notifications from 'expo-notifications';",
@@ -69,7 +59,7 @@ describe('通知 SDK 只由平台适配层访问', () => {
     }
     for (const allowed of [
       '// expo-notifications 的 JS 入口在 import 期就 requireNativeModule(...)',
-      "await perform('expo-notifications')", // form ≠ from:词边界必须挡住
+      "await perform('expo-notifications')",
       "import * as Notifications from './nativeNotifications';",
     ]) {
       expect(SDK_MODULE_REFERENCE.test(allowed), allowed).toBe(false);
@@ -113,7 +103,6 @@ describe('通知 SDK 只由平台适配层访问', () => {
       }
     }
 
-    // 面接口不为空,避免正则失配导致这条断言空转成永真。
     expect(used.size).toBeGreaterThan(0);
     expect(
       [...used].filter((member) => typeof androidStub[member] !== 'function').sort(),

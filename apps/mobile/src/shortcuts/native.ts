@@ -175,8 +175,6 @@ export interface CindyShortcutsNativeModule {
   ): { remove(): void };
 }
 
-// Absent on web and on older iOS/Android native binaries built before Shortcuts support.
-// Callers degrade silently when null so OTA updates stay 100% compatible with older binaries.
 export const shortcutsNative: CindyShortcutsNativeModule | null =
   Platform.OS === 'ios' || Platform.OS === 'android'
     ? requireOptionalNativeModule<CindyShortcutsNativeModule>('CindyShortcuts')

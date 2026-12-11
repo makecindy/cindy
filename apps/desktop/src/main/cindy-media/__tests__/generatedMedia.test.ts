@@ -1,11 +1,3 @@
-/**
- * generatedMedia.test.ts — AI 生成产物媒体总仓适配器单测。
- * 覆盖:saveImage/saveVideo 零引用入仓(字段形状对齐 @cindy/mcps 契约)、
- * resolveImageRef 三分支(blob 地址 / 老 xdt-image 地址 / 绝对路径)与拒绝面、
- * 空输入/缺 mime 的错误语义(与老 store 报错文案同族,模型可自纠)。
- * 文件落 os.tmpdir() 收尾清理(规则 23);账本内存 SQLite + 真实 migration。
- */
-
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -73,7 +65,6 @@ describe('createBlobImageStorage.saveImage(生成图入仓)', () => {
     expect(saved.filename).toBe(`${PNG_HASH}.png`);
     expect(saved.bytes).toBe(PNG_BYTES.byteLength);
     expect(fs.existsSync(saved.originalPath)).toBe(true);
-    // 生成时零引用(草稿语义,消息落库时由 createMessage 钩子挂账)
     expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(1);
     expect(db.select().from(schema.mediaRefs).all()).toHaveLength(0);
   });
@@ -98,17 +89,14 @@ describe('createBlobImageStorage.resolveImageRef(改图源图三分支)', () => 
 
   it('老 xdt-image 地址走 legacy 解析(历史图改图场景);绝对路径直通;其余拒', async () => {
     const storage = generatedMedia.createBlobImageStorage({ resolveLegacyImageRef: legacyResolve }, db);
-    // legacy:文件真实存在才放行
     const legacyPath = legacyResolve('xdt-image://sess/old.png').absPath;
     fs.mkdirSync(path.dirname(legacyPath), { recursive: true });
     fs.writeFileSync(legacyPath, PNG_BYTES);
     await expect(storage.resolveImageRef('xdt-image://sess/old.png')).resolves.toBe(legacyPath);
-    // 绝对路径:存在放行,不存在报 not found
     await expect(storage.resolveImageRef(legacyPath)).resolves.toBe(legacyPath);
     await expect(
       storage.resolveImageRef(path.join(tmpUserData, 'gone.png')),
     ).rejects.toThrow(/file not found/);
-    // 相对路径 / 空:拒
     await expect(storage.resolveImageRef('relative.png')).rejects.toThrow(/unsupported image reference/);
     await expect(storage.resolveImageRef('')).rejects.toThrow(/empty image reference/);
   });
@@ -138,7 +126,6 @@ describe('createBlobVideoStorage.saveVideo(生成视频入仓)', () => {
     expect(generatedMedia.normalizeGeneratedVideoMime('VIDEO/QUICKTIME')).toBe('video/quicktime');
     expect(generatedMedia.normalizeGeneratedVideoMime('application/octet-stream')).toBe('video/mp4');
     expect(generatedMedia.normalizeGeneratedVideoMime('video/x-unknown')).toBe('video/mp4');
-    // 端到端:octet-stream 的字节照样入仓成 .mp4
     const storage = generatedMedia.createBlobVideoStorage(db);
     const saved = await storage.saveVideo(Buffer.from('sig-url-bytes'), 'application/octet-stream');
     expect(saved.xdtVideoUrl).toMatch(/\.mp4$/);
@@ -164,8 +151,6 @@ describe('materializeGeneratedImage(codex 生成图物化,thin adapter 的逻辑
     deps.ingestBuffer.mockClear();
   });
 
-  // #6412: the prior path-only/data-URL-only cases missed their combined shape.
-  // unit: production materializer must return a managed result without touching a foreign path.
   it.each(['base64', 'data-url'])('uses valid %s bytes before an unreadable remote path', async (encoding) => {
     deps.ingestFromPath.mockRejectedValueOnce(new Error('MEDIA_SOURCE_MISSING'));
     const source = encoding === 'base64'

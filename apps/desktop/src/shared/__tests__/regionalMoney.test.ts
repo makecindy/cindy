@@ -1,19 +1,27 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
   addCompatibleRegionalMoney,
   addRegionalMoney,
+  aggregateDisplayCurrency,
   asValueEstimateMoney,
   convertMoneyForDisplay,
   DEFAULT_USAGE_CURRENCY,
   gatewayCurrency,
   gatewayMoney,
   legacyUsdMoney,
-  regionalizeUsd,
-  USD_TO_CNY_FIXED_RATE,
   usdMoney,
   type RegionalMoney,
 } from '../regionalMoney.js';
+import {
+  __resetUsdCnyRateForTesting,
+  applyUsdCnyRate,
+  FALLBACK_USD_TO_CNY_RATE,
+} from '../usdCnyRate.js';
+
+afterEach(() => {
+  __resetUsdCnyRateForTesting();
+});
 
 const cnyActual = (amount: number): RegionalMoney => ({
   amount,
@@ -32,16 +40,10 @@ describe('regional money', () => {
     expect(gatewayCurrency('cn')).toBe('CNY');
   });
 
-  it('converts non-Gateway USD into the CN ledger at the exact fixed rate', () => {
+  it('keeps non-Gateway USD in its native currency', () => {
     expect(usdMoney(3)).toEqual({
       amount: 3,
       currency: 'USD',
-      approximate: false,
-      kind: 'actual-cost',
-    });
-    expect(regionalizeUsd(3, 'cn')).toEqual({
-      amount: 20.1,
-      currency: 'CNY',
       approximate: false,
       kind: 'actual-cost',
     });
@@ -137,8 +139,6 @@ describe('regional money', () => {
     });
   });
 
-  // 单测：展示侧跨币种双向换算覆盖 USD↔CNY、同币种透传与零金额不误标 fixed-fx。
-  // 既有测试只测单向 regionalizeUsd，未覆盖反向 CNY→USD 与零金额。
   it('converts display money bidirectionally without tainting same-currency or zero amounts', () => {
     expect(convertMoneyForDisplay(usdMoney(10), 'USD')).toEqual(usdMoney(10));
     expect(convertMoneyForDisplay(cnyActual(0), 'USD')).toEqual({
@@ -154,7 +154,7 @@ describe('regional money', () => {
       kind: 'actual-cost',
       estimateReasons: ['fixed-fx'],
     });
-    expect(toCny.amount).toBeCloseTo(10 * USD_TO_CNY_FIXED_RATE);
+    expect(toCny.amount).toBeCloseTo(10 * FALLBACK_USD_TO_CNY_RATE);
     const toUsd = convertMoneyForDisplay(cnyActual(67), 'USD');
     expect(toUsd).toMatchObject({
       currency: 'USD',
@@ -162,6 +162,24 @@ describe('regional money', () => {
       kind: 'actual-cost',
       estimateReasons: ['fixed-fx'],
     });
-    expect(toUsd.amount).toBeCloseTo(67 / USD_TO_CNY_FIXED_RATE);
+    expect(toUsd.amount).toBeCloseTo(67 / FALLBACK_USD_TO_CNY_RATE);
+  });
+
+  it('converts with the latest server-provided rate and ignores an older one', () => {
+    expect(applyUsdCnyRate({ rate: 7.25, publishedAt: '2026-12-05T00:00:00Z' })).toBe(true);
+    expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
+    expect(convertMoneyForDisplay(cnyActual(72.5), 'USD').amount).toBeCloseTo(10);
+    expect(applyUsdCnyRate({ rate: 6.9, publishedAt: '2026-12-01T00:00:00Z' })).toBe(false);
+    expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
+    expect(applyUsdCnyRate({ rate: 0.14, publishedAt: '2026-12-06T00:00:00Z' })).toBe(false);
+    expect(applyUsdCnyRate({ rate: 7.3, publishedAt: '2999-01-01T00:00:00Z' })).toBe(false);
+    expect(convertMoneyForDisplay(usdMoney(10), 'CNY').amount).toBeCloseTo(72.5);
+  });
+
+  it('keeps a single currency and shows mixed USD/CNY totals in USD', () => {
+    expect(aggregateDisplayCurrency([], 'CNY')).toBe('CNY');
+    expect(aggregateDisplayCurrency(['CNY', 'CNY'], 'USD')).toBe('CNY');
+    expect(aggregateDisplayCurrency(['USD'], 'CNY')).toBe('USD');
+    expect(aggregateDisplayCurrency(['CNY', 'USD'], 'CNY')).toBe('USD');
   });
 });

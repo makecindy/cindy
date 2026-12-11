@@ -1,4 +1,3 @@
-/** Opt-in protocol check; uses a private home and a local fake model, no account or API spend. */
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -109,7 +108,6 @@ stream_max_retries = 0
     send(continueResponse!, answer, 2);
     await vi.waitFor(() => expect(completed).toBe(true), { timeout: 10_000 });
     if (answerTiming !== 'during') {
-      // There is no outstanding request holding the native turn open.
       expect(requests).toHaveLength(2);
       await expect(host.request(Method.TurnSteer, {
         threadId: thread.thread.id, expectedTurnId: turn.turn.id, input: answerInput,
@@ -125,7 +123,6 @@ stream_max_retries = 0
     expect(completedStatuses).toEqual(answerTiming === 'after' ? ['completed', 'completed'] : ['completed']);
     expect(requests).toHaveLength(answerTiming === 'unanswered' ? 2 : 3);
     if (answerTiming !== 'unanswered') expect(requests[2].input).toContainEqual(expect.objectContaining({ role: 'user', content: expect.arrayContaining([expect.objectContaining({ text: answerInput[0].text })]) }));
-    // The event bridge and answer must not change the stable prompt prefix.
     expect(requests.at(-1)?.instructions).toEqual(requests[0].instructions);
     const prefix = (request: typeof requests[number]) => request.input
       .filter((item) => item.role === 'system' || item.role === 'developer')

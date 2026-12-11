@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const mock = vi.hoisted(() => ({
   dismissTo: vi.fn(), back: vi.fn(), canGoBack: vi.fn(() => true), replace: vi.fn(), select: vi.fn(), dispatch: vi.fn(),
-  routes: [] as Array<{ name: string }>,
+  routes: [] as Array<{ name: string; params?: Record<string, string> }>,
+  routeIndex: undefined as number | undefined,
   cachedSessions: [] as any[],
   liveActivity: {} as Record<string, { phase?: string }>,
   runningSessions: new Set<string>(),
@@ -51,7 +52,7 @@ vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: 
 vi.mock('expo-router', () => ({
   useIsFocused: () => true,
   useRouter: () => ({ dismissTo: mock.dismissTo, back: mock.back, canGoBack: mock.canGoBack, replace: mock.replace }),
-  useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes }) }),
+  useNavigation: () => ({ isFocused: () => true, dispatch: mock.dispatch, getState: () => ({ routes: mock.routes, index: mock.routeIndex ?? mock.routes.length - 1 }) }),
 }));
 vi.mock('expo-router/react-navigation', () => ({
   usePreventRemove: (prevent: boolean, callback: typeof mock.onRemove) => {
@@ -141,6 +142,7 @@ beforeEach(() => {
   mock.canGoBack.mockReset().mockReturnValue(true);
   mock.replace.mockReset();
   mock.routes = [];
+  mock.routeIndex = undefined;
   mock.cachedSessions = [];
   mock.liveActivity = {};
   mock.runningSessions = new Set();
@@ -268,14 +270,14 @@ it.each(['new', 'task', 'companion', 'group'])('hands off a pending share to %s 
   await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(true); });
 });
 
-it.each([false, true])('leaves safely after cancellation (native acknowledgement fails: %s)', async (failed) => {
+it.each([false, true])('leaves safely after cancellation and durably removes the share (native acknowledgement fails: %s)', async (failed) => {
   mock.readDevices.mockResolvedValue({ devices: [] });
   if (failed) mock.acknowledge.mockImplementationOnce(() => { throw new Error('INCOMING_SHARE_ACK_FAILED'); });
   await act(async () => root.render(el(IncomingShareScreen)));
   await act(() => { expect(remove()).toBe(true); });
   expect(mock.dispatch).toHaveBeenCalledOnce();
   expect(mock.acknowledge).toHaveBeenCalledOnce();
-  await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(failed); });
+  await act(() => { expect(consumeIncomingShareBatch('share-1')).toBe(false); });
 });
 
 it('disables offline companions, offline device groups, and omits cached tasks from offline computers', async () => {
@@ -320,6 +322,25 @@ it('returns to an already-open new-task screen without overwriting its route par
   expect(mock.dismissTo).toHaveBeenCalledExactlyOnceWith('/sessions/new');
 });
 
+it('forwards the params of the nearest new-task screen in the active stack', async () => {
+  mock.readDevices.mockResolvedValue({ devices: [desktop('first'), desktop('second')] });
+  const existingParams = { deviceId: 'second', deviceName: 'second', workingDir: '/repo/current' };
+  mock.routes = [
+    { name: 'sessions/new', params: { deviceId: 'first', workingDir: '/repo/old' } },
+    { name: 'sessions/new', params: existingParams },
+    { name: 'incoming-share' },
+    { name: 'sessions/new', params: { deviceId: 'preloaded' } },
+  ];
+  mock.routeIndex = 2;
+  await act(async () => root.render(el(IncomingShareScreen)));
+  await act(() => (container.querySelector('[data-testid="incomingShare.newTask"]') as HTMLButtonElement).click());
+  expect(mock.select).toHaveBeenCalledWith('share-1', 'new', undefined);
+  expect(mock.dismissTo).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/sessions/new',
+    params: existingParams,
+  });
+});
+
 it('pins the handed-off batch and supports switching between multiple queued shares', async () => {
   const secondAck = vi.fn();
   stageIncomingShareBatch([{ value: 'https://example.invalid/second', shareType: 'url' } as any], secondAck, 'share-2');
@@ -331,7 +352,6 @@ it('pins the handed-off batch and supports switching between multiple queued sha
   expect(queueButton.textContent).toBe('1 / 2');
   expect(container.textContent).toContain('https://example.invalid/second');
 
-  // Switch to the older queued share and back to the newest.
   await act(() => queueButton.click());
   expect(queueButton.textContent).toBe('2 / 2');
   expect(container.textContent).toContain('https://example.invalid/shared');
@@ -412,16 +432,12 @@ it('sorts pinned tasks first, then awaiting and running tasks ahead of idle task
   ]);
 });
 
-it('explicitly cancels via header action and surfaces an inline retry message when native discard fails', async () => {
+it('explicitly cancels via header action and dismisses without trapping even when native discard fails', async () => {
   mock.readDevices.mockResolvedValue({ devices: [] });
   mock.acknowledge.mockImplementationOnce(() => { throw new Error('INCOMING_SHARE_ACK_FAILED'); });
   await act(async () => root.render(el(IncomingShareScreen)));
   const cancelButton = container.querySelector('[data-testid="incomingShare.cancel"]') as HTMLButtonElement;
   expect(cancelButton).toBeTruthy();
-  await act(() => cancelButton.click());
-  expect(mock.back).not.toHaveBeenCalled();
-  expect(container.querySelector('[data-testid="incomingShare.releaseError"]')?.textContent).toBe('composer.attachments.tryAgain');
-
   await act(() => cancelButton.click());
   expect(mock.back).toHaveBeenCalledOnce();
   expect(container.querySelector('[data-testid="incomingShare.releaseError"]')).toBeNull();

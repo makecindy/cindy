@@ -37,9 +37,7 @@ export interface RemoteDaemonBridgeClientOptions {
   rootDir: string;
   kind: 'desktop' | 'host';
   appVersion: string;
-  /** Same-account business capabilities supported by this attached upstream. */
   capabilities?: string[];
-  /** Dispatches non-remote-desktop remote RPCs forwarded by the Remote Daemon. */
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
   loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
   onInboundLinkAccepted?: (link: DaemonInboundLinkSnapshot) => void;
@@ -61,6 +59,18 @@ export interface RemoteDaemonBridgeClientOptions {
   onUpgradeStateChanged?: (upgrade: UpgradeStateSnapshot) => void;
   onEdgeStateChanged?: (edge: RemoteDaemonEdgeState) => void;
   onDisconnected?: (reason: string) => void;
+}
+
+interface OutboundDeliveryState {
+  requestWritten?: boolean;
+  preSendApproved?: boolean;
+  preSendRefusedBeforeApproval?: boolean;
+}
+
+function outboundRequestInFlight(state: OutboundDeliveryState, reportedWrite?: boolean): boolean {
+  if (state.requestWritten || reportedWrite) return true;
+  if (reportedWrite === false) return false;
+  return !(state.preSendRefusedBeforeApproval && !state.preSendApproved);
 }
 
 function assertLoopbackUrl(rawUrl: string): URL {
@@ -108,14 +118,6 @@ export async function waitForBridgeConnect<Bridge>(connect: () => Promise<Bridge
   return null;
 }
 
-/**
- * Pure-Node upstream bridge client shared by Cindy Desktop and cindy-host.
- *
- * Connects to the independent Cindy Remote Daemon over authenticated loopback
- * HTTP/WebSocket, handles forwarded business RPCs, signals `prepare-app-upgrade`
- * right before Cindy exits to upgrade (so remote desktop NEVER disconnects),
- * and stages newer daemon releases (which wait until zero viewers are connected).
- */
 export class RemoteDaemonBridgeClient {
   private readonly options: RemoteDaemonBridgeClientOptions;
   private endpoint: DaemonEndpointRecord | null = null;
@@ -127,6 +129,7 @@ export class RemoteDaemonBridgeClient {
   private upgradeSnapshot: UpgradeStateSnapshot | null = null;
   private edgeState: RemoteDaemonEdgeState | null = null;
   private connectionEpoch = 0;
+  private daemonSupportsOutboundPreSendCheck = false;
   private readonly inboundLinks = new Map<string, DaemonInboundLinkSnapshot>();
   private readonly presenceSnapshots = new Map<string, PresenceSnapshot>();
   private readonly pendingOutbound = new Map<
@@ -135,7 +138,9 @@ export class RemoteDaemonBridgeClient {
       resolve: (value: unknown) => void;
       reject: (err: Error) => void;
       timer: ReturnType<typeof setTimeout>;
-    }
+      preSend?: () => void;
+      onRequestWritten?: () => void;
+    } & OutboundDeliveryState
   >();
   private intentionalDisconnect = false;
 
@@ -246,6 +251,7 @@ export class RemoteDaemonBridgeClient {
           this.activeRemoteDesktop = msg.activeRemoteDesktop;
           this.upgradeSnapshot = msg.upgrade;
           this.connectionEpoch = typeof msg.connectionEpoch === 'number' ? msg.connectionEpoch : 0;
+          this.daemonSupportsOutboundPreSendCheck = msg.outboundPreSendCheck === true;
           this.inboundLinks.clear();
           for (const link of msg.inboundLinks ?? []) {
             this.inboundLinks.set(link.srcDeviceId, link);
@@ -307,22 +313,67 @@ export class RemoteDaemonBridgeClient {
           });
           return;
         }
+        if (msg.type === 'outbound-request-written') {
+          const waiter = this.pendingOutbound.get(msg.id);
+          if (waiter) {
+            waiter.requestWritten = true;
+            waiter.onRequestWritten?.();
+          }
+          return;
+        }
+        if (msg.type === 'outbound-pre-send-check') {
+          const waiter = this.pendingOutbound.get(msg.id);
+          if (!waiter?.preSend) {
+            this.send({
+              type: 'outbound-pre-send-check-result',
+              checkId: msg.checkId,
+              ok: false,
+              errorCode: 'LINK_NOT_OPEN',
+              error: 'Outbound caller is no longer active',
+            });
+            return;
+          }
+          try {
+            waiter.preSend();
+            waiter.preSendApproved = true;
+            this.send({
+              type: 'outbound-pre-send-check-result',
+              checkId: msg.checkId,
+              ok: true,
+            });
+          } catch (err) {
+            if (!waiter.preSendApproved) waiter.preSendRefusedBeforeApproval = true;
+            this.send({
+              type: 'outbound-pre-send-check-result',
+              checkId: msg.checkId,
+              ok: false,
+              ...(err instanceof DeviceLinkError ? { errorCode: err.code } : {}),
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return;
+        }
         if (msg.type === 'outbound-open-link-result' || msg.type === 'outbound-invoke-result') {
           const waiter = this.pendingOutbound.get(msg.id);
           if (!waiter) return;
           this.pendingOutbound.delete(msg.id);
           clearTimeout(waiter.timer);
+          if (msg.type === 'outbound-invoke-result' && msg.requestWritten === true) waiter.onRequestWritten?.();
+          const inFlight = msg.type !== 'outbound-invoke-result' || outboundRequestInFlight(waiter, msg.requestWritten);
           if (msg.ok) {
             waiter.resolve(msg.result);
           } else if (typeof msg.errorCode === 'string' && msg.errorCode) {
             waiter.reject(
-              new DeviceLinkError(
+              Object.assign(new DeviceLinkError(
                 msg.errorCode as DeviceLinkErrorCode,
                 msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED',
-              ),
+              ), waiter.onRequestWritten ? { inFlight } : {}),
             );
           } else {
-            waiter.reject(new Error(msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'));
+            waiter.reject(waiter.onRequestWritten
+              ? Object.assign(new DeviceLinkError('NOT_CONNECTED', msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'),
+                { inFlight })
+              : new Error(msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'));
           }
           return;
         }
@@ -361,6 +412,7 @@ export class RemoteDaemonBridgeClient {
       ws.once('close', (code, reasonBuf) => {
         clearTimeout(timer);
         this.connected = false;
+        this.daemonSupportsOutboundPreSendCheck = false;
         this.inboundLinks.clear();
         this.presenceSnapshots.clear();
         this.rejectPendingOutbound('Remote daemon bridge closed');
@@ -402,45 +454,78 @@ export class RemoteDaemonBridgeClient {
     for (const [id, waiter] of this.pendingOutbound) {
       this.pendingOutbound.delete(id);
       clearTimeout(waiter.timer);
-      waiter.reject(new DeviceLinkError('NOT_CONNECTED', message));
+      waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', message),
+        waiter.onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
     }
   }
 
   private sendOutboundRequest<T>(
     message: Extract<UpstreamToDaemonMessage, { type: 'outbound-open-link' | 'outbound-invoke' }>,
     timeoutMs: number,
+    preSend?: () => void,
+    onRequestWritten?: () => void,
   ): Promise<T> {
+    if (preSend) {
+      try {
+        preSend();
+      } catch (err) {
+        return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
     if (!this.isConnected || !this.ws) {
       return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'Remote daemon bridge is not connected'));
     }
+    if (preSend && !this.daemonSupportsOutboundPreSendCheck) {
+      return Promise.reject(
+        new DeviceLinkError(
+          'VERSION_MISMATCH',
+          'Remote daemon does not support outbound pre-send authorization checks',
+        ),
+      );
+    }
+    const outboundMessage = preSend ? { ...message, requirePreSend: true } : message;
     return new Promise<T>((resolve, reject) => {
       const waitMs = Math.max(timeoutMs + 2_000, 10_000);
       const timer = setTimeout(() => {
-        if (!this.pendingOutbound.delete(message.id)) return;
-        reject(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'));
+          const waiter = this.pendingOutbound.get(outboundMessage.id);
+          if (!waiter) return;
+          this.pendingOutbound.delete(outboundMessage.id);
+          reject(Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Remote daemon outbound request timed out'),
+            onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
       }, waitMs);
       timer.unref?.();
-      this.pendingOutbound.set(message.id, {
+      this.pendingOutbound.set(outboundMessage.id, {
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
+        ...(preSend ? { preSend } : {}),
+        ...(onRequestWritten ? { onRequestWritten: (() => {
+          let notified = false;
+          return () => {
+            if (notified) return;
+            notified = true;
+            try { onRequestWritten(); } catch { }
+          };
+        })() } : {}),
       });
       try {
-        this.ws!.send(JSON.stringify(message), (err) => {
+        this.ws!.send(JSON.stringify(outboundMessage), (err) => {
           if (!err) return;
-          const waiter = this.pendingOutbound.get(message.id);
+          const waiter = this.pendingOutbound.get(outboundMessage.id);
           if (!waiter) return;
-          this.pendingOutbound.delete(message.id);
+          this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
-          waiter.reject(new DeviceLinkError('NOT_CONNECTED', err.message));
+          waiter.reject(Object.assign(new DeviceLinkError('NOT_CONNECTED', err.message),
+            onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}));
         });
       } catch (err) {
-        const waiter = this.pendingOutbound.get(message.id);
+        const waiter = this.pendingOutbound.get(outboundMessage.id);
         if (waiter) {
-          this.pendingOutbound.delete(message.id);
+          this.pendingOutbound.delete(outboundMessage.id);
           clearTimeout(waiter.timer);
           waiter.reject(
-            new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
+            Object.assign(new DeviceLinkError('NOT_CONNECTED', err instanceof Error ? err.message : String(err)),
+              onRequestWritten ? { inFlight: outboundRequestInFlight(waiter) } : {}),
           );
         }
       }
@@ -451,6 +536,7 @@ export class RemoteDaemonBridgeClient {
     targetDeviceId: string,
     payload: LinkOpenPayload,
     timeoutMs = 30_000,
+    options?: { preSend?: () => void },
   ): Promise<LinkAcceptPayload> {
     return this.sendOutboundRequest<LinkAcceptPayload>(
       {
@@ -461,6 +547,7 @@ export class RemoteDaemonBridgeClient {
         timeoutMs,
       },
       timeoutMs,
+      options?.preSend,
     );
   }
 
@@ -468,16 +555,20 @@ export class RemoteDaemonBridgeClient {
     targetDeviceId: string,
     payload: InvokePayload,
     timeoutMs = 30_000,
+    options?: { preSend?: () => void; onRequestWritten?: () => void },
   ): Promise<InvokeResultPayload> {
     return this.sendOutboundRequest<InvokeResultPayload>(
       {
         type: 'outbound-invoke',
+        ...(options?.onRequestWritten ? { trackRequestWritten: true } : {}),
         id: crypto.randomUUID(),
         targetDeviceId,
         payload,
         timeoutMs,
       },
       timeoutMs,
+      options?.preSend,
+      options?.onRequestWritten,
     );
   }
 
@@ -494,10 +585,6 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'settings-sync', settings });
   }
 
-  /**
-   * Push revocable, remote-connection-only edge authorization to the daemon.
-   * Also supports synchronous HTTP confirmation via `configureEdge()`.
-   */
   syncEdgeConfig(config: RemoteDaemonEdgeConfig): void {
     this.send({ type: 'edge-config-sync', config });
   }
@@ -554,9 +641,6 @@ export class RemoteDaemonBridgeClient {
     ownerStamp?: PushOwnerStamp,
   ): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    // Reject frames the daemon's Device Link edge would refuse before they cross
-    // the bridge: the producer's existing compaction/recovery path runs on this
-    // synchronous throw, and a best-effort push can never crash the daemon.
     const message: UpstreamToDaemonMessage = {
       type: 'push',
       targetDeviceId,
@@ -577,7 +661,6 @@ export class RemoteDaemonBridgeClient {
     this.ws.send(text);
   }
 
-  /** Phone system notification forwarded to the daemon-owned edge. */
   sendNotify(payload: NotifyPayload): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     this.send({ type: 'notify', payload });
@@ -588,10 +671,6 @@ export class RemoteDaemonBridgeClient {
     this.send({ type: 'network-changed' });
   }
 
-  /**
-   * Notify the Remote Daemon that Cindy Desktop / cindy-host is about to exit
-   * for an upgrade. The daemon keeps all remote desktop sessions 100% live!
-   */
   prepareForAppUpgrade(targetAppVersion: string): void {
     this.send({ type: 'prepare-app-upgrade', targetAppVersion });
   }

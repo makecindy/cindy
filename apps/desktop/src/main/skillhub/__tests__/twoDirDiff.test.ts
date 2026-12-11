@@ -31,7 +31,6 @@ describe('computeTwoDirDiff', () => {
     await write(newDir, 'scripts/run.sh', 'echo hi');
 
     const changes = await computeTwoDirDiff(null, newDir);
-    // 排序是 localeCompare(大小写不敏感),按 path→kind map 断言避免依赖 locale 顺序
     expect(Object.fromEntries(changes.map((c) => [c.path, c.kind]))).toEqual({
       'SKILL.md': 'added',
       'scripts/run.sh': 'added',

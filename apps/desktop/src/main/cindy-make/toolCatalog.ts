@@ -2,10 +2,6 @@ import type { ToolArtifact } from '../managed-tools/types.js';
 import type { MakeToolId } from '../../shared/cindyMakeDoctor.js';
 import { isSupportedMakeHost } from './doctor.js';
 
-/** Pinned publisher artifacts. URLs, hashes and layouts are never supplied by Renderer.
- * Node: nodejs.org SHASUMS256.txt; other hashes: publisher release asset digests.
- * Refresh these together with the repository's engine/packageManager requirements.
- */
 export interface MakeToolArtifact extends ToolArtifact {
   id: MakeToolId;
 }
@@ -60,8 +56,6 @@ export function makeToolCatalog(platform: string, arch: string): MakeToolArtifac
   const windows = platform === 'win32';
   const nodeDir = `node-v22.23.2-${windows ? 'win' : platform}-${arch}`;
   const nodeFormat = windows ? 'zip' : 'tar.gz';
-  // The publisher no longer ships an Intel Mac standalone executable.
-  // Its official Node package runs under the same managed Node as the build.
   const pnpmNodePackage = platform === 'darwin' && arch === 'x64';
   const lfsPlatform = windows ? 'windows' : platform;
   const lfsFormat = platform === 'linux' ? 'tar.gz' : 'zip';
@@ -106,7 +100,6 @@ export function makeToolCatalog(platform: string, arch: string): MakeToolArtifac
       executable: `git-lfs-3.8.0/git-lfs${windows ? '.exe' : ''}`,
     },
   ];
-  // macOS Git is supplied by CLT; Linux Git by the distribution's package manager.
   if (windows)
     artifacts.unshift({
       id: 'git',

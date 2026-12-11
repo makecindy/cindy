@@ -11,7 +11,6 @@ import { GroupReactionFixture } from './GroupReactionFixture';
 import type { BotGroupMemberView, BotGroupMessageView, ChatReactor } from '../../../../shared/botGroupChat';
 
 const mocks = vi.hoisted(() => ({ react: vi.fn(), reactors: vi.fn(), ownerCurrent: true }));
-// Interpolating stand-in so the assertions read the composed label, not bare keys.
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' },
   t: (key: string, o?: Record<string, unknown>) => {
     const name = key.replace('bots.groupChat.server.', '');
@@ -38,7 +37,6 @@ const members = [
   member('a', 'Dash', 'https://example.test/dash.png'),
   member('c1', 'Cindy (Chris)', 'https://example.test/cindy-chris.png'),
   member('c2', 'Cindy (Dana)', 'https://example.test/cindy-dana.png'),
-  // A different actor with the same display name must never lend its picture.
   member('z2', 'Zoe', 'https://example.test/other-zoe.png'),
   member('z', 'Zoe'),
 ];
@@ -48,7 +46,6 @@ const actions = (reactions: BotGroupMessageView['reactions'], props: {
   reactionReads?: ChatReactionReads; onChanged?: () => void; groupId?: string;
 } = {}) =>
   <GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" message={message(reactions)} members={members} onChanged={vi.fn()} {...props} />;
-// The message toolbar expects the app-level tooltip provider.
 const render = (ui: ReactNode) => {
   const view = renderUI(<Tooltip.Provider>{ui}</Tooltip.Provider>);
   return { ...view, rerender: (next: ReactNode) => view.rerender(<Tooltip.Provider>{next}</Tooltip.Provider>) };
@@ -86,9 +83,7 @@ it('puts the latest addition first and keeps that order through timeline echoes'
   expect(mocks.react).toHaveBeenCalledTimes(4);
 });
 
-// Tier: component. A quick pick must follow the user's taps across messages, even if replies arrive backwards.
 it('orders six quick reactions after a clock rollback, even when writes finish out of order', async () => {
-  // Six shortcuts saved before a restart and a backwards correction of the system clock.
   const key = 'cindy.group-reactions.recent.v1.quick-reaction-owner';
   const ahead = Date.now() + 86_400_000;
   localStorage.setItem(key, JSON.stringify(['👍', '❤️', '😂', '🎉', '👀', '🙏'].map((emoji, i) => ({ emoji, usedAt: ahead - i }))));
@@ -120,7 +115,6 @@ it('orders six quick reactions after a clock rollback, even when writes finish o
   }
 });
 
-// Tier: component. Both windows can have the same future-dated history when the wall clock rolls back.
 it.each(['in order', 'reversed', 'concurrent'])('restores cross-window tap order after a clock rollback with %s receipts', async receipts => {
   const locks = new Map<string, Promise<unknown>>();
   vi.stubGlobal('navigator', { locks: { request<T>(key: string, write: () => Promise<T>) {
@@ -154,7 +148,6 @@ it.each(['in order', 'reversed', 'concurrent'])('restores cross-window tap order
   }
 });
 
-// Tier: component. Navigation drops an unsent undo, so the accepted in-flight addition must appear in the next picker.
 it('keeps the accepted addition when leaving a group discards a queued undo', async () => {
   setDataOwnerGeneration('quick-reaction-navigation');
   try {
@@ -182,7 +175,6 @@ describe('reaction avatars', () => {
     ] });
     render(actions([{ emoji: '👍', count: 3, me: true }]));
     expect(mocks.reactors).toHaveBeenCalledWith({ groupId: 'room', messageId: 'root', emoji: '👍' });
-    // The current actor first; same-name companions keep their own avatars.
     await waitFor(() => expect(images()).toEqual([
       'https://example.test/dash.png', 'https://example.test/cindy-chris.png', 'https://example.test/cindy-dana.png',
     ]));
@@ -199,12 +191,10 @@ describe('reaction avatars', () => {
     });
     mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     render(actions([{ emoji: '👍', count: 1, me: false }]));
-    // Off-screen history badges keep their slots without reading.
     expect(avatars()?.children).toHaveLength(1);
     expect(mocks.reactors).not.toHaveBeenCalled();
     act(() => observers.forEach(notify => notify([{ isIntersecting: true }])));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
-    // Scrolling away and back does not re-read the same reaction state.
     act(() => observers.forEach(notify => notify([{ isIntersecting: false }])));
     act(() => observers.forEach(notify => notify([{ isIntersecting: true }])));
     expect(mocks.reactors).toHaveBeenCalledTimes(1);
@@ -239,7 +229,6 @@ describe('reaction avatars', () => {
     mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('x', null), reactor('f', 'Ada', { formerMember: true }), reactor('z', 'Zoe')] });
     render(actions([{ emoji: '👍', count: 3, me: false }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 3: Zoe, Ada (left), and 1 unavailable'));
-    // No member record: initials only, never a borrowed picture or invented name.
     expect(images()).toEqual([]);
     expect(avatars()?.textContent).toBe('ZA?');
   });
@@ -249,7 +238,6 @@ describe('reaction avatars', () => {
     mocks.reactors.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
       .mockResolvedValueOnce({ ok: true, reactors: [reactor('a', 'Dash', { isSelf: true }), reactor('z', 'Zoe')] });
     const view = render(actions([{ emoji: '👍', count: 1, me: false }]));
-    // A remote add arrives before the first read settles.
     view.rerender(actions([{ emoji: '👍', count: 2, me: true }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 2: You and Zoe'));
     await act(async () => { resolveFirst({ ok: true, reactors: [reactor('z', 'Zoe')] }); });
@@ -263,7 +251,6 @@ describe('reaction avatars', () => {
     const view = render(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={members} onChanged={vi.fn()}
       reactionRevision={3} message={message([{ emoji: '👍', count: 1, me: false }])} />);
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
-    // Zoe removed 👍 and Chris's companion added it: same count and `me`, a new room reaction revision.
     view.rerender(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={members} onChanged={vi.fn()}
       reactionRevision={4} message={message([{ emoji: '👍', count: 1, me: false }])} />);
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Cindy (Chris)'));
@@ -274,7 +261,6 @@ describe('reaction avatars', () => {
     mocks.reactors.mockResolvedValue({ ok: true, reactors: [reactor('z', 'Zoe')] });
     const view = render(actions([{ emoji: '👍', count: 1, me: false }]));
     await waitFor(() => expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe'));
-    // Zoe leaves; her reaction stays and the member list no longer has her.
     view.rerender(<GroupReactionFixture pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} shareScope="group:room" groupId="room" members={members.filter(m => m.actorId !== 'z')}
       onChanged={vi.fn()} message={message([{ emoji: '👍', count: 1, me: false }])} />);
     expect(badge().getAttribute('aria-label')).toBe('👍 · 1: Zoe (left)');

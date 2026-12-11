@@ -115,7 +115,6 @@ describe('repairSchemaDrift', () => {
   it('does not back up when metadata drift has no physical schema repair actions', async () => {
     const db = createBetterSqliteDatabase(':memory:');
     try {
-      // 先构造完整物理 schema；上层即使仍检测到 migration-history drift，也不应备份。
       expect(repairSchemaDrift(db).residual).toEqual([]);
       const backup = vi.fn(async () => '/tmp/should-not-exist');
 
@@ -186,10 +185,6 @@ describe('repairSchemaDrift', () => {
     }
   });
 
-  // 回归(2026-06-22 事故):并发 ensureReady 在 await backupDb 期间把 _db 置 null,
-  // 旧路径把 null/已关闭的连接传进来,每张表 db.prepare 抛 TypeError,被误判成 21 个
-  // residual → 触发 nuke 删掉一个完好的 340MB 库。null/closed 是基础设施错误,绝不能
-  // 产出 residual。
   it('returns an empty report (never residual) when db handle is null', () => {
     const report = repairSchemaDrift(null as unknown as Database.Database);
     expect(report.repaired).toEqual([]);
@@ -201,7 +196,6 @@ describe('repairSchemaDrift', () => {
     db.close();
     expect(db.open).toBe(false);
 
-    // 不能抛错,也不能产出 residual —— 否则上层会拿着这堆 residual 弹 nuke 对话框。
     const report = repairSchemaDrift(db);
     expect(report.repaired).toEqual([]);
     expect(report.residual).toEqual([]);
@@ -210,7 +204,6 @@ describe('repairSchemaDrift', () => {
   it('records residual when a missing partial index cannot be recreated', () => {
     const db = createBetterSqliteDatabase(':memory:');
     try {
-      // 两条 active 记录共享同一个 lead_session_id，会让 partial unique index 创建失败。
       db.exec(`
         CREATE TABLE orca_teams (
           id TEXT PRIMARY KEY,

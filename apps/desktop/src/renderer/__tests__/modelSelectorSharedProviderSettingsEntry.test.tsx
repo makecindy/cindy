@@ -1,14 +1,9 @@
 // @vitest-environment jsdom
-/**
- * 模型面板底部「配置模型」：本机目录与分享来的供应商显示，点分享来的供应商时带上分享 id，
- * 设置页直接选中那一条(provider-sharing.md §5.2)。自己其他电脑与被控电脑上的目录要到那台电脑上改，不显示。
- */
 import type { ModelSelectorContentBaseProps } from '../components/new-chat/ModelSelector';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -182,8 +177,6 @@ afterEach(() => {
 });
 
 describe('模型面板底部「配置模型」', () => {
-  // Unit / #10826: a known share with no cached catalog must expose retry and
-  // recover selection. Existing fixtures only exercised already-loaded shares.
   it.each([undefined, 'device-b'])('keeps a first-load failed share browsable and retries on its catalog host (%s)', async (catalogHostDeviceId) => {
     catalogs.shareError = 'share catalog unavailable';
     const membership = Promise.withResolvers<{ ok: true }>();
@@ -217,9 +210,6 @@ describe('模型面板底部「配置模型」', () => {
       providerId: 's-shared', modelId: 's-model', agentDevice: share,
     }));
   });
-  // Gap (2026-11-23 real run): once the sharer's computer went offline its provider read as
-  // disconnected, the share had no listed models and vanished from the rail, coming back with the
-  // owner's presence. Minimal input: an active share whose owner is offline and provider disconnected.
   it('keeps a share whose owner computer is offline in the rail and explains it instead of an empty list', async () => {
     catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: false }];
     shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',
@@ -231,8 +221,6 @@ describe('模型面板底部「配置模型」', () => {
     expect(screen.queryByText('newChat.modelSelector.search.noResults')).toBeNull();
   });
 
-  // Review (#12246): keeping an offline share must not bring back a share its owner hid from the
-  // picker. Minimal input: the same offline share, with its provider marked hidden.
   it('does not bring a hidden share back into the rail while its owner computer is offline', () => {
     catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: false, hidden: true }];
     shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',

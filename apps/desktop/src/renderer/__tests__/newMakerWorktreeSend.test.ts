@@ -15,14 +15,11 @@ const sessionViewSource = readFileSync(
 
 describe('NewMakerDraftRoute worktree send flow', () => {
   it('enters a real session before creating the worktree in the background', () => {
-    // 发送门已保证用户勾选时资格就绪；副作用分支仍以勾选 + baseRepo 双重防御。
     const worktreeBranch = source.indexOf(
       'if (!isRemoteProjectDraft && wt.enabled && wt.baseRepo) {',
     );
     const createSession = source.indexOf('const newSession = await createSession', worktreeBranch);
     const touchUserSend = source.indexOf('sessionService.touchUserSend', createSession);
-    // worktree 创建期的视觉反馈走 worktreeCreationStore(由 CCAgentSessionView 底部
-    // workingDir chip 行订阅渲染),不再插 chat-stream SystemCard。
     const statusCard = source.indexOf('worktreeCreationStore.set(newSession.id', touchUserSend);
     const navigate = source.indexOf('navigate(`/cc-agent/$' + '{newSession.id}`', statusCard);
     const worktreeCreate = source.indexOf('window.electronAPI.worktreeCreate', navigate);
@@ -45,16 +42,10 @@ describe('NewMakerDraftRoute worktree send flow', () => {
   });
 
   it('lets a confirmed-ineligible directory create a plain session while keeping the ON memory', () => {
-    // 2026-08-07 裁决:探测成功且确认不合格(非 git / 无 git / 已在 worktree 内)时,
-    // 勾选记忆不生效——发送 / Goal 门、worktree 副作用分支全部按普通会话放行;
-    // confirmedIneligible === null(探测中 / 失败)必须仍走 fail closed。
-    // Send 门与 Goal 门各有一处放行条件;Goal 的本地 worktree 使用点同样排除。
     expect(
       source.match(/&& selectedWorktree\.confirmedIneligible !== true/g)?.length ?? 0,
     ).toBeGreaterThanOrEqual(3);
-    // device-link 预创建两条路径(Send / Goal)同样不得对确认不合格目录发起 worktree:create。
     expect(source).toContain('wt.confirmedIneligible !== true');
-    // 确认态来源:WorktreeChipsRow 的探测回包,null 表示未确认。
     expect(source).toContain('const [wtConfirmedIneligible, setWtConfirmedIneligible]');
     expect(source).toContain('onConfirmedIneligibleChange={handleWtConfirmedIneligibleChange}');
   });
@@ -94,8 +85,6 @@ describe('NewMakerDraftRoute worktree send flow', () => {
   });
 
   it('uses the current checkout as the safe source when branch discovery is not ready', () => {
-    // Remote two-step creation (built-in and plugin engines) moved to precreateRemoteDraftWorktree,
-    // whose 'HEAD' fallback is exercised in remotePrecreatedWorktree.test.ts.
     expect(source.match(/sourceBranch: wt\.sourceBranch\.trim\(\) \|\| 'HEAD'/g)).toHaveLength(1);
     expect(source).not.toContain("sourceBranch: wt.sourceBranch.trim() || 'main'");
   });
@@ -114,7 +103,10 @@ describe('NewMakerDraftRoute worktree send flow', () => {
 
   it('treats remote session creation as committed before the shared non-blocking handoff', () => {
     const remoteSessionId = source.search(/const remoteSessionId\s*=\s*created\.sessionId/);
-    const commitPoint = source.indexOf('remoteSessionId 到手就是**提交点**', remoteSessionId);
+    const commitPoint = source.indexOf(
+      'const remoteSendWorkingDir = created.workDir ?? remoteWorkingDir;',
+      remoteSessionId,
+    );
     const handoff = source.indexOf('commitRemoteSessionHandoff({', commitPoint);
     const pendingHandoff = source.indexOf('setPending(remoteSessionId', handoff);
 
@@ -183,9 +175,6 @@ describe('NewMakerDraftRoute worktree send flow', () => {
     expect(silentCatch).toBeGreaterThan(handoff);
   });
 
-  // Reconnect/default preservation is exercised through the production hooks
-  // in remoteDraftDefaultsCache.test.tsx, rather than source ordering.
-
   it('does not auto-send if the prepared session is no longer active', () => {
     const worktreeCreate = source.indexOf('window.electronAPI.worktreeCreate');
     const latestSession = source.indexOf(
@@ -203,8 +192,6 @@ describe('NewMakerDraftRoute worktree send flow', () => {
   });
 
   it('guards worktree handoff before slash commands can start in the base directory', () => {
-    // Cross-entry race guard: hardware sends can bypass the composer button. A slash
-    // command must not dispatch before the original input has reached the worktree.
     const handleSend = sessionViewSource.indexOf('const handleSend = useCallback(');
     const sendGuard = sessionViewSource.indexOf('if (sessionHandoffPreparing) return false;', handleSend);
     const dispatch = sessionViewSource.indexOf('await maybeDispatchDesktopSlashCommand(', handleSend);

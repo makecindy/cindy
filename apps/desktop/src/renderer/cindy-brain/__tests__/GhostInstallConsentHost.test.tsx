@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import type { ReactNode } from 'react';
 import { HOST_UI_POSITIONS, type GhostHostUi, type GhostHostUiSetting } from '@cindy/plugin-protocol';
 
@@ -9,10 +11,12 @@ import { GhostInstallConsentContent, GhostInstallConsentHost } from '../GhostIns
 import { GhostConfirmDialogHost } from '../GhostConfirmDialogHost';
 import { ghostPermissionProjectionKey, ghostHostUiPermissionItems, ghostPermissionItems, type GhostManifest } from '../../../shared/ghost';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), confirmThree: vi.fn(), toastError: vi.fn() }));
+
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError } }));
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
-  useConfirmDialog: () => ({ confirm: mocks.confirm }),
+  useConfirmDialog: () => ({ confirm: mocks.confirm, confirmThree: mocks.confirmThree }),
 }));
 
 vi.mock('react-i18next', async () => {
@@ -46,7 +50,6 @@ const HOST = {
   labelArgs: { host: 'upload.weather.test' },
 };
 
-// Use the real manifest projection so new supported fields cannot disappear in copy.
 function hostPermissionText(host: GhostHostUi, subject: string): string {
   const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
     tools: [{ name: 'refresh', description: 'Refresh items' }],
@@ -95,8 +98,33 @@ describe('GhostInstallConsentHost', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  // Node Host can retract a dialog when its controller disconnects or plugin
-  // stops. A late UI promise must answer false, even after it yielded true.
+  it('shows failure of a scheduled update only for the current desktop owner', () => {
+    type Listener = Parameters<typeof window.electronAPI.pluginMarket.onInstallProgress>[0];
+    let listener: Listener | undefined;
+    const unsubscribe = vi.fn();
+    const onInstallProgress = (callback: Listener) => {
+      listener = callback;
+      return unsubscribe;
+    };
+    Object.assign(window.electronAPI, { pluginMarket: { onInstallProgress } });
+    mocks.toastError.mockClear();
+    setDataOwnerGeneration('owner', 3);
+    try {
+      const view = render(<GhostInstallConsentHost />);
+      const push = { pluginId: 'demo', download: initialDownloadProgress('failed'), deferredFailurePluginName: 'Demo' };
+      listener?.(push);
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 2 });
+      listener?.({ pluginId: 'other', download: push.download }, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      listener?.(push, { dataOwnerId: 'owner', ownerGeneration: 3 });
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('settings.ghosts.toast.scheduledUpdateFailed:{"name":"Demo"}');
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {
+      ownerTesting.reset();
+    }
+  });
+
   it('retracts a pending Host tool dialog and rejects a late affirmative UI result', async () => {
     let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
     let dismiss: ((payload: { requestId: string }) => void) | undefined;
@@ -113,8 +141,6 @@ describe('GhostInstallConsentHost', () => {
     });
     mocks.confirm.mockImplementation(() => new Promise<boolean>(resolve => { finish = resolve; }));
     render(<GhostConfirmDialogHost />);
-    // Performance regression: mounting the app without any dialog must not add
-    // the new dismissal subscription. Keep it only for an actual pending answer.
     expect(subscribeDismiss).not.toHaveBeenCalled();
     await act(async () => request?.({ requestId: 'command', ghostId: 'demo', ghostName: 'Demo',
       body: 'Run terminal_start', confirmText: null, cancelText: null, danger: false }));
@@ -128,9 +154,40 @@ describe('GhostInstallConsentHost', () => {
     expect(unsubscribeDismiss).toHaveBeenCalledOnce();
   });
 
-  // #9825 / 4560074079: a disconnected browser cannot receive the Host's
-  // dismissal. Existing dismissal tests miss this. Unit: real dialog hosts,
-  // two pending requests (visible/queued), late answers and a fresh connection.
+  it('renders custom host confirm title, multiline body spacing, and destructive button variant', async () => {
+    let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
+    const resolveConfirm = vi.fn(async () => ({ handled: true }));
+    Object.assign(window.electronAPI.ghosts, {
+      onConfirmRequest: (callback: typeof request) => { request = callback; return () => {}; },
+      onConfirmDismissed: () => () => {},
+      resolveConfirm,
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostConfirmDialogHost />);
+    await act(async () => request?.({
+      requestId: 'library-reattach',
+      ghostId: 'xd-feishu',
+      ghostName: 'XD Feishu',
+      title: '接回以前的作品数据？',
+      body: '第一段说明\n\n未知来源提醒',
+      confirmText: '接回',
+      cancelText: '取消',
+      danger: true,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '接回以前的作品数据？',
+        description: '第一段说明\n\n未知来源提醒',
+        textClassName: 'whitespace-pre-line',
+        confirmText: '接回',
+        cancelText: '取消',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('library-reattach', true));
+  });
+
   it.each(['operation', 'permission'] as const)('cancels browser %s dialogs on disconnect without retaining idle observers', async kind => {
     type ConnectionListener = Parameters<NonNullable<typeof window.electronAPI.hostConnection>['onStateChanged']>[0];
     let connection: ConnectionListener | undefined;
@@ -197,9 +254,6 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
-  // #9496 exposed protocol subjects/JSON in consent. Existing tests only cover
-  // ordinary permissions. Unit: render real consent with one host declaration;
-  // presentation must change without mutating the exact approval projection.
   it('explains host permissions without exposing or changing approval subjects', () => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1', kind: 'chip', entry: 'main.js',
       tools: [], mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'page.html' }], tools: {} },
@@ -253,7 +307,7 @@ describe('GhostInstallConsentHost', () => {
   });
 
   it.each([
-    ['capability:context', 'context', 'Read the current task and selected text'],
+    ['capability:context', 'context', 'Read the current session and selected text'],
     ['contribution:header', '{"position":"composer.header","kind":"button","tool":"refresh"}', 'Show a button in the area above the input box'],
     ['capability:appearance', 'appearance', 'Change the declared appearance settings'],
     ['capability:visibility', 'visibility', 'Show or hide the window and declared interface regions'],
@@ -278,7 +332,6 @@ describe('GhostInstallConsentHost', () => {
     }
   });
 
-  // Tool arguments with different types must not look identical when approved.
   it('preserves parameter types and grouping in the readable permission text', () => {
     const values: unknown[] = [
       ['a', 'b'], ['a, b'], 'a, b', { a: { b: 'c' } }, { 'a: b': 'c' }, null, '—',
@@ -385,8 +438,6 @@ describe('GhostInstallConsentHost', () => {
     expect(options.title).toBe('settings.ghosts.installConsent.updateTitle:{"name":"Weather"}');
     expect(options.description).toContain('"from":"1.0.0"');
     expect(options.description).toContain('originCustomMarket');
-    // PR #12684 maintainer review (2026-11-25): the desktop dialog also names the repository the package
-    // comes from; before this change only the market name was shown.
     expect(options.description).toMatch(/originCustomMarket.* · settings\.ghosts\.installConsent\.originRepository:.*github\.com\/acme\/plugins/);
     expect(options.confirmText).toBe('settings.ghosts.installConsent.confirmUpdate');
     render(<>{options.content}</>);
@@ -414,7 +465,7 @@ describe('GhostInstallConsentHost', () => {
     const snapshot = structuredClone(permissions);
     render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1', permissions }} />);
     openFullPermissions();
-    for (const title of ['Device and files', 'Accounts and network', 'Tasks and AI', 'Code and background activity', 'Interface and notifications']) {
+    for (const title of ['Device and files', 'Accounts and network', 'Sessions and AI', 'Code and background activity', 'Interface and notifications']) {
       expect(screen.getByRole('heading', { name: title })).toBeTruthy();
     }
     expect(screen.getByText('settings.ghosts.perm.networkHost:{"host":"api.example.test"}')).toBeTruthy();
@@ -460,8 +511,6 @@ describe('GhostInstallConsentHost', () => {
     expect(riskSection.getAllByRole('listitem')).toHaveLength(1);
   });
 
-  // Install consent §3.1, unit: the old dialog hid the only decision-relevant
-  // capability behind Permissions when the author supplied no description or notes.
   it.each(['install', 'update'] as const)('explains a notification capability without author copy on %s', kind => {
     const previous: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1.0.0',
       kind: 'chip', entry: 'main.js', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } };
@@ -478,8 +527,6 @@ describe('GhostInstallConsentHost', () => {
     expect(screen.queryByRole('heading', { name: 'settings.ghosts.installConsent.retainedRisks' }) !== null).toBe(kind === 'update');
   });
 
-  // Install consent §3.1, unit: native execution, including automatic startup,
-  // shares one consequence. The different ways it starts still matter.
   it.each(['install', 'update', 'update with existing startup'] as const)('states each high-risk consequence once and explains browser access on %s', kind => {
     const manifest: GhostManifest = { schemaVersion: 3, id: 'board', name: 'Board', version: '1.0.0', kind: 'chip', entry: 'main.js',
       node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' }, agent: { hostTools: ['terminal', 'browser'] },
@@ -504,8 +551,6 @@ describe('GhostInstallConsentHost', () => {
     expect(risks.queryAllByText('settings.ghosts.installConsent.riskScopeExpanded')).toHaveLength(kind === 'install' ? 0 : 1);
   });
 
-  // Install consent §3.1, unit: an OAuth account can be understood without
-  // guessing what an unfamiliar provider scope means or dropping the exact value.
   it('keeps the account and destination readable and the exact scope available on demand', () => {
     render(<GhostInstallConsentContent facts={{ kind: 'install', ghostId: 'board', name: 'Board', version: '1',
       permissions: [{ key: 'network:secret:cloud', kind: 'network', labelKey: 'networkSecretOauth',
@@ -519,6 +564,19 @@ describe('GhostInstallConsentHost', () => {
     expect(details?.open).toBe(false);
     fireEvent.click(details!.querySelector('summary')!);
     expect(details?.open).toBe(true);
+  });
+
+  it('keeps retained page addresses inside the expanded permissions on update', () => {
+    const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
+      version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+      unchangedPageBrowserFeatures: [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['worker', 'wasm'] }],
+    }} />);
+    expect(view.container.textContent).toContain('settings.ghosts.perm.pageBrowserFeatureSummary');
+    expect(view.container.textContent).not.toContain('ui://');
+    openFullPermissions();
+    expect(view.container.textContent).toContain('ui://filter');
+    expect(view.container.textContent).toContain('ui://report');
+    expect(screen.getByText('settings.ghosts.perm.pageBrowserFeatureDetail').closest('details')?.open).toBe(false);
   });
 
   it.each(['install', 'update'] as const)('keeps every permission available for %s consent', (kind) => {
@@ -560,8 +618,6 @@ describe('GhostInstallConsentHost', () => {
     await waitFor(()=>expect(resolveInstallConsent).toHaveBeenCalledWith('tasks',true));
   });
 
-  // Shared same-ID packages need a distinct replacement action and accurate
-  // state impact even with no added permissions (unit: real Host, fake Main).
   it.each([false, true])('explains shared replacement without changing source rules (sourceChanged=%s)', async sourceChanged => {
     render(<GhostInstallConsentHost />);
     await act(async () => push?.({
@@ -606,11 +662,6 @@ describe('GhostInstallConsentHost', () => {
     await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('consent-2', false));
   });
 
-  // 生产入口与可观察结果：GhostInstallConsentHost 收到带 runningEngineTurnCount 的更新请求时，
-  // 展示运行中任务中断警告、隐藏空更新说明，并使用「中断任务并更新」确认按钮文案。
-  // Bug／规则依据：2026-12-02 实机故障（更新引擎插件前无运行中任务提示与确认）。
-  // 现有覆盖缺口：既有测试仅覆盖权限变更与来源变更确认，未覆盖 runningEngineTurnCount 呈现。
-  // 最小失败输入与 tier：unit (jsdom)，无新增权限但带 runningEngineTurnCount: 3 的更新请求。
   it('warns about active tasks and updates the confirm button when runningEngineTurnCount is positive', async () => {
     mocks.confirm.mockResolvedValueOnce(true);
     render(<GhostInstallConsentHost />);
@@ -643,11 +694,49 @@ describe('GhostInstallConsentHost', () => {
     contentView.unmount();
     await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith('running-engine-1', true));
   });
+
+  it.each([
+    ['confirm', true, { deferAfterEngineTurns: true }] as const,
+    ['tertiary', true, undefined] as const,
+    ['cancel', false, undefined] as const,
+  ])('offers three-button deferrable dialog and maps %s accurately', async (choice, expectedConfirmed, expectedOpts) => {
+    mocks.confirmThree.mockReset().mockResolvedValueOnce(choice);
+    render(<GhostInstallConsentHost />);
+    await act(async () => {
+      push?.({
+        requestId: `defer-engine-${choice}`,
+        initiator: 'user',
+        origin: 'market',
+        runningEngineTurnCount: 1,
+        allowDeferAfterEngineTurns: true,
+        facts: {
+          kind: 'update',
+          ghostId: 'cindy-antigravity-acp',
+          name: 'Antigravity',
+          version: '0.7.16',
+          previousVersion: '0.7.15',
+          added: [],
+          removed: [],
+          unchangedCount: 2,
+          builtinOauthClientChanged: false,
+        },
+      });
+    });
+    await waitFor(() => expect(mocks.confirmThree).toHaveBeenCalledTimes(1));
+    const options = mocks.confirmThree.mock.calls[0][0];
+    expect(options.confirmText).toBe('settings.ghosts.installConsent.deferUpdateAfterTasks');
+    expect(options.tertiaryText).toBe('settings.ghosts.installConsent.confirmUpdateRunningEngine');
+    const contentView = render(options.content);
+    expect(contentView.container.textContent).toContain('settings.ghosts.installConsent.runningEngineTasksWarningDeferrable');
+    contentView.unmount();
+    if (expectedOpts) {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed, expectedOpts));
+    } else {
+      await waitFor(() => expect(resolveInstallConsent).toHaveBeenCalledWith(`defer-engine-${choice}`, expectedConfirmed));
+    }
+  });
 });
 
-// PR #12731 maintainer review 6057084746 (unit, shared confirmation content): the source-change notice may only ask
-// the user to trust "the repository shown above" when a repository is shown. A local folder, a missing or malformed
-// identity and the official market each get wording that names no repository.
 describe('source-change notice wording', () => {
   const facts = { kind: 'install' as const, ghostId: 'weather', name: 'Weather', version: '2.0.0', permissions: [] };
   it.each([

@@ -1,6 +1,3 @@
-//! Ephemeral physical-input gate, on the user's desktop, never the service's.
-//! No event contents leave this process. Closing stdin or losing its heartbeat
-//! removes both hooks in remote mode; away mode first locks the user session.
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -14,7 +11,7 @@ use windows_sys::Win32::{
 #[derive(Default)]
 struct Gate {
     away: bool,
-    phase: u8, // 0 armed, 1 draining input helper, 2 local dialog
+    phase: u8,
     swallowed: HashSet<u32>,
 }
 impl Gate {
@@ -68,13 +65,10 @@ impl Gate {
 }
 const COMMAND: u32 = WM_APP + 1;
 fn status(word: &str) {
-    // Main may have died: a broken stdout must not prevent the fail-safe lock.
     let _ = writeln!(io::stdout(), "{word}");
     let _ = io::stdout().flush();
 }
 thread_local! { static GATE: RefCell<Gate> = RefCell::new(Gate::default()); }
-// Physical pointer movement wakes the privacy screen's dimmed notice (fixed word `pointer`,
-// at most every two seconds, never a position). It is not presence and never locks.
 thread_local! { static POINTER_AT: Cell<Option<Instant>> = const { Cell::new(None) }; }
 fn pointer_moved() {
     let now = Instant::now();
@@ -141,13 +135,11 @@ unsafe extern "system" fn mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 }
 pub fn run(away: bool) {
     if away && (!crate::desktop::user_desktop_active() || crate::desktop::locked() != Some(false)) {
-        // Main falls back to a real lock instead of claiming a hidden cover works.
         std::process::exit(2);
     }
     GATE.with(|gate| gate.borrow_mut().away = away);
     unsafe {
         let mut message: MSG = std::mem::zeroed();
-        // Create the queue before the stdin reader posts commands to it.
         PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         let thread = GetCurrentThreadId();
         let keyboard_hook =
@@ -221,8 +213,6 @@ pub fn run(away: bool) {
                     break;
                 }
                 if !lock_failed && locking.is_some_and(|at| at.elapsed() > Duration::from_secs(3)) {
-                    // Failure is not permission to expose the unlocked desktop.
-                    // Keep hooks until confirmed lock or an explicit release.
                     lock_failed = true;
                     status("lock-failed");
                 }
@@ -258,12 +248,12 @@ mod tests {
         let mut gate = Gate::default();
         assert_eq!(gate.consume(false, Some(13), true, false), (false, false));
         assert_eq!(gate.consume(true, Some(13), true, false), (true, true));
-        assert_eq!(gate.consume(false, Some(13), false, false), (false, false)); // drain releases
+        assert_eq!(gate.consume(false, Some(13), false, false), (false, false));
         gate.phase = 2;
         assert_eq!(gate.consume(false, Some(13), true, false), (true, false));
-        assert_eq!(gate.consume(true, Some(13), true, false), (true, false)); // held Enter
+        assert_eq!(gate.consume(true, Some(13), true, false), (true, false));
         assert_eq!(gate.consume(true, Some(13), false, false), (true, false));
-        assert_eq!(gate.consume(true, Some(13), true, false), (false, false)); // fresh local press
+        assert_eq!(gate.consume(true, Some(13), true, false), (false, false));
         gate.phase = 0;
         assert_eq!(gate.consume(false, Some(13), true, false), (false, false));
     }
@@ -291,8 +281,6 @@ mod wheel_tests {
 #[cfg(test)]
 mod away_tests {
     use super::Gate;
-    // Persistent covers consume physical input, tolerate drift/releases and only
-    // report the first deliberate press. Agent input passes until locking begins.
     #[test]
     fn away_cover_separates_physical_presence_from_injection() {
         let mut gate = Gate { away: true, ..Gate::default() };

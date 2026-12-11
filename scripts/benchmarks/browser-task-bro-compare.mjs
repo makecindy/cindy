@@ -1,46 +1,4 @@
 #!/usr/bin/env node
-/**
- * Opt-in head-to-head of Cindy's browser MCP entry and bro (https://github.com/xiaotianxt/bro) on the
- * same tasks with the same model. Not a unit test and not part of CI. It produced the numbers in
- * docs/benchmarks/browser-read-2026-11-11/.
- *
- * Both sides are driven by the local `claude` CLI in print mode with only that side's browser tools:
- *   cindy = the production browser MCP entry of --repo (scripts/eval-browser-tasks.mjs --mcp) on its
- *           own headless Chrome, a fresh profile per run;
- *   bro   = a running `bro serve` plus a Chrome that has bro's extension loaded and connected.
- * Tasks: eight read tasks on public websites (answers fetched from the sites' public APIs and pages
- * right before the runs) and five of the fixture tasks served by eval-browser-tasks.mjs --serve.
- * Runs are sequential, the side that goes first alternates per repetition, and every run is kept.
- * The task list here is the one the published numbers were measured with; `--real-sites` in
- * eval-browser-tasks.mjs carries the same eight tasks for Cindy's own before/after runs.
- *
- * Preparing bro (the published runs used 1.4.5, built from source, signed out, isolated):
- *   1. Build the server (`cargo build --release`) and the extension (`extension/dist`).
- *   2. HOME=<empty dir> bro serve                 # writes <empty dir>/.bro/settings.json with a token
- *   3. Start a Chrome with a fresh profile and the extension, for example
- *        chrome --headless=new --user-data-dir=<empty dir> --remote-debugging-port=9377 \
- *          --load-extension=<bro>/extension/dist --use-mock-keychain --password-store=basic \
- *          --disable-features=DisableLoadExtensionCommandLineSwitch,LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets
- *   4. Give the extension the token (a headless Chrome has no Options page to paste it into):
- *        node scripts/benchmarks/browser-task-bro-compare.mjs --set-extension-token 9377 \
- *          --bro-settings <empty dir>/.bro/settings.json
- *      `curl http://127.0.0.1:3500/status` then shows the extension connected.
- *
- * Usage:
- *   node scripts/benchmarks/browser-task-bro-compare.mjs --live --bro-settings <settings.json> \
- *     [--repo <checkout under test>] [--out <dir>] [--model claude-opus-5-5] [--effort medium] \
- *     [--reps-real 3] [--reps-fixture 2] [--only crates,form] [--sides cindy,bro]
- *   --repo defaults to this checkout. Point it at a worktree of an older commit (after `pnpm install`
- *   there) to measure that version; the fixture pages always come from this checkout.
- *   bro is limited to the tools its server marks `bro/default` in their metadata (11 in 1.4.5): the
- *   others are passed to the CLI as --disallowedTools (BRO_HIDDEN_TOOLS below).
- *
- * The bro token is only read from --bro-settings and written to a per-run MCP config that is deleted
- * after the run. Each run costs real usage, so nothing starts without --live.
- *
- * Limits: one harness (Claude Code print mode), one machine and network, small samples, tasks chosen
- * by Cindy. Real sites change and can refuse automation; a failure there is a reason to look.
- */
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -65,9 +23,6 @@ if (sides.some((side) => !['cindy', 'bro'].includes(side))) throw new Error('Inv
 const broToken = sides.includes('bro') || values['set-extension-token']
   ? JSON.parse(readFileSync(values['bro-settings'], 'utf8')).token : null;
 
-// ---------------------------------------------------------------------------------------------
-// --set-extension-token <cdp port>: store bro's token in the extension of a headless Chrome.
-// ---------------------------------------------------------------------------------------------
 if (values['set-extension-token']) {
   const targets = await (await fetch(`http://127.0.0.1:${values['set-extension-token']}/json/list`)).json();
   const worker = targets.find((target) => target.type === 'service_worker' && target.url.endsWith('/service-worker.js'));
@@ -99,7 +54,6 @@ const out = values.out ? path.resolve(values.out) : await fs.mkdtemp(path.join(o
 await fs.mkdir(out, { recursive: true });
 const tsxLoader = (checkout) => pathToFileURL(path.join(checkout, 'node_modules/tsx/dist/loader.mjs')).href;
 
-// Tools bro 1.4.5 does not mark `bro/default`; the model on the bro side only sees the remaining 11.
 const BRO_HIDDEN_TOOLS = ['agent_done', 'browser_batch_run', 'browser_console_capture', 'browser_flow_act', 'browser_flow_finish',
   'browser_flow_observe', 'browser_flow_start', 'browser_network_capture', 'browsers_context', 'click_element', 'computer',
   'debugger_diagnose', 'extensions_pause', 'extensions_resume', 'extensions_status', 'extract_page', 'file_upload', 'fill_element',
@@ -118,9 +72,6 @@ const freePort = () => new Promise((resolve, reject) => {
 const getJson = async (url) => (await fetch(url, { headers: { 'User-Agent': 'browser-bench/1.0' } })).json();
 const version = (tag) => (String(tag).match(/\d+(?:\.\d+)+/) ?? [String(tag)])[0];
 
-// ---------------------------------------------------------------------------------------------
-// Real-site tasks. Ground truth is fetched from public APIs and pages right before the runs.
-// ---------------------------------------------------------------------------------------------
 const REPOS = ['cli/cli', 'astral-sh/uv', 'denoland/deno', 'oven-sh/bun'];
 const truth = {
   releases: Object.fromEntries(await Promise.all(REPOS.map(async (name) =>
@@ -165,7 +116,6 @@ const fixtureCheck = {
   badge: (answers, final) => final.includes(answers.badge.code),
 };
 
-// One fixture server per repetition: fresh random answers and fresh page state.
 async function startFixtures() {
   const child = spawn(process.execPath, ['--import', tsxLoader(root), path.join(root, 'scripts/eval-browser-tasks.mjs'), '--serve'],
     { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -174,7 +124,7 @@ async function startFixtures() {
     const timer = setTimeout(() => reject(new Error('fixture server did not start')), 60_000);
     child.stdout.on('data', (chunk) => {
       buffer += chunk;
-      try { const parsed = JSON.parse(buffer); clearTimeout(timer); resolve(parsed); } catch { /* still printing */ }
+      try { const parsed = JSON.parse(buffer); clearTimeout(timer); resolve(parsed); } catch { }
     });
     child.on('exit', (code) => reject(new Error(`fixture server exited ${code}`)));
   });
@@ -183,7 +133,6 @@ async function startFixtures() {
 
 const SYSTEM = '你是 Cindy，帮助用户完成请求。用中文简洁回答，事实以实际读取的内容为准。';
 
-/** One line per browser call, so a run can be read without opening its stream. */
 function describeCall(side, name, input) {
   const args = input?.args ?? input ?? {};
   const short = name.replace(/^mcp__(cindy_browser|bro)__/, '');
@@ -220,10 +169,9 @@ async function runOne(task, side, repetition) {
     pending += chunk;
     const lines = pending.split('\n');
     pending = lines.pop();
-    for (const line of lines) { if (!line) continue; try { events.push({ at: Date.now(), event: JSON.parse(line) }); } catch { /* partial */ } }
+    for (const line of lines) { if (!line) continue; try { events.push({ at: Date.now(), event: JSON.parse(line) }); } catch { } }
   });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
-  // A run that is still going after six minutes is stuck; it is killed and kept as a failure.
   const timer = setTimeout(() => child.kill('SIGTERM'), 6 * 60_000);
   const exit = await new Promise((resolve) => child.on('close', resolve));
   clearTimeout(timer);
@@ -253,7 +201,6 @@ async function runOne(task, side, repetition) {
     pass: exit === 0 && result?.is_error === false && task.check(final),
     error: exit !== 0 ? `claude exited ${exit}` : result?.is_error ? String(result.subtype ?? 'error') : undefined,
     turns: result?.num_turns ?? null, calls: toolCalls.length, costUsd: result?.total_cost_usd ?? null,
-    // seconds is the CLI's own processing time (start-up excluded); wallSeconds includes start-up.
     seconds: (result?.duration_ms ?? Date.now() - started) / 1000, apiSeconds: (result?.duration_api_ms ?? 0) / 1000, toolSeconds: toolMs / 1000,
     wallSeconds: (Date.now() - started) / 1000,
     inputTokens: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0),
@@ -289,7 +236,6 @@ for (let repetition = 0; repetition < Number(values['reps-fixture']); repetition
 }
 await save();
 
-// Averages count passing runs only; a failed or stuck run shows up in the pass column instead.
 const mean = (list, key) => (list.length ? list.reduce((sum, row) => sum + (row[key] ?? 0), 0) / list.length : NaN);
 console.log('\nkind     side   pass   turns  calls  cost$   seconds');
 for (const kind of ['real', 'fixture']) for (const side of sides) {

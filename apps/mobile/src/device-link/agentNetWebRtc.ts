@@ -1,4 +1,7 @@
-import { AppState } from 'react-native';
+import {
+  getEffectiveAppState,
+  subscribeAppForegroundState,
+} from '@/platform/appForegroundState';
 import {
   AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES, DEFAULT_CLOUDFLARE_STUN_SERVERS, validateAgentNetIceServers,
   type AgentNetIceServer, type AgentNetRtcRuntime, type AgentNetRtcSessionEvents,
@@ -7,7 +10,7 @@ import { REMOTE_DESKTOP_ICE_CONFIG_PATH, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, r
 import { apiFetchRaw } from '@/api/client';
 import { getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { getNativeAgentNetRtc } from '../../modules/cindy-remote-presentation/src';
-import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
+import { getActiveSelfHostedRelay, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
 let nextScope = 0;
 
@@ -18,12 +21,21 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
   if (!native) return undefined;
   const scope = `${++nextScope}:`;
   const sessions = new Map<string, { events: AgentNetRtcSessionEvents; writable: boolean }>();
+  const availabilityListeners = new Set<(available: boolean) => void>();
   let nextHandle = 0, disposed = false;
   let cache: { until: number; servers: readonly AgentNetIceServer[] } | undefined;
   let pending: { abort: AbortController; result: Promise<readonly AgentNetIceServer[]> } | undefined;
+  const isAvailable = () => !disposed && !getActiveSelfHostedRelay() && getEffectiveAppState() === 'active';
+  let lastAvailable = isAvailable();
+  const notifyAvailability = () => {
+    const next = isAvailable();
+    if (next === lastAvailable) return;
+    lastAvailable = next;
+    for (const listener of [...availabilityListeners]) listener(next);
+  };
   const check = () => {
     assertCurrent();
-    if (disposed || getActiveSelfHostedRelay() || AppState.currentState !== 'active') throw new Error('RTC_UNAVAILABLE');
+    if (!isAvailable()) throw new Error('RTC_UNAVAILABLE');
   };
   const checkRelay = async () => {
     check();
@@ -51,8 +63,22 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
     native.rtcSuspend(scope);
     for (const { events } of entries) events.closed('suspended');
   };
-  const appState = AppState.addEventListener('change', state => { if (state === 'background') suspend(); });
+  const appState = subscribeAppForegroundState(state => {
+    if (state === 'background') suspend();
+    notifyAvailability();
+  });
+  const offRelayRoute = typeof subscribeSelfHostedRelayRoute === 'function'
+    ? subscribeSelfHostedRelayRoute(() => {
+      if (getActiveSelfHostedRelay()) suspend();
+      notifyAvailability();
+    })
+    : () => {};
   return {
+    isAvailable,
+    onAvailabilityChanged(cb) {
+      availabilityListeners.add(cb);
+      return () => { availabilityListeners.delete(cb); };
+    },
     loadIceServers() {
       check();
       if (cache && cache.until > Date.now()) return Promise.resolve(cache.servers);
@@ -125,7 +151,10 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
       if (disposed) return;
       disposed = true;
       appState.remove();
+      offRelayRoute();
       listener.remove();
+      notifyAvailability();
+      availabilityListeners.clear();
       suspend();
     },
   } satisfies AgentNetRtcRuntime & { dispose(): void };

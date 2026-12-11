@@ -8,6 +8,7 @@ import type {
   BillingOrderList,
   BillingPaymentHistory,
   BillingPaymentHistoryRecord,
+  BillingRefundRequest,
   BillingPaymentAction,
   BillingPaymentOrder,
   BillingPaymentOrderStatus,
@@ -44,6 +45,7 @@ import { BILLING_CURRENCY } from '../../shared/billingCurrency.js';
 import { isAllowedBillingRedirectUrl, isAllowedStripeBillingPortalUrl } from './paymentRedirect.js';
 
 const MAX_ID_LENGTH = 128;
+export const MAX_PAYMENT_HISTORY_ID_LENGTH = 191;
 const MAX_NAME_LENGTH = 128;
 const MAX_GIFT_SENDER_LENGTH = 80;
 const MAX_CURSOR_LENGTH = 512;
@@ -124,20 +126,12 @@ function decimal(value: unknown): string | null {
   return typeof value === 'string' && DECIMAL_PATTERN.test(value) ? value : null;
 }
 
-/**
- * 去掉字符串末尾的 0。用循环而不是 /0+$/：后者遇到一长串 0 时匹配耗时随长度平方增长
- * （CodeQL「对不受控数据使用多项式正则」）。
- */
 function trimTrailingZeros(value: string): string {
   let end = value.length;
   while (end > 0 && value.charCodeAt(end - 1) === 48) end -= 1;
   return value.slice(0, end);
 }
 
-/**
- * 两个 decimal() 金额是否相等：去掉小数末尾的 0 再比（如 20 与 20.000000000）。
- * DECIMAL_PATTERN 不允许整数部分前导 0，所以只需处理小数部分。
- */
 function sameDecimal(left: string, right: string): boolean {
   const normalize = (value: string) => {
     if (!value.includes('.')) return value;
@@ -147,18 +141,11 @@ function sameDecimal(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
-/**
- * 礼品卡金额（面额、自填范围、单张面额范围）：去掉小数末尾的 0 后最多两位小数，与卡面和兑换入账
- * 精度一致。更细的值购买弹窗无法按分比较，必须在读响应时挡掉，不能让界面跳过范围校验。
- */
 function isGiftCardMoney(value: string): boolean {
   const [whole = '', fraction = ''] = value.split('.');
-  // 整数部分最多 12 位：与购买弹窗按分换算（cents）、下单请求的面额校验同一范围。礼品卡金额必须
-  // 大于 0：0 元的方案、上限或卡不能拿来卖或展示。
   return whole.length <= 12 && trimTrailingZeros(fraction).length <= 2 && /[1-9]/.test(value);
 }
 
-/** 读礼品卡金额字段：合法十进制且满足 isGiftCardMoney，否则为 null。 */
 function giftCardMoney(input: unknown): string | null {
   const parsed = decimal(input);
   return parsed !== null && isGiftCardMoney(parsed) ? parsed : null;
@@ -182,10 +169,6 @@ function nullable<T>(value: unknown, parse: (input: unknown) => T | null): T | n
   return value === null ? null : (parse(value) ?? undefined);
 }
 
-/**
- * 新增的可选字段：旧服务端没有（undefined）当 null；新服务端给了就必须合法，不合法返回
- * undefined，由调用方按坏响应处理，不能悄悄当成旧服务端。
- */
 function optional<T>(value: unknown, parse: (input: unknown) => T | null): T | null | undefined {
   return value === undefined ? null : nullable(value, parse);
 }
@@ -299,10 +282,6 @@ function projectCreditPool(
   };
 }
 
-/**
- * 赠送的来源只是展示信息：认不出的类型或不合规的内容按「没有来源」处理，
- * 不因此丢掉整份余额。
- */
 function projectPromotionalGrantSource(value: unknown): ModelAccessPromotionalGrantSource | null {
   if (!isRecord(value)) return null;
   if (value.type === 'subscription_rollover') return { type: 'subscription_rollover' };
@@ -532,7 +511,6 @@ function projectOffer(
     minAmount !== null &&
     maxAmount !== null &&
     rolloverCap === null;
-  // 礼品卡的固定面额印在卡面上，到账金额必须与它一致；自填面额由买家在范围内填，到账等于所填面额。
   const isFixedGiftCard =
     productKind === 'GIFT_CARD' &&
     interval === null &&
@@ -622,7 +600,6 @@ function projectOffer(
       return null;
     }
   } else if (purchaseOptions.length === 0) {
-    // Older servers only returned purchasable offers and had no availability projection.
     return null;
   }
   return {
@@ -747,7 +724,6 @@ function projectPaymentOrder(value: unknown): BillingPaymentOrder {
     FULFILLMENT_STATUSES.has(value.fulfillmentStatus as BillingFulfillmentStatus)
       ? (value.fulfillmentStatus as BillingFulfillmentStatus)
       : undefined;
-  // 旧服务端不下发这两项：订单都是充值。新服务端下发了却不认识，就不能当充值展示。
   const productKind =
     value.productKind === undefined
       ? undefined
@@ -756,8 +732,6 @@ function projectPaymentOrder(value: unknown): BillingPaymentOrder {
         : null;
   const quantity = value.quantity === undefined ? undefined : orderQuantity(value.quantity);
   if (productKind === null || quantity === null) invalidResponse();
-  // 礼品卡订单：张数必填（付款弹窗与订单记录按「面额 × 张数」说），币种必须是本区域余额币种（卡按它
-  // 发与入账，弹窗也按它展示）；缺张数或币种不对按坏响应处理，不当成一张、也不按本币说外币的价。
   if (productKind === 'GIFT_CARD' && (quantity === undefined || orderCurrency !== BILLING_CURRENCY)) invalidResponse();
   return {
     orderId,
@@ -791,7 +765,6 @@ export function projectBillingOrderList(value: unknown): BillingOrderList {
     try {
       orders.push(projectPaymentOrder(order));
     } catch {
-      // Unknown or malformed rows must not block recovery of the remaining orders.
     }
   }
   return { orders, nextCursor };
@@ -852,9 +825,8 @@ export function projectBillingPaymentHistory(value: unknown): BillingPaymentHist
     const sourceType = raw.sourceType === 'CREDIT_TOPUP' || raw.sourceType === 'SUBSCRIPTION_INVOICE'
       || raw.sourceType === 'GIFT_CARD'
       ? raw.sourceType : null;
-    // 旧服务端不下发张数：那时只有充值和订阅账单，各算一笔。
     const quantity = raw.quantity === undefined && sourceType !== 'GIFT_CARD' ? 1 : orderQuantity(raw.quantity);
-    const sourceId = boundedString(raw.sourceId, 191);
+    const sourceId = boundedString(raw.sourceId, MAX_PAYMENT_HISTORY_ID_LENGTH);
     const subscriptionId = nullable(raw.subscriptionId, (input) => boundedString(input, 191));
     const productName = nullable(raw.productName, (input) => boundedString(input, 256));
     const billingReason = nullable(raw.billingReason, (input) => boundedString(input, 64));
@@ -891,11 +863,38 @@ export function projectBillingPaymentHistory(value: unknown): BillingPaymentHist
       amount, amountPaidMinor: raw.amountPaidMinor, currency: recordCurrency,
       paidAt, createdAt, periodStartAt, periodEndAt,
       refundSummary: { status: refundStatus, refundedMinor: refund.refundedMinor, refundedAmount },
+      refundRequest: historyRefundRequest(raw.refundRequest),
       ...(taxInvoice !== undefined ? { taxInvoice } : {}),
     };
   });
-  // A malformed paid record is a failed page, never a silently incomplete history.
   return { records, nextCursor, ...(hasTaxInvoiceField ? { taxInvoiceSupported: true } : {}) };
+}
+
+function historyRefundRequest(value: unknown): BillingRefundRequest | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return projectBillingRefundRequest(value);
+  } catch {
+    return null;
+  }
+}
+
+const REFUND_REQUEST_STATUSES = new Set<BillingRefundRequest['status']>([
+  'SUBMITTED', 'WAITING_INVOICE_VOID', 'REFUNDING', 'REFUNDED', 'REJECTED', 'ESCALATED', 'CANCELED',
+]);
+
+export function projectBillingRefundRequest(value: unknown): BillingRefundRequest {
+  if (!isRecord(value)) invalidResponse();
+  const id = boundedString(value.id, MAX_PAYMENT_HISTORY_ID_LENGTH);
+  const status = typeof value.status === 'string' && REFUND_REQUEST_STATUSES.has(value.status as BillingRefundRequest['status'])
+    ? value.status as BillingRefundRequest['status'] : null;
+  const reason = boundedString(value.reason, 1000);
+  const message = nullable(value.message, (input) => boundedString(input, 1000));
+  const refundedAmount = nullable(value.refundedAmount, decimal);
+  const createdAt = isoTime(value.createdAt);
+  const updatedAt = isoTime(value.updatedAt);
+  if (!id || !status || !reason || message === undefined || refundedAmount === undefined || !createdAt || !updatedAt) invalidResponse();
+  return { id, status, reason, message, refundedAmount, createdAt, updatedAt };
 }
 
 const FACE_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -910,7 +909,6 @@ const PURCHASED_GIFT_CARD_STATUSES = new Set<BillingPurchasedGiftCardStatus>([
   'ON_HOLD',
 ]);
 
-/** 礼品卡接口与 Preview DTO 一致用大写币种（CNY / USD），计费接口用小写；客户端统一成小写。 */
 function giftCardCurrency(value: unknown): string | null {
   return typeof value === 'string' && /^[A-Za-z]{3}$/.test(value) ? value.toLowerCase() : null;
 }
@@ -928,7 +926,6 @@ export function projectGiftCardPurchasePolicy(value: unknown): BillingGiftCardPu
   const windowHours = boundedCount(value.windowHours, 24 * 31);
   const remaining = boundedCount(value.remaining, MAX_ORDER_QUANTITY);
   const maxQuantityPerOrder = orderQuantity(value.maxQuantityPerOrder);
-  // 一单总额上限与单张面额同样按分：比分更细的上限界面无法按分比较，会把所有面额的可选张数算成 0。
   const maxOrderAmount = nullable(value.maxOrderAmount, giftCardMoney);
   const maxSenderNameLength = boundedCount(value.maxSenderNameLength, MAX_GIFT_SENDER_LENGTH);
   const maxMessageLength = boundedCount(value.maxMessageLength, MAX_GIFT_MESSAGE_LENGTH);
@@ -937,7 +934,6 @@ export function projectGiftCardPurchasePolicy(value: unknown): BillingGiftCardPu
   );
   const minFaceValue = optional(value.minFaceValue, giftCardMoney);
   const maxFaceValue = optional(value.maxFaceValue, giftCardMoney);
-  // 0 是合法的「不冷却」；null 或缺省才表示服务端不支持发到邮箱。
   const emailCooldownSeconds = optional(value.emailCooldownSeconds, (input) =>
     boundedCount(input, 24 * 3_600),
   );
@@ -964,15 +960,12 @@ export function projectGiftCardPurchasePolicy(value: unknown): BillingGiftCardPu
     remaining: Math.min(remaining, dailyLimit),
     maxQuantityPerOrder,
     maxOrderAmount,
-    // 旧服务端没有单张面额范围：当作没有，自填面额只按价格方案范围限制；给了但不合法按坏响应处理。
     minFaceValue,
     maxFaceValue,
     faces: [...new Set(faces)],
-    // 旧服务端没有卡面详情：空数组，界面只用本版本内置的卡面。不合法的项只丢弃这一项。
     faceCatalog: projectGiftCardFaceCatalog(value.faceCatalog, faces),
     maxSenderNameLength,
     maxMessageLength,
-    // 旧服务端没有发信接口：null 表示不提供「发送到邮箱」。
     emailCooldownSeconds,
   };
 }
@@ -985,10 +978,7 @@ function projectPurchasedGiftCard(value: unknown): BillingPurchasedGiftCard {
     typeof value.faceCode === 'string' && FACE_CODE_PATTERN.test(value.faceCode)
       ? value.faceCode
       : null;
-  // 面额印在卡面上：比分更细的金额卡面与文字会对不上，按坏响应处理。
   const amount = giftCardMoney(value.amount);
-  // 卡按本区域余额币种发与入账；兑换、取码等界面也按本区域币种展示。其它币种按坏响应处理，
-  // 免得同一张卡在列表与兑换之间换了币种。
   const listedCurrency = giftCardCurrency(value.currency);
   const cardCurrency = listedCurrency === BILLING_CURRENCY ? listedCurrency : null;
   const senderName = boundedString(value.senderName, MAX_GIFT_SENDER_LENGTH);
@@ -1031,7 +1021,6 @@ function projectPurchasedGiftCard(value: unknown): BillingPurchasedGiftCard {
     cardId,
     orderId,
     faceCode,
-    // 卡面详情不合法只退回内置卡面，不影响这张卡与整个列表。
     face: projectGiftCardFaceStyle(value.face, faceCode),
     amount,
     currency: cardCurrency,
@@ -1040,21 +1029,12 @@ function projectPurchasedGiftCard(value: unknown): BillingPurchasedGiftCard {
     codeTail,
     status,
     claimedAt,
-    // 领取人昵称只属于「被别人领走」这一种状态，其它状态即使带了也不展示。
     claimedByName: status === 'CLAIMED' ? claimedByName : null,
     purchasedAt,
     email,
   };
 }
 
-/**
- * 「我买的礼品卡」的翻页游标：服务端发的是 base64url，最长 512。读响应与「加载更多」请求（IPC 参数
- * 校验）共用这一条规则，读进来的游标一定能原样发回去；不合规则的游标在读响应时就按坏响应处理。
- */
-/**
- * 「我买的礼品卡」的卡号：读列表与取码、发到邮箱两个 IPC 请求共用这一条规则，读进来的卡号一定能用来
- * 取码和发信（服务端发的是 UUID，也满足）。不合规则的卡号在读响应时就按坏响应处理。
- */
 export function isPurchasedGiftCardId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
@@ -1071,10 +1051,6 @@ const GIFT_CARD_EMAIL_STATUSES = new Set<BillingPurchasedGiftCardEmail['status']
 ]);
 const MAX_EMAIL_LENGTH = 254;
 
-/**
- * 最近一次发到邮箱的情况。旧服务端没有这个字段时当作没发过（见 optional）；给了但不合法时
- * 返回 null，由调用方按坏响应处理，不悄悄当成没发过。
- */
 function projectPurchasedGiftCardEmail(value: unknown): BillingPurchasedGiftCardEmail | null {
   if (!isRecord(value)) return null;
   const recipient = boundedString(value.recipient, MAX_EMAIL_LENGTH);
@@ -1089,7 +1065,6 @@ function projectPurchasedGiftCardEmail(value: unknown): BillingPurchasedGiftCard
   return { recipient, status, updatedAt, nextAvailableAt };
 }
 
-/** 发到邮箱成功后服务端返回这张卡的最新样子。 */
 export function projectSentPurchasedGiftCard(value: unknown): BillingPurchasedGiftCard {
   if (!isRecord(value)) invalidResponse();
   return projectPurchasedGiftCard(value.card);
@@ -1118,10 +1093,6 @@ export function projectPurchasedGiftCardList(value: unknown): BillingPurchasedGi
   return { cards, nextCursor, emailSupported };
 }
 
-/**
- * 服务端只回兑换码（规范形式，按 16 位 Crockford Base32 校验后统一成
- * XXXX-XXXX-XXXX-XXXX）；领取链接在主进程按分享站拼出。
- */
 export function projectPurchasedGiftCardCode(value: unknown): { code: string } {
   if (!isRecord(value) || typeof value.code !== 'string' || value.code.length > 32) invalidResponse();
   const code = normalizeGiftCardCode(value.code);
@@ -1220,11 +1191,6 @@ function planChangeBase(value: unknown): BillingPlanChange | null {
   };
 }
 
-/**
- * Direct plan-change endpoint responses must parse; an unknown enum here means
- * the client cannot reason about the operation it just performed, so fail
- * closed by rejecting the response instead of guessing.
- */
 export function projectBillingPlanChange(value: unknown): BillingPlanChange {
   const change = planChangeBase(value);
   if (!change) invalidResponse();
@@ -1265,12 +1231,6 @@ function projectPlanChangeTargetPlan(value: unknown): BillingPlanChangeTargetPla
   };
 }
 
-/**
- * Recovery projection embedded in the subscription. A malformed or unknown
- * entry is dropped (undefined) rather than failing the whole subscription:
- * the client then behaves like an older server and relies on server-side
- * rejection of conflicting writes.
- */
 function projectPendingPlanChange(value: unknown): BillingPendingPlanChange | null | undefined {
   if (value === null) return null;
   const change = planChangeBase(value);

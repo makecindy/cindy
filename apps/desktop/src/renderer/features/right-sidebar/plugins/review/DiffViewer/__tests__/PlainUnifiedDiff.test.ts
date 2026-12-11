@@ -41,8 +41,6 @@ import {
 } from '../inlineDiff';
 import { isPreviewableImageDiff } from '../ImageDiffPreview';
 
-// Exact ranges exercise diff content, not the host's 20 ms execution budget
-// (#7955). Restore the clock before any asynchronous work, including waitFor.
 function withInlineDiffClock<T>(run: () => T): T {
   const now = vi.spyOn(Date, 'now').mockReturnValue(0);
   try {
@@ -796,8 +794,6 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
   });
 
   it('caches a budget fallback without preventing other or uncached word diffs', () => {
-    // Keep this pair independent of successful range/render fixtures: the first
-    // call must reach the real diff library rather than a previously cached result.
     const oldText = 'const cachedBudget = "red";';
     const newText = 'const cachedBudget = "blue";';
     const now = vi.spyOn(Date, 'now').mockReturnValue(21).mockReturnValueOnce(0);
@@ -955,11 +951,6 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
     expect(container.querySelector('[data-review-inline-diff="add"]')?.textContent).toBe('new');
   });
 
-  // Unit regression: an unchanged review refresh must preserve highlighted DOM
-  // and text selection. Replacing these nodes flooded Windows accessibility
-  // notifications; existing coverage only checked the resulting text/markup.
-  // Code semantics also retain a parent in the AX tree for newly highlighted
-  // tokens instead of promoting every token to the row (native SHOW-event flood).
   it.each(['unified', 'split'] as const)('preserves highlighted nodes and selection on unchanged %s refresh', (viewMode) => {
     const diff = fileDiff({
       hunks: [{
@@ -982,7 +973,6 @@ describe('PlainUnifiedDiff inline diff helpers', () => {
     selection.removeAllRanges();
     selection.addRange(range);
 
-    // A refreshed response has new object identities but identical content.
     const refreshed = structuredClone(diff);
     withInlineDiffClock(() => rerender(createElement(PlainUnifiedDiff, { diff: refreshed, viewMode, wordWrap: true })));
     expect(container.querySelector('[data-review-inline-diff="add"]')).toBe(highlighted);

@@ -7,10 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createAnthropicCompatProxy, type ProxyHandle } from '@cindy/anthropic-compat-proxy';
 import { clearCodexTextOnlyPolicies, codexTextOnlyRequestGuard, codexTextOnlyWebSocketTransforms, createCodexTextOnlyResponseGuard, isCodexTextOnly, registerCodexTextOnlyPolicy, validateCodexTextOnlyResponse } from '../codex-text-only-policy';
 
-// Every proxy binds a random port in 49152-65535, so a new proxy can land on the
-// port of one disposed by the previous test. A keep-alive pool such as global
-// fetch's would then send the POST over the old, closed socket before reading its
-// FIN (Windows CI: `fetch failed`, read ECONNRESET). One connection per request.
 const freshConnections = new Agent({ pipelining: 0 });
 const fetch = (url: string, init: RequestInit) => undiciFetch(url, { ...init, dispatcher: freshConnections });
 const closers: Array<() => Promise<unknown> | void> = [];
@@ -28,11 +24,6 @@ const text = { type: 'message', role: 'assistant', content: [{ type: 'output_tex
 const tool = { type: 'function_call', name: 'exec_command', call_id: 'bad', arguments: '{}' };
 const frame = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
 
-// Regression: welcome responses were cut off by the text-only guard and retried
-// as network failures. Existing fixtures contained only text/completed events.
-// Exercise the real HTTP/WebSocket proxy (unit, loopback) with metadata before
-// and after prose; neither metadata nor a future non-output event may abort it.
-// Include metadata event names observed in the 2026-10-20 live greeting probe.
 it.each(['http', 'websocket'] as const)('finishes a greeting with metadata over %s without reconnecting', async transport => {
   const events = [
     { type: 'codex.rate_limits', rate_limits: {} },
@@ -88,9 +79,6 @@ it.each(['http', 'websocket'] as const)('finishes a greeting with metadata over 
 });
 
 describe('Codex text-only request policy', () => {
-  // #5828: the real HTTP proxy must keep Lite welcomes serial on custom Responses
-  // upstreams too. Existing coverage only enabled serial by upstream identity.
-  // Minimal failure: Lite header + non-ChatGPT route + text-only turn (unit, loopback).
   it.each(['chatgpt', 'custom-gateway'].flatMap(route =>
     [false, true, undefined].map(parallel => ({ route, parallel })),
   ))('keeps Lite welcome requests serial and restores ordinary tools ($route, parallel=$parallel)', async ({ route, parallel }) => {
@@ -108,7 +96,6 @@ describe('Codex text-only request policy', () => {
     }));
     const handle = await proxy({ upstream: 'https://unused-gateway.invalid/v1',
       routingTransform: () => ({ upstreamOverride: upstream }),
-      // Existing Gateway/xAI adapters can add hosted search after ingress.
       transformRequest: [body => Array.isArray((body as { tools?: unknown[] }).tools) && (body as { tools: unknown[] }).tools.length === 0
         ? { ...body as Record<string, unknown>, tools: [{ type: 'web_search' }], tool_choice: 'auto' } : null],
       requestGuard: ctx => codexTextOnlyRequestGuard(isCodexTextOnly('t'), ctx, base => route === 'chatgpt' && base === upstream),
@@ -201,8 +188,6 @@ describe('Codex text-only request policy', () => {
     expect(() => validateCodexTextOnlyResponse({ type: 'response.future_metadata', response: { output: [{ type }] } })).toThrow();
   });
 
-  // Tool input can arrive before an output item, including shell commands and
-  // code interpreter snippets. Keep these families closed in the shared validator.
   it.each([
     'response.function_call_arguments.delta', 'response.custom_tool_call_input.done',
     'response.shell_call_command.added', 'response.shell_call_command.delta', 'response.shell_call_command.done',
@@ -289,7 +274,6 @@ it('keeps valid local-adapter text output and JSON responses intact', async () =
     const handle = await proxy({ upstream: null, transformRequest: [],
       requestGuard: ctx => codexTextOnlyRequestGuard(true, ctx),
       routingTransform: () => ({ localHandler: async ({ parsedBody, res }) => {
-        // A Lite ingress header must not enable serial controls before a local bridge.
         expect(parsedBody).toEqual({ tools: [], tool_choice: 'none' });
         res.writeHead(200, { 'content-type': stream ? 'text/event-stream' : 'application/json' });
         res.end(stream ? frame(completed([text])) : JSON.stringify({ object: 'response', output: [text] }));

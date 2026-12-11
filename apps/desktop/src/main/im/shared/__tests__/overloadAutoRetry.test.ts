@@ -1,13 +1,3 @@
-/**
- * overloadAutoRetry.test.ts
- * ---------------------------------------------------------------------------
- * 依据：docs/product-rules/model-groups.md §4.1 & §4.5；真实事故任务
- * 3c17ebbf-105c-46bd-a94f-7c045074a512（Telegram 渠道单号 BYOK 过载未切智能路由）。
- * 覆盖缺口：验证官方 Hook / 个人 IM 共用的过载分类、普通 vs 智能路由恢复决策矩阵、
- * 全局自动续跑开关覆盖语义、以及 send 锁外 `createChannelModelGroupOverloadFallback`
- * 的终态排空等待与租约回收。
- * Tier: unit。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { setMainLocale } from '../../../i18n.desktop';
@@ -20,9 +10,14 @@ import {
   decideChannelOverloadRecovery,
   extractChannelTurnErrorSignals,
   formatChannelOverloadSwitchNotice,
+  formatChannelRecoveryNotice,
+  isAcpTransientRetryableChannelError,
   isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
+  isPreDispatchAccountSwitchError,
+  isPreDispatchFallbackCandidateError,
+  requiresAcpTransientRuntimeRebuild,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
 
@@ -99,7 +94,6 @@ describe('overloadAutoRetry decision matrix', () => {
 
   it('switches immediately at 0ms for single-account Smart Routing when zero-output in-turn retries are exhausted', () => {
     const err = { reason: UPSTREAM_OVERLOAD_REASON, message: 'Selected model is at capacity.' };
-    // Non-group single account stops immediately to avoid amplifying overload on the same key.
     expect(
       decideChannelOverloadRecovery({
         errorData: err,
@@ -111,7 +105,6 @@ describe('overloadAutoRetry decision matrix', () => {
       }),
     ).toEqual({ action: 'stop' });
 
-    // Smart Routing switches immediately (0ms) instead of stopping or retrying the dead single key.
     expect(
       decideChannelOverloadRecovery({
         errorData: err,
@@ -174,7 +167,6 @@ describe('overloadAutoRetry decision matrix', () => {
       maxTotalAttempts: CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
     });
 
-    // Hard episode cap stops runaway switching loops.
     expect(
       decideChannelOverloadRecovery({
         errorData: err,
@@ -187,7 +179,6 @@ describe('overloadAutoRetry decision matrix', () => {
       }),
     ).toEqual({ action: 'stop' });
 
-    // Non-group still gets full 4 retries.
     expect(
       decideChannelOverloadRecovery({
         errorData: err,
@@ -201,7 +192,7 @@ describe('overloadAutoRetry decision matrix', () => {
     ).toMatchObject({ action: 'retry-same-source', attempt: 4, maxAttempts: 4 });
   });
 
-  it('formats Smart Routing overload switch notice with shared 12-locale key', () => {
+  it('shows same-source retries, pending switches and confirmed destinations', () => {
     setMainLocale('zh-CN');
     expect(
       formatChannelOverloadSwitchNotice({
@@ -209,6 +200,14 @@ describe('overloadAutoRetry decision matrix', () => {
         to: 'claude-opus-5-5 · Claude',
       }),
     ).toBe('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续');
+    expect(formatChannelOverloadSwitchNotice({ from: 'Model A', to: 'Model A' })).toBe('已切换到其他来源');
+    const err = { errorStatus: 503, message: 'gateway error' };
+    const input = { errorData: err, modelGroupAutoSwitch: true, hasOutput: false,
+      hadInTurnOverloadRetry: false, canSwitchAccount: false };
+    const retry = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 0 });
+    const switching = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 2 });
+    expect(retry.action !== 'stop' && formatChannelRecoveryNotice(retry, err)).toBe('正在重试当前来源 · 1/2');
+    expect(switching.action !== 'stop' && formatChannelRecoveryNotice(switching, err)).toBe('正在尝试其他来源…');
   });
 });
 
@@ -230,6 +229,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: rebuilds,
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -270,6 +271,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => true,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn },
       settleTimeoutMs: 10,
       settlePollMs: 2,
@@ -292,6 +295,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       },
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
       settleTimeoutMs: 50,
       settlePollMs: 1,
@@ -305,9 +310,6 @@ describe('createChannelModelGroupOverloadFallback', () => {
     expect(maybeApply).not.toHaveBeenCalled();
   });
 
-  // 依据：docs/product-rules/model-groups.md §4.1、§4.5、§6.2 及 telegram-bot-parity.md。
-  // 覆盖缺口：此前渠道层仅覆盖过载（overload），未覆盖额度/欠费/鉴权/供应商组耗尽/瞬态 503/首派被拒及伙伴静态备用链。
-  // 最小失败输入：429 usageLimit、401/402/403、503 瞬态、provider-rejected-before-dispatch、UPSTREAM_OVERLOADED、伙伴静态链。Tier: unit。
   it('routes non-overload Smart Routing and companion failures via decideChannelFallbackRecovery and channelModelGroupFallback', async () => {
     expect(extractChannelTurnErrorSignals(new Error('401: invalid api key'))).toMatchObject({
       errorStatus: 401,
@@ -331,7 +333,6 @@ describe('createChannelModelGroupOverloadFallback', () => {
       cause: 'usage-limit',
     });
 
-    // 503 瞬态故障先同源重试 2 次再换源
     expect(decideChannelFallbackRecovery({
       errorData: { errorStatus: 503, message: 'service unavailable' },
       sameSourceAttempt: 0,
@@ -351,7 +352,6 @@ describe('createChannelModelGroupOverloadFallback', () => {
       modelGroupAutoSwitch: true,
     })).toMatchObject({ action: 'switch-model-group', accountUnavailable: false });
 
-    // Claude rate_limit_event 携带 usageResetAt 时，即使正文只是 "Rate limit reached" 也应归为 connection/usage-limit 立即换源
     expect(decideChannelFallbackRecovery({
       errorData: {
         sdkError: 'rate_limit',
@@ -372,7 +372,6 @@ describe('createChannelModelGroupOverloadFallback', () => {
       forceContinuation: false,
     });
 
-    // 已受理 continuation-only 中断（即使零可见产出）必须强制 forceContinuation=true，禁止重放原用户消息
     for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost']) {
       const decision = decideChannelFallbackRecovery({
         errorData: { reason, message: 'stalled after accept' },
@@ -388,7 +387,6 @@ describe('createChannelModelGroupOverloadFallback', () => {
       }
     }
 
-    // 接受状态未知的 TurnDispatchUnconfirmedError 严禁盲目重放（避免重复副作用）
     const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {
       name: 'TurnDispatchUnconfirmedError',
       code: 'TURN_DISPATCH_UNCONFIRMED',
@@ -405,7 +403,6 @@ describe('createChannelModelGroupOverloadFallback', () => {
       fromStartupFailure: true,
     })).toEqual({ action: 'stop' });
 
-    // 未绑智能路由但为伙伴任务：允许通过 allowBotFallback 回落静态备用链
     expect(decideChannelFallbackRecovery({
       errorData: { errorStatus: 401, message: 'invalid api key' },
       sameSourceAttempt: 0,
@@ -427,6 +424,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
       isSessionBusy: () => false,
       maybeApplySessionRuntimeFallback: maybeApply,
       pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
       log: { warn: vi.fn() },
     });
     expect(await runFallback('bot-sess', {
@@ -447,19 +446,12 @@ describe('createChannelModelGroupOverloadFallback', () => {
     );
   });
 
-  // 依据：真实事故任务 a27a0f86（Slack Hook 任务在 Antigravity 撞 Third-party quota reached，
-  // 同池仍有健康兄弟账号但未绑智能路由）。
-  // 覆盖缺口：此前 decideChannelFallbackRecovery 仅在过载路径使用 canSwitchAccount，
-  // 非过载账号限额 / 计费耗尽在 modelGroupAutoSwitch=false 时直接 stop。
-  // 最小失败输入：acp-request-failed + Third-party quota reached、acp-usage-limit、billing_error、
-  // REMOTE_AGENT_GROUP_USAGE_LIMIT、HTTP 400、fromStartupFailure。Tier: unit。
   it('switches sibling pool account on non-overload usage limit when Smart Routing auto-switch is off', () => {
     const thirdPartyQuota = {
       reason: 'acp-request-failed',
       message: 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.',
     };
 
-    // 普通多账号池（即使全局 interruptedTurnsResume 关闭）：同池有健康兄弟账号时走短延迟换号重试。
     const unbindLocal = bindImRuntimeFixture({ interruptedTurnsResume: () => false });
     try {
       expect(decideChannelFallbackRecovery({
@@ -497,7 +489,6 @@ describe('createChannelModelGroupOverloadFallback', () => {
       unbindLocal();
     }
 
-    // 同池无可切账号、整组耗尽、非法请求 400、首派启动失败、以及达到重试上限时均不得触发同池重试。
     expect(decideChannelFallbackRecovery({
       errorData: thirdPartyQuota,
       sameSourceAttempt: 0,
@@ -543,5 +534,434 @@ describe('createChannelModelGroupOverloadFallback', () => {
       canSwitchAccount: true,
       modelGroupAutoSwitch: false,
     })).toEqual({ action: 'stop' });
+  });
+
+  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+    const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
+    const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);
+    expect(isPreDispatchAccountSwitchError({ message: errorData.message })).toBe(false);
+    expect(decideChannelFallbackRecovery(input)).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: false });
+    expect(decideChannelFallbackRecovery({ ...input, hasOutput: true })).toMatchObject({ action: 'retry-same-source', requireAccountSwitch: true, forceContinuation: true });
+    expect(decideChannelFallbackRecovery({ ...input, canSwitchAccount: false })).toEqual({ action: 'stop' });
+    expect(decideChannelFallbackRecovery({ ...input, errorData: { ...errorData, providerGroupUsageLimit: true } })).toEqual({ action: 'stop' });
+  });
+
+  it('switches Smart Routing off an offline remote computer with locationUnavailable while blocking unconfirmed/local startup errors', async () => {
+    const offlineErr = new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
+    const timeoutErr = new Error('[REMOTE_AGENT_TIMEOUT] peer did not reply in time');
+    const closedErr = Object.assign(new Error('session closed'), { code: 'SESSION_CLOSED' });
+
+    expect(isPreDispatchFallbackCandidateError(offlineErr)).toBe(true);
+    expect(isPreDispatchFallbackCandidateError(new Error('[REMOTE_AGENT_SHARE_PAUSED] paused'))).toBe(true);
+    expect(isPreDispatchFallbackCandidateError(timeoutErr)).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(closedErr)).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(new Error('SQLITE_BUSY: database is locked'))).toBe(false);
+
+    for (const errorData of [new Error('connect ECONNRESET'), { errorStatus: 503, message: 'gateway error' }]) {
+      expect(isPreDispatchFallbackCandidateError(errorData)).toBe(false);
+      for (const modelGroupAutoSwitch of [true, false]) {
+        expect(decideChannelFallbackRecovery({
+          errorData,
+          sameSourceAttempt: 0,
+          hasOutput: false,
+          hadInTurnOverloadRetry: false,
+          canSwitchAccount: false,
+          modelGroupAutoSwitch,
+          botFallback: true,
+          fromStartupFailure: true,
+        })).toEqual({ action: 'stop' });
+      }
+    }
+
+    const decision = decideChannelFallbackRecovery({
+      errorData: offlineErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      fromStartupFailure: true,
+    });
+    expect(decision).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      locationUnavailable: true,
+      cause: 'unavailable',
+    });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: timeoutErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toEqual({ action: 'stop' });
+
+    const maybeApply = vi.fn(async () => ({ session: null, outcome: 'switched' as const }));
+    const runFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
+      log: { warn: vi.fn() },
+    });
+    await runFallback('sess-offline', {
+      hasImages: false,
+      accountUnavailable: true,
+      locationUnavailable: true,
+      fallbackReason: 'unavailable',
+    });
+    expect(maybeApply).toHaveBeenCalledWith(
+      'sess-offline',
+      1,
+      expect.any(Number),
+      true,
+      expect.any(Function),
+      expect.objectContaining({
+        accountUnavailable: true,
+        locationUnavailable: true,
+      }),
+      'unavailable',
+      undefined,
+    );
+
+    const runBotFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => false,
+      canUseBotFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      readPreSwitchToken: async () => null,
+      onSwitched: async () => {},
+      log: { warn: vi.fn() },
+    });
+    await runBotFallback('bot-offline', { hasImages: false, allowBotFallback: true, locationUnavailable: true });
+    expect(maybeApply).toHaveBeenLastCalledWith(
+      'bot-offline', 1, expect.any(Number), true, expect.any(Function),
+      expect.objectContaining({ locationUnavailable: true, botOnly: true }), 'fallback', undefined,
+    );
+  });
+
+  it.each([
+    ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
+    ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
+    ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
+    ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
+    ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
+    ['BotRouteWaitingForIdleError', Object.assign(new Error('waiting for idle'), { name: 'BotRouteWaitingForIdleError' }), false, false],
+    ['ScheduledModelSelectionBusyError', Object.assign(new Error('busy'), { name: 'ScheduledModelSelectionBusyError' }), false, false],
+    ['HARNESS_SWITCH_NOT_READY', Object.assign(new Error('pending'), { code: 'HARNESS_SWITCH_NOT_READY' }), false, false],
+  ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
+    expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
+    expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
+  });
+
+  it('recovers Antigravity transient 404 and 400 with continuation-only bounded retries and blocks non-Antigravity or fresh first beats', () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const otherAcpProvider = 'acp-plugin:grok-acp:grok';
+    const agy404 = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      providerId: agyProvider,
+    };
+    const agy400 = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(agy404)).toMatchObject({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      providerId: agyProvider,
+    });
+    expect(extractChannelTurnErrorSignals(Object.assign(new Error(agy404.message), {
+      reason: 'acp-request-failed',
+      providerId: agyProvider,
+    }))).toMatchObject({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      providerId: agyProvider,
+    });
+
+    expect(requiresAcpTransientRuntimeRebuild(agy404)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild(agy400)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...agy404, providerId: otherAcpProvider })).toBe(false);
+    expect(requiresAcpTransientRuntimeRebuild({
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+    }, undefined, otherAcpProvider)).toBe(false);
+    expect(requiresAcpTransientRuntimeRebuild({
+      reason: 'acp-request-failed',
+      errorStatus: 404,
+      message: 'ACP session/prompt failed (-32603): Resource not found',
+      providerId: agyProvider,
+    })).toBe(false);
+
+    expect(decideChannelFallbackRecovery({
+      errorData: agy404,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    })).toMatchObject({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 2,
+      forceContinuation: true,
+    });
+
+    const unbindEnabled = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(agy404)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        random: () => 0.5,
+      })).toMatchObject({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: 2,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy400,
+        sameSourceAttempt: 1,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        random: () => 0.5,
+      })).toMatchObject({
+        action: 'retry-same-source',
+        attempt: 2,
+        maxAttempts: 2,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 2,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: { ...agy404, providerId: otherAcpProvider },
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+
+      for (const blocked of [
+        { ...agy400, sdkError: 'invalid_request' },
+        { ...agy404, sdkError: 'model_not_found' },
+        { ...agy404, sdkError: 'authentication_failed' },
+        { ...agy404, usageLimit: true },
+        { ...agy404, toolLoop: { repeatedToolName: 'Bash', count: 5 } },
+        { ...agy404, outputLimit: { kind: 'max_tokens' } },
+      ]) {
+        expect(requiresAcpTransientRuntimeRebuild(blocked)).toBe(false);
+        expect(decideChannelFallbackRecovery({
+          errorData: blocked,
+          sameSourceAttempt: 0,
+          hasOutput: true,
+          hadInTurnOverloadRetry: false,
+          canSwitchAccount: false,
+          modelGroupAutoSwitch: false,
+        })).toEqual({ action: 'stop' });
+      }
+
+      expect(isChannelFallbackCandidateError({
+        reason: 'acp-request-failed',
+        errorStatus: 400,
+        message: agy400.message,
+      }, undefined, otherAcpProvider)).toBe(false);
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: true,
+        random: () => 0.5,
+      })).toMatchObject({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: 2,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 2,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: true,
+      })).toMatchObject({
+        action: 'switch-model-group',
+        allowBotFallback: true,
+        forceContinuation: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: true,
+      })).toMatchObject({
+        action: 'switch-model-group',
+        allowBotFallback: true,
+        forceContinuation: true,
+      });
+    } finally {
+      unbindEnabled();
+    }
+
+    const unbindDisabled = bindImRuntimeFixture({ interruptedTurnsResume: () => false });
+    try {
+      expect(isAcpTransientRetryableChannelError(agy404)).toBe(false);
+      expect(decideChannelFallbackRecovery({
+        errorData: agy404,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+    } finally {
+      unbindDisabled();
+    }
+  });
+
+  it.each([false, true])('rebuilds Antigravity after a stale model catalog once without switching sources (model group: %s)', (modelGroupAutoSwitch) => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const staleCatalog = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(staleCatalog).errorStatus).toBeUndefined();
+    expect(requiresAcpTransientRuntimeRebuild(staleCatalog)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...staleCatalog, providerId: 'acp-plugin:grok-acp:grok' })).toBe(false);
+
+    const baseInput = {
+      errorData: staleCatalog,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch,
+      botFallback: true,
+      random: () => 0.5,
+    };
+
+    const unbind = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(staleCatalog)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasOutput: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 1, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 1,
+        hasRecoverableSessionContext: true,
+        maxSameSourceAttempts: 4,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: false,
+      })).toEqual({ action: 'stop' });
+    } finally {
+      unbind();
+    }
+  });
+
+  it('retries upstream-server-error on the same source twice before switching model group in IM channels', () => {
+    const errorData = {
+      reason: 'upstream-server-error',
+      message: 'The upstream model service returned a server error.',
+    };
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    })).toMatchObject({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 2,
+    });
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 2,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      cause: 'overload',
+      accountUnavailable: false,
+      forceContinuation: true,
+    });
+    expect(decideChannelFallbackRecovery({
+      errorData,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      allowBotFallback: true,
+    });
   });
 });

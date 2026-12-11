@@ -1,8 +1,3 @@
-/**
- * A one-page introduction shown the first time someone opens a feature (DESIGN.md "Feature
- * introduction"). It reuses the get-started guide's cover: a mark, a headline, one sentence,
- * three cards whose scenes play once, and one action that closes it.
- */
 import type { ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -27,7 +22,6 @@ export function FeatureIntroDialog({ open, onClose, actionLabel, ...cover }: Omi
         <Dialog.Content
           aria-describedby={undefined}
           data-feature-intro=""
-          // Shown once; a stray click beside it should not dismiss it unseen.
           onPointerDownOutside={(event) => event.preventDefault()}
           style={WINDOW_NO_DRAG_STYLE}
           className="modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[88vh] w-[min(640px,calc(100vw-32px))] flex-col overflow-hidden outline-none"

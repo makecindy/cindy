@@ -1,5 +1,6 @@
-/** nodeRuntimeBroker.test — 随包 Node / MCP stdio 中继的纯进程假体单测。 */
-
+import { PluginRetirement } from '../pluginRetirement.js';
+import { GhostIdleReaper } from '../ghostIdleReaper.js';
+import { GhostRuntime } from '../runtime/GhostRuntime.js';
 import { session, utilityProcess } from 'electron';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -11,7 +12,8 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
 import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -429,16 +431,18 @@ afterEach(() => {
 });
 
 describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
-  // Unit: opt-in must forward arbitrary values, not a second environment allowlist.
   it('inherits the full environment only when explicitly enabled and keeps plugin identity', () => {
     const inherited = { PATH: '/probe/bin', NODE_OPTIONS: '--require probe.cjs',
       HTTPS_PROXY: 'http://probe:synthetic-pass@127.0.0.1:8080', NODE_USE_ENV_PROXY: '1',
       NODE_EXTRA_CA_CERTS: '/probe/ca.pem', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/probe/bus',
-      PATHEXT: '.EXE;.CMD', CUSTOM_API_KEY: 'synthetic-env-key',
+      PATHEXT: '.EXE;.CMD', SystemDrive: 'D:', ProgramData: 'D:\\ProgramData',
+      ComSpec: 'D:\\Windows\\System32\\cmd.exe',
+      CUSTOM_API_KEY: 'synthetic-env-key',
       DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: '/run/user/1000',
       CINDY_GHOST_ID: 'parent', PLUGIN_ARBITRARY_VALUE: 'unchanged' };
-    // Linux 图形会话定位变量默认也透传: 缺少时 agy 等 CLI 判定“没有图形界面”而打不开浏览器登录。
     const filtered = { PATH: inherited.PATH, DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-1',
+      PATHEXT: inherited.PATHEXT, SystemDrive: inherited.SystemDrive, ProgramData: inherited.ProgramData,
+      ComSpec: inherited.ComSpec,
       XDG_RUNTIME_DIR: '/run/user/1000', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/probe/bus',
       CINDY_GHOST_ID: 'demo' };
     expect(pluginNodeEnvironment('demo', inherited)).toEqual(filtered);
@@ -447,17 +451,12 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(inherited.CINDY_GHOST_ID).toBe('parent');
   });
 
-  // Regression (#15390): Desktop snapshots process.env into a plain object before calling this
-  // helper, so Windows' original `Path` spelling must still satisfy the canonical `PATH` entry.
-  // POSIX keeps exact matching: a stray `Path` is not `PATH`.
   it('keeps Windows environment entries whose inherited key casing differs', () => {
     const inherited = { Path: 'C:\\Windows\\System32;C:\\Windows', SystemRoot: 'C:\\Windows',
       Windir: 'C:\\Windows', userprofile: 'C:\\Users\\probe' };
     expect(pluginNodeEnvironment('demo', inherited, false, 'win32')).toEqual({
       PATH: inherited.Path, SystemRoot: inherited.SystemRoot, WINDIR: inherited.Windir,
       USERPROFILE: inherited.userprofile, CINDY_GHOST_ID: 'demo' });
-    // POSIX keeps exact matching: `Path`/`Windir`/`userprofile` must not satisfy the
-    // uppercase entries, and only the exact `SystemRoot` spelling survives.
     expect(pluginNodeEnvironment('demo', inherited, false, 'linux')).toEqual({
       SystemRoot: inherited.SystemRoot, CINDY_GHOST_ID: 'demo' });
   });
@@ -481,8 +480,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     }
   });
 
-  // #13744, unit: fake broker processes already expose off(), so exercise
-  // cancellation through the shared production adapter with a late native exit.
   it('removes a cancelled exit listener while still reporting the process exit', () => {
     const native = new FakeUtilityProcess();
     const proc = adaptPluginNodeProcess(native, true);
@@ -498,8 +495,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(remaining).toHaveBeenCalledExactlyOnceWith(0, null);
   });
 
-  // #10189, unit: exercise the real adapter with OS outcomes injected. Native-event
-  // tests did not cover lost exits, unknown identity or kill requests without exit.
   it.each(['EPERM', 'EACCES', 'unknown', 'alive'])('retains quota on %s until a real exit', code => {
     const native = new FakeUtilityProcess();
     const probe = vi.fn(() => { if (code !== 'alive') throw Object.assign(new Error('probe'), { code }); });
@@ -515,16 +510,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(0, null);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：adaptPluginNodeProcess.kill 在 macOS/Linux 上直接通过 process.kill
-  //   发 SIGTERM/SIGKILL（避免 Electron utilityProcess.kill() 同步阻塞主线程导致 stopAndWait
-  //   串行卡死并误判超时），Windows 常规停止保留 child.kill()，ESRCH/非法 PID/已退出不误发信号。
-  // - Bug／规则依据：2026-11-28/29 实机故障（停多个 agy-acp 进程时 utilityProcess.kill() 将
-  //   主线程冻结 3.1s–12.4s，导致 stopAndWait 反复报“插件 Node 进程停止超时”）。
-  // - 现有覆盖缺口：既有 adapter 测试只验证 SIGTERM 落到 child.kill()，未覆盖 POSIX 直接发信号、
-  //   Windows 回退、ESRCH 语义与非正整数 PID 保护。
-  // - 最小失败输入：darwin/linux 上带有效 PID 的 adapter 调用 kill('SIGTERM') 却仍调 child.kill()。
-  // - tier：unit（纯内存进程假体与注入的 signalProcess）。
   it.each([
     { platform: 'darwin' as const, signal: undefined, expectedSignal: 'SIGTERM' as const, useChildKill: false },
     { platform: 'darwin' as const, signal: 'SIGTERM' as const, expectedSignal: 'SIGTERM' as const, useChildKill: false },
@@ -651,7 +636,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     });
   });
 
-  // #11953: exercise the environment actually handed to the Desktop fork.
   it.each([
     ['http://127.0.0.1:18080', undefined, undefined, true],
     ['http://127.0.0.1:18080', 'corp.test,localhost', undefined, true],
@@ -660,7 +644,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     ['http://localhost:99999', undefined, undefined, false],
     [undefined, undefined, undefined, false],
   ] as const)('passes safe CLI proxy routes through the Desktop fork (%s, %s, %s)', (endpoint, lower, upper, allowed) => {
-    // A plain object also exercises distinct POSIX aliases on a Windows runner.
     const environment = process.env;
     process.env = {
       ...environment, HTTP_PROXY: undefined, NO_PROXY: upper,
@@ -693,8 +676,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     }
   });
 
-  // #15390 (unit): the Electron fork receives a plain environment snapshot.
-  // Exact-case fixtures miss real Windows Path/windir and duplicate aliases.
   it.each(['win32', 'linux'] as const)('passes allowlisted path aliases to the fork on %s', platform => {
     const original = process.env;
     const originalPlatform = process.platform;
@@ -751,8 +732,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
     expect(forkOptions.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE');
     expect(forkOptions.env).not.toHaveProperty('NODE_OPTIONS');
     expect(forkOptions.env).not.toHaveProperty('ANTHROPIC_API_KEY');
-    // 用户身份路径变量必须透传——Windows 上的 gh 靠 APPDATA / USERPROFILE 定位
-    // 登录配置，裁掉会让 worker 里的 gh 误报“未登录”（keyring 登录读不到）。
     expect(forkOptions.env.USERPROFILE).toBe('C:\\Users\\demo');
     expect(forkOptions.env.APPDATA).toBe('C:\\Users\\demo\\AppData\\Roaming');
     expect(forkOptions.env.GH_CONFIG_DIR).toBe('D:\\gh-config');
@@ -776,9 +755,6 @@ describe('nodeRuntimeBroker · Electron utilityProcess 适配', () => {
       readySeen: true,
       adapterReady: true,
     });
-    // 2026-07-23 起普通 worker 就绪后保留一条消息听筒——它只承载引导层的
-    // 子进程控制帧(childSpawn),形状由 broker 严格把关;非控制帧仍然没有
-    // 任何消费面(下面的 stdin 断言即证明正式通信面仍是 stdio)。
     expect(child.listenerCount('message')).toBe(1);
 
     expect(worker.stdin.write('{"jsonrpc":"2.0"}\n')).toBe(true);
@@ -918,9 +894,29 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     expect(broker.stateOf('_ns__acme__node-ghost')).toBe('running');
     broker.destroyAll();
   });
+  it('delivers one quota preview to its pending request and ignores other or late IDs', async () => {
+    const ghost = fakeGhost();
+    const child = new FakeNodeProcess();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess: () => child as unknown as NodeWorkerProcess });
+    const preview = vi.fn();
+    const request = broker.handleRequest('node-ghost', rpcRequest('usage'), { usageFeedback: { onPreview: preview, retryTimedOutUsage: true } });
+    await vi.waitFor(() => expect(child.received).toHaveLength(1));
+    const sent = child.received[0]!;
+    expect(sent.cindy).toMatchObject({ usagePreview: true, retryTimedOutUsage: true });
+    const notify = (requestId: unknown, usage: unknown) => child.send({ jsonrpc: '2.0', method: 'cindy/harness-usage-preview', params: { requestId, usage } });
+    notify('unknown', 'other');
+    notify(sent.id, 'first');
+    notify(sent.id, 'duplicate');
+    child.send({ jsonrpc: '2.0', id: sent.id, result: 'complete' });
+    await expect(request).resolves.toMatchObject({ ok: true, result: 'complete' });
+    notify(sent.id, 'late');
+    expect(preview).toHaveBeenCalledExactlyOnceWith('first');
+    broker.destroyAll();
+  });
+
   it('停用式 stop 立即拒绝在途请求并关闭进程', async () => {
     const ghost = fakeGhost();
-    const child = new FakeNodeProcess(); // 不回 response，保持在途
+    const child = new FakeNodeProcess();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
       spawnProcess: () => child as unknown as NodeWorkerProcess,
@@ -983,7 +979,6 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     await vi.advanceTimersByTimeAsync(500);
     await stopping;
 
-    // 第一次超时后 worker 已离开业务 map，但真实 exit 未到；重试不能把它漏掉。
     const retry = expect(broker.stopAndWait('node-ghost')).rejects.toThrow(
       '插件 Node 进程停止超时',
     );
@@ -991,9 +986,6 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     await retry;
   });
 
-  // 测试价值：2026-11-28/29 插件市场自动更新 Antigravity 时，3 个任务进程 3 秒多才退出，
-  // stopAndWait 超时、更新失败；执行引擎启动闸一直关着，已启用的插件拒绝所有新任务直到
-  // 重启应用。超时后旧进程真正退出，必须恰好通知宿主恢复一次；期间有新 stop 接手则不通知。
   it.each([false, true])('stopAndWait 超时后旧进程退出时请宿主恢复(期间再次 stop: %s)', async (stoppedAgain) => {
     vi.useFakeTimers();
     const ghost = fakeGhost({ lifecycle: 'resident' });
@@ -1112,7 +1104,6 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
     let readyTimerCleared = false;
     const debug = vi.fn((message: string, meta?: Record<string, unknown>) => {
       if (message === 'ghost node startup stage' && meta?.stage === 'parent-port-ready') {
-        // 同步慢 logger 开始前，settle(resolve) 已经清掉 10s timer。
         expect(readyTimerCleared).toBe(true);
         for (let index = 0; index < 10_000; index += 1) Math.sqrt(index);
       }
@@ -1812,7 +1803,6 @@ describe('nodeRuntimeBroker · 进程生命周期', () => {
 });
 
 describe('nodeRuntimeBroker · 启动瞬时失败重试(2026-07-24)', () => {
-  /** 就绪前即崩的假进程:Windows 杀软扫描刚写入的引导产物时的真实形态。 */
   function epermFailingProcess(): FakeNodeProcess {
     const failing = new FakeNodeProcess(undefined, false);
     queueMicrotask(() => {
@@ -1938,7 +1928,7 @@ describe('nodeRuntimeBroker · 启动瞬时失败重试(2026-07-24)', () => {
     });
 
     const pending = broker.handleRequest('node-ghost', rpcRequest());
-    await vi.advanceTimersByTimeAsync(50); // 第一次尝试已失败,退避中
+    await vi.advanceTimersByTimeAsync(50);
     enabled = false;
     await vi.advanceTimersByTimeAsync(5_000);
     await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'PROCESS_START_FAILED' });
@@ -1957,6 +1947,51 @@ describe('nodeRuntimeBroker · 启动瞬时失败重试(2026-07-24)', () => {
     const result = await broker.handleRequest('node-ghost', rpcRequest());
     expect(result).toMatchObject({ ok: false, errorCode: 'PROCESS_START_FAILED' });
     expect(spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it.each(['stop', 'destroy'] as const)('settles a resident startup during backoff on %s without advancing the clock', async action => {
+    vi.useFakeTimers();
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const child = new FakeNodeProcess(undefined, false);
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess });
+    const rejected = vi.fn();
+    void broker.startResident(ghost).catch(rejected);
+    await vi.advanceTimersByTimeAsync(0);
+    child.emit('error', new Error('fixture start failure'));
+    await vi.advanceTimersByTimeAsync(0);
+    if (action === 'stop') await broker.stopAndWait('node-ghost');
+    else broker.destroyAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/取消/) }));
+    const diag = broker.getDiagnosticsSnapshot().byGhost['node-ghost'];
+    expect(diag?.startingWorkerEntries ?? []).toEqual([]);
+    expect(diag?.liveProcessCount ?? 0).toBe(0);
+    expect(child.killed).toBe(true);
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['starting', 'failed'] as const)('cancels a %s child before the next retry is registered', async stage => {
+    vi.useFakeTimers();
+    const child = new FakeNodeProcess(undefined, false);
+    const ghost = fakeGhost({ lifecycle: 'resident' });
+    const spawnProcess = vi.fn(() => child as unknown as NodeWorkerProcess);
+    const delays: number[] = [];
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess,
+      setTimer: (callback, delay) => { delays.push(delay); return setTimeout(callback, delay); } });
+    const rejected = vi.fn();
+    void broker.startResident(ghost).catch(rejected);
+    await vi.advanceTimersByTimeAsync(0);
+    if (stage === 'failed') child.emit('error', new Error('fixture start failure'));
+    broker.destroyAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/取消/) }));
+    expect(delays).not.toContain(250);
+    const diag = broker.getDiagnosticsSnapshot().byGhost['node-ghost'];
+    expect(diag?.startingWorkerEntries ?? []).toEqual([]);
+    expect(diag?.liveProcessCount ?? 0).toBe(0);
+    expect(child.killed).toBe(true);
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
   });
 
   it('stop(ghostId) 取消在途重试:退避中不再拉新进程', async () => {
@@ -2063,8 +2098,6 @@ describe('nodeRuntimeBroker · 启动瞬时失败重试(2026-07-24)', () => {
 });
 
 describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
-  // Unit: a program with the full environment may print any credential, even in
-  // split chunks. Reuse the existing credential-bearing worker log policy.
   it('redacts inherited environment output without changing business responses', async () => {
     const ghost = fakeGhost();
     ghost.manifest.node!.inheritEnv = true;
@@ -2090,7 +2123,7 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
 
   it('就绪后崩溃:在途请求与 crashed 状态都带临死前的 stderr 诊断行,且不泄露绝对路径', async () => {
     const ghost = fakeGhost();
-    const child = new FakeNodeProcess(); // 不回 response,保持在途
+    const child = new FakeNodeProcess();
     const pushes: Array<Record<string, unknown>> = [];
     const warn = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
@@ -2102,7 +2135,6 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
 
     const pending = broker.handleRequest('node-ghost', rpcRequest('slow'));
     await vi.waitFor(() => expect(child.received).toHaveLength(1));
-    // 引导层先发 ready、后 require 插件入口,所以这类崩溃发生在启动期之后。
     child.stderr.write(
       "C:\\Users\\dev\\AppData\\Roaming\\cindy\\plugins\\demo\\node\\worker.cjs:74\n" +
         "Object.defineProperty(process, 'stdin', {\n       ^\n\n" +
@@ -2162,7 +2194,6 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
     const pending = broker.handleRequest('node-ghost', rpcRequest('slow'));
     await vi.advanceTimersByTimeAsync(10);
     child.emit('exit', 1, null);
-    // stderr 晚于 exit 到达(管道中的最后一段)
     child.stderr.write('Error: EACCES permission denied\n');
     child.stderr.end();
     await vi.advanceTimersByTimeAsync(10);
@@ -2262,10 +2293,8 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
 
     const pending = broker.handleRequest('node-ghost', rpcRequest('slow'));
     await vi.advanceTimersByTimeAsync(10);
-    // 10 秒前写入一条错误日志
     child.stderr.write('Error: old failure from initialization\n');
     await vi.advanceTimersByTimeAsync(10_000);
-    // 紧邻退出前写入一条良性日志
     child.stderr.write('heartbeat ok\n');
     await vi.advanceTimersByTimeAsync(100);
     child.emit('exit', 1, null);
@@ -2274,7 +2303,6 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
 
     const result = await pending;
     const message = (result as { message?: string }).message ?? '';
-    // 只有"heartbeat ok"在窗口内,选取的诊断行不应含旧错误
     expect(message).not.toContain('old failure from initialization');
   });
 
@@ -2292,7 +2320,6 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
 
   it('凭证值出现在 stderr 诊断行中时被脱敏', async () => {
     const ghost = fakeGhost();
-    // secretBindings 绑定到所有方法(包括 slow)
     ghost.manifest.node!.secretBindings = [
       { key: 'api_key', label: 'API Key', methods: ['slow'] },
     ];
@@ -2306,7 +2333,6 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
       log: { info: vi.fn(), warn },
     });
 
-    // 发一个带凭证的请求并保持 pending(不回复)
     const pending = broker.handleRequest('node-ghost', rpcRequest('slow'));
     await vi.waitFor(() => expect(child.received).toHaveLength(1));
     child.stderr.write('Error: auth failed with token sk-secret-token-12345\n');
@@ -2355,7 +2381,6 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
           child.stderr.write('ordinary diagnostic after receiving credentials\n');
         } else if (scenario === 'after-drain') {
           child.emit('exit', 1, null);
-          // 不发 end，让生产的有界 drain 兜底先结算、清理令牌集合。
           await Promise.all([first, second]);
           child.stderr.write(`Error: ${token}\n`);
         } else {
@@ -2371,7 +2396,6 @@ describe('nodeRuntimeBroker · 意外死亡诊断(2026-07-26)', () => {
         child.stderr.end();
         const results = await Promise.all([first, second]);
         const allOutput = JSON.stringify([log.warn.mock.calls, log.info.mock.calls, log.debug.mock.calls, sendToGhost.mock.calls, results]);
-        // 同时检查 logger 真正收到的参数，不能只 stringify mock 函数本身。
         const stderrText = log.warn.mock.calls
           .filter(([message]) => message === 'ghost node stderr')
           .map(([, meta]) => meta.text).join('');
@@ -2420,7 +2444,6 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     }));
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost, readSecret, resolveOauthSecret,
-      // OAuth 解析先异步完成，再创建假进程，避免 spawn 在宿主监听前发出。
       spawnProcess: () => (child = makeAutoReplyProcess()),
     });
     try {
@@ -2440,7 +2463,13 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     } finally { broker.destroyAll(); }
   });
 
-  it('OAuth 无可用账号时不启动 Worker、不回退到静态凭据', async () => {
+  it.each([
+    ['NETWORK', 'INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试'],
+    ['REFRESH_FAILED', 'INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试'],
+    ['NO_ACCOUNT', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
+    ['AUTH_EXPIRED', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
+    ['HOST_INJECTION_REQUIRED', 'HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts'],
+  ] as const)('OAuth %s 保留安全错误语义、不启动 Worker 或回退静态凭据', async (error, errorCode, message) => {
     const ghost = fakeGhost();
     ghost.manifest.network = { hosts: ['example.test'], secrets: [{
       key: 'mail_account', label: 'Mail', source: 'oauth',
@@ -2452,15 +2481,22 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     }];
     const spawnProcess = vi.fn();
     const readSecret = vi.fn();
+    const resolveOauthSecret = vi.fn(async () => ({
+      ok: false as const, error,
+      detail: 'https://example.test/token?private=diagnostic-placeholder',
+      accessToken: 'test-redaction-placeholder-token',
+    }));
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost, readSecret, spawnProcess,
-      resolveOauthSecret: async () => ({ ok: false, error: 'NO_ACCOUNT' }),
+      resolveOauthSecret,
     });
-    const result = await broker.handleRequest('node-ghost', rpcRequest('mail/run'));
-    expect(result).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
-    expect(readSecret).not.toHaveBeenCalled();
-    expect(spawnProcess).not.toHaveBeenCalled();
-    broker.destroyAll();
+    try {
+      const result = await broker.handleRequest('node-ghost', rpcRequest('mail/run'));
+      expect(result).toEqual({ ok: false, errorCode, message });
+      expect(resolveOauthSecret).toHaveBeenCalledExactlyOnceWith('node-ghost', 'mail_account', undefined);
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(spawnProcess).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
   });
 
   it('已接收的悬空 OAuth 声明在运行时拒绝，不读取静态凭证或启动 Worker', async () => {
@@ -2481,7 +2517,9 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     } finally { broker.destroyAll(); }
   });
 
-  it('OAuth 刷新跨越停用再启用时不把旧调用交给新 Worker', async () => {
+  it.each([
+    ['success', 'stop'], ['network', 'stop'], ['network', 'owner'],
+  ] as const)('OAuth %s 跨越 %s 边界时拒绝旧结果', async (outcome, boundary) => {
     const ghost = fakeGhost();
     ghost.manifest.network = { hosts: ['example.test'], secrets: [{
       key: 'mail_account', label: 'Mail', source: 'oauth',
@@ -2489,13 +2527,19 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
       oauth: { authorizeUrl: 'https://example.test/auth', tokenUrl: 'https://example.test/token', scopes: ['mail'] },
     }] };
     ghost.manifest.node!.secretBindings = [{ key: 'access_token', label: 'Mail', methods: ['run'], oauthSecret: 'mail_account' }];
-    let finish!: (value: { ok: true; accessToken: string }) => void;
-    const token = new Promise<{ ok: true; accessToken: string }>((resolve) => { finish = resolve; });
+    type Resolution = { ok: true; accessToken: string } | { ok: false; error: string };
+    let finish!: (value: Resolution) => void;
+    const token = new Promise<Resolution>((resolve) => { finish = resolve; });
     const spawnProcess = vi.fn();
-    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, spawnProcess, resolveOauthSecret: () => token });
+    let ownerGeneration = 1;
+    const broker = new GhostNodeRuntimeBroker({
+      getGhost: () => ghost, spawnProcess, resolveOauthSecret: () => token,
+      ownerScope: { capture: () => ownerGeneration, isCurrent: snapshot => snapshot === ownerGeneration, isStable: () => true },
+    });
     const request = broker.handleRequest('node-ghost', rpcRequest('run'));
-    broker.stop('node-ghost');
-    finish({ ok: true, accessToken: 'fake-token' });
+    if (boundary === 'stop') broker.stop('node-ghost');
+    else ownerGeneration++;
+    finish(outcome === 'success' ? { ok: true, accessToken: 'fake-token' } : { ok: false, error: 'NETWORK' });
     expect(await request).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
     expect(spawnProcess).not.toHaveBeenCalled();
     broker.destroyAll();
@@ -2522,7 +2566,6 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
       type: 'node-request',
       method: 'mail/action',
       params: { action: 'search' },
-      // main.js 自报的同名字段不可信；broker 必须忽略并重铸。
       cindy: { secretInputCompleted: true, secrets: { mail_code: 'attacker-value' } },
     });
     expect(result).toMatchObject({ ok: true });
@@ -2736,7 +2779,6 @@ describe('nodeRuntimeBroker · 多入口(node.entries 窄版,2026-07-23)', () =>
       },
     });
 
-    // 未申报入口:整单拒,不 spawn
     const rejected = await broker.handleRequest('node-ghost', {
       ...rpcRequest(),
       entry: 'node/hack.cjs',
@@ -2744,13 +2786,11 @@ describe('nodeRuntimeBroker · 多入口(node.entries 窄版,2026-07-23)', () =>
     expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_REQUEST' });
     expect(spawned).toHaveLength(0);
 
-    // 缺省 = 主入口
     const primary = await broker.handleRequest('node-ghost', rpcRequest());
     expect(primary.ok).toBe(true);
     expect(spawned).toHaveLength(1);
     expect(spawned[0].entryPath.replaceAll('\\', '/')).toContain('node/worker.cjs');
 
-    // 申报的额外入口:独立进程
     const extra = await broker.handleRequest('node-ghost', {
       ...rpcRequest('build/run'),
       entry: 'node/build.cjs',
@@ -2759,12 +2799,10 @@ describe('nodeRuntimeBroker · 多入口(node.entries 窄版,2026-07-23)', () =>
     expect(spawned).toHaveLength(2);
     expect(spawned[1].entryPath.replaceAll('\\', '/')).toContain('node/build.cjs');
 
-    // 同入口复用进程,不重复 spawn
     await broker.handleRequest('node-ghost', { ...rpcRequest(), entry: 'node/build.cjs' });
     expect(spawned).toHaveLength(2);
     expect(broker.stateOf('node-ghost')).toBe('running');
 
-    // stop 收掉该插件全部进程
     broker.stop('node-ghost');
     expect(spawned[0].process.killed).toBe(true);
     expect(spawned[1].process.killed).toBe(true);
@@ -2788,14 +2826,12 @@ describe('nodeRuntimeBroker · 多入口(node.entries 窄版,2026-07-23)', () =>
     const extraStatuses = statuses.filter((p) => p.entry === 'node/build.cjs');
     expect(primaryStatuses.length).toBeGreaterThan(0);
     expect(extraStatuses.length).toBeGreaterThan(0);
-    // 除主入口外不允许出现其它 entry 值
     expect(statuses.every((p) => !('entry' in p) || p.entry === 'node/build.cjs')).toBe(true);
   });
 });
 
 describe('nodeRuntimeBroker · 长任务续命(maxTotalMs,2026-07-23)', () => {
   function silentProcess(): FakeNodeProcess {
-    // 不自动回复:超时/续命行为全由测试手动驱动。
     return new FakeNodeProcess();
   }
 
@@ -2831,7 +2867,7 @@ describe('nodeRuntimeBroker · 长任务续命(maxTotalMs,2026-07-23)', () => {
     await vi.runAllTicks();
     await vi.advanceTimersByTimeAsync(800);
     child.send({ jsonrpc: '2.0', method: 'progress', params: { percent: 50 } });
-    await vi.advanceTimersByTimeAsync(300); // 总时长 1100ms > timeoutMs
+    await vi.advanceTimersByTimeAsync(300);
     await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
     broker.destroyAll();
   });
@@ -2850,14 +2886,12 @@ describe('nodeRuntimeBroker · 长任务续命(maxTotalMs,2026-07-23)', () => {
       maxTotalMs: 10_000,
     });
     await vi.runAllTicks();
-    // 三轮 800ms 间隔的动静:无续命早就在 1000ms 处死了。
     await vi.advanceTimersByTimeAsync(800);
     child.send({ jsonrpc: '2.0', method: 'progress', params: { percent: 30 } });
     await vi.advanceTimersByTimeAsync(800);
     child.stderr.write('compiling scene 2...\n');
     await vi.advanceTimersByTimeAsync(800);
     child.send({ jsonrpc: '2.0', method: 'progress', params: { percent: 90 } });
-    // 交卷(总时长 2400ms,早已超过旧语义的 1000ms)。
     const requestId = child.received.at(-1)?.id ?? child.received[0]?.id;
     child.send({ jsonrpc: '2.0', id: requestId, result: { built: true } });
     await vi.runAllTicks();
@@ -2914,7 +2948,6 @@ describe('nodeRuntimeBroker · 长任务续命(maxTotalMs,2026-07-23)', () => {
       getGhost: () => ghost,
       spawnProcess: () => child as unknown as NodeWorkerProcess,
     });
-    // 场景 A:续一次命后彻底沉默 → 沉默窗口到点判死。
     const silentDeath = broker.handleRequest('node-ghost', {
       ...rpcRequest(),
       timeoutMs: 1_000,
@@ -2926,7 +2959,6 @@ describe('nodeRuntimeBroker · 长任务续命(maxTotalMs,2026-07-23)', () => {
     await vi.advanceTimersByTimeAsync(1_100);
     await expect(silentDeath).resolves.toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
 
-    // 场景 B:每 500ms 一条动静,但 maxTotalMs=3000 → 天花板处判死。
     const capped = broker.handleRequest('node-ghost', {
       ...rpcRequest('build/forever'),
       timeoutMs: 1_000,
@@ -2943,7 +2975,6 @@ describe('nodeRuntimeBroker · 长任务续命(maxTotalMs,2026-07-23)', () => {
 });
 
 describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', () => {
-  /** 带控制通道的 worker 假体(引导层 parentPort 的两端都在测试手里)。 */
   class FakeControlProcess extends FakeNodeProcess {
     controlListeners = new Set<(message: unknown) => void>();
     sentControl: Array<Record<string, unknown>> = [];
@@ -2962,7 +2993,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     }
   }
 
-  /** 原样 stdio 子进程假体(spawnChildProcess 返回)。 */
   class FakeRawChild extends EventEmitter {
     stdinChunks: string[] = [];
     stdin = {
@@ -3026,7 +3056,7 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
         return child as unknown as NodeWorkerProcess;
       },
     });
-    await broker.handleRequest('node-ghost', rpcRequest()); // 拉起 worker
+    await broker.handleRequest('node-ghost', rpcRequest());
     return { broker, worker, spawned };
   }
 
@@ -3041,8 +3071,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // §1.2/§3: the private worker port binds the real install and uses the UI gateway;
-  // a plugin can call independently of an Agent RPC, and a changed installation cancels the result.
   it.each([false, true])('routes autonomous Host tools through the shared gateway and fences install changes: %s', async stale => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };
@@ -3069,10 +3097,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // Unit, #9801 / 4538031073: Host queries localize the approved manifest on
-  // every lookup, while resident workers keep running. Existing install tests
-  // changed revision, not locale. A locale change must keep the same worker's
-  // control-frame call usable both before dispatch and during its Host callback.
   it.each(['before', 'during'] as const)('keeps autonomous Host tools usable after a locale change %s dispatch', async phase => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };
@@ -3098,10 +3122,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // Unit: independent Host calls are active work even without an Agent RPC.
-  // Existing immediate replies missed native consent exceeding the 30s idle timeout.
-  // #9825 also bridges autonomous network requests; they must hold the same idle
-  // lifetime while awaiting a response, then release it on success and failure.
   it.each(['tool', 'network'] as const)('keeps concurrent %s calls alive and resumes idle collection after success and failure', async kind => {
     vi.useFakeTimers();
     const ghost = childSpawnGhost();
@@ -3139,13 +3159,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.handleNetworkRequest / handleHostToolRequest
-  //   在开始和结束时均通过 onActivity 上报插件活跃，配合 hasPendingRequestsFor 防止多步自主任务间隙被闲时更新打断；
-  //   同时 handleRequest(..., { recordActivity: false }) 不触发 onActivity（供后台 liveScreen.list 轮询使用）。
-  // - Bug／规则依据：PR #14176 review（自主请求未记最近活跃、后台 15s liveScreen.list 轮询重置 5 分钟冷却）。
-  // - 现有覆盖缺口：既有自主 tool/network 测试仅校验 idleTimer 回收，未校验 onActivity 回调与 recordActivity: false。
-  // - 最小失败输入：单次自主 host-tool-request / network-request，以及带 { recordActivity: false } 的 handleRequest。
-  // - tier：unit（FakeControlProcess 进程假体）。
   it.each(['tool', 'network'] as const)('reports onActivity at start and settle for autonomous %s requests', async kind => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };
@@ -3201,8 +3214,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // Unit, #9825 / 4546519914: the private parser's 128KiB frame cap discarded
-  // legal 256KiB bodies. Check actual broker dispatch, including JSON escaping.
   it.each(['plain', 'escaped'] as const)('delivers a legal maximum %s network body through the private channel', async encoding => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };
@@ -3217,8 +3228,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // Tier 1: a worker must not borrow another Agent callId through network IPC;
-  // a replacement while a request is awaiting must fence its reply.
   it.each([false, true])('binds private network requests to the worker installation: %s', async stale => {
     const ghost = childSpawnGhost();
     ghost.approval = { state: 'approved', revision: 'r1' };
@@ -3241,9 +3250,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // Unit #9801/622jIH: real broker idle collection -> Host admission -> coordinator
-  // drain. Also exercise an installed control group's mixed runtime call over the
-  // private worker channel, without an Agent RPC or an additional approval port.
   it('delivers an accepted message once after its source worker is normally collected', async () => {
     vi.useFakeTimers();
     const ghost = childSpawnGhost();
@@ -3344,7 +3350,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     expect(spawned[0].args).toEqual(['__maker-proxy']);
     const childId = worker.lastOf('spawn-child-result')?.childId as string;
 
-    // 子 → worker:stdout/stderr 逐帧 base64
     spawned[0].child.stdout.write('hello');
     spawned[0].child.stderr.write('log');
     await vi.waitFor(() => {
@@ -3358,14 +3363,12 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
       });
     });
 
-    // worker → 子:stdin 帧原样转写、stdin-end 下发控制帧
     const b64 = Buffer.from('{"jsonrpc":"2.0"}\n').toString('base64');
     worker.emitControl({ type: 'child-stdin', childId, b64 });
     expect(spawned[0].child.stdinChunks).toEqual([b64]);
     worker.emitControl({ type: 'child-stdin-end', childId });
     expect(spawned[0].child.controlSent).toEqual([{ type: 'stdin-end' }]);
 
-    // kill → 子进程退出 → worker 收到 child-exit
     worker.emitControl({ type: 'child-kill', childId });
     await vi.waitFor(() => {
       expect(spawned[0].child.killed).toBe(true);
@@ -3373,9 +3376,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     });
   });
 
-  // #10189, unit: real broker+adapter; fake probe isolates system absence from
-  // native transport. Existing quota tests only delivered native exit. Four live
-  // children must block; one ESRCH must admit the next spawn without a restart.
   it('10189 reclaims a missing exit on the next spawn and before stop snapshot', async () => {
     const natives: FakeUtilityProcess[] = [];
     const signalSpies: Array<ReturnType<typeof vi.fn>> = [];
@@ -3417,8 +3417,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     } finally { broker.destroyAll(); }
   });
 
-  // #10189, unit: ready resolves a Promise, but exit can arrive in the same
-  // turn before promotion to children. The old suite covered only exit-before-ready.
   it('10189 rejects a child that exits in the ready turn without retaining quota', async () => {
     let attempt = 0;
     const { broker, worker, spawned } = await bootWorker(childSpawnGhost(), () => {
@@ -3455,10 +3453,8 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
     worker.emitControl({ type: 'spawn-child', reqId: 'r1', entry: 'node/maker.cjs' });
     await vi.runAllTicks();
     expect(spawned).toHaveLength(1);
-    // 空闲两分钟:worker 名下有活着的子进程,不回收
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(worker.killed).toBe(false);
-    // stop 收全家
     broker.stop('node-ghost');
     expect(spawned[0].child.killed).toBe(true);
     expect(worker.killed).toBe(true);
@@ -3596,16 +3592,6 @@ describe('nodeRuntimeBroker · 宿主代启子进程(childSpawn,2026-07-23)', ()
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：GhostNodeRuntimeBroker.spawnHarness 是否 fork、fork 的入口路径与参数、返回的
- *   原样 stdio 进程，以及 stop / stopAndWait 在替换安装目录前收掉引擎进程。
- * - Bug／规则依据：docs/plans/acp-plugin-bridge.md「引擎进程」；plugin-security-and-authoring.md §2/§3
- *   （只执行清单声明的包内入口、守门现查）与 nodeRuntimeBroker 头注释的原位更新约束（Windows 文件锁）。
- * - 现有覆盖缺口：childSpawn 用例只覆盖 worker 发起的子进程，引擎进程由主进程发起、不挂 worker。
- * - 最小失败输入：receipt 未批准的引擎；入口越出安装目录；握手前停用；更新期间再次启动。
- * - tier：unit（进程假体）。实测耗时：随本文件整体数秒。
- */
 describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
   class FakeHarnessProcess extends EventEmitter {
     stdin = { destroyed: false, write: vi.fn((_chunk: string) => true) };
@@ -3631,15 +3617,16 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     return ghost;
   }
 
-  function setupHarness(ghost: InstalledGhost, autoSpawn = true) {
-    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean }> = [];
+  function setupHarness(ghost: InstalledGhost, autoSpawn = true, startBlockedReason?: GhostNodeRuntimeBrokerDeps['startBlockedReason']) {
+    const spawned: Array<{ entryPath: string; cwd: string; args: string[]; proc: FakeHarnessProcess; inheritEnv?: boolean; overrideEnv?: Readonly<Record<string, string>> }> = [];
     const warn = vi.fn();
     const broker = new GhostNodeRuntimeBroker({
       getGhost: () => ghost,
+      startBlockedReason,
       spawnProcess: () => { throw new Error('worker must not start'); },
-      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv) => {
+      spawnChildProcess: (entryPath, cwd, _ghostId, args, inheritEnv, _harnessProxy, _resolveExtraEnv, overrideEnv) => {
         const proc = new FakeHarnessProcess();
-        spawned.push({ entryPath, cwd, args, proc, inheritEnv });
+        spawned.push({ entryPath, cwd, args, proc, inheritEnv, overrideEnv });
         if (autoSpawn) queueMicrotask(() => proc.emit('spawn'));
         return proc as unknown as NodeWorkerProcess;
       },
@@ -3647,6 +3634,228 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     });
     return { broker, spawned, warn };
   }
+
+  it.each(['retiring', 'unknown'] as const)('reports %s admission as stopped before allocating harness resources', async state => {
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: async () => { if (state === 'unknown') throw new Error('revocation failed'); } });
+    gate.admit('node-ghost');
+    const operation = gate.begin('node-ghost');
+    const retirement = gate.retire('node-ghost').catch(() => {});
+    if (state === 'unknown') await retirement;
+    const spawnChildProcess = vi.fn();
+    const prepareLocalHarnessProxy = vi.fn();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => harnessGhost(),
+      startBlockedReason: id => gate.admit(id), spawnChildProcess, prepareLocalHarnessProxy });
+    try {
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toMatchObject({
+        name: 'AgentStartupStoppedError', cause: { message: 'PLUGIN_LIFECYCLE_INVALIDATED' },
+      });
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(prepareLocalHarnessProxy).not.toHaveBeenCalled();
+      expect(spawnChildProcess).not.toHaveBeenCalled();
+      expect(broker.listHarnessProcessPids()).toEqual([]);
+    } finally { operation.release(); await retirement; broker.destroyAll(); }
+  });
+
+  it.each(['before-start', 'starting', 'running', 'exited'] as const)(
+    'preserves harness admission across browser idle sweeps while %s but still retires explicit stops',
+    async stage => {
+      const ghost = harnessGhost();
+      const { broker, spawned } = setupHarness(ghost, stage !== 'starting');
+      let now = 1_000_000;
+      const gate = new PluginRetirement({
+        identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+        invalidate() {},
+        revoke: async id => { runtime.stop(id); await broker.stopAndWait(id); },
+      });
+      const runtime = new GhostRuntime({
+        adapter: { create: () => ({ load: async () => {}, destroy() {}, crashForTest() {}, onGone() {} }) },
+        startBlockedReason: id => gate.admit(id),
+        onStateChanged: (id, state) => {
+          reaper.onRuntimeStateChanged(id, state);
+        },
+      });
+      const reaper = new GhostIdleReaper({
+        listRuntimeStates: () => runtime.listStates(), getGhost: () => ghost,
+        stopRuntime: id => runtime.stop(id), isEventSubscribed: () => false,
+        hasActivePanel: () => false, isBusy: id => broker.hasPendingRequestsFor(id),
+        getLastActivityAt: () => null, now: () => now,
+      });
+      let starting: Promise<NodeWorkerProcess> | undefined;
+      try {
+        await expect(runtime.spawn(ghost)).resolves.toMatchObject({ ok: true });
+        if (stage !== 'before-start') {
+          starting = broker.spawnHarness('node-ghost', 'dsh');
+          void starting.catch(() => {});
+          if (stage !== 'starting') await starting;
+          if (stage === 'exited') spawned[0]!.proc.emit('exit', 0, null);
+        }
+        expect(broker.hasPendingRequestsFor('node-ghost')).toBe(false);
+        for (let sweep = 0; sweep < 2; sweep++) {
+          now += 6 * 60_000;
+          expect(reaper.sweep()).toEqual(sweep === 0 ? ['node-ghost'] : []);
+          expect(runtime.stateOf('node-ghost')).toBe('off');
+          expect(gate.admit('node-ghost')).toBeNull();
+          expect(spawned.every(({ proc }) => !proc.killed)).toBe(true);
+        }
+        if (stage === 'starting') {
+          spawned[0]!.proc.emit('spawn');
+          await starting;
+        }
+        const next = broker.spawnHarness('node-ghost', 'dsh');
+        if (stage === 'starting') spawned.at(-1)!.proc.emit('spawn');
+        await next;
+        expect(broker.harnessProcessCount('node-ghost')).toBeGreaterThan(0);
+        await gate.retire('node-ghost');
+        expect(runtime.stateOf('node-ghost')).toBe('off');
+        expect(broker.harnessProcessCount('node-ghost')).toBe(0);
+        await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      } finally { reaper.dispose(); broker.destroyAll(); }
+    },
+  );
+
+  it('seals a harness whose proxy preparation completed just before retirement queued process revocation', async () => {
+    let release!: () => void;
+    const prepared = new Promise<undefined>(resolve => { release = () => resolve(undefined); });
+    const spawn = vi.fn(() => { throw Error('old generation must not spawn'); });
+    const ghost = harnessGhost();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost,
+      startBlockedReason: id => gate.admit(id), prepareLocalHarnessProxy: () => prepared,
+      spawnChildProcess: spawn });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: id => broker.stopAndWait(id) });
+    try {
+      const starting = broker.spawnHarness('node-ghost', 'dsh');
+      const rejected = expect(starting).rejects.toThrow('The plugin changed while the task engine was starting');
+      release();
+      const stopped = gate.retire('node-ghost');
+      await rejected; await stopped;
+      expect(spawn).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  it('retirement waits for the real broker stop path and an accepted host operation together', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: id => broker.stopAndWait(id, 'plugin-update') });
+    gate.admit('node-ghost');
+    try {
+      await broker.spawnHarness('node-ghost', 'dsh');
+      const proc = spawned[0]!.proc;
+      vi.spyOn(proc, 'kill').mockImplementation(() => true);
+      const write = gate.begin('node-ghost');
+      const stopped = gate.retire('node-ghost');
+      await Promise.resolve(); await Promise.resolve();
+      expect(gate.admit('node-ghost')).not.toBeNull();
+      expect(broker.getDiagnosticsSnapshot().byGhost['node-ghost']?.stopped).toBe(true);
+      proc.emit('exit', 0, null);
+      write.release(); await stopped;
+    } finally { broker.destroyAll(); }
+  });
+
+  it.each(['exit-first', 'operation-first', 'release-last', 'superseded', 'process-error', 'deadline',
+    'owner', 'approval', 'disabled', 'second-retirement', 'account-teardown'] as const)(
+    'settles a local update timeout against the original process and operation: %s', async scenario => {
+      vi.useFakeTimers();
+      const id = 'node-ghost';
+      let identity = { owner: 'account', revision: 'approved' };
+      let enabled = true;
+      const gate: PluginRetirement = new PluginRetirement({ identity: () => identity, invalidate() {},
+        revoke: (key, reason, wait) => broker.stopAndWait(key, reason, wait) });
+      const { broker, spawned } = setupHarness(harnessGhost(), true, key => gate.admit(key));
+      await broker.spawnHarness(id, 'dsh');
+      const old = gate.begin(id);
+      const release = gate.holdAdmission(id);
+      const mutation = Promise.withResolvers<void>();
+      const resume = vi.fn(() => broker.resumeHarnesses(id));
+      try {
+        const proc = spawned[0]!.proc;
+        vi.spyOn(proc, 'kill').mockReturnValue(true);
+        const update = gate.retireForLocalUpdate(id, () => enabled, mutation.promise, resume)!;
+        const failure = expect(update).rejects.toThrow('停止超时');
+        await vi.advanceTimersByTimeAsync(3000);
+        await failure;
+        expect(old.generationCurrent()).toBe(false);
+        if (scenario !== 'release-last') { release(); mutation.resolve(); }
+        if (scenario === 'superseded') broker.stop(id);
+        if (scenario === 'second-retirement') void gate.retire(id).catch(() => {});
+        const accountClosed = scenario === 'account-teardown'
+          ? expect(gate.retireAllForAccountBoundary()).rejects.toThrow('PLUGIN_ACCOUNT_RETIREMENT_FAILED') : undefined;
+        if (scenario === 'owner') identity = { ...identity, owner: 'other' };
+        if (scenario === 'approval') identity = { ...identity, revision: 'replaced' };
+        if (scenario === 'disabled') enabled = false;
+        if (scenario === 'process-error') proc.emit('error', new Error('exit unknown'));
+        if (scenario === 'deadline') await vi.advanceTimersByTimeAsync(12_000);
+        if (scenario === 'operation-first') old.release();
+        else proc.emit('exit', 0, null);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(gate.admit(id)).not.toBeNull();
+        expect(resume).not.toHaveBeenCalled();
+        if (scenario === 'operation-first') proc.emit('exit', 0, null);
+        else old.release();
+        if (scenario === 'release-last') {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(gate.admit(id)).not.toBeNull();
+          expect(resume).not.toHaveBeenCalled();
+          release();
+          mutation.resolve();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        if (['exit-first', 'operation-first', 'release-last'].includes(scenario)) {
+          expect(resume).toHaveBeenCalledOnce();
+          await expect(broker.spawnHarness(id, 'dsh')).resolves.toBeDefined();
+          const fresh = gate.begin(id);
+          expect(fresh.current()).toBe(true);
+          fresh.release();
+          await gate.retire(id);
+        } else {
+          expect(resume).not.toHaveBeenCalled();
+          expect(gate.admit(id)).not.toBeNull();
+        }
+        expect(old.generationCurrent()).toBe(false);
+        await accountClosed;
+      } finally { old.release(); release(); mutation.resolve(); broker.destroyAll(); vi.useRealTimers(); }
+    });
+
+  it.each(['absent-at-timeout', 'absent-after-timeout', 'unknown'] as const)(
+    'reconciles a missing utility exit only on confirmed OS absence: %s', async scenario => {
+      vi.useFakeTimers();
+      let gone = false;
+      const child = new FakeUtilityProcess();
+      const probe = vi.fn(() => {
+        if (gone) throw Object.assign(new Error('absent'), { code: 'ESRCH' });
+        if (scenario === 'unknown') throw Object.assign(new Error('unknown'), { code: 'EPERM' });
+      });
+      const broker = new GhostNodeRuntimeBroker({ getGhost: () => harnessGhost(),
+        spawnChildProcess: () => {
+          const proc = adaptPluginNodeProcess(child, true, probe, () => true);
+          queueMicrotask(() => child.emit('message', { type: 'ready' }));
+          return proc;
+        } });
+      const gate = new PluginRetirement({ identity: () => ({ owner: 'test', revision: 'r1' }), invalidate() {},
+        revoke: (id, reason, wait) => broker.stopAndWait(id, reason, wait) });
+      const id = 'node-ghost';
+      const resume = vi.fn();
+      try {
+        await broker.spawnHarness(id, 'dsh');
+        const old = gate.begin(id);
+        const failure = expect(gate.retireForLocalUpdate(id, () => true, Promise.resolve(), resume)).rejects.toThrow('停止超时');
+        await vi.advanceTimersByTimeAsync(2_999);
+        gone = scenario === 'absent-at-timeout';
+        await vi.advanceTimersByTimeAsync(1);
+        await failure;
+        expect(resume).not.toHaveBeenCalled();
+        old.release();
+        gone = scenario !== 'unknown';
+        await vi.advanceTimersByTimeAsync(12_001);
+        expect(gate.admit(id) === null).toBe(gone);
+        expect(resume).toHaveBeenCalledTimes(gone ? 1 : 0);
+        expect(old.generationCurrent()).toBe(false);
+        const probes = probe.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(probe).toHaveBeenCalledTimes(probes);
+      } finally { child.emit('exit', 0); broker.destroyAll(); vi.useRealTimers(); }
+    });
 
   async function verifySystemRoutes(proxyUrl: string): Promise<void> {
     const upstream = http.createServer();
@@ -3695,8 +3904,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     }
   }
 
-  // #14456 · unit: spawnHarness through the desktop fork. Bridge-only tests cannot
-  // catch a missing HTTPS_PROXY in the actual engine environment after a GUI launch.
   it.each(['system', 'stale-bridge', 'explicit', 'remote'] as const)('selects the ACP child HTTPS proxy for %s', async mode => {
     const original = process.env;
     process.env = { ...original };
@@ -3743,15 +3950,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.spawnHarness 与 listHarnessProcessPids 在本机
-  //   ACP 会话合并工具链限核 env(不覆盖用户已有变量,含 Windows 大小写不敏感键)、远端/访客会话跳过注入,
-  //   并准确暴露活体 harness PID 供 agent-process-priority 使用(退出即移除,绝不含共享 worker PID)。
-  // - Bug／规则依据：agent 资源占用治理第二/三层(toolchain-thread-cap.ts + agent-process-priority.ts)
-  //   补齐 ACP 插件引擎;跨平台 env 规则见 engineering-conventions.md §4。
-  // - 现有覆盖缺口：#14456 用例仅测代理 env,未覆盖限核 env 合并/远端隔离及 listHarnessProcessPids。
-  // - 最小失败输入：宿主有 CARGO_BUILD_JOBS、插件不继承环境时，本机 spawnHarness 仍应收到限核值；远端/访客不注入。
-  // - tier：unit(mock utilityProcess.fork,无真实子进程)。
   it.each([['local', true], ['local', false], ['remote', true], ['guest', true]] as const)(
     'applies the harness cap for %s workspace (inheritEnv=%s) and tracks live harness PIDs',
     async (mode, inheritEnv) => {
@@ -3792,7 +3990,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
           expect(env.VITEST_MAX_FORKS).toBe('4');
           expect(env.MAKEFLAGS).toBe(process.platform === 'win32' ? undefined : '-j4');
           expect(env.CARGO_BUILD_JOBS).toBe(inheritEnv ? '12' : '4');
-          // Windows 环境变量大小写不敏感:已存在小写键时不重复注入大写键
           expect(
             mergeMissingEnv(
               { vitest_max_forks: '9' },
@@ -3816,7 +4013,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     },
   );
 
-  // The async listener startup introduces a new pre-fork approval window.
   it('rechecks ACP approval after preparing the local bridge and before fork', async () => {
     const ghost = harnessGhost();
     const spawnChildProcess = vi.fn();
@@ -3834,9 +4030,49 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  // Unit: broker-only logging checks missed ACP's independent exit diagnostic.
-  // A split synthetic secret followed by exit must stay opaque in both Host logs;
-  // default diagnostics and ACP business output retain their existing behavior.
+  it.each([undefined, 'plugin-update'] as const)('preserves first stop cause while the proxy is pending (%s)', async reason => {
+    let ready!: (url: string) => void;
+    const prepareLocalHarnessProxy = vi.fn()
+      .mockReturnValueOnce(new Promise<string>(resolve => { ready = resolve; }))
+      .mockRejectedValueOnce(new Error('fixture proxy preparation failed'));
+    const spawnChildProcess = vi.fn();
+    const ghost = harnessGhost();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost, prepareLocalHarnessProxy, spawnChildProcess });
+    const updateMessage = 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
+    try {
+      const starting = broker.spawnHarness('node-ghost', 'dsh').catch((error: unknown) => error);
+      await broker.stopAndWait('node-ghost', reason);
+      broker.stop('node-ghost', reason ? undefined : 'plugin-update');
+      if (reason) await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.not.toThrow(updateMessage);
+      else await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow(updateMessage);
+      broker.resumeHarnesses('node-ghost');
+      ready('http://127.0.0.1:8080');
+      const failure = await starting;
+      expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+      if (reason) expect((failure as Error).message).toBe(updateMessage);
+      else expect((failure as Error).message).toContain('changed');
+      await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('fixture proxy preparation failed');
+      expect(spawnChildProcess).not.toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  it.each(['update', 'ordinary-first', 'failed-update'] as const)('preserves pre-transport handshake stop attribution (%s)', async mode => {
+    const { broker, spawned } = setupHarness(harnessGhost(), false);
+    try {
+      const starting = broker.spawnHarness('node-ghost', 'dsh').catch((error: unknown) => error);
+      if (mode === 'failed-update') vi.spyOn(spawned[0]!.proc, 'kill').mockReturnValue(false);
+      if (mode === 'ordinary-first') broker.stop('node-ghost');
+      const stopping = broker.stopAndWait('node-ghost', 'plugin-update');
+      if (mode === 'failed-update') spawned[0]!.proc.emit('exit', 0, null);
+      await stopping;
+      const failure = await starting;
+      expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+      const updateMessage = 'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
+      if (mode === 'update') expect((failure as Error).message).toBe(updateMessage);
+      else expect((failure as Error).message).not.toBe(updateMessage);
+    } finally { broker.destroyAll(); }
+  });
+
   it.each([false, true])('applies inherited environment log protection through the ACP exit path: %s', async inheritEnv => {
     const ghost = harnessGhost(ghost => { ghost.manifest.node!.inheritEnv = inheritEnv; });
     const { broker, spawned, warn } = setupHarness(ghost);
@@ -3891,9 +4127,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  // 对外协议(plugin-harnesses.md「自己的其他电脑使用插件引擎」)：任务的文件在另一台电脑时，入口进程收到的
-  // 唯一参数是宿主固定给的 --cindy-remote-workspace，插件据此关掉 Agent 自带的文件与命令工具。字面量就是
-  // 插件作者依赖的约定，改了它已发布的插件就认不出这种启动；平常启动必须仍然没有任何参数。
   it('passes only the host-authored remote/guest workspace arguments to an engine started for another computer', async () => {
     const { broker, spawned } = setupHarness(harnessGhost());
     try {
@@ -3903,6 +4136,8 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(spawned[1].args).toEqual(['--cindy-remote-workspace', '--cindy-guest-workspace']);
       await broker.spawnHarness('node-ghost', 'dsh');
       expect(spawned[2].args).toEqual([]);
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
+      expect(spawned[3].args).toEqual(['--cindy-remote-workspace', '--cindy-host-tools-only']);
     } finally { broker.destroyAll(); }
   });
 
@@ -3925,8 +4160,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  // #12224 / #12595: task engines are host-initiated per user task (unlike plugin childSpawn),
-  // so spawning a 9th+ engine process for the same plugin must succeed and remain tracked until exit.
   it('allows spawning more than 8 task engine processes for a plugin and tracks exits', async () => {
     const { broker, spawned } = setupHarness(harnessGhost());
     try {
@@ -3952,8 +4185,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  // Unit regression for PR #11549: broker startup can fail before ACP has a
-  // transport. A failed process must keep its task's cleanup receipt until exit.
   it('hands the failed startup process back for confirmed cleanup', async () => {
     const { broker, spawned } = setupHarness(harnessGhost(), false);
     try {
@@ -4000,7 +4231,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     try {
       await broker.spawnHarness('node-ghost', 'dsh');
       const starting = broker.spawnHarness('node-ghost', 'dsh');
-      // A second engine is still in its startup window when the update begins.
       let settled = false;
       const stopping = broker.stopAndWait('node-ghost').then(() => { settled = true; });
       expect(spawned.every(entry => entry.proc.killed)).toBe(true);
@@ -4008,7 +4238,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await stopping;
       await starting.catch(() => undefined);
       expect(broker.harnessProcessCount('node-ghost')).toBe(0);
-      // Before the directory is replaced nothing may start, even though the old install still looks enabled.
       await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('stopping or updating');
       expect(spawned).toHaveLength(2);
       broker.resumeHarnesses('node-ghost');
@@ -4016,14 +4245,173 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     } finally { broker.destroyAll(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：GhostNodeRuntimeBroker.stopAndWait 超时放弃后通过 whenProcessesExited
-  //   在全部旧引擎进程真实 exit 时解除 harnessSpawnBlocked；期间收到新的 stop()/destroyAll() 必须作废旧等待者。
-  // - Bug／规则依据：2026-11-28 实机故障（插件市场自动更新 stopAndWait 2.5s 超时后 harnessSpawnBlocked 永不解锁，
-  //   导致后续任务持续报 LAZY_CREATE_FAILED: The plugin is stopping or updating）。
-  // - 现有覆盖缺口：上述 stopAndWait 用例只在立即退出后手动调 resumeHarnesses，未覆盖超时后延迟 exit 的自动恢复与串代取消。
-  // - 最小失败输入：忽略 SIGTERM/SIGKILL 超过 PROCESS_STOP_WAIT_TIMEOUT_MS 的引擎进程；以及退出前再次 stop()/destroyAll()。
-  // - tier：unit（vi.useFakeTimers + 进程假体）。
+  it('terminates BYOK relay authority when the plugin is disabled before the registry changes', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }));
+    const retireRelay = vi.fn();
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
+        url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+        contextWindow: 200_000, maxOutputTokens: 32_000,
+        byokRelay: { current: () => true, revoke: retireRelay },
+      } });
+      const entry = spawned[0]!;
+      expect(entry.args).toEqual([]);
+      expect(entry.overrideEnv).toEqual({
+        CINDY_HOST_MODEL_PROXY_URL: 'http://127.0.0.1:40000/v1',
+        CINDY_HOST_MODEL_PROXY_TOKEN: 'synthetic-token',
+        CINDY_HOST_MODEL_PROTOCOL: 'anthropic-messages',
+        CINDY_HOST_MODEL_ID: 'model',
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '200000',
+        CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '32000',
+      });
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('relay-stop-fixture')).onClose(closed);
+      await broker.stopAndWait('node-ghost');
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'byok-model-relay-revoked' }));
+      expect(retireRelay).toHaveBeenCalled();
+    } finally { broker.destroyAll(); }
+  });
+
+  it('passes only known limits to an ordinary host-routed plugin wrapper', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    try {
+      const route = { url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model',
+        protocol: 'openai-responses' as const };
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: { ...route, contextWindow: 128_000, maxOutputTokens: 8_000 } });
+      await broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
+      expect(spawned[0]?.overrideEnv).toMatchObject({
+        CINDY_HOST_MODEL_CONTEXT_WINDOW: '128000', CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS: '8000',
+      });
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_CONTEXT_WINDOW');
+      expect(spawned[1]?.overrideEnv).not.toHaveProperty('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('removes reserved host model variables before starting routed and standalone harnesses', async () => {
+    vi.stubEnv('CINDY_HOST_MODEL_CONTEXT_WINDOW', '99999');
+    vi.stubEnv('CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS', '7777');
+    vi.stubEnv('CINDY_HOST_MODEL_PROXY_TOKEN', 'invalid-parent-token');
+    vi.stubEnv('CINDY_HOST_MODEL_PROFILE_DIR', '/fixture/other-owner');
+    const r = setupHarness(harnessGhost(ghost => { ghost.manifest.node!.inheritEnv = true; }));
+    const route = { url: 'http://127.0.0.1:40000/v1', token: 'invalid-session-token',
+      modelId: 'model', protocol: 'google-generative-ai' as const, profileDir: '/fixture/current-owner' };
+    try {
+      await r.broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: route });
+      await r.broker.spawnHarness('node-ghost', 'dsh');
+      for (const [index, entry] of r.spawned.entries()) {
+        const child = new FakeUtilityProcess();
+        const fork = vi.fn((_module: unknown, _args: unknown, _options: unknown) => child);
+        const worker = createUtilityNodeWorkerProcess(entry.entryPath, entry.cwd, 'node-ghost', fork as never,
+          entry.args, entry.inheritEnv, undefined, undefined, entry.overrideEnv);
+        try {
+          const env = (fork.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
+          expect.soft(env.CINDY_HOST_MODEL_CONTEXT_WINDOW).toBeUndefined();
+          expect.soft(env.CINDY_HOST_MODEL_MAX_OUTPUT_TOKENS).toBeUndefined();
+          expect.soft(env.CINDY_HOST_MODEL_PROXY_TOKEN).toBe(index === 0 ? route.token : undefined);
+          expect.soft(env.CINDY_HOST_MODEL_PROFILE_DIR).toBe(index === 0 ? route.profileDir : undefined);
+        } finally { child.pid = undefined; worker.kill(); }
+      }
+    } finally {
+      r.broker.destroyAll();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps an authorized BYOK relay bootstrap error ordinary until the child exits', async () => {
+    const { openByokModelRelay } = await import('../../maker-host/byokModelRelay.js');
+    const relay = await openByokModelRelay({
+      metadata: { modelId: 'model', protocol: 'anthropic-messages' },
+      current: () => true, resolveUpstream: () => null, outboundFetch: vi.fn(), beginUsage: () => vi.fn(),
+      watchAuthority: () => () => {},
+    });
+    const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
+    try {
+      const startup = broker.spawnHarness('node-ghost', 'dsh', { hostModelProxy: {
+        url: relay.url, token: relay.token, modelId: 'model', protocol: 'anthropic-messages', byokRelay: relay.byokRelay,
+      } }).catch((error: unknown) => error);
+      const proc = spawned[0]!.proc;
+      const fault = new Error('bootstrap failed without loss of authority');
+      vi.spyOn(proc, 'kill').mockReturnValue(true);
+      proc.emit('error', fault);
+      const error = await startup;
+      expect(error).toBeInstanceOf(AgentStartupCleanupPendingError);
+      if (!(error instanceof AgentStartupCleanupPendingError)) throw error;
+      expect(error.cause).toBe(fault);
+      expect(error.cause).not.toBeInstanceOf(AcpConnectionClosedError);
+      expect(broker.harnessProcessCount('node-ghost')).toBe(1);
+      proc.emit('exit', null, 'SIGKILL');
+      await error.whenStopped;
+    } finally {
+      broker.destroyAll();
+      await relay.close();
+    }
+  });
+
+  it.each(['BYOK relay revocation', 'BYOK relay plugin update', 'BYOK relay crash', 'ordinary crash'] as const)(
+    'keeps the startup classification for %s', async (scenario) => {
+      const revoked = scenario === 'BYOK relay revocation';
+      const usesByokRelay = scenario !== 'ordinary crash';
+      const { broker, spawned } = setupHarness(harnessGhost(ghost => { ghost.approvedByokModelRelay = ['dsh']; }), false);
+      try {
+        const retire = vi.fn();
+        const starting = broker.spawnHarness('node-ghost', 'dsh', usesByokRelay ? { hostModelProxy: {
+          url: 'http://127.0.0.1:40000/v1', token: 'synthetic-token', modelId: 'model', protocol: 'anthropic-messages',
+          byokRelay: { current: () => true, revoke: retire },
+        } } : undefined).catch((error: unknown) => error);
+        expect(spawned).toHaveLength(1);
+        if (revoked) await broker.stopAndWait('node-ghost');
+        else if (scenario === 'BYOK relay plugin update') await broker.stopAndWait('node-ghost', 'plugin-update');
+        else spawned[0]!.proc.emit('exit', 1, null);
+        const error = await starting;
+        expect(error).toBeInstanceOf(AgentStartupStoppedError);
+        if (revoked) {
+          expect((error as Error).message).toBe(ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE);
+          expect(error).toMatchObject({ cause: { info: { hostStopReason: 'byok-model-relay-revoked' } } });
+          expect(retire).toHaveBeenCalled();
+        } else if (scenario === 'BYOK relay plugin update') {
+          expect(error).toMatchObject({ message: ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE });
+          expect((error as AgentStartupStoppedError).cause).not.toHaveProperty('info');
+        } else {
+          expect((error as Error).message).toContain('exited before it was ready');
+        }
+      } finally { broker.destroyAll(); }
+    },
+  );
+
+  it('binds update stop context to the stopped engine process, not its replacement', async () => {
+    const { broker } = setupHarness(harnessGhost());
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh');
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('update-fixture')).onClose(closed);
+      await broker.stopAndWait('node-ghost', 'plugin-update');
+      expect(closed).toHaveBeenCalledWith(expect.objectContaining({ hostStopReason: 'plugin-update' }));
+      broker.resumeHarnesses('node-ghost');
+      const next = await broker.spawnHarness('node-ghost', 'dsh');
+      const nextClosed = vi.fn();
+      createAcpProcessTransport(next, createConsoleLogger('update-fixture')).onClose(nextClosed);
+      await broker.stopAndWait('node-ghost');
+      expect(nextClosed).toHaveBeenCalledWith({ reason: 'peer-exited', detail: 'exit null SIGTERM' });
+    } finally { broker.destroyAll(); }
+  });
+
+  it.each(['false', 'throw'] as const)('does not attribute an exit to a %s update kill', async (failure) => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    try {
+      const proc = await broker.spawnHarness('node-ghost', 'dsh');
+      vi.spyOn(proc, 'kill').mockImplementationOnce(() => {
+        if (failure === 'throw') throw new Error('fixture kill rejected');
+        return false;
+      });
+      const closed = vi.fn();
+      createAcpProcessTransport(proc, createConsoleLogger('update-fixture')).onClose(closed);
+      const stopping = broker.stopAndWait('node-ghost', 'plugin-update');
+      spawned[0]!.proc.emit('exit', 0, null);
+      await stopping;
+      expect(closed).toHaveBeenCalledWith({ reason: 'peer-exited', detail: 'exit 0' });
+    } finally { broker.destroyAll(); }
+  });
+
   it('recovers harnessSpawnBlocked via whenProcessesExited after stopAndWait timeout only when not superseded', async () => {
     vi.useFakeTimers();
     const ghost = harnessGhost();
@@ -4051,18 +4439,15 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await vi.advanceTimersByTimeAsync(3_100);
       await rejection;
 
-      // Old process is still alive: drain waiter must not fire yet, and spawn stays blocked.
       const onDrained = vi.fn(() => broker.resumeHarnesses('node-ghost'));
       broker.whenProcessesExited('node-ghost', onDrained);
       expect(onDrained).not.toHaveBeenCalled();
       await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('stopping or updating');
 
-      // Once the stubborn old process finally exits, recovery fires and lifts the gate.
       spawned[0].emit('exit', null, 'SIGKILL');
       expect(onDrained).toHaveBeenCalledTimes(1);
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
 
-      // If another stop (disable/uninstall/new update) happens before exit, prior waiter is cancelled.
       const stopping2 = broker.stopAndWait('node-ghost');
       const rejection2 = expect(stopping2).rejects.toThrow('停止超时');
       await vi.advanceTimersByTimeAsync(3_100);
@@ -4074,13 +4459,11 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(superseded).not.toHaveBeenCalled();
       await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toThrow('stopping or updating');
 
-      // Already-drained fast path runs immediately when no live processes remain.
       const immediate = vi.fn(() => broker.resumeHarnesses('node-ghost'));
       broker.whenProcessesExited('node-ghost', immediate);
       expect(immediate).toHaveBeenCalledTimes(1);
       await expect(broker.spawnHarness('node-ghost', 'dsh')).resolves.toBeDefined();
 
-      // Enriched error & diagnostics snapshot expose ghostId/harness and harnessSpawnBlocked accurately.
       const snapRunning = broker.getDiagnosticsSnapshot();
       expect(snapRunning.destroyed).toBe(false);
       expect(snapRunning.byGhost['node-ghost']).toMatchObject({

@@ -1,7 +1,3 @@
-/** Integration: real Codex, isolated home and scripted loopback provider; no credentials.
- * Regression: a global target budget hid the previous model's larger window.
- * CINDY_CODEX_TEST_BINARY=<absolute path> vitest run <this file>
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,9 +11,6 @@ import { nativeCodexFallbackModel, prepareCodexCustomContextCatalog } from '../c
 const binary = process.env.CINDY_CODEX_TEST_BINARY;
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
-// Different-provider catalogs cannot assume the old model is available. SSH uses
-// thread config instead of a local catalog. Neither removes native pre-turn
-// compaction with the target model; verify the real requests, not only RPC config.
 it.skipIf(!binary).each(['same-provider', 'different-provider', 'retry-different-provider', 'thread-budget', 'custom-compaction'] as const)(
   'cold-resumes and natively compacts before continuing (%s)', async mode => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-context-switch-native-'));
@@ -62,14 +55,9 @@ it.skipIf(!binary).each(['same-provider', 'different-provider', 'retry-different
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     await fs.writeFile(path.join(home, 'models_cache.json'), JSON.stringify({ models: Object.keys(windows)
       .map(slug => ({ ...nativeCodexFallbackModel(slug.replace(/^codex\//, ''), 'You are a test assistant.'),
-        // A discovered bare model can have a larger native window even when the next connection does not offer it.
         context_window: windows[slug], max_context_window: 1_000_000 })) }));
-    // #11025 native regression: the real startup consumer must accept the same
-    // untouched BOM config as Cindy's catalog reader, then complete a message.
-    // Other modes retain BOM-less coverage; all homes/providers are isolated.
     await fs.writeFile(path.join(home, 'config.toml'), (mode === 'same-provider' ? '\uFEFF' : '') + [
       'model_provider="fixture"', 'cli_auth_credentials_store="ephemeral"',
-      // Custom API providers do not necessarily consult the discovery cache.
       'model_catalog_json="models_cache.json"',
       'check_for_update_on_startup=false', '[analytics]', 'enabled=false',
       '[model_providers.fixture]', 'name="Fixture"',
@@ -88,7 +76,6 @@ it.skipIf(!binary).each(['same-provider', 'different-provider', 'retry-different
           return { extraArgs: [], extraEnv: {}, codexProxyActive: true };
         }
         const targetProvider = ctx.customContextProviderId === 'cprov-other';
-        // The new connection offers a namespaced sibling; the previous bare ID is distinct.
         const contextProviderModels = targetProvider ? ['org/fixture-wide', 'fixture-small'] : Object.keys(windows);
         const catalog = await prepareCodexCustomContextCatalog({ binaryPath: binary!, codexHome: home,
           modelId: ctx.customContextModel!, contextWindow: ctx.customContextWindow!,
@@ -133,7 +120,6 @@ it.skipIf(!binary).each(['same-provider', 'different-provider', 'retry-different
         model: 'fixture-small', resumeSessionId: threadId });
     };
     if (mode === 'retry-different-provider') {
-      // Resume a thread already left in error by the previous build.
       legacyResume = true;
       await resume();
       await expect(send('CONTINUE_MARKER')).rejects.toThrow('model_unavailable');

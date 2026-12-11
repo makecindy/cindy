@@ -9,7 +9,6 @@ import type { CompanionCloudActionResult } from '../../../shared/companionCloud'
 import { ensureBotProfilesLoaded } from './botStore';
 import { getCompanionCloudSnapshot } from './companionCloudStore';
 
-/** Locate even a hidden, unregistered local copy through its existing settings. No data is changed. */
 export function useCompanionCindyConflictAction() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -24,7 +23,6 @@ export function useCompanionCindyConflictAction() {
   const report = (result: CompanionCloudActionResult): ToastAction | undefined => {
     const cloud = getCompanionCloudSnapshot();
     const owner = getDataOwnerGeneration();
-    // A conflict reported by another computer must never open or clean up a local same-ID copy.
     if (result.ok || result.code !== 'LOCAL_CINDY_CONFLICT' || !result.conflictingBotId
       || !cloud.selfDeviceId || result.conflictingDeviceId !== cloud.selfDeviceId
       || cloud.demotedBotIds.includes(result.conflictingBotId)) {
@@ -41,7 +39,6 @@ export function useCompanionCindyConflictAction() {
         void ensureBotProfilesLoaded(true).then(profiles => {
           if (!current()) return;
           if (!profiles.some(profile => profile.id === botId)) throw new Error('NOT_FOUND');
-          // Match BotSettingsDrawer's read-only boundary, including a demotion while loading.
           if (getCompanionCloudSnapshot().demotedBotIds.includes(botId)) throw new Error('NOT_EDITABLE');
           navigate(`/bots/${encodeURIComponent(botId)}?settings=1`);
         }).catch(() => {

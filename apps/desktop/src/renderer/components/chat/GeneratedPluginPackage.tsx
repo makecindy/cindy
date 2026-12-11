@@ -22,10 +22,8 @@ import {
 
 type Inspection = Awaited<ReturnType<typeof window.electronAPI.ghosts.inspect>>;
 
-// Main reads the full archive for inspection. Serialize background card inspections per window.
 let pendingInspection = Promise.resolve();
 
-/** Host-verified generated package. An unreadable file or a theme keeps its ordinary file chip. */
 export function GeneratedPluginPackage({
   path,
   sessionId,

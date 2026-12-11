@@ -1,5 +1,3 @@
-// Analyze only the fixture renderer's main thread before its first contentful paint.
-// Buckets are disjoint wall-time intervals, not additive inclusive trace durations.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 const root = process.argv[2];
@@ -34,7 +32,6 @@ for (let i = 0; i < points.length - 1; i++) {
 }
 const result = { trace: path.join(root, 'startup-trace.json'), firstContentfulPaintMs: (paint.ts - nav.ts) / 1000,
   bucketsMs: buckets,
-  // Inclusive hotspots explain causality; they overlap the buckets and must NOT be added to them.
   inclusiveHotspots: main.filter(e => ['FunctionCall', 'Layout', 'UpdateLayoutTree', 'v8.evaluateModule'].includes(e.name))
     .sort((a, b) => b.dur - a.dur).slice(0, 12).map(e => ({ name: e.name, startMs: (e.ts - nav.ts) / 1000,
       durationMs: e.dur / 1000, args: e.args })),

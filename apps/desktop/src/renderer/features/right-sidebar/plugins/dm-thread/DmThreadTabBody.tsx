@@ -6,6 +6,7 @@ import {
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
 import { Spinner } from '@/components/ui/spinner';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -18,7 +19,7 @@ import {
 } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
-import { useBotDmThreadList } from '@/features/bots/botDmThreads';
+import { isDmThreadUnavailable, useBotDmThreadList } from '@/features/bots/botDmThreads';
 import {
   BotDmThreadPanel,
   type BotDmThreadPanelState,
@@ -171,9 +172,10 @@ export function DmThreadTabBody({
         }
         reload();
       })
-      .catch(() => {
+      .catch((error) => {
         if (request !== attemptRef.current || !isDataOwnerGenerationCurrent(owner)) return;
-        setPanelState({ kind: 'failed', message: t('bots.dmThread.openFailed') });
+        setPanelState(isDmThreadUnavailable(error)
+          ? { kind: 'unavailable' } : { kind: 'failed', message: t('bots.dmThread.openFailed') });
       });
   }, [ctx, reload, rootSessionId, state.botId, state.rootClientId, t]);
 
@@ -225,7 +227,7 @@ export function DmThreadTabBody({
           `/bots/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(rootSessionId)}`,
         ]}
       >
-        {content}
+        <UnavailableWorktreeProvider>{content}</UnavailableWorktreeProvider>
       </MemoryRouter>
     );
   }

@@ -15,7 +15,6 @@ import {
   type PluginOauthCrypto,
 } from "./pluginOauthCrypto";
 const fail = () => new Error("OAUTH_BRIDGE_UNAVAILABLE");
-/** Dedicated native channel client; no URL, token, offer or plaintext is returned to a plugin page. */
 export async function authenticateMobilePluginOauth(deps: {
   crypto: PluginOauthCrypto;
   target: PluginOauthPeerIdentity;

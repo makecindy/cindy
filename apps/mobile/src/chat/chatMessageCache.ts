@@ -1,4 +1,6 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRegistry';
+import { HISTORY_DISK_ITEM_BYTES, historyValueBytes } from '@/session/historyDiskStore';
 import { clearConversationDisk, historyDiskAuthority, readConversationDisk, writeConversationDisk } from '@/session/remoteHistoryDiskCache';
 import { forgetChatServerMediaRoom } from './chatServerMediaCache';
 import type { ChatActor, ChatMessage, ChatPage, ThreadBackfill } from './chatServerClient';
@@ -7,26 +9,69 @@ export interface CachedChatPage { version: 1; page: ChatPage; self: string; acto
 export interface CachedChatThreadIndex { version: 1; roomId: string; cursor: string; revision?: string; mentionVersion: string; result: ThreadBackfill }
 interface SerializedChatThreadIndex { version: 1; roomId: string; cursor: string; revision?: string; mentionVersion: string; messages: ChatMessage[]; roots: Record<string, ChatMessage | null>; retryRoots: string[]; pendingEdits: string[] }
 const device = 'chat-server';
+const SHRINK_CHAT_MESSAGE_COUNTS = [100, 50, 20, 10, 5, 1] as const;
+
+function isCachedChatPage(value: unknown): value is CachedChatPage {
+  return !!value && typeof value === 'object' && 'page' in value && !!(value as CachedChatPage).page
+    && Array.isArray((value as CachedChatPage).page.messages);
+}
+
+function shrinkChatValueForDisk(value: unknown): unknown {
+  if (historyValueBytes(value, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return value;
+  if (!isCachedChatPage(value)) return value;
+  const { cachedMessages: _cached, messageUpdates: _updates, ...leanPage } = value.page;
+  const stripped: CachedChatPage = { ...value, page: leanPage };
+  if (historyValueBytes(stripped, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return stripped;
+  const { threadRootId, messages } = leanPage;
+  const root = threadRootId ? messages.find(message => message.id === threadRootId) : undefined;
+  const timeline = root ? messages.filter(message => message.id !== threadRootId) : messages;
+  for (const keep of SHRINK_CHAT_MESSAGE_COUNTS) {
+    if (timeline.length <= keep) continue;
+    const keptTimeline = timeline.slice(0, keep);
+    const oldestKept = keptTimeline.at(-1);
+    const nextMessages = root ? [...keptTimeline, root] : keptTimeline;
+    const candidate: CachedChatPage = {
+      ...stripped,
+      page: {
+        ...leanPage,
+        messages: nextMessages,
+        before: oldestKept ? oldestKept.seq : leanPage.before,
+      },
+    };
+    if (historyValueBytes(candidate, HISTORY_DISK_ITEM_BYTES) <= HISTORY_DISK_ITEM_BYTES) return candidate;
+  }
+  return stripped;
+}
+
 let owner = getMobileAuthOwner();
 const memory = new Map<string, CachedChatPage>();
 const threadIndexMemory = new Map<string, CachedChatThreadIndex>();
 const revisions = new Map<string, number>();
 const invalidated = new Set<(roomId: string) => void>();
-/** Serializing a whole page belongs after the screen has drawn it, and once per burst: a read
- * and the thread summaries that follow it replace the same page within a moment. */
 const DISK_WRITE_DELAY_MS = 400;
 type Authority = ReturnType<typeof historyDiskAuthority>;
 const queued = new Map<string, { value: unknown; authority: Authority; settle: Array<(saved: boolean) => void>; timer: ReturnType<typeof setTimeout> }>();
-function writeQueued(key: string) {
+const inFlightWrites = new Set<Promise<unknown>>();
+function writeQueued(key: string): Promise<boolean> {
   const entry = queued.get(key);
-  if (!entry) return;
+  if (!entry) return Promise.resolve(false);
   queued.delete(key); clearTimeout(entry.timer);
-  // The newest page speaks for every page it replaced while waiting.
-  void writeConversationDisk(entry.authority, entry.value).catch(() => false)
-    .then(saved => { for (const settle of entry.settle) settle(saved); });
+  const write = writeConversationDisk(entry.authority, shrinkChatValueForDisk(entry.value)).catch(() => false)
+    .then(saved => { for (const settle of entry.settle) settle(saved); return saved; });
+  inFlightWrites.add(write);
+  void write.finally(() => { inFlightWrites.delete(write); });
+  return write;
 }
-/** Commit pages still waiting for their turn; the screen calls this when it stops being shown. */
-export function flushChatMessageCache(): void { for (const key of [...queued.keys()]) writeQueued(key); }
+export async function flushChatMessageCache(): Promise<void> {
+  while (queued.size > 0 || inFlightWrites.size > 0) {
+    const pending: Array<Promise<unknown>> = [...inFlightWrites];
+    for (const key of [...queued.keys()]) {
+      pending.push(writeQueued(key));
+    }
+    await Promise.allSettled(pending);
+  }
+}
+registerBackgroundCacheFlusher('chat-messages', flushChatMessageCache);
 export function subscribeChatInvalidation(listener: (roomId: string) => void) {
   invalidated.add(listener); return () => { invalidated.delete(listener); };
 }
@@ -34,7 +79,6 @@ function own() {
   if (!isMobileAuthOwnerCurrent(owner)) { owner = getMobileAuthOwner(); memory.clear(); threadIndexMemory.clear(); revisions.clear(); }
 }
 const keyFor = (roomId: string, threadRootId?: string) => JSON.stringify([roomId, threadRootId ?? null]);
-/** Captured before async work so a later room purge also fences its memory writes. */
 export function chatMessageCacheAuthority(roomId: string, threadRootId?: string) {
   return historyDiskAuthority(device, keyFor(roomId, threadRootId));
 }
@@ -130,8 +174,6 @@ export async function readChatMessages(roomId: string, threadRootId?: string): P
   if (value && value.page.snapshot.room.id === roomId && value.page.threadRootId === threadRootId) memory.set(key, value);
   return peekChatMessages(roomId, threadRootId);
 }
-/** `afterPaint` is for a screen refreshing what it shows: memory is updated now, the disk a
- * moment later and once per burst. Callers that act on the saved copy (the outbox) write now. */
 export async function cacheChatMessages(roomId: string, value: CachedChatPage, afterPaint = false): Promise<boolean> {
   own();
   const key = keyFor(roomId, value.page.threadRootId);
@@ -146,7 +188,6 @@ export async function cacheChatMessages(roomId: string, value: CachedChatPage, a
     if (!afterPaint) writeQueued(key);
   });
 }
-/** Membership loss clears every opened thread too, and invalidates delayed hydration. */
 export async function forgetChatMessages(roomId: string): Promise<void> {
   own();
   forgetChatServerMediaRoom(roomId);
@@ -155,7 +196,6 @@ export async function forgetChatMessages(roomId: string): Promise<void> {
   for (const key of keys) {
     if (JSON.parse(key)[0] !== roomId) continue;
     revisions.set(key, (revisions.get(key) ?? 0) + 1); memory.delete(key);
-    // A page waiting for its write must not land after the room was forgotten.
     const waiting = queued.get(key);
     if (waiting) { queued.delete(key); clearTimeout(waiting.timer); for (const settle of waiting.settle) settle(false); }
   }

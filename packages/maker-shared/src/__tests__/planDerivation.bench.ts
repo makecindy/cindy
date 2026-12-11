@@ -1,12 +1,3 @@
-/**
- * Cost of deriving the current agent plan from a long task. Desktop runs this
- * on every structural update (render-item pass 1 and the pinned plan capsule)
- * and mobile on every render of a task. Claude Code's Task tools answer in
- * plain text ("Task #3 created successfully: …"), and plan derivation reads each
- * result several times.
- *
- * Run: pnpm --dir packages/maker-shared exec vitest bench --run src/__tests__/planDerivation.bench.ts
- */
 import { bench, describe } from 'vitest';
 
 import { getLatestMessageTodoState, type MessageRenderSourceMessageLike } from '../messageRender.js';

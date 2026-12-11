@@ -25,7 +25,6 @@ type Props = {
   onChange: (name: string, value: string) => void;
 };
 
-/** Mobile uses native text measurement and the same packing rule as Desktop. */
 export function PluginCardRecipients({
   fields,
   disabled,
@@ -323,7 +322,6 @@ const makeStyles = (c: ThemeColors) =>
       fontWeight: fontWeight.regular,
       color: c.textPrimary,
     },
-    // Keep intrinsic widths unconstrained by the summary; never expose duplicate labels to accessibility.
     measure: {
       position: "absolute",
       top: 0,

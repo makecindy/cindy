@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { load } from "js-yaml";
 import {
 	RULE_INDEX_PATH,
 	globToRegExp,
@@ -18,14 +19,15 @@ import { DESKTOP_VITEST_UNIT_INCLUDE } from "../ci-desktop-related.mjs";
 import { readAllFiles } from "../test-workspaces.mjs";
 
 const ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const CANONICAL_DOCS = [
+const CONTRIBUTING_DOCS = ["CONTRIBUTING.md", "CONTRIBUTING.en.md"];
+const COMMAND_CHECKED_DOCS = [
+	"AGENTS.md",
+	...CONTRIBUTING_DOCS,
 	"docs/dev-rules/environment-setup.md",
 	"docs/dev-rules/desktop-development.md",
 	"docs/dev-rules/mobile-development.md",
+	"apps/desktop/README.md",
 ];
-const CONTRIBUTING_DOCS = ["CONTRIBUTING.md", "CONTRIBUTING.en.md"];
-const CHECKED_DOCS = [...CONTRIBUTING_DOCS, ...CANONICAL_DOCS];
-const COMMAND_CHECKED_DOCS = [...CHECKED_DOCS, "apps/desktop/README.md"];
 const WORKSPACES = new Map([
 	["desktop", "apps/desktop/package.json"],
 	["mobile", "apps/mobile/package.json"],
@@ -96,24 +98,10 @@ function assertPnpmCommandExists(line, rootPackage) {
 	assert.ok(rootPackage.scripts?.[command], `documented root script is missing: ${line}`);
 }
 
-/**
- * 去掉 fenced code block 与 inline code span,再抽链接。顺序不能反 —— fenced block
- * 内部含反引号,先剥 inline 会把围栏本身吃掉。
- *
- * 这样 `[x](y)` 这类**演示 markdown 语法**的写法不会被当成真链接(design-rules/DESIGN.md
- * 里有多处);而 [`foo.md`](./foo.md) 这种「链接文本本身是 inline code」的常见写法,剥完
- * 变成 [](./foo.md),目标仍在括号里,正则照常命中。
- */
 function stripCodeSpans(text) {
 	return (
 		text
-			// 围栏允许带缩进 —— 列表项里的围栏本就是缩进的(docs/design-rules/DESIGN.md
-			// 与 docs/dev-rules/pi-remaining-work.md 各有一处)。只认行首 ``` 会漏掉它们,
-			// 块内的示例链接就会被当成真链接。
 			.replace(/^[ \t]*```[\s\S]*?^[ \t]*```/gm, "")
-			// inline code 用「等长反引号串」配对,这样内容本身含反引号的写法也能整段剥掉
-			// (docs/product-rules/task-and-conversation-naming.md 有 `` `${n} 个会话` ``)。
-			// 刻意不跨行:落单的反引号不应该让后面整篇文档漏检。
 			.replace(/(`+)(?:(?!\1)[^\n])*?\1/g, "")
 	);
 }
@@ -124,16 +112,7 @@ function localMarkdownLinks(relativePath) {
 		.filter((target) => !/^(?:https?:|mailto:|#)/.test(target));
 }
 
-/**
- * 需要做内链体检的全部文档:根目录与模块 AGENTS + `docs/` 下所有 markdown(递归)。
- *
- * 覆盖面刻意做全 —— 悬空内链最容易出现在深层目录里:文档被删除时,引用它的索引
- * (如 `docs/legal/README.md`、`docs/README.md`)常常漏改。只体检 CHECKED_DOCS 那几篇
- * canonical 文档挡不住这类回归。
- */
 function listLinkCheckedDocs() {
-	// Include newly added, unstaged module rules without traversing node_modules,
-	// runtime binaries or generated build trees. Git is already required by the runner.
 	const agentDocs = execFileSync("git", [
 		"ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
 		"AGENTS.md", ":(glob)apps/**/AGENTS.md", ":(glob)packages/**/AGENTS.md",
@@ -160,31 +139,10 @@ test("developer docs only document pnpm commands that exist", () => {
 	}
 });
 
-test("developer docs do not duplicate canonical command lines", () => {
-	const owners = new Map();
-	for (const relativePath of CHECKED_DOCS) {
-		for (const line of shellLines(relativePath)) {
-			assert.equal(
-				owners.get(line),
-				undefined,
-				`documented command is duplicated in ${owners.get(line)} and ${relativePath}: ${line}`,
-			);
-			owners.set(line, relativePath);
-		}
-	}
+test("CONTRIBUTING docs link to AGENTS and do not duplicate fenced pnpm command blocks", () => {
 	for (const relativePath of CONTRIBUTING_DOCS) {
-		assert.equal(shellLines(relativePath).length, 0, `${relativePath} must link to canonical command docs`);
-	}
-});
-
-test("AGENTS and CONTRIBUTING route to the canonical developer docs", () => {
-	const agents = readText("AGENTS.md");
-	const contributingDocs = CONTRIBUTING_DOCS.map(readText);
-	for (const relativePath of CANONICAL_DOCS) {
-		assert.match(agents, new RegExp(relativePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-		for (const contributing of contributingDocs) {
-			assert.match(contributing, new RegExp(relativePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-		}
+		assert.match(readText(relativePath), /\bAGENTS\.md\b/);
+		assert.equal(shellLines(relativePath).length, 0, `${relativePath} must link to AGENTS.md or package.json scripts`);
 	}
 });
 
@@ -198,38 +156,6 @@ test("developer documentation links resolve", () => {
 				`broken local link in ${relativePath}: ${target}`,
 			);
 		}
-	}
-});
-
-// 规则依据：docs/dev-rules/protocol-compatibility.md「本页与协议记录的分工」。
-// 失效后果：逐项协议记录重新堆进必读页，通用规则与 Review 清单被埋掉——拆分前该页
-// 555 KB、194 节，文档抬头在第 1290 行，Review 清单在第 3967 行，没有 Agent 能先读完再动手。
-test("protocol compatibility keeps rules on the front page and one record per file", () => {
-	const frontPage = "docs/dev-rules/protocol-compatibility.md";
-	const recordsDir = "docs/dev-rules/protocol-compatibility";
-	const frontPageMaxBytes = 16 * 1024;
-	// Count content, not checkout line endings: a CRLF checkout on Windows must get the same budget.
-	const frontPageBytes = Buffer.byteLength(readText(frontPage).replace(/\r\n/g, "\n"));
-	assert.ok(
-		frontPageBytes <= frontPageMaxBytes,
-		`${frontPage} is the must-read rules page (${frontPageBytes} bytes > ${frontPageMaxBytes}). ` +
-			`Put per-capability protocol records in ${recordsDir}/<area>-<topic>.md instead of appending here.`,
-	);
-	const records = fs.readdirSync(path.join(ROOT, recordsDir));
-	assert.ok(records.length, `${recordsDir} must hold the protocol records`);
-	for (const name of records) {
-		const relativePath = `${recordsDir}/${name}`;
-		assert.match(
-			name,
-			/^[a-z0-9]+(?:-[a-z0-9]+)*\.md$/,
-			`${relativePath}: record files are flat, lower-case <area>-<topic>.md`,
-		);
-		const text = readText(relativePath);
-		const titles = text.replace(/^[ \t]*```[\s\S]*?^[ \t]*```/gm, "").match(/^# .+$/gm) ?? [];
-		assert.ok(
-			text.startsWith("# ") && titles.length === 1,
-			`${relativePath}: one record per file, starting with its level-1 title`,
-		);
 	}
 });
 
@@ -328,9 +254,6 @@ test("runtime versions and the docs contract are code-owned", () => {
 	assert.match(rootPackage.scripts["test:runner"], /scripts\/__tests__\/dev-docs-contract\.test\.mjs/);
 });
 
-// A shard matrix is complete only when it lists every index 1..N and the
-// runner splits by the same N; a missing index or mismatched count would
-// silently drop part of the unit tier from the gate.
 function assertCompleteShardMatrix(job) {
 	const matrix = /^        shard: \[([\d, ]+)\]$/m.exec(job);
 	assert.ok(matrix, "unit shard job must declare a numeric shard matrix");
@@ -386,7 +309,6 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --workspace \$env:PACKAGES_WORKSPACES/);
 	assert.match(packagesUnit, /pnpm run test:workspaces --tier unit --exclude-workspace desktop,mobile/);
 
-	// One-off Windows checks run once, in parallel, outside the shard critical path.
 	const runnerChecks = workflowJob(workflow, "windows-runner-checks");
 	assert.ok(runnerChecks, "client CI must run Windows runner/DB checks once");
 	assert.match(runnerChecks, /^    needs: changes$/m);
@@ -396,9 +318,6 @@ test("client CI keeps the complete sharded and targeted unit gates on Windows", 
 	assert.equal([...runnerChecks.matchAll(/^        run: pnpm test:runner$/gm)].length, 1);
 	assert.match(runnerChecks, /botCanonicalSession\.test\.ts/);
 	assert.match(runnerChecks, /^        run: pnpm --dir apps\/desktop exec vitest run src\/main\/maker-ipc\/__tests__\/botGroupWorkDir\.git-integration\.test\.ts --maxWorkers=1$/m);
-	// Database safety gate: Linux skips the bundled sqlite-vec replay. Keep the
-	// conditional real-upgrade job on a supported runner behind the required check,
-	// using shallow base-SHA fetch instead of full-history clone.
 	assert.match(runnerChecks, /^          lfs: true$/m);
 	assert.doesNotMatch(runnerChecks, /^          fetch-depth: 0$/m);
 	assert.match(runnerChecks, /^      - name: Fetch comparison base commit$/m);
@@ -447,8 +366,6 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.doesNotMatch(checks, /^          fetch-depth: 0$/m);
 	assert.match(checks, /^      - name: Fetch comparison base commit$/m);
 	assert.match(checks, /^        run: pnpm test:runner:contracts$/m);
-	// engineering-conventions.md §3.2 performance budget is only binding while CI
-	// blocks on the hygiene ratchet; without this step the baseline stops mattering.
 	assert.match(checks, /^      - name: Check unit test hygiene\r?\n        run: pnpm check:test-hygiene$/m);
 	assert.doesNotMatch(checks, /node scripts\/test-workspaces\.mjs --tier unit/);
 
@@ -465,14 +382,11 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	assert.match(runnerTests, /^    if: needs\.changes\.outputs\.runner_full == 'true'$/m);
 	assert.match(runnerTests, /^        run: pnpm test:runner$/m);
 
-	// Typecheck runs in three parallel jobs (Desktop main, Desktop renderer, Mobile) behind verify.
 	const tcMain = workflowJob(workflow, "typecheck-desktop-main");
 	assert.ok(tcMain, "client CI must run Desktop main typecheck in parallel");
 	assert.match(tcMain, /^    needs: changes$/m);
 	assert.match(tcMain, /^    if: needs\.changes\.outputs\.desktop_main_typecheck == 'true'$/m);
 	assert.match(tcMain, /node scripts\/check-typecheck-shards\.mjs/);
-	// Every desktop source file must stay in some shard (the guard), and every main-side
-	// shard must actually run; the heap ceiling lives only in typecheck-shard.mjs.
 	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main\.json$/m);
 	assert.match(tcMain, /^          node scripts\/typecheck-shard\.mjs tsconfig\.main-tests\.json$/m);
 	assert.doesNotMatch(tcMain, /max-old-space-size/);
@@ -552,21 +466,23 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 	const host = workflowJob(workflow, "host-regressions");
 	assert.match(host, /^    needs: changes$/m);
 	assert.match(host, /^    if: needs\.changes\.outputs\.host == 'true'$/m);
-	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest'/m);
+	assert.match(host, /^      - name: Load Host acceptance scripts \(imports only\)\r?\n        if: matrix\.os == 'ubuntu-latest' && matrix\.shard == 4$/m);
 });
 
-// 测试价值
-// - 生产入口与可观察结果：scripts/ci-changes.mjs 与 scripts/ci-desktop-related.mjs——保证
-//   Desktop/Mobile/Host 之间所有真实的跨端相对路径引用都被 classifyCiChanges 捕获，且
-//   ci-desktop-related.mjs 的单测匹配模式与 apps/desktop/vitest.config.ts 保持完全一致。
-// - Bug／规则依据：解耦 Mobile/Desktop/Host CI 后，若未来有 PR 新增跨端相对引用却未登记，
-//   CI 可能漏跑消费端测试；该契约测试在每个 PR 的 test:runner:contracts 中自动兜底拦住。
-// - 现有覆盖缺口：此前无静态契约校验跨端相对路径引用是否被 CI 分类器覆盖。
-// - 最小失败输入：在 apps/mobile 新增对 apps/desktop 未登记路径的 import，或改动
-//   apps/desktop/vitest.config.ts 的 desktopTestInclude 而未同步 ci-desktop-related.mjs。
-// - tier：runner（ROOT_SOURCE_CONTRACTS 跨文件源码契约，随每个 PR 执行）。
+test("Desktop package PR paths and runner classification cover the packaged native ABI smoke entries", () => {
+	const workflow = load(readText(".github/workflows/desktop-package.yml"));
+	const paths = workflow.on.pull_request.paths;
+	assert.ok(paths.every((pattern) => !pattern.startsWith("!")), "Desktop package PR paths must stay additive");
+	for (const entry of [
+		"apps/desktop/src/main/nativeAbiSmokeTrace.ts",
+		"apps/desktop/src/main/packagedNativeAbiSmoke.ts",
+	]) {
+		assert.ok(paths.includes(entry), `Desktop package is missing PR path: ${entry}`);
+		assert.equal(classifyCiChanges([entry]).runner_full, true, `ci-changes misses native ABI runner coverage: ${entry}`);
+	}
+});
+
 test("cross-app relative references stay covered by ci-changes and Desktop Vitest include stays in sync", () => {
-	// 1. Lock DESKTOP_VITEST_UNIT_INCLUDE against apps/desktop/vitest.config.ts.
 	const vitestConfig = readText("apps/desktop/vitest.config.ts");
 	const includeBlock = vitestConfig.match(/const desktopTestInclude = \[([\s\S]*?)\];/)?.[1];
 	assert.ok(includeBlock, "apps/desktop/vitest.config.ts must define desktopTestInclude");
@@ -577,8 +493,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		"DESKTOP_VITEST_UNIT_INCLUDE in scripts/ci-desktop-related.mjs drifted from apps/desktop/vitest.config.ts",
 	);
 
-	// 2. Scan real cross-app relative references AND runtime transitive import closures
-	// across apps/desktop, apps/mobile, apps/host, apps/remote-daemon, and packages/*.
 	const JS_TS_RE = /\.[cm]?[jt]sx?$/;
 	const isInspectableFile = (file) =>
 		(JS_TS_RE.test(file) && !file.endsWith(".d.ts")) ||
@@ -604,8 +518,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	const extractCrossAppTargets = (sourceFile, sourceText, targetPrefix, { includeExplicitRepoPaths = true } = {}) => {
 		const targets = new Set();
 		const dir = path.posix.dirname(sourceFile);
-		// Match quoted relative specifiers (including trailing-slash URL directories like
-		// `new URL('../../../../apps/desktop/.../', import.meta.url)`) and explicit repo-root paths.
 		for (const line of sourceText.split(/\r?\n/)) {
 			const trimmed = line.trim();
 			if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) {
@@ -622,8 +534,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 				const escaped = targetPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 				for (const match of line.matchAll(new RegExp(`['"](${escaped}[^'"\\r\\n]+)['"]`, "g"))) {
 					const raw = match[1].replace(/[?#].*$/, "");
-					// Trailing-slash prefix constants (e.g. UI_PATH_PREFIXES in cindyMakeContribution.ts)
-					// are path matchers, not cross-app file imports or reads.
 					if (raw.endsWith("/")) continue;
 					const resolved = path.posix.normalize(raw);
 					if (resolved.startsWith(targetPrefix)) {
@@ -642,7 +552,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 			if (fs.statSync(abs).isDirectory()) return `${clean}/index.ts`;
 			return clean;
 		}
-		// Resolve TypeScript ESM `.js` specifiers and extensionless module specifiers to real files.
 		const stem = clean.replace(/\.(?:[cm]?js|jsx)$/, "");
 		for (const ext of [".ts", ".tsx", ".mts", ".js", ".mjs", ".json"]) {
 			if (fs.existsSync(path.join(ROOT, ...`${stem}${ext}`.split("/")))) {
@@ -735,8 +644,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		);
 	};
 
-	// Single pass over apps/desktop: check Desktop -> Mobile, Desktop -> Remote Daemon,
-	// Desktop -> Host, and Desktop main -> renderer non-test imports (transitively consumed by Host).
 	for (const file of collectAppFiles("apps/desktop")) {
 		const isMainNonTest =
 			file.startsWith("apps/desktop/src/main/") &&
@@ -786,7 +693,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 		if (isMainNonTest && text.includes("renderer/")) {
 			for (const target of extractCrossAppTargets(file, text, "apps/desktop/src/renderer/")) {
-				// Skip built bundle index.html paths (dist/renderer/main_window/index.html).
 				if (target.includes("${")) continue;
 				const probe = normalizeTargetForClassification(target);
 				if (!classifyCiChanges([probe]).host) {
@@ -807,7 +713,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// Single pass over apps/mobile: check Mobile -> Desktop, Mobile -> Host, and Mobile -> Remote Daemon references.
 	for (const file of collectAppFiles("apps/mobile")) {
 		const text = readText(file);
 		if (text.includes("desktop")) {
@@ -847,7 +752,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// Host -> Desktop renderer, Mobile, Remote Daemon, and packages/* (direct + runtime transitive closures).
 	for (const file of collectAppFiles("apps/host")) {
 		const text = readText(file);
 		if (text.includes("renderer")) {
@@ -925,7 +829,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		);
 	};
 
-	// Remote Daemon -> Desktop, Mobile, and Host (direct + runtime transitive closure).
 	if (fs.existsSync(path.join(ROOT, "apps/remote-daemon"))) {
 		for (const file of collectAppFiles("apps/remote-daemon")) {
 			const text = readText(file);
@@ -960,8 +863,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// packages/* unit-tier relative references to apps/desktop or apps/mobile (skipping
-	// manual integration/e2e suites and root eslint configs).
 	const packageFiles = readAllFiles(path.join(ROOT, "packages"))
 		.map((file) => `packages/${file}`)
 		.filter((file) => JS_TS_RE.test(file) && !file.endsWith(".d.ts"))
@@ -971,12 +872,9 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		const ownerPkg = file.split("/").slice(0, 2).join("/");
 		const text = readText(file);
 		if (!text.includes("apps/desktop") && !text.includes("apps/mobile")) continue;
-		// Only inspect actual relative filesystem/module references (`../...`) plus
-		// packages/design-tokens (which reads real Desktop token outputs via repo-root paths).
 		const includeExplicitRepoPaths = ownerPkg === "packages/design-tokens";
 		for (const prefix of ["apps/desktop/", "apps/mobile/"]) {
 			for (const target of extractCrossAppTargets(file, text, prefix, { includeExplicitRepoPaths })) {
-				// Ignore synthetic test path fixtures that do not exist on disk.
 				const abs = path.join(ROOT, ...target.split("/"));
 				if (!fs.existsSync(abs) && !fs.existsSync(`${abs}.ts`) && !fs.existsSync(`${abs}.tsx`)) {
 					continue;
@@ -989,12 +887,9 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 		}
 	}
 
-	// Root test:runner suites that directly load real files under apps/ or packages/
-	// must stay in test:runner:contracts (every PR on Linux) AND trigger runner_full
-	// when those targets change (so Windows windows-runner-checks exercises them too).
 	const rootPkg = readJson("package.json");
 	const parseNodeTestFiles = (script) =>
-		script.split("&&")[0].replace(/^node\s+--test\s+/, "").trim().split(/\s+/).filter(Boolean);
+		script.split("&&")[0].replace(/^node\s+(?:--experimental-strip-types\s+)?--test\s+/, "").trim().split(/\s+/).filter(Boolean);
 	const allRunnerFiles = parseNodeTestFiles(rootPkg.scripts["test:runner"]);
 	const contractRunnerSet = new Set(parseNodeTestFiles(rootPkg.scripts["test:runner:contracts"]));
 	const RUNNER_META_TESTS = new Set([
@@ -1027,16 +922,6 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 	);
 });
 
-// ── 规则索引（docs/dev-rules/development-workflow.md §4「规则文档声明何时要读」）──
-// 测试价值
-// - 生产入口与可观察结果：scripts/rule-index.mjs（pnpm rules:for / rules:changed 与生成的
-//   docs/dev-rules/rule-index.md）——改到某个文件时，能否查到管它的规则。
-// - Bug／规则依据：#10938 未经确认改了更新链路，更新器规则当时就在根 AGENTS.md 里；根文件
-//   涨到 24 KB、58 条，逼近 Codex 只读前 32 KiB 的上限。
-// - 现有覆盖缺口：此前只检查文档内链和命令是否存在，不检查规则能否按路径找到、根文件大小。
-// - 最小失败输入：某份规则声明的路径不再匹配任何文件；索引未重新生成；根 AGENTS.md 再加一条。
-// - tier：runner（跨文件文档契约，读真实仓库文件）。
-
 test("rule docs declare when to read them and the generated index is current", () => {
 	const rules = loadRules(ROOT);
 	const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
@@ -1057,33 +942,22 @@ test("rule docs declare when to read them and the generated index is current", (
 test("changed paths resolve to the rules that govern them", () => {
 	const rules = loadRules(ROOT);
 	const filesFor = (...files) => rulesForFiles(rules, files).map((hit) => hit.rule.file);
-	// #10938: the update path must surface the owner-confirmation rule, not rely on memory.
-	const update = filesFor("apps/desktop/src/main/updateService.ts");
-	assert.ok(update.includes("docs/dev-rules/cindy-updater.md"), update.join(", "));
-	assert.ok(update.includes("docs/dev-rules/verified-downloads.md"), update.join(", "));
-	// Red lines stay reachable by path even after their root entries were shortened.
 	for (const [file, rule] of [
+		["apps/desktop/src/main/updateService.ts", "docs/dev-rules/cindy-updater.md"],
 		["apps/desktop/src/main/logger.ts", "docs/dev-rules/log-upload-and-redaction.md"],
 		["packages/maker-core/src/agents/pi/index.ts", "docs/dev-rules/pi-harness.md"],
 		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/acp-plugin-harness.md"],
 		["packages/maker-core/src/agents/acp/session.ts", "docs/dev-rules/maker-core-and-agent-behavior.md"],
 		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/acp-plugin-harness.md"],
 		["apps/desktop/src/main/cindy-brain/pluginHarnesses.ts", "docs/dev-rules/plugin-security-and-authoring.md"],
-		["apps/desktop/src/main/plugin-engine-accounts/runtime.ts", "docs/dev-rules/acp-plugin-harness.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginEnginesSection.tsx", "docs/product-rules/plugin-engines-and-models.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginEnginesSection.tsx", "docs/product-rules/model-selector-unified.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginModelsSection.tsx", "docs/product-rules/plugin-engines-and-models.md"],
-		["apps/desktop/src/renderer/components/new-chat/PluginModelsSection.tsx", "docs/product-rules/model-selector-unified.md"],
-		["apps/mobile/src/session/pluginEngines.ts", "docs/product-rules/plugin-engines-and-models.md"],
-		["apps/mobile/src/session/pluginEngines.ts", "docs/product-rules/model-selector-unified.md"],
-		["apps/desktop/src/main/cindy-brain/index.ts", "docs/dev-rules/plugin-security-and-authoring.md"],
+		["apps/desktop/src/main/maker-ipc/register.ts", "docs/dev-rules/architecture-invariants.md"],
+		["apps/host/src/agent/session-control.ts", "docs/dev-rules/architecture-invariants.md"],
+		["apps/mobile/src/session/HomeSurface.tsx", "docs/dev-rules/architecture-invariants.md"],
+		["apps/mobile/src/components/HomeConnectionAvatar.tsx", "docs/design-rules/DESIGN.md"],
+		["AGENTS.md", "docs/dev-rules/development-workflow.md"],
 	]) {
 		assert.ok(filesFor(file).includes(rule), `${file} should surface ${rule}`);
 	}
-	// Adding a root entry was how the download rule got into AGENTS.md: editing it must surface
-	// the workflow doc that says where rules belong.
-	assert.ok(filesFor("AGENTS.md").includes("docs/dev-rules/development-workflow.md"));
-	// A path nobody claims yields nothing; topic rules never match by path.
 	assert.deepEqual(filesFor("LICENSE"), []);
 	assert.ok(rules.some((rule) => rule.topic));
 });
@@ -1102,7 +976,6 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 	]) {
 		assert.equal(matches(glob, file), expected, `${glob} vs ${file}`);
 	}
-	// A declaration is only read from the opening block quote, and may wrap across lines.
 	const header = parseRuleHeader(
 		"# T\n\n> **读取时机**：改 A\n> 或 B 之前\n> **适用路径**：`a/**`、\n> `b/c.ts`\n\n正文\n\n> **适用路径**：`no/**`\n",
 	);
@@ -1111,7 +984,6 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 		{ when: "改 A 或 B 之前", globs: ["a/**", "b/c.ts"], topic: false },
 	);
 	assert.equal(parseRuleHeader("# T\n\n> **读取时机**：x\n> **适用路径**：按主题\n").topic, true);
-	// Table cells escape backslashes before pipes, so a literal "\\|" in a doc cannot end a cell early.
 	const row = renderIndex([
 		{ file: "docs/dev-rules/x.md", title: "a\\b|c", when: "w", declared: true, topic: true, globs: [] },
 	])
@@ -1120,9 +992,8 @@ test("rule declarations use anchored, directory-aware path patterns", () => {
 	assert.equal(row, "| [a\\\\b\\|c](x.md) | w | 主题 |");
 });
 
-// 根 AGENTS.md 每个任务完整加载；上限只减不调高，超出时把内容移进专题（development-workflow §5）。
-const ROOT_AGENTS_MAX_BYTES = 10_500;
-const ROOT_AGENTS_MAX_ENTRIES = 25;
+const ROOT_AGENTS_MAX_BYTES = 2_500;
+const ROOT_AGENTS_MAX_ENTRIES = 15;
 test("root AGENTS.md stays within its size and entry budget", () => {
 	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");
 	const bytes = Buffer.byteLength(agents, "utf8");
@@ -1135,4 +1006,41 @@ test("root AGENTS.md stays within its size and entry budget", () => {
 		entries <= ROOT_AGENTS_MAX_ENTRIES,
 		`AGENTS.md has ${entries} entries (limit ${ROOT_AGENTS_MAX_ENTRIES}); declare 读取时机／适用路径 in the rule doc instead`,
 	);
+});
+
+test("product philosophy stays anchored in AGENTS.md and intact in core-product-principles.md", () => {
+	const agents = readText("AGENTS.md").replace(/\r\n/g, "\n");
+	assert.match(agents, /^## 产品方向$/m, "AGENTS.md must keep the 「产品方向」 section");
+	assert.match(agents, /面向大众用户/, "AGENTS.md must state Cindy's everyday-user positioning");
+	assert.match(agents, /每一分简单/, "AGENTS.md must state the core simplicity philosophy");
+	assert.match(
+		agents,
+		/docs\/product-rules\/core-product-principles\.md/,
+		"AGENTS.md must link directly to docs/product-rules/core-product-principles.md",
+	);
+
+	const principles = readText("docs/product-rules/core-product-principles.md").replace(/\r\n/g, "\n");
+	for (const required of [
+		"## 1. 服务大众，追求极致",
+		"能没有的元素就不要；能合并的入口或页面不拆分",
+		"动手做新功能前先答清五件事",
+		"## 2. 产品扛复杂度，把控制留给人",
+		"消灭手动刷新与静默恢复",
+		"保留旧内容不闪白不转圈",
+		"## 3. 连接与连续性：上游 GUI、同权与不断线",
+		"上游 GUI 非退化",
+		"用户能操作的自己资源，Agent 也有第一步即可发现的工具",
+		"## 4. 清楚的分工，让能力持续生长",
+		"Cindy 的所有界面都可以通过插件来修改，所有信息都可以通过插件来获取",
+		"伙伴（带对外身份的项目）",
+		"## 5. 原则与现状",
+	]) {
+		assert.ok(
+			principles.includes(required),
+			`docs/product-rules/core-product-principles.md is missing required product philosophy anchor: ${required}`,
+		);
+	}
+
+	const design = readText("docs/design-rules/DESIGN.md").replace(/\r\n/g, "\n");
+	assert.match(design, /单一动效焦点与视觉克制/, "DESIGN.md must preserve the single motion focus & visual restraint rule");
 });

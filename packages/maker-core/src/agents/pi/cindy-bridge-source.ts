@@ -13,32 +13,6 @@ import {
   TOOL_LIFECYCLE_PAYLOAD_LIMIT,
 } from '../shared/tool-lifecycle.js';
 import { PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE } from '../shared/auto-review-decision.js';
-/**
- * cindy-bridge —— 写进 pi agentHome/extensions/ 的扩展源码(字符串常量)。
- *
- * 这段代码跑在 **pi 子进程**(bun runtime)里,不能 import cindy 任何模块;
- * 只依赖 pi 的 ExtensionAPI、fetch 与 node:fs。职责:
- *  1. 权限门:tool_call 拦截。bypassPermissions 放行普通工具,但 Pi 扩展变更仍独立确认;
- *     ask 档下只读内置工具放行,其余(bash/edit/write + 全部桥接 MCP 工具)经 ctx.ui.confirm 走 cindy 审批
- *     (RPC 模式 → extension_ui_request → PiAgent → interactionResolver)。
- *     权限档从 CINDY_PI_PERMISSION_FILE 每次现读 —— setPermissionMode 热切换生效;
- *     读不到一律按 ask(fail-closed)。
- *  2. MCP 桥:CINDY_PI_MCP_BRIDGE 指向 host 的 localhost bridge，或用户显式配置的
- *     外部 Streamable HTTP MCP。外部认证只保存 env 引用，真值留在 Pi 父进程 env；
- *     对每个 server 走 initialize → 分页 tools/list；模型侧固定注册两个通用网关工具，
- *     cindy_helper 提供伙伴能力时再额外注册稳定的伙伴消息与 Session 任务门面，
- *     避免模型把后台任务和同名 Bot 混为一谈。
- *     调用时再按 server/tool 路由，并把真实 mcp__<server>__<tool> 身份交给 Host 审批与审计。
- *  3. 会话树:注册 Cindy 私有 command，把 RPC prompt 桥到 ctx.navigateTree。
- *
- * 协议说明(@modelcontextprotocol/sdk StreamableHTTPServerTransport):
- *  - POST 单条 JSON-RPC;Accept 必须同时含 application/json 与 text/event-stream;
- *  - initialize 响应头 mcp-session-id,后续请求回带;
- *  - 响应可能是 application/json 或 SSE(请求-响应模式下 server 发完即关流,
- *    text() 可整体读取后解析);notification 返回 202 空体。
- *
- * 更新方式:PiAgent 每次 startSession 覆写该文件;改这里 = 改下次会话的桥行为。
- */
 
 import {
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
@@ -76,7 +50,6 @@ export const CINDY_PI_TEXT_ONLY_CLOSED_PREFIX = 'cindy:text-only-unavailable:';
 export const CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX = 'cindy:provider-request:';
 export const CINDY_PI_RESPONSES_COMPLETION_PREFIX = 'cindy:responses-completed:';
 
-/** Shared with the generated bridge: only bounded counts and known effort names may enter logs. */
 export function projectPiRequestDiagnostics(value: unknown): Record<string, number | string | null> {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const result: Record<string, number | string | null> = {};
@@ -92,10 +65,53 @@ export function projectPiRequestDiagnostics(value: unknown): Record<string, numb
   return result;
 }
 
-/** Cindy-enforced bash bound when the model omits timeout or passes a non-positive number. */
 export const CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS = 300;
-/** Hard ceiling. Larger values fail fast so a milliseconds mix-up cannot occupy a whole turn. */
 export const CINDY_PI_BASH_MAX_TIMEOUT_SECONDS = 1800;
+
+export function macPiOpenCommand(command: string, env: Record<string, string | undefined>, shellPath?: string): string {
+  const marker = env.CINDY_CLI_PROXY_BRIDGE_URL;
+  const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(marker ?? '')?.[1];
+  if (!port || Number(port) > 65535) return command;
+  if (shellPath && !['bash', 'dash', 'ksh', 'sh', 'zsh'].includes(shellPath.split('/').pop() ?? '')) return command;
+  const bridge = 'http://127.0.0.1:' + port;
+  const keys = new Set(['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']);
+  for (const key of Object.keys(env)) if (/^(https?|all)_proxy$/i.test(key)) keys.add(key);
+  const cleanup = [...keys].map(key =>
+    'case "$' + key + '" in ' + bridge + '|' + bridge + '/) unset ' + key + ' ;; esac',
+  );
+  const directSystemProxy = [
+    "{ /usr/bin/env -u BYPASS_GLOBAL_PROXY /usr/sbin/scutil --proxy 2>/dev/null && echo CINDY_READ_OK; } | /usr/bin/awk '",
+    'NR == 1 && $0 == "<dictionary> {" { root=1; next }',
+    'root && !closed && $0 == "  ExceptionsList : <array> {" { array=1; next }',
+    'array && /^    [0-9]+ : / { next }',
+    'array && $0 == "  }" { array=0; next }',
+    'root && !array && !closed && $0 == "}" { closed=1; next }',
+    'closed && $0 == "CINDY_READ_OK" { ok=1; next }',
+    'root && !closed && /^  (ExcludeSimpleHostnames|FTPPassive) : [01]$/ { next }',
+    'root && !closed && /^  (HTTP|HTTPS|SOCKS|FTP|RTSP|Gopher|ProxyAutoConfig|ProxyAutoDiscovery)Enable : 0$/ { disabled[$1]=1; next }',
+    'root && !closed && /^  (HTTP|HTTPS|SOCKS|FTP|RTSP|Gopher)(Proxy|Port) : / { k=$1; sub(/(Proxy|Port)$/, "", k); saved[k "Enable"]=1; next }',
+    'root && !closed && /^  ProxyAutoConfigURLString : / { saved["ProxyAutoConfigEnable"]=1; next }',
+    '{ unknown=1 }',
+    "END { for (k in saved) if (!disabled[k]) unknown=1; exit !(ok && !unknown) }'",
+  ].join('\n');
+  const declaration = [
+    'open() (',
+    'set +u',
+    'case "$CINDY_CLI_PROXY_BRIDGE_URL" in ' + bridge + '|' + bridge + '/)',
+    'if ' + directSystemProxy + '; then',
+    ...cleanup,
+    'unset CINDY_CLI_PROXY_BRIDGE_URL',
+    'fi ;; esac',
+    'command open "$@"',
+    ')',
+  ].join('\n');
+  return [
+    'if [ "$(command -v open)" -ef /usr/bin/open ]; then',
+    "eval '" + declaration.replace(/'/g, "'\\''") + "'",
+    'fi',
+    command,
+  ].join('\n');
+}
 
 export const CINDY_BRIDGE_EXTENSION_SOURCE = String.raw`/**
  * cindy-bridge (generated by Cindy — do not edit; overwritten on session start)
@@ -200,6 +216,7 @@ const MAX_PI_PACKAGE_SOURCE_LENGTH = 2_048;
 const projectPiPackageCommandDiagnostic = ${projectPiPackageCommandDiagnostic.toString()};
 const projectPiManagedCommandFailure = ${projectPiManagedCommandFailure.toString()};
 const projectPiRequestDiagnostics = ${projectPiRequestDiagnostics.toString()};
+const macPiOpenCommand = ${macPiOpenCommand.toString()};
 
 // Pi 的模型鉴权、localhost proxy 与 MCP bearer 需要留在父进程 env 供 runtime
 // 按请求解析，但绝不能继承进 LLM 可调用的 bash 子进程。名单由 host 按本次会话
@@ -3993,6 +4010,10 @@ class CindyMcpGateway {
       ? this.unavailableServers.get(canonicalServerName)
       : undefined;
     const unavailableServers = this.unavailable();
+    const ghostEntryAvailable = !this.unavailableServers.has('cindy')
+      && this.tools.has(mcpGatewayKey('cindy', 'ghost_info'))
+      && this.tools.has(mcpGatewayKey('cindy', 'ghost_call'));
+    const ghostHint = 'Ghost plugin IDs are not MCP server names. If you meant a Ghost plugin, first inspect with cindy_mcp_list_tools({"server":"cindy","tool":"ghost_info"}), then call cindy_mcp_call_tool with server="cindy", tool="ghost_info" and args={"ghost_id":"<plugin ID>"} to check its current availability. Use ghost_call through server="cindy" for plugin tools after inspecting its schema.';
     let payload: unknown;
     if (toolName && !serverName) {
       payload = {
@@ -4048,6 +4069,13 @@ class CindyMcpGateway {
         requested: serverName,
         availableServers: this.availableServers(),
         unavailableServers,
+        ...(canonicalServerName && this.clients.has(canonicalServerName)
+          && !(this.botMemoryFacadeEnabled && canonicalServerName === 'cindy_memory')
+          ? { hint: 'This MCP server is registered but currently exposes no tools.' }
+          : !canonicalServerName && ghostEntryAvailable ? {
+            hint: ghostHint,
+            suggested: { server: 'cindy', tool: 'ghost_info', args: { ghost_id: serverName } },
+          } : {}),
       };
     } else {
       const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
@@ -4064,9 +4092,10 @@ class CindyMcpGateway {
         offset,
         ...(offset + page.length < matches.length ? { nextOffset: offset + page.length } : {}),
         availableServers: this.availableServers(),
-        hint: query && matches.length === 0 && tools.length > 0
+        hint: (query && matches.length === 0 && tools.length > 0
           ? 'No tools matched the query. Omit query or try a shorter keyword and start at offset 0. Browse by a known server, or pass exact server and tool to inspect its schema.'
-          : 'Use query or server to narrow results; follow nextOffset for more. Inspect an exact server and tool for the complete description and input schema.',
+          : 'Use query or server to narrow results; follow nextOffset for more. Inspect an exact server and tool for the complete description and input schema.')
+          + (!serverName && ghostEntryAvailable ? ' ' + ghostHint : ''),
         ...(unavailableServers.length > 0 ? { unavailableServers } : {}),
       };
     }
@@ -5053,8 +5082,6 @@ export default async function cindyBridge(piApi: any) {
   const runtimeModelRouting = installRuntimeModelControl(pi);
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   const runtimeRequestModel = runtimeModelRouting.requestModel;
-  const cacheRecovery = installCindyCacheRecovery(pi);
-  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
   const initialNativeSettings = (() => {
@@ -5118,9 +5145,16 @@ export default async function cindyBridge(piApi: any) {
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
     if (modelRequestControlActive) {
+      const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
+      const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
+      if (geminiConfig) delete request.config.abortSignal;
       const response = await runtimeModelControl(ctx, { phase: 'payload', provider: model.provider,
-        model: model.id, request: next });
-      next = response.request ?? next;
+        model: model.id, request });
+      if (response.request) {
+        next = geminiConfig ? { ...response.request,
+          config: { ...response.request.config, abortSignal: geminiConfig.abortSignal },
+        } : response.request;
+      }
     }
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
@@ -5143,6 +5177,8 @@ export default async function cindyBridge(piApi: any) {
     return next;
   });
   const mcpGateway = new CindyMcpGateway();
+  const cacheRecovery = installCindyCacheRecovery(pi);
+  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
   // 包管理 token 是 bearer 凭证,保持读一次即删、仅闭包持有 —— 不进 globalThis
@@ -5245,7 +5281,8 @@ export default async function cindyBridge(piApi: any) {
     commandPrefix: typeof initialNativeSettings?.shellCommandPrefix === 'string' && initialNativeSettings.shellCommandPrefix.trim()
       ? initialNativeSettings.shellCommandPrefix : undefined,
     spawnHook: ({ command, cwd, env }) => ({
-      command,
+      command: process.platform === 'darwin' ? macPiOpenCommand(command, env,
+        typeof initialNativeSettings?.shellPath === 'string' ? initialNativeSettings.shellPath.trim() : undefined) : command,
       cwd,
       env: isolatedBashEnvironment(env, bashPackageHome),
     }),

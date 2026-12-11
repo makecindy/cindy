@@ -1,12 +1,3 @@
-/**
- * MarkdownCarouselBlock
- * ---------------------------------------------------------------------------
- * Renders a ````carousel fenced block whose slides are delimited by
- * `<!-- slide -->`. Each slide is rendered through the host MarkdownRenderer
- * callback so images, remote-media rewriting, and document lightbox galleries
- * stay consistent with the surrounding Markdown surface.
- */
-
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';

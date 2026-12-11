@@ -1,7 +1,8 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpRight, Info } from 'lucide-react';
-import type { MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Info, Laptop, Monitor, Smartphone, Tablet } from 'lucide-react';
+import type { MenubarDevice, MenubarUsageBreakdown, MenubarUsageLens, MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
+import { SparePie } from './quota-tray-tube';
 
 export function text(view: MenubarView, key: string, values: Record<string, string | number> = {}): string {
   const n = values.n;
@@ -32,12 +33,27 @@ function dayTokens(day: MenubarUsageScopeData['daily'][number]): number {
 }
 
 const usageTokenSeries = [
-  { key: 'codex', slot: 1 },
-  { key: 'claude-code', slot: 0 },
-  { key: 'pi', slot: 2 },
-  { key: 'acp', slot: 4, hideWhenEmpty: true },
-  { key: 'auxiliary', slot: 3, hideWhenEmpty: true },
-] as const satisfies readonly { key: string; slot: number; hideWhenEmpty?: true }[];
+  { key: 'codex', slot: 1, color: 'codex' },
+  { key: 'claude-code', slot: 0, color: 'claude' },
+  { key: 'pi', slot: 2, color: 'pi' },
+  { key: 'acp', slot: 4, color: 'acp', hideWhenEmpty: true },
+  { key: 'auxiliary', slot: 3, color: 'ink3', hideWhenEmpty: true },
+] as const satisfies readonly { key: string; slot: number; color: string; hideWhenEmpty?: true }[];
+
+const BUILT_IN_ENGINES = new Set(['codex', 'claude-code', 'pi']);
+
+export function usageBreakdown(view: MenubarView, lens: MenubarUsageLens, range: 7 | 30 | 90): MenubarUsageBreakdown {
+  const scope = view.usage.scopes[view.settings.scope];
+  const sent = scope.breakdowns?.[lens]?.[String(range) as '7' | '30' | '90'];
+  if (sent) return sent;
+  const daily = scope.daily.slice(-range);
+  const series = usageTokenSeries.filter(series =>
+    !('hideWhenEmpty' in series) || daily.some(day => (day.tokens[series.slot] ?? 0) > 0));
+  return {
+    slices: series.map(({ key, color }) => ({ id: key, name: view.strings['harness.' + key] ?? key.toUpperCase(), color })),
+    tokens: daily.map(day => series.map(({ slot }) => day.tokens[slot] ?? 0)),
+  };
+}
 
 export function relative(view: MenubarView, time: number | null, now: number, updated = false): string {
   if (!time) return '';
@@ -52,33 +68,28 @@ export function Logo({ svg }: { svg: string }) {
   const document = svg === 'cindy:mark'
     ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path transform="${CINDY_MARK_TRANSFORM}" d="${CINDY_MARK_PATH}"/></svg>`
     : svg;
-  // Image documents cannot execute scripts or navigate the app, unlike inline SVG markup.
   const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(document);
   return <span className="logo" aria-hidden="true" style={{ maskImage: `url("${url}")` }}/>;
 }
 
-export function Chart({ daily, onSelect }: {
-  daily: MenubarUsageScopeData['daily']; onSelect?: (index: number | null) => void;
+export function Chart({ breakdown, onSelect }: {
+  breakdown: MenubarUsageBreakdown; onSelect?: (index: number | null) => void;
 }) {
-  const totals = daily.map(dayTokens);
+  const rows = breakdown.tokens;
+  const totals = rows.map(row => row.reduce((a, b) => a + b, 0));
   const max = Math.max(1, ...totals);
   const points = (series: number[]) => series.map((value, i) =>
     `${i * 100 / Math.max(1, series.length - 1)},${29 - 27 * value / max}`);
-  const layers = usageTokenSeries
-    .filter(series => !('hideWhenEmpty' in series) || daily.some(day => (day.tokens[series.slot] ?? 0) > 0))
-    .map(({ key, slot }) => ({
-      name: key === 'claude-code' ? 'claude' : key,
-      pick: (day: MenubarUsageScopeData['daily'][number]) => day.tokens[slot] ?? 0,
-    }));
   return <svg className="chart" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"
     onMouseLeave={() => onSelect?.(null)} onMouseMove={event => {
       const bounds = event.currentTarget.getBoundingClientRect();
-      onSelect?.(Math.min(daily.length - 1, Math.max(0, Math.round((event.clientX - bounds.left) / bounds.width * (daily.length - 1)))));
+      onSelect?.(Math.min(rows.length - 1, Math.max(0, Math.round((event.clientX - bounds.left) / bounds.width * (rows.length - 1)))));
     }}>
-    {layers.map((layer, index) => {
-      const lower = daily.map(day => layers.slice(0, index).reduce((a, prev) => a + prev.pick(day), 0));
-      const upper = daily.map((day, i) => lower[i] + layer.pick(day));
-      return <polygon key={layer.name} className={layer.name} points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
+    {breakdown.slices.map((slice, index) => {
+      const lower = rows.map(row => row.slice(0, index).reduce((a, b) => a + b, 0));
+      const upper = rows.map((row, i) => lower[i] + (row[index] ?? 0));
+      return <polygon key={slice.id} style={{ fill: `var(--${slice.color})` }}
+        points={[...points(upper), ...points(lower).reverse()].join(' ')}/>;
     })}
     <polyline points={points(totals).join(' ')} fill="none" stroke="currentColor" strokeWidth=".6"/>
   </svg>;
@@ -87,7 +98,6 @@ export function Chart({ daily, onSelect }: {
 export function Manage({ view }: { view: MenubarView }) {
   const s = view.strings;
   const bridge = window.quotaTray;
-  // The last visible source cannot be hidden, as in the Swift panel: its switch shakes instead.
   const [shaking, setShaking] = useState<{ id: string; at: number } | null>(null);
   const toggle = (id: string, visible: boolean) => !visible && view.manage.filter(row => !row.hidden).length <= 1
     ? setShaking({ id, at: Date.now() }) : bridge.updateSettings({
@@ -133,24 +143,22 @@ export function Manage({ view }: { view: MenubarView }) {
   </div>;
 }
 
-/**
- * The rings draw once the page has all but arrived. Started together with the slide, as the
- * Swift panel starts them, most of the arc is drawn while the page is still off to the side.
- */
 const RING_START_MS = 250;
 
-export function Detail({ view, id }: { view: MenubarView; id: string }) {
+export function Detail({ view, id, initialGroupId }: { view: MenubarView; id: string; initialGroupId?: string }) {
   const detail = view.details[id];
   const [selectedBySource, setSelectedBySource] = useState<Record<string, string>>({});
   const [expandedFacts, setExpandedFacts] = useState<Record<string, boolean>>({});
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   if (!detail) return null;
   const groups = detail.groups && detail.groups.length >= 2 ? detail.groups : null;
-  const requestedId = selectedBySource[detail.id] ?? detail.defaultGroupId;
+  const selectionKey = `${detail.id}:${initialGroupId ?? ''}`;
+  const requestedId = selectedBySource[selectionKey] ?? initialGroupId ?? detail.defaultGroupId;
   const activeGroup = groups ? (groups.find(group => group.id === requestedId) ?? groups[0]) : null;
   const active = activeGroup ?? detail;
   const ringPadding = Math.min(54, 18 + active.rings.length * 10);
-  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [detail.id]: groupId }));
+  const sparePercent = active.expiringPercent;
+  const selectGroup = (groupId: string) => setSelectedBySource(prev => ({ ...prev, [selectionKey]: groupId }));
   const onSegmentKeyDown = (index: number, event: KeyboardEvent<HTMLButtonElement>) => {
     if (!groups) return;
     let next: number | null = null;
@@ -183,7 +191,9 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
       <div style={{ padding: `${ringPadding}px` }}><b className="metric" style={{ color: active.bigColor ? `var(--${active.bigColor})` : undefined }}>{active.bigValue}<small>{active.bigUnit}</small></b><small>{active.bigCaption}</small></div>
     </div>
     <div className="legend">{active.legend.map((item, i) => <small key={i}><i style={{ background: `var(--${item.color})` }}/>{item.label}</small>)}</div>
-    <h2>{active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
+    <h2 data-spare={sparePercent === undefined ? undefined : true}>
+      {sparePercent !== undefined && <SparePie percent={sparePercent} size={10}/>}
+      {active.sayPrimary}</h2><p className="secondary">{active.saySecondary}</p>
     <div className="facts">{active.facts.map((fact, i) => {
       const factKey = `${activeGroup?.id ?? 'default'}:${i}:${fact.label}`;
       const isExpanded = Boolean(expandedFacts[factKey]);
@@ -206,10 +216,22 @@ export function Detail({ view, id }: { view: MenubarView; id: string }) {
 
 export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?: (sourceId: string) => void }) {
   const [range, setRange] = useState<7 | 30 | 90>(30);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [list, setList] = useState<'models' | 'tasks' | 'plans'>('models');
+  const summary = useRef<HTMLDivElement>(null);
+  const legend = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<{ day: number; summaryHeight: number; legendHeight: number } | null>(null);
+  const selected = hover?.day ?? null;
+  const selectDay = (day: number | null) => {
+    if (day === selected) return;
+    if (day === null) setHover(null);
+    else if (hover) setHover({ ...hover, day });
+    else if (summary.current && legend.current) setHover({
+      day, summaryHeight: summary.current.getBoundingClientRect().height, legendHeight: legend.current.getBoundingClientRect().height,
+    });
+  };
+  const [list, setList] = useState<'tasks' | 'plans'>('tasks');
+  const [lens, setLens] = useState<MenubarUsageLens>('models');
   const plans = view.usage.plans ?? [];
-  const effectiveList = list === 'plans' && plans.length === 0 ? 'models' : list;
+  const effectiveList = plans.length === 0 ? 'tasks' : list;
   const maxPlanFull = Math.max(0.01, ...plans.filter(plan => plan.ready).map(plan => plan.fullValue));
   const scope = view.usage.scopes[view.settings.scope];
   const note = effectiveList === 'plans' ? (view.strings.plansNote ?? scope.note) : scope.note;
@@ -219,37 +241,39 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
   const totalTokens = shown.reduce((sum, day) => sum + dayTokens(day), 0);
   const paid = shown.reduce((sum, day) => sum + day.paid, 0);
   const caption = text(view, 'wideCaptionTokens', { n: range }) || text(view, 'wideCaptionMoney', { n: range });
-  const harnesses = usageTokenSeries.flatMap(series => {
-    const value = shown.reduce((sum, day) => sum + (day.tokens[series.slot] ?? 0), 0);
-    return 'hideWhenEmpty' in series && value <= 0 ? [] : [{ key: series.key, value }];
-  });
-  const models = [...scope.models[String(range) as '7' | '30' | '90']]
-    .filter(model => model.tokens > 0 || model.money > 0)
-    .sort((a, b) => (b.tokens - a.tokens) || (b.money - a.money))
-    .slice(0, 5);
+  const breakdown = usageBreakdown(view, lens, range);
+  const shownRows = selected === null ? breakdown.tokens : breakdown.tokens.slice(selected, selected + 1);
+  const split = breakdown.slices.map((slice, index) =>
+    ({ slice, value: shownRows.reduce((sum, row) => sum + (row[index] ?? 0), 0) }))
+    .filter(({ slice, value }) => value > 0 || BUILT_IN_ENGINES.has(slice.id));
   return <div className="usage-page">
     <nav className="range">{([7, 30, 90] as const).map(n => <button key={n} aria-pressed={range === n}
-      onClick={() => { setRange(n); setSelected(null); }}>{view.strings['range' + n]}</button>)}</nav>
-    <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
-    <p className="secondary">{selected === null ? caption : dates[selected]}</p>
-    <small>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
-    <Chart daily={daily} onSelect={setSelected}/>
+      onClick={() => { setRange(n); setHover(null); }}>{view.strings['range' + n]}</button>)}</nav>
+    <div ref={summary} style={{ minHeight: hover?.summaryHeight }}>
+      <b className="usage-total metric">{tokens(totalTokens)} <small>{view.strings.tokenUnit}</small></b>
+      <p className="secondary">{selected === null ? caption : dates[selected]}</p>
+      <small title={scope.devicesNote}>{view.strings[view.settings.scope === 'all' ? 'scopeAll' : 'scopeLocal']} · {view.strings.dailyAverage} {tokens(totalTokens / Math.max(1, shown.length))} {view.strings.tokenUnit}{paid > 0 ? ` · ${view.strings.paid} ${money(view, paid)}` : ''}</small>
+    </div>
+    {scope.breakdowns && <nav className="tabs lens">
+      <button aria-pressed={lens === 'models'} onClick={() => setLens('models')}>{view.strings.lensModels}</button>
+      <button aria-pressed={lens === 'engines'} onClick={() => setLens('engines')}>{view.strings.lensEngines}</button>
+    </nav>}
+    <Chart breakdown={breakdown} onSelect={selectDay}/>
     <div className="section-caption"><small>{dates[0]}</small><small>{view.strings.today}</small></div>
-    <div className="tile">{harnesses.map(({ key, value }) => <div className="setting" key={key}>
-      <span>{view.strings['harness.' + key] ?? key.toUpperCase()}</span><b>{tokens(value)}</b>
-    </div>)}</div>
-    <nav className="tabs">
-      <button aria-pressed={effectiveList === 'models'} onClick={() => setList('models')}>{text(view, 'listModels', { n: range })}</button>
+    <div ref={legend} style={{ minHeight: hover?.legendHeight }} className="tile">{split.length ? split.map(({ slice, value }) => <div className="setting" key={slice.id}>
+      <span><i className="dot" style={{ background: `var(--${slice.color})` }}/>{slice.name}</span><b>{tokens(value)}</b>
+    </div>) : <div className="setting"><span>{view.strings.noUsage}</span></div>}</div>
+    {plans.length > 0 ? <nav className="tabs">
       <button aria-pressed={effectiveList === 'tasks'} onClick={() => setList('tasks')}>{view.strings.listTasks}</button>
-      {plans.length > 0 && <button aria-pressed={effectiveList === 'plans'} onClick={() => setList('plans')}>{view.strings.listPlans}</button>}
-    </nav>
+      <button aria-pressed={effectiveList === 'plans'} onClick={() => setList('plans')}>{view.strings.listPlans}</button>
+    </nav> : <h3 className="list-title">{view.strings.listTasks}</h3>}
     {effectiveList === 'tasks' && !view.tasks.length && <p className="empty">{view.strings.noTasksToday}</p>}
     {effectiveList === 'tasks' ? [...view.tasks].sort((a, b) => (b.tokens - a.tokens) || (b.value - a.value)).map(task =>
       <button key={task.sessionId} className="task-row" onClick={() => window.quotaTray.openSession(task.sessionId)}>
         <span className="task-icon"><Logo svg={task.logoSvg}/></span>
         <span className="task-content"><span className="task-title"><strong>{task.title}</strong><small>{task.tokens > 0 || task.value <= 0 ? tokens(task.tokens) : money(view, task.value, view.taskMoneySymbol)}</small></span>
           <span className="task-preview">{[task.running ? view.strings.running : task.idleStatus, task.meta].filter(Boolean).join(' · ')}</span></span>
-      </button>) : effectiveList === 'plans' ? <div className="plan-list">{plans.map(plan => {
+      </button>) : <div className="plan-list">{plans.map(plan => {
         const totalPct = plan.ready && plan.fullValue > 0 ? Math.min(100, Math.max(6, (plan.fullValue / maxPlanFull) * 100)) : 0;
         const remainPct = totalPct * Math.min(1, Math.max(0, plan.remainingFraction));
         return <button key={plan.id} type="button" className="plan-row"
@@ -266,9 +290,58 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
           </span>}
           <small className="plan-meta">{plan.meta}</small>
         </button>;
-      })}</div> : models.map((model, i) => <div className="setting" key={i}>
-      <span>{model.name}{model.harness === 'acp' ? <small> {model.engineName ?? view.strings['harness.acp'] ?? 'ACP'}</small> : null}</span><b>{model.tokens > 0 ? tokens(model.tokens) : (model.money > 0 ? money(view, model.money) : '—')}</b>
-    </div>)}
+      })}</div>}
     {note && <p className="secondary">{note}</p>}
+  </div>;
+}
+
+const deviceKindIcons = { computer: Monitor, laptop: Laptop, phone: Smartphone, tablet: Tablet } as const;
+
+function DeviceRowIcon({ view, device }: { view: MenubarView; device: MenubarDevice }) {
+  const source = device.icon ? view.deviceIcons?.[device.icon] : undefined;
+  if (source?.startsWith('data:image/png;base64,')) return <img className="device-image" src={source} alt=""/>;
+  if (source) return <Logo svg={source}/>;
+  const Icon = deviceKindIcons[device.kind];
+  return <Icon size={16}/>;
+}
+
+export function Devices({ view, now, onOpenDeviceManagement }: { view: MenubarView; now: number; onOpenDeviceManagement: () => void }) {
+  const s = view.strings;
+  const [offlineShown, setOfflineShown] = useState(false);
+  const devices = view.devices ?? [];
+  const online = devices.filter(device => device.online);
+  const offline = devices.filter(device => !device.online);
+  const controllers = devices.filter(device => device.controlling).map(device => device.name);
+  const status = (device: MenubarDevice): { text: string; controlled: boolean } | null => {
+    if (device.isSelf) {
+      if (controllers.length) return { text: text(view, 'deviceControlledBy', { names: controllers.join(' · ') }), controlled: true };
+      return device.system ? { text: device.system, controlled: false } : null;
+    }
+    if (device.controlling) return { text: s.deviceControlling, controlled: true };
+    const state = device.online ? s[device.busy ? 'deviceBusy' : 'deviceOnline']
+      : device.lastSeenAtMs ? text(view, 'deviceSeen', { time: relative(view, device.lastSeenAtMs, now) }) : s.devicesOffline;
+    return { text: [device.system, state].filter(Boolean).join(' · '), controlled: false };
+  };
+  const row = (device: MenubarDevice) => {
+    const line = status(device);
+    return <div className="device-row" key={device.id} data-online={device.online}>
+      <span className="device-icon" aria-hidden="true"><DeviceRowIcon view={view} device={device}/></span>
+      <span className="device-text">
+        <span className="device-name"><strong title={device.name}>{device.name}</strong>
+          {device.isSelf && device.name !== s.deviceThisComputer && <small className="device-tag">{s.deviceThisComputer}</small>}</span>
+        {line && <small data-controlled={line.controlled}>{line.text}</small>}
+      </span>
+    </div>;
+  };
+  return <div className="devices">
+    <div className="section-caption"><small>{s.devicesOnline}</small><small>{online.length}</small></div>
+    {online.map(row)}
+    {offline.length > 0 && <>
+      <button type="button" className="section-caption devices-toggle" aria-expanded={offlineShown} onClick={() => setOfflineShown(!offlineShown)}>
+        <small>{s.devicesOffline}</small><small>{offline.length}<ChevronRight size={12} aria-hidden="true"/></small>
+      </button>
+      {offlineShown && offline.map(row)}
+    </>}
+    <button type="button" className="tile devices-settings" onClick={onOpenDeviceManagement}>{s.devicesManage}<ArrowUpRight size={14} aria-hidden="true"/></button>
   </div>;
 }

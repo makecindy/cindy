@@ -1,8 +1,3 @@
-/** Test value: new privileged IPC endpoints must reject untrusted frames and invalid
- * payloads before invoking Git, and never leak credential-bearing Git stderr.
- * No existing handler covers this capability. Minimal inputs: untrusted event,
- * option-shaped ref, credential URL in failure. Tier: unit, injected identity.
- */
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createBranchSyncHandlers } from '../branchSyncHandlers';
@@ -62,9 +57,6 @@ it('returns a readable reason without leaking Git credentials or output', async 
   await expect(handlers.sync({}, req)).rejects.not.toThrow('secret');
 });
 
-// Regression: a healthy download outlives the 90s device-link invoke. Exercise
-// the real IPC handlers with fake time; previous cases only await final replies.
-// Minimum input: one pending sync and continuations from two controller scopes.
 it('waits across multiple bounded replies without rerunning Git, scoped to owner, device and repository', async () => {
   vi.useFakeTimers();
   let finish!: (value: { updated: number }) => void;
@@ -128,9 +120,6 @@ it('retains a sanitized failure for continuations without unhandled rejections o
   await vi.advanceTimersByTimeAsync(5 * 60_000);
 });
 
-// PR #7464: completed results consumed the active-operation quota. Unit tier:
-// keep one real handler operation pending while 65 others finish (including
-// failures); completed cache pressure must neither block starts nor evict it.
 it('does not let retained terminal results block new work or evict an active operation', async () => {
   vi.useFakeTimers();
   let finish!: (value: { updated: number }) => void;

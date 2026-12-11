@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：直接调用 Apple Watch 语音协议编解码（`encodeWatchAudioFrame`/`decodeWatchAudioFrame`、
- *   `parseWatchToPhoneCommand`/`parsePhoneToWatchEvent`）、IMA-ADPCM 编解码与重采样、连续 VAD/分片/打断器
- *   （`WatchAudioChunker`）、抖动缓冲（`WatchPlaybackJitterBuffer`）、完整状态机（`WatchVoiceSessionMachine`）
- *   以及 `with-watch-voice.js` 的 `watchAppInfo`，验证双端字节互通、低带宽分片、打断代次隔离、抬腕/落腕、
- *   iPhone 靠近/离开（不伪造独立蜂窝通话）与 watchOS 音频中断恢复。
- * - Bug／规则依据：docs/research/apple-watch-voice-first-version.md 与
- *   docs/dev-rules/protocol-compatibility/mobile-companion-voice-call.md（复用 `device-link:voice:call` 通道，
- *   Watch 侧协议与状态机需具备明确降级边界）。
- * - 现有覆盖缺口：仓库此前无 Apple Watch 实时语音协议、IMA-ADPCM 音频帧、Watch VAD/打断或抬腕/离机状态机覆盖。
- * - 最小失败输入：损坏魔数/越界帧、奇偶样本数 ADPCM 编解码、低能量扬声器回声误打断、落腕后误挂断、
- *   iPhone 离开后伪造开播或超时后未保留字幕、以及旧代次下行音频穿透打断边界。
- * - tier：unit（纯 node 环境逻辑测试，无真机或外部网络依赖）。
- */
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -95,7 +80,6 @@ describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
     expect(decodeWatchAudioFrame(badMagic)).toBeNull();
     expect(decodeWatchAudioFrame(wire.subarray(0, 12))).toBeNull();
 
-    // Empty DTX silence frame is valid with 0 payload bytes.
     const dtxWire = encodeWatchAudioFrame({
       direction: 'uplink',
       codec: 'ima_adpcm',
@@ -121,17 +105,12 @@ describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
         return;
       }
       if (count === 1_280) {
-        // 80ms @ 16 kHz: 2,560 B PCM16 compresses to 644 B (~4:1) for WatchConnectivity BT.
         expect(packet.byteLength).toBe(644);
       }
       const decoded = decodeImaAdpcmPacket(packet);
       expect(decoded?.byteLength).toBe(count * 2);
 
       if (count >= 160) {
-        // Verify decoded waveform preserves positive correlation & bounded distortion.
-        // Self-contained packets start at stepIndex=0 (step=7), so a 10ms (160-sample)
-        // cold-start transient has slightly higher slew error (~16 dB), whereas an actual
-        // 80ms Watch frame (1,280 samples) comfortably exceeds 20 dB SNR.
         const orig = pcm16BytesToSamples(pcm);
         const rec = pcm16BytesToSamples(decoded!);
         let errSq = 0;
@@ -155,14 +134,13 @@ describe('Watch voice binary protocol & IMA-ADPCM codec', () => {
     expect(decodeImaAdpcmPacket(goldenPacket)).toEqual(
       samplesToPcm16Bytes(new Int16Array([0, 11, 41, -22, 114])),
     );
-    // Reject invalid stepIndex > 88.
     const bad = packet.slice();
     bad[2] = 99;
     expect(decodeImaAdpcmPacket(bad)).toBeNull();
 
-    const pcm24k = makeSinePcm16(2_400, 3_000, 440, 24_000); // 100ms @ 24 kHz
+    const pcm24k = makeSinePcm16(2_400, 3_000, 440, 24_000);
     const pcm16k = resamplePcm16Linear(pcm24k, 24_000, 16_000);
-    expect(pcm16k.byteLength).toBe(1_600 * 2); // 100ms @ 16 kHz
+    expect(pcm16k.byteLength).toBe(1_600 * 2);
   });
 
   it('validates Watch <-> iPhone control messages strictly', () => {
@@ -223,7 +201,6 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     const quiet80ms = makeSilencePcm16(1_280);
     const speech80ms = makeSinePcm16(1_280, 3_000);
 
-    // 4 quiet frames (320ms) emit 1 lightweight DTX marker, not raw silence floods.
     let dtxCount = 0;
     for (let i = 0; i < 4; i += 1) {
       const r = chunker.pushPcm16(quiet80ms);
@@ -231,15 +208,13 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     }
     expect(dtxCount).toBe(1);
 
-    // Speech onset after 2 frames (160ms >= 120ms attack) flushes pre-roll ring (3 frames) + active frame.
     const r1 = chunker.pushPcm16(speech80ms);
     expect(r1.speechStarted).toBe(false);
     const r2 = chunker.pushPcm16(speech80ms);
     expect(r2.speechStarted).toBe(true);
     expect(r2.speechActive).toBe(true);
-    expect(r2.chunks).toHaveLength(4); // 3 pre-roll + current frame
+    expect(r2.chunks).toHaveLength(4);
 
-    // Trailing silence stays in hangover until >= 1400ms so OpenAI server_vad (850ms) commits cleanly.
     let hangoverFrames = 0;
     let ended = false;
     for (let i = 0; i < 20; i += 1) {
@@ -260,7 +235,6 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     speakerChunker.setAssistantSpeaking(true);
     headphoneChunker.setAssistantSpeaking(true);
 
-    // Moderate ~500 RMS audio (typical speaker echo or soft voice): speaker ignores, headphones trigger.
     const medium = makeSinePcm16(1_280, 750);
     let speakerTriggered = false;
     let headphoneTriggered = false;
@@ -271,7 +245,6 @@ describe('WatchAudioChunker continuous VAD, DTX, and route-aware barge-in', () =
     expect(speakerTriggered).toBe(false);
     expect(headphoneTriggered).toBe(true);
 
-    // Strong direct speech triggers barge-in on watch speaker too.
     const loud = makeSinePcm16(1_280, 3_500);
     let loudTriggered = false;
     for (let i = 0; i < 4; i += 1) {
@@ -308,7 +281,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     });
     expect(machine.shouldStreamUplink()).toBe(true);
 
-    // Lowering wrist keeps call active & uplink streaming while disabling high-frequency level updates.
     const lower = machine.dispatch({ type: 'wrist_changed', state: 'lowered' });
     expect(lower.state.phase).toBe('listening');
     expect(lower.state.lowPowerUi).toBe(true);
@@ -319,7 +291,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       command: { type: 'wrist_state', state: 'lowered', callId: 'call-1' },
     });
 
-    // Muting while wrist is lowered arms the 60s safety pause timer.
     const mute = machine.dispatch({ type: 'user_toggle_mute' });
     expect(mute.effects).toContainEqual({
       type: 'schedule_timer',
@@ -327,13 +298,11 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       delayMs: 60_000,
     });
 
-    // Raising wrist cancels the muted-idle timer and restores live level metering.
     const raise = machine.dispatch({ type: 'wrist_changed', state: 'raised' });
     expect(raise.state.lowPowerUi).toBe(false);
     expect(raise.state.emitLiveLevels).toBe(true);
     expect(raise.effects).toContainEqual({ type: 'cancel_timer', id: 'wrist_muted_idle' });
 
-    // Lowering again while muted and letting timer expire pauses cleanly and notifies iPhone.
     machine.dispatch({ type: 'wrist_changed', state: 'always_on_dimmed' });
     const expired = machine.dispatch({ type: 'timer_fired', id: 'wrist_muted_idle' });
     expect(expired.state.phase).toBe('paused');
@@ -381,7 +350,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       },
     });
 
-    // iPhone goes out of range mid-call: enters reconnecting grace window, stops capture/playback.
     const away = machine.dispatch({ type: 'proximity_changed', proximity: 'away_standalone' });
     expect(away.state.phase).toBe('reconnecting');
     expect(away.state.reconnecting?.source).toBe('phone_link');
@@ -392,19 +360,16 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     });
     expect(machine.shouldAcceptDownlinkFrame(1)).toBe(false);
 
-    // Grace window expires while still away: pauses cleanly with phone_away & preserves transcript.
     const expired = machine.dispatch({ type: 'timer_fired', id: 'phone_reconnect_grace' });
     expect(expired.state.phase).toBe('paused');
     expect(expired.state.error).toBe('phone_away');
     expect(expired.state.canResumeWhenPhoneReturns).toBe(true);
     expect(expired.state.transcript).toHaveLength(1);
 
-    // Explicitly starting a call while iPhone is away fails honestly with phone_away.
     const blocked = machine.dispatch({ type: 'user_start_call', audioMode: 'watch_audio' });
     expect(blocked.state.phase).toBe('error');
     expect(blocked.state.error).toBe('phone_away');
 
-    // Walking back near iPhone clears the error and requests fresh roster sync.
     const returned = machine.dispatch({ type: 'proximity_changed', proximity: 'nearby_reachable' });
     expect(returned.state.phase).toBe('idle');
     expect(returned.state.error).toBeNull();
@@ -458,7 +423,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
     expect(machine.shouldStreamUplink()).toBe(true);
     expect(machine.shouldAcceptDownlinkFrame(1)).toBe(true);
 
-    // Jitter buffer reorders out-of-order downlink packets and drops older generations.
     const jitter = new WatchPlaybackJitterBuffer({ prebufferMs: 80, maxQueuedMs: 400 });
     const adpcm = encodeImaAdpcmPacket(makeSinePcm16(1_280, 2_500));
     expect(
@@ -489,7 +453,6 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
         payload: adpcm,
       }),
     ).toBe(true);
-    // Stale generation 1 is rejected.
     expect(
       jitter.enqueue({
         version: 1,

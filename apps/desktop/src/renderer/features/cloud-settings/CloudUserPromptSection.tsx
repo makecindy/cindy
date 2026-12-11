@@ -11,10 +11,6 @@ import {
 type Status = 'loading' | 'ready' | 'unsupported' | 'unavailable';
 type Ready = Extract<CloudPersonalizationState, { status: 'ready' }>;
 
-/**
- * The instance prompt over the private DeviceLink channel. Reads when the page is usable;
- * a rejected or unknown write rereads the Host value so the editor shows the conflict.
- */
 export function useCloudUserPrompt(deviceId: string, active: boolean) {
   const [status, setStatus] = useState<Status>('loading');
   const [state, setState] = useState<CloudPersonalizationState | null>(null);
@@ -74,10 +70,6 @@ export function useCloudUserPrompt(deviceId: string, active: boolean) {
   return { status, state, write };
 }
 
-/**
- * Owner-only personal instructions of a cloud instance, edited like the local page. Older
- * runtimes without the channel keep the page heading only.
- */
 export function CloudUserPromptSection({
   deviceId,
   disabled,

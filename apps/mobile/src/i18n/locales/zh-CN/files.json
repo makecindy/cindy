@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} 处匹配 · {{files}} 个文件",
     "contentSummaryTruncated": " · 已达上限截断",
     "indexing": "正在建立文件索引…",
+    "partialNameSearch": "仅搜索了前 {{n}} 个文件。",
+    "noPartialNameMatch": "仅搜索了前 {{n}} 个文件，其中没有匹配的文件名。",
     "noNameMatch": "没有匹配的文件名。",
     "nameSearchPrompt": "输入关键字按文件名搜索。",
     "nameResultSummary": "{{n}} 个结果 · 按名称匹配",

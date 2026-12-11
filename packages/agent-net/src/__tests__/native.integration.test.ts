@@ -1,8 +1,3 @@
-/**
- * Opt-in native C ABI interoperability gate, using the real compiled library.
- * Unlike the Rust simulator this crosses the actual Node/WASM <-> native ABI.
- * Set CINDY_AGENT_NET_NATIVE_LIBRARY after cargo build; no Python in production.
- */
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setImmediate as nextTurn } from 'node:timers/promises';
@@ -32,7 +27,6 @@ const library = process.env.CINDY_AGENT_NET_NATIVE_LIBRARY;
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
 
-/** Compare large buffers via Buffer.equals instead of Vitest's per-byte deep equal, which blocks the event loop for seconds on 1 MiB payloads. */
 function expectBytesEqual(actual: Uint8Array, expected: Uint8Array) {
   const actualBuf = Buffer.isBuffer(actual) ? actual : Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength);
   const expectedBuf = Buffer.isBuffer(expected) ? expected : Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength);
@@ -44,9 +38,6 @@ function expectBytesEqual(actual: Uint8Array, expected: Uint8Array) {
   expect(actualBuf.length).toBe(expectedBuf.length);
 }
 
-// Real C ABI + HTTP integration: downloading the entire video before yielding
-// a player URL regressed V1 seeking/startup. Existing block tests never opened
-// the production loopback player or checked that unopened bytes stay unread.
 it.skipIf(!library)('streams only requested native video blocks and closes the loopback route on authorization failure', async () => {
   const native = new NativePeer(), seed = Buffer.alloc(32, 63).toString('base64url'), context = 'unit-range-player';
   await native.call({ seed, context, deviceId: 'native-video', udp: false }, 'create');
@@ -72,7 +63,7 @@ it.skipIf(!library)('streams only requested native video blocks and closes the l
   const reads = vi.spyOn(api, 'mediaResponse');
   const stream = await openNativeMediaStream(api, { command: command => native.call(command), destroy: () => native.destroy() },
     uploaded.id, uploaded.headerSha256, 'video/mp4; codecs="avc1"'); cleanups.push(() => stream.close());
-  expect(reads).toHaveBeenCalledTimes(1); // authenticated header, no whole-file prefetch
+  expect(reads).toHaveBeenCalledTimes(1);
   const head = await fetch(stream.url, { method: 'HEAD' });
   expect(head.headers.get('content-type')).toBe('video/mp4');
   expect(head.headers.get('content-length')).toBe(String(plain.length)); expect(reads).toHaveBeenCalledTimes(1);
@@ -84,13 +75,10 @@ it.skipIf(!library)('streams only requested native video blocks and closes the l
   expect(reads).toHaveBeenCalledTimes(3);
   const tail = await fetch(stream.url, { headers: { range: 'bytes=-17' } });
   expect(Buffer.from(await tail.arrayBuffer())).toEqual(plain.subarray(-17));
-  // Block 1 remains cached after the tail read, block 2 does not. A mostly
-  // cached range must not regress its progress when network bytes start again.
   const mixed = await fetch(stream.url, { headers: { range: `bytes=${block + 1}-${2 * block}` } });
   expectBytesEqual(Buffer.from(await mixed.arrayBuffer()), plain.subarray(block + 1, 2 * block + 1));
   expect((await fetch(stream.url, { headers: { range: 'bytes=999999999-' } })).status).toBe(416);
   await host.request('DELETE', '/devices/' + identity.deviceId);
-  // Block 0 has been evicted from the two-block cache. Revocation cannot yield new bytes.
   await expect((async () => {
     const denied = await fetch(stream.url, { headers: { range: `bytes=0-9` } });
     return denied.arrayBuffer();
@@ -137,7 +125,7 @@ async function until(action: () => Promise<boolean>, timeoutMs = 5000) {
 
 it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP streams, levels and abandoned streams through the real native C ABI', async () => {
   const native = new NativePeer();
-  const seed = Buffer.alloc(32, 31).toString('base64url'); // Public, deterministic unit fixture.
+  const seed = Buffer.alloc(32, 31).toString('base64url');
   await native.call({ seed, context: 'unit-native-interop', deviceId: 'native-host' }, 'create');
   const identity = await native.call({ op: 'identity' });
   const expected = identityFromSeed('unit-native-interop', seed, 'native-host');
@@ -183,8 +171,6 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
   await until(async () => { await native.call({ op: 'poll' }); return Buffer.concat(output).length >= payload.length; });
   expectBytesEqual(Buffer.concat(output), payload);
 
-  // 2026-11-22, core v2-1 (docs/agent-net-session-plan.md section 7 items 1, 3, 5) through both drivers. The native engine opens a
-  // stream on one of the eight levels and abandons it right after writing: Node reads exactly what went out before, then its end.
   expect(connection.supportsLevels).toBe(true);
   const abandoned = await native.call({ op: 'openStream', id: nativeId, level: 5 }) as number;
   await expect(native.call({ op: 'openStream', id: nativeId, level: 8 })).rejects.toThrow('INVALID_PRIORITY');
@@ -194,7 +180,6 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
   expect(dropped).toBeGreaterThan(0);
   await until(async () => { await native.call({ op: 'poll' }); return ended.has(abandoned); });
   expect(byStream.get(abandoned) ?? 0).toBe(written - dropped);
-  // Node abandons its own stream once part of it was acknowledged: the native engine reads the rest of what went out, then the end.
   const nativeRead = new Map<number, number>(), nativeEnded = new Set<number>();
   const pollNative = async () => {
     for (const state of (await native.call({ op: 'poll' })).connections) {
@@ -202,13 +187,10 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
       for (const event of state.events) if (event.kind === 'finish') nativeEnded.add(event.stream);
     }
   };
-  // Written and finished, then given up (a result its caller cancelled): even with everything and the end handed to the core, the
-  // core still drops what it has not sent. The native side does not read meanwhile, so nothing more is acknowledged.
   const total = 1 << 20, outgoing = connection.openStream(5);
   outgoing.write(Buffer.alloc(total, 9));
   outgoing.finish();
   await until(async () => { await pollNative(); return (outgoing.progress()?.ackedBytes ?? 0) > 100_000; });
-  // Relay recovery reads this connection-wide receipt from the shipped WASM, including body streams.
   expect(connection.stats()!.acknowledgedBytes).toBeGreaterThan(100_000);
   expect(outgoing.progress()!.stalledUs).toBeLessThan(2_000_000);
   expect(connection.sendProgress()!.queued[5]).toBeGreaterThan(0);
@@ -256,8 +238,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     createWebSocket: (url, headers) => new WebSocket(url, { headers }) as unknown as BinarySocket,
   });
   expect((await controllerApi.directory()).some(view => view.certificate.deviceId === owner.deviceId)).toBe(true);
-  // Notification reception must use a separately derived key and authenticate
-  // sender/recipient/time before exposing text. The transport-only gate misses this ABI.
   const notificationKey = await signingPeer.call({ op: 'notificationKey' });
   expect(notificationKey.encryptionKey).not.toBe(member.transportKey);
   const keyBinding = { v: 2 as const, networkId: certificate.networkId, deviceId: member.deviceId,
@@ -322,10 +302,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   expect(await controller.invoke(owner.deviceId, { channel: 'test:echo', args: ['native authenticated RPC'] }))
     .toMatchObject({ ok: true, result: 'native authenticated RPC' });
   expect(await controller.invoke(owner.deviceId, { channel: 'test:large', args: [] })).toMatchObject({ ok: true, result: large });
-  // Real native receiver + unchanged private relay: a fresh same-identity Node
-  // host handshakes while the old SDK can still own the native peer slot.
-  // Deterministic late-frame/abort/deadline ordering is covered at NativeEnginePort
-  // in nativeTransport.test.ts; this gate validates the actual C ABI replacement.
   const admissionsBeforeRestart = nativeAdmissions;
   const restartedHost = make(hostApi, false); serve(restartedHost); restartedHost.start();
   await restartedHost.waitUntilOnline(5000);
@@ -334,9 +310,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   await controller.openLink(owner.deviceId, { controllerName: 'Native controller', appVersion: 'unit', protocolVersion: 1 });
   expect(await controller.invoke(owner.deviceId, { channel: 'test:echo', args: ['native receiver survives host restart'] }))
     .toMatchObject({ ok: true, result: 'native receiver survives host restart' });
-  // Regression: a full-member native exchange cannot prove the cross-account
-  // route projection/admission contract. Use the real C ABI with resource-only
-  // host grants, and show that neither grant becomes full-device access.
   for (const kind of ['shared-task', 'provider-share'] as const) {
     const guestContext = 'unit-native-' + kind, guestSeed = Buffer.alloc(32, kind === 'shared-task' ? 45 : 46).toString('base64url');
     const guest = identityFromSeed(guestContext, guestSeed, 'native-guest-' + kind);
@@ -379,16 +352,11 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     expect(await visitor.invoke(resourcePeer, { channel: 'test:echo', args: ['native scoped RPC'] }))
       .toMatchObject({ ok: true, result: 'native scoped RPC' });
     if (kind === 'provider-share') {
-      // Native G -> native M must preserve the owner-signed scoped contract,
-      // not merely the Node/WASM executor case. It still cannot open raw M.
       const plain = { ...delegation, executors: [{ generation: 'native-executor-generation', certificate, expiresAt: delegation.expiresAt }] };
       const endorsed = { ...plain, signature: signature(owner.signingPrivateKey, delegationPayload(plain)) };
       await hostApi.request('POST', '/grants', { delegation: endorsed, previousSignature: delegation.signature });
       const target = providerShareHostPeer('native-resource', member.deviceId);
       await until(async () => !!live.socket?.scopedPeerTarget(target));
-      // Integration regression: the real native bridge returns an old poll after
-      // the new executor dial starts. Existing ABI coverage only ran this race
-      // by chance; keep a successful host peer while opening the second route.
       holdPoll = true; await pollHeld;
       const opened = visitor.openLink(target, { controllerName: 'Native visitor', appVersion: 'unit', protocolVersion: 1 });
       const accepted = expect(opened).resolves.toMatchObject({ appVersion: 'unit' });
@@ -405,9 +373,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     await until(async () => visitor.getStatus() !== 'online');
     visitor.stop();
   }
-  // The production native adapter must read Node's media-v3 objects and write
-  // objects Node can open. Cross-block ranges and a changed header hash cover
-  // the mobile crypto/ABI gap; the core transport simulator cannot cover it.
   const mediaPort: NativeEnginePort = { command: value => signingPeer.call(value), destroy: async () => undefined };
   const binding = 'cindy-agent-net/media-scope/3/11111111-1111-4111-8111-111111111111';
   const payload = Buffer.alloc(1024 * 1024 + 37);
@@ -447,7 +412,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     } };
   await expect(readNativeMedia(tamperedApi, mediaPort, nodeUpload.id, nodeUpload.headerSha256,
     async () => { throw new Error('UNAUTHENTICATED_PLAINTEXT'); }, { binding })).rejects.toThrow('MEDIA_AUTHENTICATION_FAILED');
-  // A renewed native signer replaces the old handle without invalidating API
   const empty = await uploadNativeMedia(controllerApi, mediaPort, owner.deviceId, owner.transportKey, 0,
     async () => { throw new Error('EMPTY_FILE_MUST_NOT_READ_A_CHUNK'); });
   expect(await (await openEncryptedMedia(hostApi, empty.id, empty.headerSha256, undefined, 'text/css')).text()).toBe('');
@@ -455,8 +419,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     async () => { throw new Error('EMPTY_FILE_MUST_NOT_READ_A_CHUNK'); });
   expect(await readNativeMedia(controllerApi, mediaPort, nodeEmpty.id, nodeEmpty.headerSha256,
     async () => { throw new Error('EMPTY_FILE_MUST_NOT_WRITE_A_CHUNK'); })).toMatchObject({ size: 0 });
-  // A renewed native signer replaces the old handle without invalidating API
-  // objects retained by media readers. Cross-principal substitution is denied.
   expect(() => controllerApi.replaceCredentials({ identity: owner, random: async () => '', sign: async () => '' }, certificate)).toThrow('AGENT_NET_IDENTITY_CHANGED');
   const renewedSigner = new NativePeer();
   await renewedSigner.call({ seed, context, deviceId: member.deviceId, udp: false }, 'create');
@@ -468,19 +430,6 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   await until(async () => { await new Promise(resolve => setTimeout(resolve, 10)); return controller.getStatus() !== 'online'; });
 }, 20_000);
 
-/** 测试价值
- * - 生产入口与可观察结果：手机用的 PortableSocket.useSessions + NativeTransport，真实编译的原生库（C 接口）、真实 V2 中转与
- *   Node 节点（电脑一端）。会话上建链、调用、拿回 1 MB 结果；中转转发的数据报经 UDP 收发；STUN 查到的地址成为候选。
- *   旧安装包里的原生库（没有 features、不认新操作）配新 JS 时，会话照样可用，也不去调新操作。
- *   会话 v2（2026-11-22）：两端都宣告了 agent-net-session-v2，大结果两个方向都走自己的流（手机的 NativeChannel、电脑的
- *   CoreChannel 各开各收），三种原生库上都一样，拿回的内容与 v1 相同。
- * - Bug／规则依据：docs/agent-net-session-plan.md 第 10 节阶段 4（手机接入会话层与原生接口）、第 8 节中转 UDP；
- *   docs/dev-rules/mobile-development.md 冷更边界：热更的 JS 必须能在旧原生包上运行。
- * - 现有覆盖缺口：原生通道没有会话通道，手机只走 Device Link 帧；原生库没有中转 UDP 和 STUN，现有用例都不覆盖。
- * - 最小失败输入：一次建链、一次请求、一个 1 MB 结果；去掉原生的会话通道（不宣告、不开流）时会话一直不出现，
- *   去掉中转 UDP 时 1 MB 全经 WebSocket 回来；电脑向手机要一个 800 KB 的结果；手机读错流的键或不把流交给引擎时，
- *   结果一直不到；手机不宣告 v2 时大结果不走流。
- * - tier：integration，真实回环中转与 UDP，不开局域网发现。 */
 it.skipIf(!library)('carries sessions on the real native engine, relays them over UDP, over the binary bridge, and on an older native build', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-native-'));
   cleanups.push(async () => {
@@ -488,7 +437,6 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
       || !path.basename(directory).startsWith('cindy-agent-net-native-')) throw new Error('UNSAFE_TEST_DIRECTORY');
     await rm(directory, { recursive: true, force: true });
   });
-  // The phone has the lower id, so it is the side that dials (PortableSocket.dialRoster), as when it opens a computer.
   const owner = generateIdentity('b-node-host');
   const { root, bootstrap } = createPrivateNetwork('native session fixture', owner);
   const relay = await startAgentNetRelay({ dataDir: directory, bootstrap, udpPort: 0 });
@@ -513,8 +461,6 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
   }) });
   hello(host);
   const phoneLarge = 'phone-session-result-'.repeat(40_000);
-  // Body streams are read on both sides (v2 is declared and used whenever both ends read them; on the phone, only on an engine with
-  // `probe-grants`).
   const bodies = vi.spyOn(SessionLanes.prototype, 'receiveBody');
   cleanups.push(async () => { bodies.mockRestore(); });
   for (const build of ['current', 'older', 'binary'] as const) {
@@ -522,7 +468,6 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
     await peer.call({ seed, context, deviceId: member.deviceId, enhancedTransport: build !== 'older' }, 'create');
     const newOps: string[] = [], commands: string[] = [];
     let ioCalls = 0, work = false;
-    // As CindyAgentNetModule: the engine's own turn, and `io` that first waits for the engine to have something for JS.
     const turn = async () => {
       const state = await peer.call(null, 'pump') as number;
       if (state < 0) throw new Error('NATIVE_ENGINE_FAILURE');
@@ -535,10 +480,6 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
       const had = work; work = false;
       return had;
     };
-    // `current`: this binary behind an adapter without `io` (as an app module from before it), each call answered 5 ms late as on a
-    // phone whose JS thread is busy: the computer's probe then arrives with the first window of a large result, and a core that
-    // answered it with the two lowest streams' credit only left the body (the sixth stream) at 128 segments (2026-11-22, CI).
-    // `binary`: the whole of it.
     const port: NativeEnginePort = build === 'current' ? {
       command: async value => { await new Promise(resolve => setTimeout(resolve, 5)); return peer.call(value); },
       destroy: () => peer.destroy() } : build === 'binary' ? {
@@ -577,14 +518,12 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
           }) } } });
         return transport;
       } } });
-    // Closed even when an assertion below fails: its relay WebSocket and polling would otherwise keep the test worker alive.
     cleanups.push(() => phone.close());
     phone.useSessions({ laneFor: () => 'normal', handlers: () => ({
       onRequest: (request) => { phone.session(owner.deviceId)!.respond(request.id, { ok: true, result: phoneLarge }); },
     }) });
     hello(phone);
     if (build !== 'older') {
-      // The relay's STUN answered on the engine's own port, and relayed datagrams switched to UDP once it acknowledged.
       await until(async () => transport!.candidates().some(candidate => candidate.address === '127.0.0.1'));
       await until(async () => transport!.relayOverUdp);
     }
@@ -597,7 +536,6 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
     const before = relayedOverWebSocket, bodyBytes = () => bodies.mock.calls.filter(([, bytes]) => bytes).length;
     const bodiesBefore = bodyBytes();
     await expect(session.request('test:large', [], { timeoutMs: 15_000 })).resolves.toEqual({ ok: true, result: large });
-    // An engine without `probe-grants` (here the older build, which reports no features) keeps to v1: no body streams.
     if (build === 'older') expect(bodyBytes()).toBe(bodiesBefore); else expect(bodyBytes()).toBeGreaterThan(bodiesBefore);
     const fromPhone = bodyBytes();
     await expect(host.session(member.deviceId)!.request('test:phone-large', [], { timeoutMs: 15_000 })).resolves.toEqual({ ok: true, result: phoneLarge });
@@ -605,19 +543,13 @@ it.skipIf(!library)('carries sessions on the real native engine, relays them ove
     if (build === 'older') { expect(newOps).toEqual([]); expect(relayedOverWebSocket - before).toBeGreaterThan(large.length / 2); }
     else expect(relayedOverWebSocket - before).toBeLessThan(256 * 1024);
     if (build === 'binary') {
-      // Reads, writes after a connection's first bytes, and relayed datagrams all went through `io`.
       expect(ioCalls).toBeGreaterThan(0);
       expect(commands.filter(op => op === 'poll' || op === 'datagram')).toEqual([]);
       expect(commands.filter(op => op === 'write').length).toBeLessThanOrEqual(2);
     }
-    // The next build reconnects as the same phone right away: its new connection replaces this one on the host, which may
-    // not have noticed this close yet (relayed close packets race the relay WebSocket's own close).
     phone.close();
   }
 }, 30_000);
-// #10142, integration tier: the old fixed 30s deadline truncates both HTTP
-// bodies. Use real time/C ABI to cross even the new 60s inactivity budget;
-// unit ticket-policy tests cover exact deadline edges without waiting.
 it.skipIf(!library)('keeps progressing and queued native HTTP requests alive beyond a total deadline', async () => {
   const native = new NativePeer();
   await native.call({ seed: Buffer.alloc(32, 74).toString('base64url'), context: 'progress-player', deviceId: 'player', udp: false }, 'create');

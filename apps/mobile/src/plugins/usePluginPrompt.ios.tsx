@@ -7,7 +7,6 @@ import { ComposerSheet } from "@/session/ComposerSheet";
 import { spacing, useTheme } from "@/theme";
 import { CONSENT_FADE_HEIGHT, CONSENT_SIDE_BY_SIDE_MIN_WIDTH } from "./pluginConsentPresentation";
 
-/** A confirmation, or (no `cancelLabel`) a notice with one button that only closes it. */
 export interface PluginPromptRequest {
   title: string;
   message?: string;
@@ -15,16 +14,9 @@ export interface PluginPromptRequest {
   confirmLabel: string;
   destructive?: boolean;
   cancelable?: boolean;
-  /** Runs in the tap that confirms, before the promise settles (for work that must start in that frame). */
   onConfirm?: () => void;
 }
 
-/**
- * The plugin page's prompts on iOS (dispatcher M-2): the system alert cuts its buttons at the largest text sizes (the
- * message scrolls, the buttons do not fit), so the page uses a native sheet with the same rule as the confirmation
- * sheet: the title and the message scroll, the buttons sit in a footer that always gets its full height. Same API as
- * the Android card (useSharedTaskConfirmation), so the page calls one `confirm` on both.
- */
 export function usePluginPrompt() {
   const { colors } = useTheme();
   const { width, fontScale } = useWindowDimensions();
@@ -40,8 +32,6 @@ export function usePluginPrompt() {
     return new Promise((resolve) => { resolver.current = resolve; setRequest(next); });
   }, []);
   const stacked = fontScale > 1.2 && width < CONSENT_SIDE_BY_SIDE_MIN_WIDTH;
-  // When the title and message do not fit, a text-free fade over the lower edge says there is more (dispatcher Q-4; the
-  // SwiftUI scroll bar only shows while scrolling), as on the confirmation sheet.
   const [more, setMore] = useState(false);
   const geometry = useScrollGeometryChange((next: { contentOffsetY: number; containerHeight: number; contentHeight: number }) => {
     const below = next.contentHeight > next.containerHeight + 1 && next.contentOffsetY + next.containerHeight < next.contentHeight - 2;
@@ -57,7 +47,6 @@ export function usePluginPrompt() {
           frame({ maxWidth: Infinity, minHeight: 44 })]}>
         <Text modifiers={[font({ textStyle: "subheadline", weight: "medium" }),
           ...(accept ? [foregroundStyle(request?.destructive ? colors.sharedTaskConfirmForeground : colors.ctaText)] : []),
-          // Wraps rather than truncates at large text sizes.
           fixedSize({ horizontal: false, vertical: true })]}>{label}</Text>
       </Button>
     );
@@ -66,8 +55,6 @@ export function usePluginPrompt() {
   const dialog = (
     <ComposerSheet visible={!!request} onClose={() => settle(false)} title="" nativeContent testID="plugins.prompt"
       preventDismiss={request?.cancelable === false}
-      // Accessibility text sizes: open at the full height, so the scrolling text and the buttons below it both get room
-      // (a medium sheet on a small phone leaves the text a few lines).
       largeOnly={fontScale > 1.3}
       nativeContentModifiers={geometry ? [geometry] : []}
       nativeContentOverlay={
@@ -77,7 +64,6 @@ export function usePluginPrompt() {
         ]} />
       }
       footer={
-        // The footer always gets its full height; the title and the message scroll above it.
         <VStack spacing={spacing.sm} modifiers={[fixedSize({ horizontal: false, vertical: true })]}>
           {stacked || buttons.length === 1 ? (
             <VStack testID="plugins.prompt.actions" spacing={spacing.sm}>{[...buttons].reverse().map(button)}</VStack>

@@ -8,11 +8,6 @@ import { cachedTaskFollowers, subscribeRemoteResourceCache } from '@/device-link
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import { iconSize } from '@/theme/tokens';
 
-/**
- * Teammates looking after this task: tasks they started or explicitly took over
- * (cindy-bots-runtime.md, desktop `useSessionFollowers`). Read from the teammate roster's
- * `following` links, so archived tasks and other computers' rosters never mark it.
- */
 export function useTaskFollowers(session: { id: string; status: string; deviceLinkDeviceId?: string | null }) {
   const userId = useAuth().user?.id ?? '';
   const deviceId = session.status === 'active' ? session.deviceLinkDeviceId ?? '' : '';
@@ -20,13 +15,11 @@ export function useTaskFollowers(session: { id: string; status: string; deviceLi
   return useSyncExternalStore(subscribeRemoteResourceCache, read, read);
 }
 
-/** Names for the row's spoken label, in the order the mark is chosen. */
 export function taskFollowerNames(followers: readonly HostedRemoteCollectionItem[], language: string): string {
   const separator = /^(zh|ja)/.test(language) ? '、' : ', ';
   return followers.map((row) => resolveRemoteText(row.item.display.title, language)).join(separator);
 }
 
-/** The first teammate's 16pt avatar beside the task title; its identity, not a status. */
 export function TaskFollowMark({ follower, testID }: { follower: HostedRemoteCollectionItem; testID: string }) {
   const { status, getPresenceAvailability } = useDeviceLink();
   const { host, item } = follower;
@@ -44,7 +37,6 @@ export function TaskFollowMark({ follower, testID }: { follower: HostedRemoteCol
   );
 }
 
-/** Creation/ownership persists when the task is archived or no longer followed. */
 export function TaskCreatorMark({ teammate, deviceId, testID }: {
   teammate: import('./teammateTaskSource').TaskTeammate; deviceId: string; testID: string;
 }) {

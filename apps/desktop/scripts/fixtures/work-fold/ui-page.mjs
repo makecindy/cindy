@@ -1,24 +1,37 @@
 import assert from 'node:assert/strict';
 
-/** P4-2: a long task folds its finished phases into one summary line with a rhythm bar. */
 export default {
   name: 'work-fold', entry: './fold-fixture.tsx', viewport: { width: 760, height: 720 },
   stubs: {
     'src/renderer/components/chat/GhostToolCard': 'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });' },
+    'src/renderer/hooks/useRemoteMediaUrl': { partial: "export const useRemoteMediaUrl = (url) => url === 'xdt-image://fixture/town-poster.png' ? \"data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22320%22 height=%22200%22%3E%3Crect width=%22320%22 height=%22200%22 fill=%22%23f4b8c5%22/%3E%3Ccircle cx=%22240%22 cy=%2260%22 r=%2228%22 fill=%22%23ffe08a%22/%3E%3Crect y=%22140%22 width=%22320%22 height=%2260%22 fill=%22%2386c5a4%22/%3E%3C/svg%3E\" : url;" },
   },
-  real: 'MessageStream, shared work-run grouping and process fold, WorkGroupBlock summary, rhythm bar and headless current group, Markdown, theme and i18n',
+  real: 'MessageStream and its message locator, shared work-run grouping and process fold, WorkGroupBlock summary, rhythm bar with phase cards, overview line and headless current group, Markdown, theme and i18n',
   notCovered: 'Full CCAgentSessionView, live streaming updates, remote Host lines, #msg= navigation and the mobile renderer',
   cases: {
     default: { about: 'Running: finished phases fold under one working line; the current narration and live steps stay below' },
-    completed: { about: 'Completed: one worked line with the rhythm bar, the answer directly below' },
+    completed: { about: 'Completed: one worked line with the rhythm bar, the answer directly below; a phase card on hover, the failed step on click, the overview line as legend' },
     stopped: { about: 'Stopped without an answer: the last narration and group stay out of the fold' },
     single: { about: 'One phase so far: no outer fold, the running group keeps its own header' },
     focus: { about: 'Locating folded narration in a running turn expands the summary and highlights the exact message' },
+    'generated-image': { about: 'A plugin engine generate_image picture sits beside the folded work like other generated images; the expanded step does not repeat it' },
   },
   async check(page, ui) {
     const summary = page.locator('[data-work-summary]');
+    if (ui.case === 'generated-image') {
+      const picture = page.locator('img[src^="data:image/svg+xml"]');
+      await picture.first().waitFor({ state: 'visible' });
+      assert.equal(await picture.count(), 1);
+      await page.locator('button[data-scroll-disclosure-header]').first().click();
+      await page.locator('[data-message-client-id="poster-draw"]').waitFor({ state: 'visible' });
+      await page.waitForTimeout(400);
+      assert.equal(await page.locator('[data-tool-process-media]').count(), 0);
+      assert.equal(await picture.count(), 1);
+      await ui.capture('expanded');
+      return;
+    }
     if (ui.case === 'single') {
       assert.equal(await summary.count(), 0);
       return;
@@ -40,15 +53,33 @@ export default {
       await highlightedNarration.waitFor({ state: 'visible' });
       return;
     }
+    if (ui.case === 'completed') {
+      const clusters = summary.locator('.work-rhythm-cluster');
+      assert.equal(await clusters.count(), 3);
+      const card = page.locator('[data-work-rhythm-card]').first();
+      await clusters.nth(1).hover();
+      await card.waitFor({ state: 'visible' });
+      assert.match(await card.textContent(), /config\.ts/);
+      await ui.capture('phase-card');
+      await clusters.nth(0).click();
+      await summary.locator('[data-located] [data-message-client-id="build-1"]').waitFor({ state: 'visible' });
+      await page.mouse.move(0, 0);
+      await ui.capture('failed-step');
+      await summary.locator('[data-work-rhythm-overview] [data-rhythm-kind="4"]').hover();
+      assert.equal(await summary.locator('.work-rhythm[data-brush="4"]').count(), 1);
+      await ui.capture('legend');
+      await page.mouse.move(0, 0);
+      await summary.locator('button[data-scroll-disclosure-header]').first().click();
+      await page.waitForTimeout(400);
+      return;
+    }
     if (ui.case === 'default') {
       assert.equal(await page.locator('[data-work-group-headless]').count(), 1);
-      // Only the summary carries a heading; the current group shows its live steps directly.
       assert.equal(await page.locator('.work-group-title').count(), 1);
     }
     await summary.locator('button[data-scroll-disclosure-header]').first().click();
     await page.waitForTimeout(400);
     await ui.capture('expanded');
-    // Close it again so the final capture (the one a PR shows) is the default, folded form.
     await summary.locator('button[data-scroll-disclosure-header]').first().click();
     await page.waitForTimeout(400);
   },

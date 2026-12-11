@@ -27,7 +27,6 @@ describe('telegram message lifecycle', () => {
     const retry = lifecycle.beginFinal()!;
     expect(retry.deliveryKey).toBe(first.deliveryKey);
     expect(retry.attempt).toBe(2);
-    // 旧尝试的迟到回执不能收口新尝试。
     expect(lifecycle.markFinalSent(first)).toBe(false);
     expect(lifecycle.markFinalSent(retry)).toBe(true);
   });

@@ -19,7 +19,6 @@ export function GhostCardSessionLink({ element }: { element: HTMLElement }) {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Enter' || event.key === ' ') open(event);
     };
-    // The sanitized anchor has no href, so a middle click has no browser default to fall back on.
     const aux = (event: MouseEvent) => {
       if (event.button === 1) open(event);
     };

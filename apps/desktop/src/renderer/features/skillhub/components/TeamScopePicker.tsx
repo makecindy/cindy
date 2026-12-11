@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils';
 import type { TeamOption } from '../lib/marketDetailViewModel';
 import type { PublisherMode } from '../lib/publishForm';
 
-// 与 PublishDialog 的 FieldLabel 同款(13px 弱化标题),保持表单标签视觉一致
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return (
     <label className="block px-0.5 text-13 font-medium text-[var(--settings-section-desc)]">
@@ -17,7 +16,6 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** 下拉面板里的分组标题(部门 / 团队) */
 function GroupLabel({ children }: { children: React.ReactNode }) {
   return (
     <div className="px-2.5 pb-1 pt-2 text-10 text-[var(--text-tertiary)]">
@@ -26,7 +24,6 @@ function GroupLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** 下拉面板里的单个可选项 */
 function OptionRow({
   name,
   selected,
@@ -37,7 +34,6 @@ function OptionRow({
 }: {
   name: string;
   selected: boolean;
-  /** 锁定项:始终选中且不可取消(发布团队天然可见) */
   locked?: boolean;
   lockedTag?: string;
   disabled?: boolean;
@@ -67,22 +63,15 @@ function OptionRow({
   );
 }
 
-/**
- * 分组下拉框(发布团队=单选、谁可以使用=多选共用同一外观)。
- * 面板走 Radix Popover Portal,浮在 Dialog 之上,不会被弹窗的
- * overflow / 圆角裁切(之前手写 absolute 面板会"漏"到弹窗外)。
- */
 function ScopeDropdown({
   summary,
   placeholder,
   disabled,
   children,
 }: {
-  /** 触发按钮上显示的已选摘要,null = 显示 placeholder */
   summary: string | null;
   placeholder: string;
   disabled?: boolean;
-  /** 面板内容,拿到 close 回调(单选场景选完即关) */
   children: (close: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -129,8 +118,6 @@ function ScopeDropdown({
   );
 }
 
-// ── PublisherPicker:发布者(个人/团队)选择,公开/团队两档可见性下都显示 ──────
-
 type PublisherPickerProps = {
   mode: PublisherMode;
   ownerTeamSlug: string;
@@ -138,7 +125,6 @@ type PublisherPickerProps = {
   deptNames: string[];
   teams: TeamOption[];
   disabled?: boolean;
-  /** 仅禁用「团队」卡(私有档强制个人归属时用) */
   teamChoiceDisabled?: boolean;
   onChange: (next: { mode: PublisherMode; ownerTeamSlug: string }) => void;
 };
@@ -171,7 +157,6 @@ export function PublisherPicker({
     },
   ];
 
-  // 当前选中的发布团队显示名(dept 优先,再查普通团队)
   const selectedDeptIndex = ownerTeamSlug ? deptIds.indexOf(ownerTeamSlug) : -1;
   const selectedName = ownerTeamSlug
     ? (selectedDeptIndex >= 0
@@ -258,8 +243,6 @@ export function PublisherPicker({
   );
 }
 
-// ── AudiencePicker:「谁可以使用」多选(团队 + 部门),仅团队可见档显示 ─────────
-
 export type AudienceValue = {
   visibleDeptIds: string[];
   sharedTeamSlugs: string[];
@@ -270,10 +253,8 @@ type AudiencePickerProps = {
   deptIds: string[];
   deptNames: string[];
   teams: TeamOption[];
-  /** 发布团队(天然可见,展示为锁定选中态,不计入 value) */
   lockedOwnerSlug?: string;
   disabled?: boolean;
-  /** 顶部标题,默认「谁可以使用」;编辑可见范围弹窗里复用时可隐藏 */
   showLabel?: boolean;
   onChange: (value: AudienceValue) => void;
 };
@@ -316,7 +297,6 @@ export function AudiencePicker({
     });
   };
 
-  // 触发按钮上的摘要:发布团队 + 已选部门/团队名,空时显示 placeholder
   const summaryNames = [
     ...(lockedName ? [`${lockedName}（${t('skillhub.publishDialog.audienceOwnerTag')}）`] : []),
     ...visibleDepts

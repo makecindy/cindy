@@ -38,7 +38,6 @@ describe('owned scroll container write observation', () => {
     expect(onChange).toHaveBeenCalledTimes(1);
     element.scrollTop = 900;
     await checkpoint();
-    // An unchanged write can cancel a native smooth scroll, so it must not be elided.
     expect(write).toHaveBeenCalledTimes(2);
     expect(onChange).toHaveBeenCalledTimes(1);
     stop();
@@ -87,8 +86,6 @@ describe('owned scroll container write observation', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  // Unit regression: internal virtualizer scrollTop adjustments must not fire
-  // the owner's external-write callback, while external writes still notify.
   it('suppresses notifications for ignored internal writes while observing external writes', async () => {
     const element = document.createElement('div');
     const onChange = vi.fn();

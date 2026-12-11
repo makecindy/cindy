@@ -92,8 +92,6 @@ const controlScenario = z.discriminatedUnion('name', [
 const scenarioSchema = z.union([eventScenario, controlScenario]);
 export type ForgeSimulationScenario = z.infer<typeof scenarioSchema>;
 
-// MCP already supplies JSON. Bound the fixture before validating nested
-// provider/request examples, and never pass extension prototype keys through.
 export function parseForgeSimulationScenario(value: unknown) {
   try {
     const json = JSON.stringify(value);

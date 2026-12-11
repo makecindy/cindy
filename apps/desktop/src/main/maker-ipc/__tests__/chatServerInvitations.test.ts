@@ -7,7 +7,18 @@ vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.f
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ net: { fetch: fixture.share }, app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), { limit: async () => [{ id: 'existing-local-group' }] }) }) }),
@@ -74,9 +85,6 @@ describe('Chat Server invitation contract', () => {
     service = withChatServer({ dispose: vi.fn() } as unknown as BotGroupChatService, {} as BotGroupChatServiceDeps);
   });
   afterEach(() => { service.dispose(); vi.clearAllMocks(); });
-  // Server contract docs/chat-server-public-addresses.md: a group with a live public address is shared by it for every
-  // member (no personal invite is created), and a /g/ link previews and joins by the address. Minimal input: one room
-  // with public_address on a server advertising groupPublicAddress.
   it('shares a live public address instead of creating a personal invite, and joins by address', async () => {
     members = [{ id: selfId, ownerActorId: selfId, state: 'joined', role: 'member' }];
     fixture.handle.mockImplementation(route => {
@@ -100,8 +108,6 @@ describe('Chat Server invitation contract', () => {
     expect(await service.chatServer!.previewInvite({ link })).toEqual({ ok: true, groupId, name: 'Group', inviterName: 'Host', expiresAt, ...(reusable !== undefined ? { reusable } : {}), joined: false });
     expect(fixture.handle).toHaveBeenCalledWith(`/conversations/${groupId}/invite-links`, 'POST', { operationId: clientId }, expect.objectContaining({ 'X-Chat-Actor': selfId }));
   });
-  // D1/D3/D5/D7/D10: real service + share helper, fake transport only. Unit tier.
-  // Covers the new identity/binding boundary missing from the existing Chat-only tests.
   it.each(['global', 'cn', 'dev'] as const)('creates an opaque share link for %s and keeps its management actor', async region => {
     fixture.region = region;
     const created = await service.chatServer!.createInvite({ groupId, clientId });
@@ -173,7 +179,6 @@ describe('Chat Server invitation contract', () => {
     expect(await service.chatServer!.acceptInvite({ link: page, clientId })).toEqual({ ok: true, groupId });
     expect(fixture.handle).toHaveBeenCalledWith('/invite-links/preview', 'POST', { token }, expect.anything());
     expect(fixture.handle).toHaveBeenCalledWith('/invite-links/accept', 'POST', { token, operationId: clientId }, expect.anything());
-    // The link's host is never a request target, and the token never enters a URL.
     expect(fixture.urls.every(url => url.startsWith('https://chat.cindy.app/'))).toBe(true);
     expect(fixture.share.mock.calls.every(([url]) => url.startsWith('https://relay.example.test/'))).toBe(true);
     expect(fixture.urls.some(url => url.includes(token))).toBe(false);

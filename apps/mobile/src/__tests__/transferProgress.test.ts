@@ -27,7 +27,6 @@ describe("transfer progress", () => {
     now = 1000;
     measure(1000, 10_000);
     now = 2000;
-    // Old 0→1000 burst falls out of the window; rate reflects the last second only.
     expect(measure(5000, 10_000).bytesPerSecond).toBe(4000);
     now = 2100;
     expect(measure(10, 10_000).bytesPerSecond).toBeNull();

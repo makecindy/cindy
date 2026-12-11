@@ -1,12 +1,3 @@
-/**
- * Cline / Roo Code / Kilo Code 家族适配器（换引擎续做）。
- *
- * 三者共用同一套 VS Code 扩展存储结构：
- * - `<Editor>/User/globalStorage/<extensionId>/tasks/<taskId>/api_conversation_history.json`
- * - 同级 `task_metadata.json` / `ui_messages.json` 与上级 `state/taskHistory.json` 补齐标题与 cwd；
- * - Cline 另扫描独立 CLI 目录 `~/.cline/data/tasks/<taskId>/`。
- */
-
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 
@@ -59,7 +50,7 @@ async function readTaskHistoryIndex(extDir: string): Promise<Map<string, History
         ts: toMs(item.ts ?? item.updatedAt),
       });
     }
-  } catch { /* ignore */ }
+  } catch { }
   return out;
 }
 
@@ -77,7 +68,7 @@ async function readTaskMetadataCwd(taskDir: string): Promise<string | null> {
         return path.dirname(f.path);
       }
     }
-  } catch { /* ignore */ }
+  } catch { }
   return null;
 }
 

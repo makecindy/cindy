@@ -9,7 +9,6 @@ import {
   type VoiceConversationSelection,
 } from '@/../shared/voiceConversation';
 
-/** Settings and call startup must resolve the same route without saving inferred defaults. */
 export function resolveVoiceConfiguration(
   models: readonly VoiceConversationModel[],
   preference: VoiceConversationSelection | null,
@@ -25,8 +24,6 @@ export function resolveVoiceConfiguration(
     preference?.protocol !== undefined &&
     preference.protocol !== selectedModel.protocol,
   );
-  // Voices do not transfer between adapters. Preserve the stored choice until
-  // the user corrects it, but never start a call with a mismatched voice.
   const selectedVoice =
     voice ??
     (incompatibleSavedProtocol ? '' : (preference?.voice ?? selectedModel?.defaultVoice ?? ''));
@@ -60,7 +57,6 @@ export function resolveVoiceConfiguration(
   };
 }
 
-/** The composer and the call host must validate the same saved route. */
 export async function readVoiceCallConfiguration(api: VoiceConversationApi, botId?: string) {
   if (api.effectiveConfig) {
     const resolved = await api.effectiveConfig(botId || undefined);
@@ -99,7 +95,6 @@ export async function readVoiceCallConfiguration(api: VoiceConversationApi, botI
   };
 }
 
-/** Resolves the effective TTS selection for explicit message read-aloud (companions & ordinary tasks). */
 export async function readSpeechPlaybackConfiguration(
   api: VoiceConversationApi,
   botId?: string,

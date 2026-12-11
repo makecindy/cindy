@@ -1,4 +1,5 @@
 "ready" = "Ready";
+"requiresNewerIOS" = "Requires iOS 26.4 or later";
 "listening" = "Listening";
 "muted" = "Muted";
 "processing" = "Thinking…";

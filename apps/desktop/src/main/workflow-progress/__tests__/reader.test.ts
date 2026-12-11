@@ -11,9 +11,6 @@ import {
   readWorkflowProgressForSession,
 } from '../reader';
 
-// 取自实测的真实 wf_*.json 结构(裁剪;2026-07 样本含 lastTool*/resultPreview/
-// durationMs/logs/phases[].detail 等字段,promptPreview/tokens 等未透传字段保留在
-// fixture 里验证会被忽略)。
 const REAL_RECORD = {
   runId: 'wf_fe3a6ac8-543',
   taskId: 'wmowi77vg',
@@ -155,7 +152,7 @@ describe('extractWorkflowProgress', () => {
         { title: 'A', detail: 'first-A' },
         { title: 'A', detail: 'second-A' },
         { title: 'B', detail: 'd'.repeat(260) },
-        { title: 'C' }, // 无 detail → 不回填
+        { title: 'C' },
       ],
       workflowProgress: [
         { type: 'workflow_phase', index: 1, title: 'A' },
@@ -178,7 +175,6 @@ describe('extractWorkflowProgress', () => {
       workflowProgress: [],
     });
     expect(p!.logs).toHaveLength(50);
-    // 非字符串项被剔除后再取末 50 条:log-11..log-59 + 超长行。
     expect(p!.logs![0]).toBe('log-11');
     expect(p!.logs![48]).toBe('log-59');
     expect(p!.logs![49]).toBe('x'.repeat(299) + '…');
@@ -219,17 +215,15 @@ describe('extractWorkflowProgress', () => {
       runId: 'wf_x',
       status: 'running',
       workflowProgress: [
-        { type: 'workflow_agent', label: 'no-state' }, // 缺 state → skip
-        { type: 'workflow_agent', state: 'queued' }, // label 与 agentId 双缺 → skip
-        { type: 'workflow_agent', agentId: 'a1', state: 'done' }, // label 缺 → 回退 agentId
+        { type: 'workflow_agent', label: 'no-state' },
+        { type: 'workflow_agent', state: 'queued' },
+        { type: 'workflow_agent', agentId: 'a1', state: 'done' },
       ],
     });
     expect(p!.agents).toEqual([{ label: 'a1', agentId: 'a1', state: 'done' }]);
   });
 
   it('keeps agents that have a label but no assigned agentId yet (queued rows)', () => {
-    // 排队中的 agent 尚未分配 id(事件流侧同形态):不得丢行,否则重载后的树
-    // 比 live 少行。
     const p = extractWorkflowProgress({
       runId: 'wf_x',
       status: 'running',
@@ -288,7 +282,6 @@ describe('readWorkflowProgressByTaskId', () => {
 
 describe('readWorkflowProgressForSession(跨 sdkSessionId 换代兜底)', () => {
   let home: string;
-  // slug 规则:非字母数字 → '-'(含前导 '/')。
   const workingDir = '/tmp/proj x';
   const slug = '-tmp-proj-x';
 
@@ -331,8 +324,6 @@ describe('readWorkflowProgressForSession(跨 sdkSessionId 换代兜底)', () => 
   });
 
   it('project 根的 <sdkSessionId>.jsonl 转录文件不消耗扫描配额', async () => {
-    // 长寿项目根目录里普通文件远多于 session 目录:配额只对目录计数,
-    // 否则 readdir 顺序里文件排前时老 workflow 目录根本轮不到。
     const projectDir = path.join(home, '.claude', 'projects', slug);
     await fs.mkdir(projectDir, { recursive: true });
     await Promise.all(

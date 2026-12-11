@@ -28,9 +28,6 @@ test('attachment status rejects a live endpoint with a different authenticated P
   assert.equal((await readHostProcessStatus(dir)).running,true);
 });
 
-// Lifecycle regression (unit): the dev wrapper used to kill its Host when the
-// desktop exited. Token/endpoint tests did not exercise launcher ownership.
-// Real terminal/process survival is covered separately in lifecycle.e2e.mjs.
 test('background attachment authenticates an existing instance and refuses uncertain ownership', async () => {
   const endpoint = { pid: 42, baseUrl: 'http://127.0.0.1:3456', instanceId: 'fixture' };
   const deps = { readEndpoint: () => endpoint, processExists: () => true,
@@ -79,7 +76,6 @@ test('creates one owner-only token and reuses it across restarts', (t) => {
 
   const first = readOrCreateApiToken(dir);
   assert.ok(first.length >= 32);
-  // POSIX permission bits do not exist on Windows; the file lives in the owner's profile there.
   if (process.platform !== 'win32') {
     assert.equal(fs.statSync(path.join(dir, 'host-api-token')).mode & 0o777, 0o600);
   }
@@ -99,7 +95,6 @@ test('rejects missing, malformed and wrong bearer tokens', () => {
 test('a profile has one service owner and old cleanup cannot delete its replacement', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-lease-'));
   const leases = [];
-  // Windows cannot delete the SQLite lock file while a lease still holds it.
   t.after(() => { for (const lease of leases) lease.release(); fs.rmSync(dir, { recursive: true, force: true }); });
   assert.deepEqual(await readHostProcessStatus(dir), { running: false });
   assert.deepEqual(await requestHostStop(dir), { stopping: false, running: false });

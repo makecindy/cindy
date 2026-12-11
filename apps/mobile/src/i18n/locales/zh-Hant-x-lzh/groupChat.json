@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隱群聊",
+    "empty": "並無已隱群聊",
+    "restore": "復顯",
+    "loading": "載入中…",
+    "conflict": "群聊顯隱有變，請重試。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 代 {{person}}"
   },
@@ -61,7 +68,9 @@
     "all": "眾人",
     "allHint": "僅真人",
     "label": "點名同伴",
-    "avatarHint": "於草稿末點名此同伴。",
+    "memberAction": "@ {{name}}",
+    "copyName": "錄其名",
+    "avatarHint": "輕按見選單，長按則點名。",
     "allBots": "諸同伴",
     "groupBuddyTag": "群中同伴",
     "allBotsHint": "僅同伴"
@@ -84,7 +93,14 @@
     "placeholderPlanProposed": "欲易人或改步驟，直言之…",
     "placeholderPlanWaiting": "欲令{{name}}改之，直言之…",
     "placeholderPlanRunning": "所言將轉告方行事之{{name}}…",
-    "send": "遣"
+    "send": "遣",
+    "topicPlaceholder": "開新題…",
+    "titlePlaceholder": "擬題名（可省）",
+    "addTitle": "加題名",
+    "removeTitle": "去題名",
+    "managersOnlyTopicNotice": "今唯群主與管事可開新題，君可入舊題共議。",
+    "newTopic": "新啟一題",
+    "closeNewTopic": "斂此撰框"
   },
   "timeline": {
     "newMessages_one": "新訊 {{count}} 則",
@@ -131,20 +147,30 @@
     "runtimeFailureReason": {
       "unclaimed_timeout": {
         "summary": "{{name}}逾候未始處理，此請已終。",
-        "advice": "請同伴之主人察其機上 Cindy 是否運行、網路是否連線。",
+        "advice": "請帶入該同伴之成員察其機上 Cindy 是否運行、網路是否連線。",
         "details": "待 Cindy 與網路復常，請重遣訊。"
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "請發此訊者於群設中察己所擇之機。",
+        "details": "請發此訊者於群設中察己所擇之機，於其「新建任務」擇可用模型或智能路由，另啟話題再試。"
+      },
+      "unknown": {
+        "advice": "請察應答者為何人。",
+        "details": "請察應答者為何人，俟其模型可用，再遣此訊。"
       }
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}}不能作覆：同伴所在之器所留遠端差事已達上限。",
-        "advice": "請同伴之主人封存不用之差事。",
-        "details": "請同伴之主人封存暫不用之差事，或請遠方之機之主人於「遠端與分享」中提高上限。"
+        "advice": "請帶入該同伴之成員封存不用之差事。",
+        "details": "請帶入該同伴之成員封存暫不用之差事，或請遠方之機擁有者於「遠端與分享」中提高上限。"
       },
       "REMOTE_TOTAL_LIMIT": {
         "summary": "{{name}}不能作覆：遠方之機所留差事總數已達上限。",
-        "advice": "請遠方之機之主人釋出不用之差事，或提高上限。",
-        "details": "請彼機之主人釋出暫不用之差事，或於「遠端與分享」中提高上限。"
+        "advice": "請遠方之機擁有者釋出不用之差事，或提高上限。",
+        "details": "請彼機擁有者釋出暫不用之差事，或於「遠端與分享」中提高上限。"
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}}不能作覆：今之模型不支援圖。",
@@ -194,15 +220,16 @@
     },
     "runtimeFailureSetupHint": "如須調模型或設定，請於同伴所屬之機上為之。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由夥伴主人在目前群組重新發起。",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
-      "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
-      "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。請分批傳送需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連君之 Cindy，而後 Cindy 可代君行事（君之電腦今無在線之 Cindy）。",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請擇本群執行之機，既擇即續此事。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 於本群所擇之機已離線。"
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 未能行此舉，群中授權已逾或未許。\n請由攜該同伴之成員於群中重發。",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫未能核驗 {{name}} 之群議授權，此舉未行。\n俟連線復常後再試。",
+      "ATTACHMENTS_UNAVAILABLE": "部分附件未能遞予 {{name}}，或因取之未成，或因逾額。\n請重發此番所需之附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件取之未成，未能遞予 {{name}}。\n請重發所需之附件。",
+      "ATTACHMENTS_LIMIT_REACHED": "本輪附件逾限，部分未能遞予 {{name}}。\n請分批遣之。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件取之未成，餘者逾限，未能遞予 {{name}}。\n請分批重發所需之附件。",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之機今無在線之 Cindy，暫未能代君行事。\n請啟機上 Cindy 並連之，而後重試。",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未擇定本群執行之機。\n先擇一機，既擇即自續此事。",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為本群所擇之機已離線。\n請先確其機上 Cindy 已在線，或改擇他機。",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。"
     }
   },
   "plan": {
@@ -307,7 +334,7 @@
     "speakingMode": "發言之序",
     "speakingModeAuto": "自動",
     "speakingModeSequential": "一律輪言",
-    "speakingModeAutoNote": "未 @ 人或 @所有夥伴時，首輪同時思之，而後輪言；@ 同伴則依提及之序輪言。",
+    "speakingModeAutoNote": "未 @ 人或 @所有同伴時，首輪同時思之，而後輪言；@ 同伴則依提及之序輪言。",
     "speakingModeSequentialNote": "每次唯一位同伴發言，後言者得見前者之答。",
     "speakingModeSaveFailed": "發言之序未能存之，請再試",
     "setOrganizer": "立為主事",
@@ -350,7 +377,17 @@
       "noneHint": "止本群一切系統告知，未讀之訊仍存。",
       "saving": "方存…",
       "saveFailed": "告知之設未能存，請再試。"
-    }
+    },
+    "topicModeSection": "話題之制",
+    "topicMode": "話題之制",
+    "topicModeHint": "既啟，群首以新題陳列，諸議各歸其題，不復同步至群首。",
+    "topicModeSwitchTitle": "欲啟話題之制乎？",
+    "topicModeSwitchMessage": "今同伴自答設於「諸同伴皆答」。為免喧擾，啟話題之制時將並改作「唯被 @ 者答」。",
+    "topicModeSwitchConfirm": "啟話題之制",
+    "topicPostPermission": "孰可開新題",
+    "topicPostPermissionAll": "諸成員皆可",
+    "topicPostPermissionManagers": "唯群主與管事",
+    "replyModeTopicAllNote": "話題之制下，自答唯行於群首新題；題內對答須 @ 或引述該同伴。"
   },
   "errors": {
     "memberLimit": "一群議須同伴 2–6 位",
@@ -380,7 +417,11 @@
     "allHumansMentionForbidden": "惟群主與管事可 @所有人。",
     "turnAlreadyStarted": "此同伴已啟，不可略過",
     "stopOwnershipUnknown": "部分工作未能停止：無從確認由誰發起",
-    "nothingToStop": "目前無可停止之工作"
+    "nothingToStop": "目前無可停止之工作",
+    "topicPostForbidden": "今唯群主與管事可開新題。",
+    "threadShareForbidden": "話題之制下不可同步回覆至群首。",
+    "topicRootDeleted": "原題已刪，不可續議。",
+    "messageDeleteForbidden": "君無權刪此言。"
   },
   "followUp": {
     "next": "分職 · 次步",
@@ -407,7 +448,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群議",
-    "dissolveNote": "解散之後不可復原。眾成員皆不能遣訊，方行之事將止，邀請亦失效。成員仍可觀其原有權存取之舊訊。",
+    "dissolveNote": "解散之後不可復原。眾人皆不得再發訊，方興之事俱止，邀約盡廢，此群亦自君錄中移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。",
     "hide": "自吾錄中移除",
     "hideNote": "自君諸器之錄中移除此群議。不改成員關係，不刪舊訊，不止方行之事，亦不涉他成員。",
     "leave": "退出群議",
@@ -415,7 +456,9 @@
     "unavailable": "今之伺服器或機尚不支援此舉。",
     "dissolved": "群議已散，仍可觀有權存取之舊訊。",
     "failed": "所為未竟，請再試。",
-    "lastOwner": "請先讓渡群主或解散群議，然後退出。"
+    "lastOwner": "請先讓渡群主或解散群議，然後退出。",
+    "leaveAndDissolve": "退出並解散群議",
+    "leaveAndDissolveNote": "群中別無他人，退出即解散此群議並自君錄移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。"
   },
   "thread": {
     "openFailed": "話題不能開啟，請再試。",
@@ -489,6 +532,9 @@
     "hintMany_one": "{{count}} 話題有新覆",
     "hintMany_other": "{{count}} 話題有新覆",
     "syncingHistory": "方溯舊話…",
+    "loadMore": "載更多舊話",
+    "loadingMore": "方載舊話…",
+    "loadFailed": "載入未成，重試",
     "rootKind": {
       "task": "差事",
       "image": "圖畫",
@@ -499,7 +545,14 @@
       "card": "箋卡"
     },
     "selectText": "擇文",
-    "repliedToTopic": "復話題"
+    "repliedToTopic": "復話題",
+    "rootDeletedReadOnly": "原題已刪，今唯可閱舊議。",
+    "deleteMessage": "刪此言",
+    "deleteMessageTitle": "欲刪此言乎？",
+    "deleteMessageBody": "既刪不可復，群中諸人皆不復見。",
+    "deleteTopicTitle": "欲刪此題乎？",
+    "deleteTopicMessage": "原題既刪不可復，舊議唯留唯讀。",
+    "deleteMessageConfirm": "刪除"
   },
   "mask": {
     "toolAccess": "工具之權柄",
@@ -567,7 +620,7 @@
     "digestEmpty": "暫無新事待理，四下清平。",
     "access": {
       "chat": "唯群內交流",
-      "tools": "主人已授工具與資料",
+      "tools": "已授工具與資料",
       "authorizeTitle": "授此群使用 {{name}} 之工具與資料乎？",
       "toolsHint": "此群成員可用同伴現有之工具與私人資料，結果全群可見。原有操作核准仍有效；撤回將止方行之請求，已行之操作不可撤銷。",
       "confirm": "善"
@@ -614,7 +667,7 @@
     "companionOf": "{{name}} 之同伴",
     "teammateTag": "同伴",
     "paused": "已暫止",
-    "accessNone": "唯主人可用",
+    "accessNone": "唯所屬成員可用",
     "accessChat": "唯群內交流",
     "accessTools": "可用工具與資料",
     "memberPermissions": "群員權柄",
@@ -644,6 +697,8 @@
     "nickname": "吾於此群之暱稱",
     "nicknameHint": "僅示於此群；留空則用個人暱稱。",
     "groupAvatarHint": "僅示於此群，不涉名籍與他群。復預設後用名籍之頭像。",
+    "changeGroupPicture": "更群頭像",
+    "resetGroupPicture": "顯成員頭像",
     "companionTitle": "{{name}} 於此群",
     "accessQuestion": "群中他人可如何使用 {{name}}？",
     "accessNoneTitle": "唯君可用",
@@ -661,7 +716,7 @@
     "removeTitle": "將 {{name}} 移出此群乎？",
     "removeHint": "該成員將不能再觀或遣訊；其同伴亦將退出。",
     "removeOwn": "移出群聊",
-    "removeOwnScope": "惟此群受之，夥伴仍存於君之帳號。",
+    "removeOwnScope": "惟此群受之，同伴仍存於君之帳號。",
     "removeOwnHint": "{{name}} 將不復收「{{group}}」之訊息。舊訊仍存，他群與私聊不受影響。",
     "removeOwnActiveHint": "移出將止其於此群之請求。另啟之任務仍行。",
     "stopAndRemove": "停止並移出",
@@ -673,6 +728,7 @@
     "changeAvatar": "易此群之頭像",
     "resetAvatar": "復預設頭像",
     "avatarFailed": "此群頭像未能更換，請再試。",
+    "groupPictureFailed": "群頭像未改，請復試。",
     "inviteLinkNote": "將連結傳予友人，彼確認後即加入。",
     "publicAddressHint": "此乃本群公開之址，眾人所分享者皆同一鏈。",
     "copy": "錄之",
@@ -682,7 +738,14 @@
     "saveFailed": "未能存之，請再試。",
     "authorizeTitle": "授此群使用 {{name}} 之工具與資料乎？",
     "toolsHint": "此群成員可用同伴現有之工具與私人資料，結果全群可見。原有操作核准仍有效；撤回將止方行之請求，已行之操作不可撤銷。",
-    "yourTeammate": "君之同伴"
+    "yourTeammate": "君之同伴",
+    "leaveAndDissolveHint": "群中別無他人，退出即解散並自錄移出",
+    "transferLeaveTitle": "讓渡群主並退出",
+    "transferLeaveDescription": "擇一新群主執掌群議，定奪後即完成讓渡並退出，君之同伴亦隨之離席。",
+    "transferLeaveLabel": "將群主讓渡予",
+    "transferLeaveConfirm": "讓渡並退出",
+    "transferLeaveRowHint": "擇新群主一步讓渡並退出",
+    "hideQuiet": "僅自吾錄隱去"
   },
   "invitation": {
     "join": "入群議",
@@ -725,7 +788,7 @@
     },
     "externalFormatError": "請自原訊重新開啟完整連結。"
   },
-  "waitingForOwner": "待主人允",
+  "waitingForOwner": "待確認",
   "externalBadge": "外部",
   "reaction": {
     "add": "增表情回應",
@@ -744,5 +807,16 @@
     "unknownMember": "群中人",
     "you": "君",
     "formerMember": "已去"
+  },
+  "failureHint": {
+    "title": "復語未遂",
+    "one": "{{name}} 未克作復",
+    "oneAnonymous": "一語未復",
+    "inlineMany": "{{names}} 等 {{count}} 同伴未克作復"
+  },
+  "topicCard": {
+    "replyTopic": "續議此題",
+    "expand": "展閱",
+    "collapse": "收卷"
   }
 }

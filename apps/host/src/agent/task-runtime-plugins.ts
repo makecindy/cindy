@@ -49,8 +49,6 @@ export function createHostTaskRuntimePlugins({
     ...createRuntimePluginInputHooks({
       getStableSessionForTurnBoundary: maker.getSession,
       screenGhostUserMessage: pluginHost.screenGhostUserMessage,
-      // Agent Island only previews input on the desktop. A rewritten steer can
-      // still carry a previously restored local command receipt, so revoke it.
       rollbackAgentIslandUserPrompt() {}, revokeTrustedDesktopQueueOrigin: revokeTrustedDesktopQueuedOrigin,
       broadcastGhostMessageBlocked: payload => publish({ type: 'plugin_push', channel: 'ghosts:user-message-blocked', payload }),
       broadcastGhostMessageRewritten: payload => publish({ type: 'plugin_push', channel: 'ghosts:user-message-rewritten', payload }),

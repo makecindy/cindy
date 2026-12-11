@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { getSessionListActivityAt, type SessionRightStatus } from '@cindy/maker-shared/session-activity';
+import { isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
-import type { DbClient } from '../localDb/client/DbClient.js';
 import { botSessionLinks, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import { pluginObservableSessionFilter, pluginSessionStatusFilter, selectVisiblePluginSessionStatusIds } from '../localDb/sessionVisibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
@@ -13,10 +13,6 @@ import { createCanonicalSessionRightStatusBatchReader, type PersistedSidebarActi
 const MAX_PROJECT_TASKS = 200;
 const projectKey = (dir: string) => projectKeyComparisonKey(`local:${dir}`, process.platform);
 
-/**
- * Same visibility as plugin targets, plus archived tasks; excludes dialogues. A task whose Agent
- * runs on another computer or a shared provider is still a local task; SSH tasks are not.
- */
 const visibleTask = and(
   pluginObservableSessionFilter(),
   eq(sessions.workspaceKind, 'project'),
@@ -31,7 +27,20 @@ const activityFacts = {
   startedAt: sessions.activeTurnStartedAt,
   endedAt: sessions.lastTurnEndedAt,
   clearedAt: sessions.clearedAt,
+  hiddenAt: sessions.hiddenAt,
 };
+
+function captureObserveRead() {
+  const snapshot = getCurrentDbClientSnapshot();
+  if (!snapshot) throw new Error('HOST_NOT_READY');
+  const generation = peekCommittedAppSession()?.generation ?? 0;
+  const assertCurrent = () => {
+    if (getCurrentDbClientSnapshot() !== snapshot || isAppSessionBoundaryPending()
+      || (peekCommittedAppSession()?.generation ?? 0) !== generation) throw new Error('PERMISSION_DENIED');
+  };
+  assertCurrent();
+  return { snapshot, db: snapshot.client.drizzle, assertCurrent };
+}
 
 async function registeredProjectKey(snapshot: CurrentDbClientSnapshot, project: string): Promise<string> {
   const key = projectKey(project);
@@ -40,7 +49,6 @@ async function registeredProjectKey(snapshot: CurrentDbClientSnapshot, project: 
   return key;
 }
 
-/** Sidebar rule: a local lead shows its workers' error, then awaiting, above its own status. */
 function withWorkerAttention(own: SessionRightStatus, workers: SessionRightStatus[]): SessionRightStatus {
   if (own === 'error' || workers.includes('error')) return 'error';
   if (own === 'awaiting' || workers.includes('awaiting')) return 'awaiting';
@@ -48,10 +56,11 @@ function withWorkerAttention(own: SessionRightStatus, workers: SessionRightStatu
 }
 
 async function readObserveStatuses(
-  db: DbClient['drizzle'],
+  { db, assertCurrent }: ReturnType<typeof captureObserveRead>,
   matched: Array<PersistedSidebarActivityFacts & Pick<typeof sessions.$inferSelect, 'id' | 'orcaRole'>>,
   readLive?: ReadSessionActivityFlags,
 ): Promise<Map<string, PluginObserveTaskStatus>> {
+  assertCurrent();
   const statuses = new Map<string, PluginObserveTaskStatus>();
   if (matched.length === 0) return statuses;
   const leadIds = matched.filter((row) => row.orcaRole === 'lead').map((row) => row.id);
@@ -66,8 +75,13 @@ async function readObserveStatuses(
       isNull(orcaWorkers.executionDeviceId),
       eq(sessions.status, 'active'),
     ));
+  assertCurrent();
   const persisted = new Map<string, PersistedSidebarActivityFacts>([...matched, ...workers].map((row) => [row.id, row]));
-  const readStatus = createCanonicalSessionRightStatusBatchReader(persisted, db, readLive);
+  const projectStatus = createCanonicalSessionRightStatusBatchReader(persisted, db, readLive);
+  const readStatus = (id: string) => {
+    assertCurrent();
+    return projectStatus(id);
+  };
   const workerStatuses = new Map<string, SessionRightStatus[]>();
   for (const worker of workers) {
     const list = workerStatuses.get(worker.leadSessionId) ?? [];
@@ -81,12 +95,11 @@ async function readObserveStatuses(
   return statuses;
 }
 
-/** Metadata-only task list for one registered local project. */
 export async function listPluginObserveTasks(project: string): Promise<PluginObserveTask[]> {
-  const snapshot = getCurrentDbClientSnapshot();
-  if (!snapshot) throw new Error('HOST_NOT_READY');
-  const db = snapshot.client.drizzle;
+  const read = captureObserveRead();
+  const { snapshot, db, assertCurrent } = read;
   const key = await registeredProjectKey(snapshot, project);
+  assertCurrent();
   const rows = await db
     .select({
       ...activityFacts,
@@ -105,8 +118,8 @@ export async function listPluginObserveTasks(project: string): Promise<PluginObs
     .filter((row) => row.workingDir !== null && projectKey(row.workingDir) === key)
     .sort((a, b) => getSessionListActivityAt(b) - getSessionListActivityAt(a))
     .slice(0, MAX_PROJECT_TASKS);
-  const statuses = await readObserveStatuses(db, matched);
-  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+  const statuses = await readObserveStatuses(read, matched);
+  assertCurrent();
   return matched.map(row => ({
     id: row.id,
     title: row.title,
@@ -117,34 +130,30 @@ export async function listPluginObserveTasks(project: string): Promise<PluginObs
   }));
 }
 
-/** The record owner is the selected database. SSH and agent-device fields describe execution. */
 export async function listPluginSessionStatuses(
   ids: string[], delivery: 'local' | 'device-link' = 'local', readLive?: ReadSessionActivityFlags,
 ): Promise<PluginSessionStatus[]> {
-  const snapshot = getCurrentDbClientSnapshot();
-  if (!snapshot) throw new Error('HOST_NOT_READY');
+  const read = captureObserveRead();
+  const { db, assertCurrent } = read;
   if (ids.length === 0) return [];
-  const db = snapshot.client.drizzle;
   const requested = [...new Set(ids)];
   const rows = await db.select({ ...activityFacts, id: sessions.id, orcaRole: sessions.orcaRole, scheduleUnread: scheduleUnreadSessionStatus })
     .from(sessions)
     .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
     .where(pluginSessionStatusFilter(requested));
-  const statuses = await readObserveStatuses(db, rows, readLive);
-  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+  const statuses = await readObserveStatuses(read, rows, readLive);
+  assertCurrent();
   const result = requested.flatMap(id => {
     const status = statuses.get(id);
     return status ? [{ id, status }] : [];
   });
-  // Device Link rechecks these IDs when it sends the reply, including queued deliveries.
   if (delivery === 'device-link' || result.length === 0) return result;
   const visible = await selectVisiblePluginSessionStatusIds(db, [...statuses.keys()]);
-  if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('PERMISSION_DENIED');
+  assertCurrent();
   const visibleIds = new Set(visible.map(row => row.id));
   return result.filter(row => visibleIds.has(row.id));
 }
 
-/** Only a visible task of a registered local project may be opened. */
 export async function assertPluginObservableTask(taskId: string): Promise<void> {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) throw new Error('HOST_NOT_READY');

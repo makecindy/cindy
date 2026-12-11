@@ -3,6 +3,7 @@ import type {
   VoiceCallLiveSessionState,
 } from '@cindy/maker-core';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
+import type { SessionActivityTransition } from '@cindy/maker-shared/session-activity';
 
 export type VoiceTaskAuthorizationGuard = {
   validate(): Promise<void>;
@@ -33,7 +34,14 @@ export type VoiceTaskDispatchResult = {
 
 export type VoiceSessionStopResult = {
   ok: boolean;
-  status: 'stopped' | 'no_active_turn' | 'unsupported' | 'failed';
+  status:
+    | 'stopped'
+    | 'waiting_for_safe_point'
+    | 'unconfirmed'
+    | 'no_active_turn'
+    | 'unsupported'
+    | 'failed';
+  confirmed?: boolean;
   reason?: string;
 };
 
@@ -83,9 +91,7 @@ export type VoiceTaskListResult = {
     needsAttention: number;
   };
   tasks: VoiceTaskListItem[];
-  /** Present and `false` only when `query` matched nothing but the view is non-empty. */
   queryMatched?: boolean;
-  /** Compact fallback sample of tasks in `view` when `queryMatched` is `false`. */
   recentInView?: VoiceTaskListItem[];
   reason?: string;
 };
@@ -98,6 +104,7 @@ export type VoiceOpenTaskResult = {
 };
 
 export type VoiceSessionController = {
+  subscribeActivity?(listener: (transition: SessionActivityTransition) => void): (() => void) | undefined;
   getState(targetSessionId: string): Promise<VoiceCallLiveSessionState | null>;
   dispatch(input: VoiceTaskDispatchInput): Promise<VoiceTaskDispatchResult>;
   stopTurn(input: {
@@ -125,11 +132,9 @@ let readMemory: ((botId: string) => Promise<string>) | undefined;
 let readUserMemory: (() => Promise<string>) | undefined;
 let readUserName: (() => string) | undefined;
 
-/** Reverse dependency: use the canonical task queue, never create another executor. */
 export function setVoiceTaskDispatch(value: Dispatch): void {
   dispatch = value;
 }
-/** Reverse dependency: canonical session inspection, steering, stop, and queue control. */
 export function setVoiceSessionController(value: VoiceSessionController | undefined): void {
   sessionController = value;
 }
@@ -169,6 +174,9 @@ export async function readVoiceSessionState(
 ): Promise<VoiceCallLiveSessionState | null> {
   if (!sessionController) return null;
   return sessionController.getState(targetSessionId);
+}
+export function subscribeVoiceSessionActivity(listener: (transition: SessionActivityTransition) => void): (() => void) | undefined {
+  return sessionController?.subscribeActivity?.(listener);
 }
 export async function stopVoiceSessionTurn(input: {
   targetSessionId: string;

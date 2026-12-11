@@ -7,6 +7,7 @@ import { installCompanyUsageCapture, installExecutionReporting } from '../../usa
 import { botLearningTracker } from '../botLearningTracker.js';
 import { learningTurnIdentity } from '../botLearningFeedback.js';
 import { beginQuietScheduledOutput, setSilencedRunProbe } from '../../scheduler-host/silent-output.js';
+import { createTurnNotificationRegistry, isSilencedTurnEvent } from '../turnNotificationState.js';
 import type { TurnUsageContext } from '../turnUsageContext.js';
 import { Session, type AgentEvent, type AgentSessionHandle } from '@cindy/maker-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -17,10 +18,15 @@ import { createPiTranslateContext, translatePiEvent } from '../../../../../../pa
 import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';
 import type { AcpLineTransport } from '../../../../../../packages/maker-core/src/agents/acp/line-transport.js';
 import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
+import * as activeTurnMarkers from '../../localDb/sessionActiveTurn.js';
+import { createAutoResumeTurnEnd } from '../autoResumeTurnEnd.js';
 import { createRemoteAgentHandle } from '../../remote-agent/controller/proxyHandle.js';
 import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
+import { AgentInputCoordinator } from '../agent-input-coordinator.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { handleSessionEvent, type SessionEventDependencies } from '../sessionEventPipeline.js';
 import { flushSessionPiTurnUsage, retryPendingPiUsageReceipts } from '../piUsageReceipts.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -62,12 +68,10 @@ const effects = vi.hoisted(() => {
   }
   return { calls, fns, fn };
 });
-// Account discovery persistence is outside this runtime/route fixture.
 vi.mock('../../maker-host/model-discovery/xai.js', () => ({
   discardXaiModelsDiskCache: vi.fn(async () => {}),
 }));
 
-// register.ts wires the agent-turn dependency to this current-key entry; assert against it.
 vi.mock('../../model-access/gatewayKeyRejection.js', () => ({
   reportCindyGatewayKeyRejectedForCurrentKey: vi.fn(),
 }));
@@ -111,7 +115,6 @@ vi.mock('../../usage/modelPricing.js', () => ({
   getGatewayModelPricingForModel: effects.fn('getGatewayModelPricingForModel'),
   getModelPriceQuote: effects.fn('getModelPriceQuote'),
 }));
-// The recorders read the reference pricing core the wrapper below re-exports (3c): the same mock.
 vi.mock('../../usage/referenceModelPricingCore.js', async () => await import('../../usage/referenceModelPricing.js'));
 vi.mock('../../usage/referenceModelPricing.js', () => ({
   readModelPriceOverridesSnapshot: effects.fn('readModelPriceOverridesSnapshot'),
@@ -145,7 +148,8 @@ vi.mock('../schedule.js', () => ({
 vi.mock('../../usage/subscriptionCapacityQuota.js', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   markLocalCapacityTurnInFlight: effects.fn('markLocalCapacityTurnInFlight'),
-  clearLocalCapacityTurnInFlight: effects.fn('clearLocalCapacityTurnInFlight'),
+  settleLocalCapacityTurn: effects.fn('settleLocalCapacityTurn'),
+  beginLocalCapacityBooking: effects.fn('beginLocalCapacityBooking'),
 }));
 vi.mock('../../maker-host/session-provider-store.js', () => ({
   getSessionProvider: effects.fn('getSessionProvider'),
@@ -172,6 +176,8 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: effects.fn('enqueueDurableWrite'),
   flushAssistantBlock: effects.fn('flushAssistantBlock'),
   onAssistantTextEvent: effects.fn('onAssistantTextEvent'),
+  getSessionTextSnapshot: effects.fn('getSessionTextSnapshot'),
+  promotePluginProgress: effects.fn('promotePluginProgress'),
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
@@ -189,6 +195,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
+  persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
   persistCodexPlanOnTerminalError: effects.fn('persistCodexPlanOnTerminalError'),
   preserveTurnPersistStateForBackground: effects.fn('preserveTurnPersistStateForBackground'),
@@ -213,7 +220,8 @@ vi.mock('../../subagentObservationRewindFence.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   persistSessionFields: effects.fn('persistSessionFields'),
 }));
-vi.mock('../../localDb/sessionActiveTurn.js', () => ({
+vi.mock('../../localDb/sessionActiveTurn.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../localDb/sessionActiveTurn.js')>(),
   markSessionTurnStarted: effects.fn('markSessionTurnStarted'),
 }));
 vi.mock('../../remote-ssh/index.js', () => ({
@@ -395,6 +403,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       onExternalTurnSettled: vi.fn(),
       isAutoResumePending: vi.fn(() => false),
       isAutoResumeDeferred: vi.fn(() => false),
+      isExecutionPaused: vi.fn(() => false),
       getProviderGroupSwitchHoldId: vi.fn((): number | null => null),
       getAutoResumeAttemptToken: vi.fn(() => 5),
       getAutoResumeDeferredOwner: vi.fn(() => null),
@@ -414,6 +423,8 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     deferredCodexRestartHolder: null,
     refreshRemoteCodexMcpOnTurnSettledHolder: null,
     markTurnEndedAfterPersistDrain: effects.fn('turn-drain'),
+    noteTurnEndHeldForAutoResume: effects.fn('hold-turn-end'),
+    clearHeldTurnEndForAutoResume: effects.fn('clear-turn-end-hold'),
     noteSessionListActivity: effects.fn('list-activity'),
     contextOverflowRolloverHolder: null,
     lastReportedModelUsageBySession: new Map(),
@@ -427,8 +438,6 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       estimateReasons: ['subscription-value'],
     }),
   };
-  // External services are reduced to their public event-facing methods. Session,
-  // activity, wall clock, usage target and worker sequencing above are real.
   const dependencies = deps as unknown as SessionEventDependencies;
   const emit = (value: AgentEvent) => handleSessionEvent(dependencies, session, value);
   return {
@@ -492,8 +501,6 @@ function ordered(...names: string[]) {
 }
 
 describe('production Session event pipeline', () => {
-  // #8147 follow-up: the ID used by live delivery must also be retained by
-  // the coordinator so subsequent projection-only readers can deduplicate.
   it('binds the reserved error row to the snapshot owner before broadcasting it', async () => {
     const current = harness();
     current.deps.redactEventForRenderer.mockImplementation(value => value);
@@ -508,8 +515,6 @@ describe('production Session event pipeline', () => {
     } finally { await current.dispose(); }
   });
 
-  // Unit: exercise the event pipeline with one unconfirmed command. A reconnect
-  // used to preserve HTTP status but drop tool state before the coordinator saw it.
   it('retains gateway and pending-tool diagnostics for watchdog consumers', async () => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
@@ -603,13 +608,41 @@ describe('production Session event pipeline', () => {
     } finally { await current.dispose(); }
   });
 
-  it('holds the capacity baseline while a foreground turn is in flight and releases it when the turn settles', async () => {
+  it('holds the capacity baseline while a foreground turn is in flight and settles it when the turn ends', async () => {
     const current = harness();
     try {
-      current.emit(event('status', { isRunning: true }));
-      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex');
+      const sessionTurnGeneration = current.session.getTurnGeneration();
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration }));
+      expect(effects.fn('markLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task', undefined, 'test-model', 'codex', false, sessionTurnGeneration);
+      current.emit(event('done', {}, { sessionTurnGeneration }));
+      expect(effects.fn('settleLocalCapacityTurn')).toHaveBeenCalledWith('task', sessionTurnGeneration);
+    } finally { await current.dispose(); }
+  });
+
+  it.each(['terminal error', 'silent stop'] as const)('does not finalize a Codex capacity booking at a %s', async boundary => {
+    const current = harness(undefined, 'codex');
+    const begin = effects.fn('beginLocalCapacityBooking');
+    const finish = vi.fn();
+    begin.mockReturnValue(finish);
+    try {
+      const sessionTurnGeneration = current.session.getTurnGeneration();
+      const identity = { sessionTurnGeneration };
+      current.emit(event('status', { isRunning: true }, identity));
+      current.emit(event('status', { isRunning: false }, identity));
+      if (boundary === 'terminal error') {
+        current.emit(event('error', { message: 'Codex stopped', terminal: true, usage: { segments: [] } }, identity));
+      } else {
+        current.emit(event('done', { silentStop: true }, identity));
+      }
+      expect(begin).toHaveBeenCalledExactlyOnceWith('task', false, sessionTurnGeneration);
+      expect(finish).toHaveBeenCalledOnce();
+
+      current.emit(event('done', {}, { sessionTurnGeneration, sessionInstanceId: 'previous-instance' }));
       current.emit(event('done'));
-      expect(effects.fn('clearLocalCapacityTurnInFlight')).toHaveBeenCalledWith('task');
+      expect(begin).toHaveBeenCalledTimes(1);
+      current.emit(event('done', {}, identity));
+      expect(begin).toHaveBeenLastCalledWith('task', true, sessionTurnGeneration);
+      expect(finish).toHaveBeenCalledTimes(2);
     } finally { await current.dispose(); }
   });
 
@@ -715,8 +748,34 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
     } finally { await current.dispose(); }
   });
-  // 回归: 静默调度轮次(silentWhenIdle 或 schedule_silence_current_run)正常结束时不应推进
-  // SessionListActivityTracker, 避免在收件箱/侧栏把任务顶到最前; 提醒或失败轮次照常推进。
+  it.each(['silent', 'notify'] as const)('expires a goal turn’s explicit %s override without advancing list activity', async mode => {
+    const turnNotificationRegistry = createTurnNotificationRegistry({ isProjectKeyMuted: () => mode === 'notify' });
+    const current = harness();
+    Object.assign(current.deps, { turnNotificationRegistry });
+    const first = { turnOrigin: { kind: 'goal' as const }, sessionTurnGeneration: 1 };
+    const second = { ...first, sessionTurnGeneration: 2 };
+    try {
+      current.emit(event('status', { isRunning: true }, first));
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      turnNotificationRegistry.setMode('task', mode);
+      current.emit(event('done', {}, { ...first, turnScope: 'background' }));
+      current.emit(event('done', {}, { ...first, turnContinuationId: 0 }));
+      current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+      current.emit(event('done', {}, first));
+      expect(turnNotificationRegistry.getActiveRecord('task')?.explicitOverride).toBe(mode);
+
+      current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+      current.emit(event('done', {}, first));
+      expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      current.emit(event('status', { isRunning: true }, second));
+      expect(turnNotificationRegistry.isSilenced('task')).toBe(mode === 'notify');
+      current.emit(event('done', {}, second));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+    } finally { await current.dispose(); }
+  });
+
   it.each([false, true])('skips list activity for silenced scheduler turns (doneFirst: %s), but records notified and failed turns', async doneFirst => {
     const silencedRuns = new Set<string>(['run-silent']);
     setSilencedRunProbe(runId => silencedRuns.has(runId));
@@ -735,7 +794,6 @@ describe('production Session event pipeline', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
 
-      // Mid-turn schedule_silence_current_run after status(false) must cancel any pending statusOnly flush.
       const lateSilentOrigin = { kind: 'scheduler' as const, scheduleId: 'sch-1', scheduleName: 'PR #1', runId: 'run-late-silent' };
       current.emit(event('status', { isRunning: true }, { turnOrigin: lateSilentOrigin, sessionTurnGeneration: 2 }));
       current.emit(event('status', { isRunning: false }, { turnOrigin: lateSilentOrigin, sessionTurnGeneration: 2 }));
@@ -744,7 +802,6 @@ describe('production Session event pipeline', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
 
-      // Notified scheduler turn advances activity.
       const notifyOrigin = { kind: 'scheduler' as const, scheduleId: 'sch-1', scheduleName: 'PR #1', runId: 'run-notify' };
       current.emit(event('status', { isRunning: true }, { turnOrigin: notifyOrigin, sessionTurnGeneration: 3 }));
       vi.setSystemTime(20_000);
@@ -752,7 +809,6 @@ describe('production Session event pipeline', () => {
       expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 20_000);
       current.deps.noteSessionListActivity.mockClear();
 
-      // Failed silenced scheduler turn still advances activity.
       current.emit(event('status', { isRunning: true }, { turnOrigin: silentOrigin, sessionTurnGeneration: 4 }));
       vi.setSystemTime(30_000);
       current.emit(event('error', { message: 'boom', isTerminal: true }, { turnOrigin: silentOrigin, sessionTurnGeneration: 4 }));
@@ -762,8 +818,85 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
-  // Regression: a delegated report used to leave only tool rows in the chat.
-  // The real pipeline must persist and broadcast its reply, then settle normally.
+  it('applies unified turnNotificationRegistry silence, quiet archive, notify override, and error fail-safe', async () => {
+    const turnNotificationRegistry = createTurnNotificationRegistry(() => 'silent-tok');
+    const onQuietSilentTurnArchive = vi.fn();
+    const onPresetSilentTurnNotified = vi.fn();
+    const onSilentTurnSettled = vi.fn();
+    const current = harness();
+    Object.assign(current.deps, {
+      turnNotificationRegistry,
+      onQuietSilentTurnArchive,
+      onPresetSilentTurnNotified,
+      onSilentTurnSettled,
+    });
+    current.deps.redactEventForRenderer.mockImplementation(value => value);
+    try {
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 5_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      vi.setSystemTime(10_000);
+      const quietDone = event('done', { result: 'all clear' }, {
+        sessionTurnGeneration: 1,
+        turnOrigin: { kind: 'scheduler', scheduleId: 'quiet-schedule', runId: 'quiet-run' },
+      });
+      current.emit(quietDone);
+      expect(turnNotificationRegistry.getActiveRecord('task')).toBeUndefined();
+      expect(isSilencedTurnEvent('task', quietDone)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
+      expect(current.deps.broadcastToAllWindows).toHaveBeenCalledWith('maker:event', expect.objectContaining({
+        event: expect.objectContaining({
+          type: 'done',
+          agentMeta: expect.objectContaining({ silentCompletion: true, quietArchivePending: true }),
+        }),
+      }));
+      expect(onQuietSilentTurnArchive).toHaveBeenCalledExactlyOnceWith(
+        'task',
+        { startedAtMs: 5_000, createdForSilentDispatch: true },
+        'silent-tok',
+        'quiet-run',
+      );
+      expect(onPresetSilentTurnNotified).not.toHaveBeenCalled();
+
+      onQuietSilentTurnArchive.mockClear();
+      current.deps.broadcastToAllWindows.mockClear();
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 15_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 2 }));
+      turnNotificationRegistry.setMode('task', 'notify');
+      vi.setSystemTime(20_000);
+      current.emit(event('done', { result: 'needs attention' }, { sessionTurnGeneration: 2 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 20_000);
+      expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
+      expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+      expect(onSilentTurnSettled).toHaveBeenCalledWith('task', 'silent-tok');
+
+      current.deps.noteSessionListActivity.mockClear();
+      onPresetSilentTurnNotified.mockClear();
+      turnNotificationRegistry.beginTurn('task', {
+        mode: 'silent',
+        presetSilent: true,
+        quietArchive: { startedAtMs: 25_000, createdForSilentDispatch: true },
+      });
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 3 }));
+      vi.setSystemTime(30_000);
+      current.emit(event('error', { message: 'boom', isTerminal: true }, { sessionTurnGeneration: 3 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(current.deps.noteSessionListActivity).toHaveBeenCalledExactlyOnceWith('task', 30_000);
+      expect(onQuietSilentTurnArchive).not.toHaveBeenCalled();
+      expect(onPresetSilentTurnNotified).toHaveBeenCalledExactlyOnceWith('task');
+    } finally {
+      await current.dispose();
+    }
+  });
   it('delivers coordination progress and final text through the ordinary message pipeline', async () => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
@@ -818,8 +951,6 @@ describe('production Session event pipeline', () => {
   });
 
   it('hands the coordinator the terminal error message and only bounded structured signals', async () => {
-    // Auto-resume and the usage-limit wait decide on these signals (isInterruptedTurnError,
-    // usageLimitAutoResume), and the Node Host must hand over the same ones; provider data stays bounded.
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
     try {
@@ -853,35 +984,24 @@ describe('production Session event pipeline', () => {
     } finally { await h.dispose(); }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：handleSessionEvent -> prepareSessionEvent -> readTerminalTurnErrorSignals；
-  //   在 ACP 终态错误到达时，向 coordinator 透传 session 的 providerId 及 hasRecoverableSessionContext
-  //   （仅在已观察到实质进展或 resumedFromNativeSession 时为 true，全新未进展会话不置位）。
-  // - Bug／规则依据：Antigravity ACP 瞬态 404 自动续跑必须区分已进展/已恢复会话与全新首拍 404。
-  // - 现有覆盖缺口：已有 terminal error 信号测试未验证 providerId 与 hasRecoverableSessionContext 透传。
-  // - 最小失败输入：Antigravity ACP session 收到 reason='acp-request-failed' 终态 error。
-  // - tier：unit。
   it('forwards session providerId and recoverable context only for progressed or resumed sessions', async () => {
     const AGY_PROVIDER = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
     effects.fn('getSessionProvider').mockReturnValue(AGY_PROVIDER);
     try {
-      // 1) Brand-new session with zero progress: providerId present, hasRecoverableSessionContext=false.
       h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
       h.emit(event('error', {
         message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
         reason: 'acp-request-failed',
       }));
 
-      // 2) Progressed session (mid-turn / follow-up): hasRecoverableSessionContext=true.
       h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => true);
       h.emit(event('error', {
         message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
         reason: 'acp-request-failed',
       }));
 
-      // 3) Reopened / resumed native session before any progress in this process: hasRecoverableSessionContext=true.
       h.deps.interruptedTurnAutoResumeGuard.hasObservedProgress = vi.fn(() => false);
       Object.defineProperty(h.session, 'resumedFromNativeSession', { value: true, configurable: true });
       h.emit(event('error', {
@@ -950,10 +1070,9 @@ describe('production Session event pipeline', () => {
     } finally { close(); await h.dispose(); }
   });
 
-  // #10499: host-authored notices must be localized before both banner and durable-row delivery.
   it.each([
-    ["en", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable."],
-    ["en", "CINDY_EXPECTED_HELPER_UNVERIFIED", "Could not verify cindy_helper for this task. Task result reporting may be unavailable."],
+    ["en", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable."],
+    ["en", "CINDY_EXPECTED_HELPER_UNVERIFIED", "Could not verify cindy_helper for this session. Session result reporting may be unavailable."],
     ["zh-CN", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。"],
     ["zh-CN", "CINDY_EXPECTED_HELPER_UNVERIFIED", "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。"],
     ["zh-TW", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。"],
@@ -1070,8 +1189,6 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // #12759, unit: production event pipeline must only reset the breaker at a
-  // completed visible reply; tool activity and failed or empty done are not recovery.
   it.each([
     [{ status: 'completed', result: '完成' }, 1],
     [{ status: 'completed', result: '   ' }, 0],
@@ -1120,11 +1237,6 @@ describe('production Session event pipeline', () => {
     },
   );
 
-  // #6671 persisted product regression (unit): existing hold tests checked error
-  // rows and Worker/group reports, but not plugin/upstream receipts. A terminal
-  // capacity error with only a group hold must retain its real product owner;
-  // success discards failure, abandonment settles once, and async decline hands
-  // ownership back to generic recovery. Drive handleSessionEvent + real stores.
   it.each([
     ...(['continued', 'rejected', 'generic-continued', 'generic-rejected', 'unheld'] as const)
       .map(outcome => ({ outcome, terminal: 'error' as const })),
@@ -1183,8 +1295,6 @@ describe('production Session event pipeline', () => {
       try {
         h.deps.agentInputCoordinatorHolder.getProviderGroupSwitchHoldId.mockReturnValue(3);
         if (terminal !== 'error') {
-          // Coordinator can synthesize its error from this same-generation
-          // snapshot while the outer pipeline receives only the paired done.
           vi.spyOn(h.session, 'getObservedCurrentTurnTerminal').mockReturnValue({
             kind: 'error', generation, ...failure,
           });
@@ -1199,7 +1309,6 @@ describe('production Session event pipeline', () => {
           return;
         }
         expect(h.deps.onPluginTaskTerminal.mock.calls.length).toBe(0);
-        // Queue ownership can change during recovery; retain the failed inputs.
         if (!outcome.endsWith('continued')) {
           h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(['plugin-target:next']);
         }
@@ -1255,7 +1364,6 @@ describe('production Session event pipeline', () => {
   ] as const)('persists and broadcasts localized post-terminal recovery in %s', async (locale, text) => {
     setMainLocale(locale);
     const h = harness();
-    // Production redaction preserves text events; the general harness replaces all data.
     h.deps.redactEventForRenderer.mockImplementation((value: AgentEvent) => value);
     h.emit(event('done', { status: 'completed', result: 'saved' }, { source: 'pi' }));
     const data = { isFinal: true, text: '[Cindy Pi package runtime convergence receipt] {"recoveryAction":"restart-cindy-to-refresh-packages"}' };
@@ -1276,34 +1384,23 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // #4349: the Host recovery notice reaches Desktop through the dedicated
-  // onRuntimeRecovery channel but shares handleSessionEvent with turn text. It is
-  // persisted and broadcast, yet must not be captured as an Orca worker result.
   it('keeps a Host runtime-recovery notice out of Orca worker capture while still persisting it', async () => {
     const h = harness();
     const data = { isFinal: true, text: 'restart-cindy-to-refresh-packages' };
     h.emit(event('text', data, { source: 'pi', runtimeRecovery: true }));
     expect(h.deps.orcaTeamServiceForEvents.captureWorkerText).not.toHaveBeenCalled();
-    // Still persisted (with the localized notice text) for the transcript.
     expect(effects.fn('onAssistantTextEvent')).toHaveBeenCalledOnce();
-    // Ordinary worker text is still captured.
     h.emit(event('text', { isFinal: true, text: 'real worker reply' }, { source: 'pi' }));
     expect(h.deps.orcaTeamServiceForEvents.captureWorkerText).toHaveBeenCalledWith('task', 'real worker reply', { isFinal: true });
     await h.dispose();
   });
 
-  // AcpUpdateTranslator closes each assistant segment with an authoritative
-  // isFinal + isFullText snapshot (before thinking, tool updates, messageId
-  // changes, steering, background idle, or prompt end) and clears its segment
-  // buffer. Commit both in-turn and background segments here so a later segment
-  // in the same turn cannot overwrite the prior one, while keeping the turn open
-  // until done (PR #11776 covered background; foreground multi-segment turns need
-  // the same boundary).
   it.each(['turn', 'background'] as const)(
     'commits plugin engine authoritative text segments in %s scope without closing the turn',
     async (scope) => {
       const h = harness();
       Object.defineProperty(h.session, 'agentKind', { value: 'acp' });
+      effects.fn('getSessionTextSnapshot').mockReturnValue({ persistId: 'assistant-row' });
       const turnMeta = scope === 'background' ? { turnScope: 'background' as const } : {};
       try {
         if (scope === 'turn') h.emit(event('status', { isRunning: true }));
@@ -1326,6 +1423,18 @@ describe('production Session event pipeline', () => {
       }
     },
   );
+
+  it('lets ACP settle only the plan owned by the terminal event', async () => {
+    const h = harness(undefined, 'acp');
+    try {
+      const previous = event('done', { acpPlanTurnId: 'previous', stopReason: 'end_turn' }, { source: undefined });
+      h.emit(previous);
+      expect(effects.fn('persistAcpPlanTerminal')).toHaveBeenCalledWith('task', expect.objectContaining(previous));
+      expect(effects.fn('clearCodexPlanRowsForSession')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
 
   it('preserves ordinary Pi text without the Host recovery marker', async () => {
     const h = harness();
@@ -1367,19 +1476,17 @@ describe('production Session event pipeline', () => {
         turnUsageDetails: expect.objectContaining({ turnDurationMs: 4000 }),
       });
     } else {
-      // A synthetic Codex terminal carries no second copy of SDK usage.
       expect(effects.fn('recordTurnUsageOnMessage')).not.toHaveBeenCalled();
     }
     await h.dispose();
   });
 
-  // The Host settles the same sequences in its turn executor (apps/host input-queue.test.mjs).
   it.each(GIT_SETTLEMENT_SEQUENCES)('settles the Git baseline of $name as the shared table says', async ({ steps, desktop }) => {
     const h = harness();
     h.emit(event('status', { isRunning: true }));
     effects.calls.length = 0;
     for (const step of steps) {
-      if (step === 'stop') continue; // abort() returning is not an event the pipeline sees.
+      if (step === 'stop') continue;
       if (step === 'error') h.emit(event('error', { message: 'provider failed', isTerminal: true }));
       else h.emit(event('done', {}, step === 'continuation-done' ? { turnContinuationId: 0 } : {}));
     }
@@ -1388,8 +1495,6 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // #13114, integration: verify a real Orca handler receipt crosses Pi settlement
-  // and the Desktop turn boundary without inviting a duplicate dispatch.
   it('delivers one worker instruction and settles the empty Pi Lead turn without a continuation', async () => {
     const h = harness(undefined, 'pi');
     effects.fn('piUsageToTokens').mockReturnValueOnce({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 });
@@ -1397,7 +1502,7 @@ describe('production Session event pipeline', () => {
     const ctx = createPiTranslateContext(h.deps.log);
     const registry = new XdtHelperToolRegistry();
     const sendToWorker = vi.fn(async () => ({
-      ok: true as const, agentKind: 'pi' as const, wakeKind: 'already-active' as const,
+      ok: true as const, workerId: 'worker', workerSessionId: 'worker-session', agentKind: 'pi' as const, wakeKind: 'already-active' as const,
       targetTitle: null, targetLastUserSendAt: null,
     }));
     registerSendToWorkerTool(registry, {
@@ -1454,9 +1559,6 @@ describe('production Session event pipeline', () => {
     },
   );
 
-  // #10198 (unit): end-of-turn coverage missed native compaction inside a live
-  // turn. Remote poll chunks may deliver status before its cached state. Drive
-  // the real proxy -> pipeline -> writer and reopen SQLite (db tier, no files).
   it.each([false, true])('persists remote Pi compaction across split delivery (state first=%s)', async (stateFirst) => {
     const oldUsage = { tokenUsage: 0, costUsd: 0, contextTokens: 579216, contextWindow: 272000 };
     const proxy = createRemoteAgentHandle({
@@ -1565,7 +1667,6 @@ describe('production Session event pipeline', () => {
   ] as const)('reports a Cindy AI key rejection at turn end for provider %s (%s times)', async (providerId, reports) => {
     const h = harness();
     h.deps.reportAgentCindyGatewayKeyRejected.mockClear();
-    // The production predicate, bound to this session's provider.
     h.deps.isGatewayProxyTokenRecoveryErrorEvent.mockImplementation((_sessionId, value) =>
       isGatewayProxyTokenRecoveryErrorEventForProvider(providerId, value));
     try {
@@ -1574,7 +1675,6 @@ describe('production Session event pipeline', () => {
         reason: GATEWAY_PROXY_TOKEN_INVALID_REASON,
       }));
       expect(h.deps.reportAgentCindyGatewayKeyRejected).toHaveBeenCalledTimes(reports);
-      // Agents do not reveal the key they used: the current-key entry takes no key argument.
       if (reports > 0) expect(h.deps.reportAgentCindyGatewayKeyRejected).toHaveBeenCalledWith();
     } finally { await h.dispose(); }
   });
@@ -1660,7 +1760,6 @@ describe('production Session event pipeline', () => {
       reason: 'unsupported-request-option',
       message: '400: {"param":"prompt_cache_retention","type":"invalid_request_error"}',
     }));
-    // 生产路径：claim 成立 → 广播被压住，自愈成功后直接丢弃（不闪错误横幅）。
     expect(tryRecover).toHaveBeenCalledWith(
       'task',
       expect.objectContaining({ reason: 'unsupported-request-option' }),
@@ -1680,8 +1779,6 @@ describe('production Session event pipeline', () => {
       reason: 'unsupported-request-option',
       message: '400: {"param":"prompt_cache_retention","type":"invalid_request_error"}',
     }));
-    // holder 未装配（claim=idle）：投递层压住的广播必须在终态层补出去，
-    // 否则错误行写了但用户看不到横幅，map 条目也永不清理。
     expect(effects.fn('broadcast')).toHaveBeenCalledWith(
       'maker:event',
       expect.objectContaining({ persistId: undefined }),
@@ -1690,10 +1787,7 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // The Node Host holds the same terminal errors for context recovery (apps/host context-recovery.ts
-  // holdsOverflowBroadcast); a class added here must be added there.
   it('holds the same terminal errors as the Host context recovery', async () => {
-    // A non-literal specifier: the Host's source is loaded at run time, outside the desktop's type program.
     const hostModule = 'context-recovery.ts';
     const { holdsOverflowBroadcast } = await import(`../../../../../host/src/agent/${hostModule}`) as {
       holdsOverflowBroadcast(session: { remoteHostId?: string | null }, event: AgentEvent): boolean;
@@ -1710,7 +1804,6 @@ describe('production Session event pipeline', () => {
     for (const [name, data] of cases) {
       const h = harness();
       h.activity.setSessionInTurn('task', true);
-      // Keeps a held broadcast in the map instead of the no-owner path re-sending it at once.
       (h.deps.agentInputCoordinatorHolder as { isAutoResumeDeferred: ReturnType<typeof vi.fn> })
         .isAutoResumeDeferred.mockReturnValue(true);
       const terminal = event('error', data);
@@ -1723,7 +1816,6 @@ describe('production Session event pipeline', () => {
   it('does not flush a stale suppressed error onto a later unrelated error', async () => {
     const h = harness();
     h.activity.setSessionInTurn('task', true);
-    // turn A：autoResume 接管窗口内，投递层压住广播且 idle 分支被跳过 → 条目留在 map。
     const coordinator = h.deps.agentInputCoordinatorHolder as {
       isAutoResumeDeferred: ReturnType<typeof vi.fn>;
     };
@@ -1734,10 +1826,8 @@ describe('production Session event pipeline', () => {
     }));
     expect(h.deps.overflowSuppressedBroadcasts.size).toBe(1);
 
-    // turn B：普通终态 error，与 A 无关。
     coordinator.isAutoResumeDeferred.mockReturnValue(false);
     h.emit(event('error', { message: 'boom', reason: 'sdk_crash' }));
-    // A 不得被当成 B 播出去（否则横幅文案与错误行对不上）；过期条目直接丢弃。
     expect(h.deps.overflowSuppressedBroadcasts.size).toBe(0);
     expect(effects.fn('broadcast')).toHaveBeenCalled();
     for (const call of effects.fn('broadcast').mock.calls) {
@@ -1776,14 +1866,12 @@ describe('production Session event pipeline', () => {
     h.emit(event('error', { message: "You've hit your session limit", sdkError: 'rate_limit' }, { agentMeta } as Partial<AgentEvent>));
     expect(effects.fn('reserveTurnErrorPersistId')).not.toHaveBeenCalled();
     expect(effects.fn('onTurnErrorEvent')).not.toHaveBeenCalled();
-    // 带上失败那一轮的身份：补落时不再读当时正在进行的那一轮。
     expect(stashProviderGroupHeldError).toHaveBeenCalledWith(
       'task',
       3,
       expect.objectContaining({ message: "You've hit your session limit" }),
       agentMeta,
     );
-    // 补落发生在 turn 状态重置之后：先存一份 turn 开始时刻。
     expect(effects.fn('saveTurnStartedAtForDeferred')).toHaveBeenCalledTimes(1);
     await h.dispose();
   });
@@ -2052,8 +2140,6 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // #12814: an idle Codex Worker can compact with no accepted input. Its
-  // running status is visible to the composer, but must not start an Orca task.
   it('keeps manual compact busy status out of the Worker turn lifecycle', async () => {
     const h = harness();
     h.deps.redactEventForRenderer.mockImplementation(value => value);
@@ -2093,7 +2179,6 @@ describe('production Session event pipeline', () => {
     );
     expect(effects.fn('refreshSessionListPreview')).not.toHaveBeenCalled();
     expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).not.toHaveBeenCalled();
-    // Seal A synchronously before the start barrier lets queued B report against A's debt.
     expect(h.deps.orcaTeamServiceForEvents.noteWorkerProductTerminal).toHaveBeenCalledWith({ owner: 'old-turn' });
     h.deps.orcaTeamServiceForEvents.captureWorkerTerminalTurn.mockReturnValue({
       owner: 'new-turn',
@@ -2111,8 +2196,6 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
-  // 任务列表的「后台命令仍在工作」来自会话的权威后台任务快照:任务表变化与回合收尾各刷新一次
-  // (收尾先刷新再记回合结束,换代清表不带事件)。SSH 远程任务的终态可能丢在断连窗口里,不参与。
   it.each([
     ['local task still running a test command', null, 'work', [true, true]],
     ['local task that only left a dev server', null, 'service', [false, false]],
@@ -2162,16 +2245,6 @@ describe('production Session event pipeline', () => {
   );
 });
 
-// 测试价值
-// - 生产入口与可观察结果：真实 AcpSession（假 ACP 对端，回放 agy 的真实用量）→ 产品 Session → handleSessionEvent；
-//   断言发给各窗口的 maker:event 里有自动压缩分隔线及前后 token，回合仍在进行、没有算作一轮回复，
-//   逐轮环境说明的去重记忆被重置；回合结束后只算一轮。
-// - Bug／规则依据：2026-12-04 维护者要求插件引擎自己压缩时在任务里出「自动压缩」分隔线，不发 done、不算一轮回复、
-//   不打断回合（docs/plans/acp-plugin-bridge.md「插件引擎自动压缩分隔线」）。
-// - 现有覆盖缺口：maker-core 用例只看 AcpSession 的事件；本文件的压缩用例用手写事件，没有插件引擎的真实来源
-//   （无 source、agentKind 'acp'）走过主进程管线。
-// - 最小失败输入：一轮里 usage_update 486,723 → 45,177（改前窗口收不到任何 compact_boundary）。
-// - tier：unit（进程内假对端，fake timers，无真实子进程）。
 describe('plugin engine automatic compaction through the production event pipeline', () => {
   it('forwards the divider the agent\'s own compaction produces mid-turn without settling the turn', async () => {
     const lines = new Set<(line: string) => void>();
@@ -2360,8 +2433,6 @@ describe('provider turn observer on real Session.send', () => {
     }
   });
 
-  // PR #9420: a cold Ollama restore must release the send reservation on Stop.
-  // Unit tier, real Session + observer: previous readiness coverage only settled the service.
   it.each(['stop', 'pending', 'external'] as const)('cancels Ollama readiness via %s and permits another send', async (cancel) => {
     const h = harness();
     h.handle.abort = vi.fn(async () => undefined);
@@ -2591,11 +2662,6 @@ describe('provider turn observer on real Session.send', () => {
 });
 
 describe('usage through the production event pipeline', () => {
-  // #12433 (unit): ACP completes without a built-in engine source, but its
-  // report must reach the model ledger once and refresh consumers after the write.
-  // A device-hosted engine has no persisted Session on the execution device.
-  // Unit, enterprise capture: the actual ACP receipt enters the policy sink once
-  // and never on either remote path. Existing ACP tests only checked the personal ledger.
   it.each(['local', 'device', 'ssh'])('reports a settled ACP turn to enterprise usage only locally (%s)', async location => {
     const h = harness(undefined, 'acp');
     if (location === 'device') Object.defineProperty(h.session, 'agentDeviceId', { value: 'device-2' });
@@ -2660,7 +2726,6 @@ describe('usage through the production event pipeline', () => {
         money: expect.objectContaining({ amount: 0, kind: 'value-estimate' }),
         inputTokensDelta: 0, outputTokensDelta: 0, cacheReadTokensDelta: 0, cacheCreateTokensDelta: 0,
       }));
-      // A positive cache-write count needs its own rate even with an input rate.
       h.emit({ ...done, sessionTurnGeneration: 4, data: { ...done.data, usage: { ...done.data.usage, cacheCreationTokens: 5 } } });
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({ money: undefined, cacheCreateTokensDelta: 5 }));
       h.emit({ ...done, sessionTurnGeneration: 5, data: { ...done.data,
@@ -2673,7 +2738,6 @@ describe('usage through the production event pipeline', () => {
       expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
         money: undefined, cacheReadTokensDelta: 9459,
       }));
-      // #13373: a failed verification terminates with an error after a billed first prompt.
       const error = { ...done, type: 'error', sessionTurnGeneration: 7, data: {
         type: 'acp/prompt_end', usage: done.data.usage, usageModel: done.data.usageModel, usagePrice: done.data.usagePrice,
         isTerminal: true, message: 'Verification failed', reason: 'acp-auth-required',
@@ -2686,7 +2750,6 @@ describe('usage through the production event pipeline', () => {
         money: expect.objectContaining({ currency: 'USD', amount: expect.closeTo(0.013841, 10) }),
         model: 'original-model', inputTokensDelta: 2161, cacheReadTokensDelta: 9459,
       }));
-      // One verification turn used two different quotes. Settle each native prompt exactly once.
       const usage = { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
       const resumed = { ...done, sessionTurnGeneration: 8, data: { type: 'acp/prompt_end',
         usage: { ...usage, inputTokens: 2 }, usageModel: 'first', usageParts: [
@@ -2704,7 +2767,6 @@ describe('usage through the production event pipeline', () => {
       expect(writes).toHaveBeenNthCalledWith(8, expect.objectContaining({
         model: 'second', inputTokensDelta: 1, money: expect.objectContaining({ amount: 0.000007, currency: 'CNY' }),
       }));
-      // Three-part continuation settles every part when their sum covers the reported total.
       const threePart = { ...done, sessionTurnGeneration: 9, data: { type: 'acp/prompt_end',
         usage: { ...usage, inputTokens: 3 }, usageModel: 'first', usageParts: [
           { usage, usageModel: 'first', usagePrice: { currency: 'USD', inputPerMtok: 2 } },
@@ -2714,7 +2776,6 @@ describe('usage through the production event pipeline', () => {
       } } satisfies AgentEvent;
       h.emit(threePart);
       expect(writes).toHaveBeenCalledTimes(11);
-      // Background manual compact usage receipt settles without advancing turn generation.
       h.emit({
         type: 'account_usage',
         turnScope: 'background',
@@ -2730,7 +2791,6 @@ describe('usage through the production event pipeline', () => {
       expect(writes).toHaveBeenLastCalledWith(expect.objectContaining({
         agentKind: 'acp', model: 'original-model', inputTokensDelta: 900, outputTokensDelta: 600,
       }));
-      // Next foreground prompt_end at generation 10 is unaffected by the background compact receipt.
       h.emit({ ...done, sessionTurnGeneration: 10 });
       expect(writes).toHaveBeenCalledTimes(13);
     } finally {
@@ -2764,7 +2824,6 @@ describe('usage through the production event pipeline', () => {
         cacheCreateTokens: 0,
         reasoningTokens: 10,
       };
-      // Incremental root receipt + subagent receipt arrive before done.
       h.emit(event('account_usage', {
         type: 'codex/usage_receipt',
         usage: {
@@ -2782,8 +2841,6 @@ describe('usage through the production event pipeline', () => {
           segments: [childSegment],
         },
       }, { source: 'codex' }));
-      // Final done carries the already-recorded root segment id: ledger must NOT double-count,
-      // while message-level turn usage/cost still settles.
       h.emit(event('done', {
         type: 'codex/event/task_complete',
         usage: {
@@ -2794,10 +2851,8 @@ describe('usage through the production event pipeline', () => {
       }, { source: 'codex' }));
       await vi.advanceTimersByTimeAsync(0);
 
-      // Quota snapshot cache must ignore codex/usage_receipt completely.
       expect(effects.fn('recordCodexAccountUsageSnapshot')).not.toHaveBeenCalled();
 
-      // Token rows in recordModelTurnUsage: exactly 1 root token row + 1 subagent token row.
       const tokenWrites = effects.fn('recordModelTurnUsage').mock.calls
         .map(([arg]) => arg as { model: string; inputTokensDelta: number; outputTokensDelta: number; cacheReadTokensDelta: number })
         .filter((arg) => arg.inputTokensDelta > 0 || arg.outputTokensDelta > 0 || arg.cacheReadTokensDelta > 0);
@@ -2805,16 +2860,13 @@ describe('usage through the production event pipeline', () => {
         expect.objectContaining({ agentKind: 'codex', model: 'test-model#billing=api', inputTokensDelta: 100, outputTokensDelta: 20, cacheReadTokensDelta: 10 }),
         expect.objectContaining({ agentKind: 'codex', model: 'sub-model#billing=api', inputTokensDelta: 300, outputTokensDelta: 40, cacheReadTokensDelta: 50 }),
       ]);
-      // recordSessionTurnTokens & recordCodexTurnUsage each called once for root + once for child (not again on done).
       expect(effects.fn('recordSessionTurnTokens').mock.calls).toEqual([
         ['task', 130],
         ['task', 390],
       ]);
       expect(effects.fn('recordCodexTurnUsage')).toHaveBeenCalledTimes(2);
-      // Message-level cost/usage tooltip STILL recorded on done.
       expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
 
-      // Turn ending in terminal error carrying unsettled usage (no done) commits to ledger once.
       const errorSegment = {
         id: 'codex:1:3',
         model: 'test-model',
@@ -2842,10 +2894,6 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
-  // 2026-11-30: ACP plugin engine turns persist message-level turnUsageDetails (tokens, generation
-  // durationMs, turnDurationMs and speed trace) so finished plugin replies show tok/s and the
-  // hover trace chart just like built-in engines, without creating fake billing charges.
-  // Production entry: handleSessionEvent (text -> done acp/prompt_end); unit.
   it('writes ACP turnUsageDetails with generation duration and trace onto the finished assistant message', async () => {
     const h = harness(undefined, 'acp');
     const trace = {
@@ -2885,6 +2933,159 @@ describe('usage through the production event pipeline', () => {
           turnDurationMs: 4100,
           trace,
         }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it.each([true, false])('publishes a multi-model ACP estimate only when all parts are priced (%s)', async (complete) => {
+    const h = harness(undefined, 'acp');
+    const usage = { inputTokens: 10_000, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
+    const receipt = event('done', {
+      type: 'acp/prompt_end',
+      usage: { ...usage, inputTokens: 30_000 },
+      usageParts: [
+        complete
+          ? { usage, usageModel: 'gemini-4-neon', usagePrice: { currency: 'USD', inputPerMtok: 2 } }
+          : { usage, usageModel: 'unquoted' },
+        { usage, usageModel: 'gemini-4-neon', usagePrice: { currency: 'USD', inputPerMtok: 2 } },
+        { usage, usageModel: 'second', usagePrice: { currency: 'CNY', inputPerMtok: 7 } },
+      ],
+    }, { sessionTurnGeneration: 1 });
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-assistant-row');
+      h.emit(receipt);
+      h.emit(receipt);
+      await microtasks();
+
+      const usd = expect.objectContaining({ amount: 0.04, currency: 'USD', kind: 'value-estimate' });
+      const cny = expect.objectContaining({ amount: expect.closeTo(0.07), currency: 'CNY', kind: 'value-estimate' });
+      if (complete) {
+        expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          sessionId: 'task',
+          clientId: 'acp-assistant-row',
+          money: usd,
+          estimatedAmounts: [usd, cny],
+          requireMessage: true,
+          turnUsageDetails: expect.objectContaining({ inputTokens: 30_000, totalTokens: 30_000 }),
+        }));
+      } else {
+        expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+        expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
+          sessionId: 'task',
+          clientId: 'acp-assistant-row',
+          turnUsageDetails: expect.objectContaining({
+            totalTokens: 30_000,
+            hasUnpricedUsage: true,
+            perModelTokens: expect.arrayContaining([expect.objectContaining({ model: 'unquoted', inputTokens: 10_000 })]),
+          }),
+        }));
+      }
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(3);
+      expect(effects.fn('recordSessionTurnSpend')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it.each([
+    { name: 'same model across aliases crosses a tariff band', otherModel: 'google/gemini-3.1-pro-preview', invalid: false, expected: undefined },
+    { name: 'another model has its own tariff bound', otherModel: 'gemini-4-neon', invalid: false, expected: 0.202 },
+    { name: 'mismatched parts keep the explicit aggregate quote', otherModel: 'gemini-4-neon', invalid: true, expected: 1.1 },
+  ])('uses the correct ACP prompt bound when $name', async ({ otherModel, invalid, expected }) => {
+    const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
+    const h = harness(undefined, 'acp');
+    effects.fn('getActiveCatalog').mockReturnValue(BUNDLED_CATALOG);
+    const model = 'gemini-3.1-pro-preview';
+    const usage = { inputTokens: 100_000, outputTokens: 0, cacheReadTokens: 10_000, cacheCreationTokens: 0 };
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        usageModel: model,
+        usage: { ...usage, inputTokens: invalid ? 210_000 : 200_000, cacheReadTokens: 20_000 },
+        ...(invalid ? { usagePrice: { currency: 'USD', inputPerMtok: 5, cacheReadPerMtok: 2.5 } } : {}),
+        usageParts: [{ usage, usageModel: model }, { usage, usageModel: otherModel }],
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      const booked = effects.fn('recordModelTurnUsage').mock.calls;
+      expect(booked).toHaveLength(invalid ? 1 : 2);
+      expect(booked[0]?.[0]).toMatchObject({
+        model,
+        money: expected === undefined ? undefined : expect.objectContaining({ amount: expect.closeTo(expected, 10) }),
+      });
+      if (otherModel.includes('/')) expect(booked[1]?.[0]).toMatchObject({ money: undefined });
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('falls back to bundled model registry reference pricing for unquoted ACP turns while preserving explicit usagePrice', async () => {
+    const { BUNDLED_CATALOG } = await import('@cindy/model-providers');
+    const h = harness(undefined, 'acp');
+    effects.fn('getActiveCatalog').mockReturnValue(BUNDLED_CATALOG);
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-catalog-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'gemini-4-neon',
+        usage: { inputTokens: 1_000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+
+      const catalogMoney = expect.objectContaining({
+        amount: expect.closeTo(0.00573, 10),
+        currency: 'USD',
+        approximate: true,
+        kind: 'value-estimate',
+      });
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        money: catalogMoney,
+      }));
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenLastCalledWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'acp-catalog-row',
+        money: catalogMoney,
+        estimatedAmounts: [catalogMoney],
+        turnUsageDetails: expect.objectContaining({
+          model: 'gemini-4-neon',
+          perModelCost: [expect.objectContaining({ model: 'gemini-4-neon', money: catalogMoney })],
+        }),
+      }));
+
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-override-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'gemini-4-neon',
+        usagePrice: { currency: 'USD', inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 },
+        usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 2 }));
+      await microtasks();
+
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenLastCalledWith(expect.objectContaining({
+        clientId: 'acp-override-row',
+        money: expect.objectContaining({ amount: expect.closeTo(0.0012, 10), currency: 'USD', kind: 'value-estimate' }),
+      }));
+
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-unknown-row');
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'private-unlisted-model',
+        usage: { inputTokens: 1_000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 3 }));
+      await microtasks();
+
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        model: 'private-unlisted-model',
+        money: undefined,
+      }));
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenLastCalledWith(expect.objectContaining({
+        clientId: 'acp-unknown-row',
       }));
     } finally {
       await h.dispose();
@@ -2934,8 +3135,6 @@ describe('usage through the production event pipeline', () => {
     effects.fn('consumeLastAssistantPersistId').mockReturnValue('assistant-row');
   }
 
-  // #8887: production pipeline, unit tier. A request followed by a blocked
-  // price lookup must commit tokens now, retain its owner, and drain at teardown.
   it('persists Pi requests before settlement and drains the captured owner while pricing waits', async () => {
     const h = harness();
     pricing(false);
@@ -3010,8 +3209,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // Unit, #14779: the done entry must keep a legacy Pi total without assigning it
-  // to the selected model. The SSH request-receipt test has a model on every receipt.
   it.each(['missing segments', 'unconfirmed segment'] as const)('marks SSH Pi aggregate usage with %s as unconfirmed', async evidence => {
     const h = harness();
     try {
@@ -3053,8 +3250,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // #9030 review P2, unit: a resolved managed-provider reference estimate is
-  // intentionally message-only, whereas a missing quote must remain recoverable.
   it.each(['estimate', 'missing'] as const)('finalizes only resolved managed-provider receipts (%s)', async mode => {
     const h = harness();
     pricing(false);
@@ -3084,9 +3279,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // #9030 review P1, unit: the existing price-delay test keeps USD throughout.
-  // Use the production pipeline to prove that currency recovery does not freeze
-  // fallback USD into a receipt, either within a write or across product turns.
   it.each(['during-write', 'next-turn', 'terminal-replay'] as const)(
     'prices Pi subscription receipts in the original quote currency after account recovery (%s)', async mode => {
       const h = harness();
@@ -3142,8 +3334,6 @@ describe('usage through the production event pipeline', () => {
     } finally { currentScope.mockRestore(); await h.dispose(); }
   });
 
-  // #9030 P1, unit: exercise the startup/catalog-recovery entry without a live
-  // Session or terminal replay, including owner changes during async pricing.
   it.each(['recover', 'owner-switch', 'unavailable'] as const)('recovers durable Pi receipts without a terminal event (%s)', async mode => {
     const h = harness();
     pricing(false);
@@ -3156,7 +3346,6 @@ describe('usage through the production event pipeline', () => {
     ] } }, { source: 'pi' }));
     await flushSessionPiTurnUsage();
     const saved = JSON.parse(writes.mock.calls[0][1][0].pricingPayload!);
-    // A later timezone change must not move the money to a different day.
     saved.day = '2020-01-01';
     await h.dispose();
     const pendingRow = { rowId: 1, sessionId: 'task', settlementId: 'recover-turn', receiptId: 'pi:recover', payload: JSON.stringify(saved) };
@@ -3280,8 +3469,6 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
-  // 单测：CNY 账本下跑 USD 订阅参考价时，Codex 与 Pi 的 token 行和估值行必须落在同一 USD 币种下，
-  // 不能再出现 Phase 1 落 CNY token=N/金额=0、Phase 2 落 USD token=0/金额=$X 的拆分双行。
   it('writes Codex and Pi subscription tokens and estimates in quote currency on a CNY ledger', async () => {
     const h = harness();
     pricing(true);
@@ -3317,9 +3504,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // Unit regression: local billing may recognize a saved custom provider even
-  // when this Codex run explicitly used a gateway key. Only the direct run
-  // may reach the enterprise sink; its local ledger is written in both cases.
   it.each(['provider-oauth', 'gateway-key'])('gates company usage on the executing credential (%s)', async credentialMode => {
     const h = harness();
     pricing(false);
@@ -3353,7 +3537,6 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
-  // Unit regression: another task's Gateway spawn must not take a native subscription turn.
   it('settles the executing Codex route and model when the global proxy points elsewhere', async () => {
     const h = harness();
     pricing(false);
@@ -3512,8 +3695,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // #6777, unit: the previous remote cases only exercised token fallback. A shared Codex
-  // done needs one executor-priced estimate on the assistant, even with both kinds of cache.
   it.each(['authorized', 'legacy', 'unbound', 'different task', 'different source', 'missing price', 'gateway mode', 'API pool member', 'invalid currency'] as const)(
     'settles the shared Codex message against its own executor receipt (%s)', async scenario => {
       const h = harness();
@@ -3564,7 +3745,6 @@ describe('usage through the production event pipeline', () => {
         expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
           clientId: 'assistant-row', money, requireMessage: true, actualAmounts: [], estimatedAmounts: [money],
         }));
-        // The resumed native turn has independent usage and no new assistant output.
         effects.fn('consumeLastAssistantPersistId').mockReturnValue(undefined);
         const finish = () => event('done', { usage: turn, sharedTurnValue: value }, { sessionTurnGeneration: 7 });
         h.emit(acceptSharedTurnValue(event('done', { usage: turn }, { turnContinuationId: 2, sessionTurnGeneration: 7 }), 'task', device));
@@ -3594,9 +3774,6 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
-  // Unit regression: SSH-only coverage above did not check billing identity or
-  // device-link runs. A remote OpenAI done with local env-key must retain tokens
-  // without inventing gateway spend, subscription value, or local quota traffic.
   it.each(([
     ['agentDeviceId', 'remote-computer', 'openai', 'test-model'],
     ['agentDeviceId', 'share:example', 'xd', 'codex/test-model'],
@@ -3612,7 +3789,6 @@ describe('usage through the production event pipeline', () => {
       effects.fn('getSessionProvider').mockReturnValue(providerId);
       effects.fn('getCodexProxyAuthInjection').mockReturnValue(auth);
       effects.fn('readClaudeApiKey').mockReturnValue('test-key');
-      // A same-named local subscription is not evidence about the remote route.
       effects.fn('getActiveCatalog').mockReturnValue({ providers: [
         { id: providerId, auth: { method: 'oauth' }, access: { kind: 'subscription' } },
       ] });
@@ -3664,9 +3840,6 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
-  // Replaces the source-text Codex guard in makerEventHotPathOrdering.test.ts.
-  // Unit: a delayed gateway quote must not delay token persistence or count the
-  // same tokens again when cost arrives. Immediate-price coverage misses this.
   it.each(['available', 'unavailable'] as const)('preserves scheduled Codex usage with a %s quote', async (quote) => {
     const h = harness();
     pricing(false);
@@ -3710,12 +3883,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // #11540 review regression, unit: the production done/account_usage entries
-  // must retain model cost attribution and per-receipt subscription overrides.
-  // Existing tests use one selected/served model and one billing route only.
-  // Minimal failures: two served models, or one direct subscription receipt in
-  // a gateway batch. No filesystem/network or extra module loads are needed.
-  // Standalone file wall-clock: 6.69s (284 cases, shared fixture collection).
   it.each(['test-model', 'codex/gpt-5.5'])(
     'keeps Codex money with served-model token rows (selected %s)', async selected => {
       const h = harness();
@@ -3747,12 +3914,393 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
-  // #11616 review, unit: the production done entry must not report a selected
-  // model as observed when proxy matching supplies no proof. Existing served-model
-  // tests assert cost only. Minimal input is one fallback segment with execution.model.
-  // Cases cover legacy receipts, failed/missing matches, invalid totals and mixed rows.
-  // Uses the existing event fixture, no network or extra module loads.
-  // Standalone wall-clock 9.72s, including 6.99s shared fixture collection for 290 cases.
+  it.each(['byok-openai-codex/gpt-6.1-sol', undefined] as const)('prices BYOK Codex using request model or legacy pricing fallback (%s)', async (segmentRequestModel) => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const quote = {
+      providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference', approximate: true,
+      inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1,
+    };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getReferenceModelPricing').mockReturnValue({ [providerId]: { [requestModel]: quote } });
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel ? quote : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        execution: { model: requestModel, providerId, credentialMode: 'provider-oauth' },
+        segments: [{ ...segment, model: 'gpt-6.1-sol', ...(segmentRequestModel ? { requestModel: segmentRequestModel } : {}) }],
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, requestModel, 'codex');
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'gpt-6.1-sol#billing=api', inputTokensDelta: 100,
+      }));
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls.at(-1)?.[0]?.turnUsageDetails;
+      expect(details?.perModelTokens).toEqual([expect.objectContaining({ model: 'gpt-6.1-sol' })]);
+      expect(details?.perModelTokens?.[0]).not.toHaveProperty('requestModel');
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ amount: 0.000141, kind: 'value-estimate' }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['inconsistent', [{ inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0,
+      model: 'gpt-6.1-sol', requestModel: 'byok-openai-codex/gpt-6.1-sol' }]],
+  ] as const)('prices BYOK Codex aggregate tokens when segments are %s', async (_case, segments) => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const quote = { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+      approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel ? quote : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 110, completionTokens: 20, cachedTokens: 10,
+        execution: { model: requestModel, providerId, credentialMode: 'provider-oauth' },
+        ...(segments ? { segments } : {}),
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, requestModel, 'codex');
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ kind: 'value-estimate' }),
+        turnUsageDetails: expect.objectContaining({ perModelCost: [expect.objectContaining({ model: requestModel })] }),
+      }));
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000151, 9);
+    } finally { await h.dispose(); }
+  });
+
+  it('prices two BYOK request models separately under one response model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const first = `${providerId}/model-a`;
+    const second = `${providerId}/model-b`;
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && (model === first || model === second)
+        ? { providerId, modelId: model, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: model === first ? 1 : 2, outputPerMtok: model === first ? 2 : 4,
+            cacheReadPerMtok: model === first ? 0.1 : 0.2 }
+        : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 200, completionTokens: 40, cachedTokens: 20,
+        execution: { model: first, providerId, credentialMode: 'provider-oauth' },
+        segments: [
+          { ...segment, model: 'served-model', requestModel: first },
+          { ...segment, model: 'served-model', requestModel: second },
+        ],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledWith(expect.objectContaining({
+        money: expect.objectContaining({ currency: 'USD' }),
+        turnUsageDetails: expect.objectContaining({ perModelTokens: [
+          expect.objectContaining({ model: 'served-model', inputTokens: 200 }),
+        ] }),
+      }));
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000423);
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, first, 'codex');
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, second, 'codex');
+    } finally { await h.dispose(); }
+  });
+
+  it('does not show a partial BYOK turn estimate when a different response model has no price', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const pricedModel = `${providerId}/model-a`;
+    const unpricedModel = `${providerId}/model-b`;
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === pricedModel
+        ? { providerId, modelId: pricedModel, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('done', { usage: {
+        promptTokens: 200, completionTokens: 40, cachedTokens: 20,
+        execution: { model: pricedModel, providerId, credentialMode: 'provider-oauth' },
+        segments: [
+          { ...segment, model: 'served-a', requestModel: pricedModel },
+          { ...segment, model: 'served-b', requestModel: unpricedModel },
+        ],
+      } }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, pricedModel, 'codex');
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, unpricedModel, 'codex');
+      expect(effects.fn('recordSchedulerTurnCost')).not.toHaveBeenCalled();
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalled();
+    } finally { await h.dispose(); }
+  });
+
+  it('looks up a BYOK Codex incremental receipt by request model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const quote = { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+      approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel ? quote : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        execution: { model: requestModel, providerId, credentialMode: 'provider-oauth' },
+        segments: [{ ...segment, id: 'byok-receipt:1', model: 'gpt-6.1-sol', requestModel }],
+      } }, { source: 'codex' }));
+      await microtasks();
+      expect(effects.fn('getModelPriceQuote')).toHaveBeenCalledWith(expect.anything(), providerId, requestModel, 'codex');
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'gpt-6.1-sol#billing=api', inputTokensDelta: 100,
+      }));
+    } finally { await h.dispose(); }
+  });
+
+  it('includes a BYOK child receipt in its parent turn estimate once', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const execution = { model: requestModel, providerId, credentialMode: 'provider-oauth' };
+    const root = { ...segment, id: 'codex:1:1', model: 'served-model', requestModel };
+    const child = { ...segment, id: 'codex-child:1:2', model: 'served-model', requestModel,
+      inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel
+        ? { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+            approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+        rootTurnId: 'root-turn', usage: {
+          execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50, segments: [child],
+        } }));
+      h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details).toMatchObject({ inputTokens: 400, outputTokens: 60, cacheReadTokens: 60,
+        totalTokens: 520, perModelTokens: [{ model: 'served-model', inputTokens: 400,
+          outputTokens: 60, cacheReadTokens: 60 }] });
+      expect(details?.perModelCost).toHaveLength(1);
+      expect(details?.perModelCost?.[0]).toMatchObject({ model: 'served-model',
+        money: { amount: 0.000526 }, providerId, billingSource: 'provider' });
+      expect(effects.fn('recordModelTurnUsage').mock.calls
+        .filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(2);
+    } finally { await h.dispose(); }
+  });
+
+  function byokChildTurn(h: ReturnType<typeof harness>) {
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const execution = { model: requestModel, providerId, credentialMode: 'provider-oauth' };
+    const root = { ...segment, id: 'codex:1:1', model: 'served-model', requestModel };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel
+        ? { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+            approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    const emitChild = (id: string, rootTurnId = 'root-turn', model = requestModel, responseModel = 'served-model') => {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true, rootTurnId, usage: {
+        execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+        segments: [{ ...segment, id, model: responseModel, requestModel: model,
+          inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+      } }));
+    };
+    const emitDone = (rootTurnId = 'root-turn') => {
+      h.emit(event('done', { raw: { id: rootTurnId }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+    };
+    return { emitChild, emitDone, execution, root, requestModel };
+  }
+
+  it('adds a late BYOK child receipt only to its matching completed turn', async () => {
+    const h = harness();
+    const { emitChild, emitDone } = byokChildTurn(h);
+    try {
+      emitDone();
+      await microtasks();
+      emitChild('codex-child:1:2', 'other-turn');
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      emitChild('codex-child:1:3');
+      await microtasks();
+      const calls = effects.fn('recordSchedulerTurnCost').mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.[0]).toMatchObject({ clientId: 'assistant-row', requireMessage: true });
+      expect(calls[1]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      expect(calls[1]?.[0]?.turnUsageDetails).toMatchObject({ totalTokens: 520,
+        perModelCost: [{ model: 'served-model', money: { amount: 0.000526 } }] });
+      emitChild('codex-child:1:3');
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(2);
+    } finally { await h.dispose(); }
+  });
+
+  it('adds multiple BYOK child receipts without counting the root receipt again', async () => {
+    const h = harness();
+    const { emitChild, emitDone, execution, root } = byokChildTurn(h);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      emitChild('codex-child:1:2');
+      emitChild('codex-child:1:3');
+      emitDone();
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000911, 9);
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details).toMatchObject({ totalTokens: 910, perModelCost: [{ model: 'served-model' }] });
+      expect(details?.perModelCost?.[0]?.money.amount).toBeCloseTo(0.000911, 9);
+      expect(effects.fn('recordModelTurnUsage').mock.calls.filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(3);
+    } finally { await h.dispose(); }
+  });
+
+  it('keeps another child response model in separate token and cost rows', async () => {
+    const h = harness();
+    const { emitChild, emitDone, requestModel } = byokChildTurn(h);
+    try {
+      emitChild('codex-child:1:2', 'root-turn', requestModel, 'other-served-model');
+      emitDone();
+      await microtasks();
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details?.perModelTokens).toMatchObject([
+        { model: 'served-model', inputTokens: 100 },
+        { model: 'other-served-model', inputTokens: 300 },
+      ]);
+      expect(details?.perModelCost).toMatchObject([
+        { model: 'served-model', money: { amount: 0.000141 } },
+        { model: 'other-served-model', money: { amount: 0.000385 } },
+      ]);
+    } finally { await h.dispose(); }
+  });
+
+  it('does not show a partial BYOK child subtotal when one child model is unpriced', async () => {
+    const h = harness();
+    const { emitChild, emitDone } = byokChildTurn(h);
+    try {
+      emitChild('codex-child:1:2');
+      emitChild('codex-child:1:3', 'root-turn', 'byok-openai-codex/unpriced');
+      emitDone();
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000141, 9);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails).toMatchObject({
+        totalTokens: 130, perModelCost: [{ model: 'served-model', money: { amount: 0.000141 } }],
+      });
+    } finally { await h.dispose(); }
+  });
+
+  it('includes a direct API provider child receipt priced by its response model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'direct-api-provider';
+    const execution = { model: 'selected-model', providerId, credentialMode: 'provider-oauth' };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === 'served-model'
+        ? { providerId, modelId: model, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+        rootTurnId: 'root-turn', usage: {
+          execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+          segments: [{ ...segment, id: 'codex-child:1:2', model: 'served-model',
+            inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+        } }));
+      h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        segments: [{ ...segment, id: 'codex:1:1', model: 'served-model' }],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+    } finally { await h.dispose(); }
+  });
+
+  it.each([['xd', false], ['openai', true]] as const)(
+    'keeps %s child receipt out of the parent message estimate', async (_provider, subscription) => {
+      const h = harness();
+      pricing(subscription);
+      try {
+        h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+          rootTurnId: 'root-turn', usage: {
+            execution: { model: 'test-model', providerId: subscription ? 'openai' : 'xd',
+              credentialMode: subscription ? 'oauth-bearer' : 'gateway-key' },
+            promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+            segments: [{ ...segment, id: 'codex-child:1:2', inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+          } }));
+        h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+          execution: { model: 'test-model', providerId: subscription ? 'openai' : 'xd',
+            credentialMode: subscription ? 'oauth-bearer' : 'gateway-key' },
+          promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+          segments: [{ ...segment, id: 'codex:1:1' }],
+        } }));
+        await microtasks();
+        expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+        expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000141, 9);
+      } finally { await h.dispose(); }
+    });
+
+  it('reports BYOK Codex company usage under the response model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const record = vi.fn();
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    installCompanyUsageCapture(() => record);
+    installExecutionReporting({ direct: provider => provider === providerId, available: () => true,
+      challenge: () => null, issue: async () => null, redeem: async () => undefined });
+    try {
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('done', { usage: {
+        promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        execution: { model: `${providerId}/gpt-6.1-sol`, providerId, credentialMode: 'provider-oauth' },
+        segments: [{ ...segment, model: 'gpt-6.1-sol', requestModel: `${providerId}/gpt-6.1-sol` }],
+      } }));
+      await microtasks();
+      expect(record).toHaveBeenCalledWith([
+        { model: 'gpt-6.1-sol', input: 100, output: 20, cacheRead: 10, cacheWrite: 0 },
+      ]);
+    } finally {
+      installCompanyUsageCapture(() => undefined);
+      installExecutionReporting(undefined);
+      await h.dispose();
+    }
+  });
+
   it.each([
     ['legacy', undefined, true],
     ['unmatched', false, true],
@@ -3773,8 +4321,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // Unit, #14779: the SSH done and request entries must preserve each token row's
-  // confirmation. Local tests cover this predicate only with known billing routes.
   it.each(['done', 'account_usage'] as const)('preserves per-model confirmation for SSH Codex %s', async type => {
     const h = harness(undefined, 'codex');
     try {
@@ -4023,8 +4569,6 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
-  // 回归价值：2026-11-19 #11456；真走 handleSessionEvent -> captureTurnUsageContext -> sessionClaudeTurnUsage
-  // 验证不透明分组在主路径（modelUsage，含上游返回后端模型名）、窄兜底（total_cost_usd）均不把 SDK 兜底写成 actual-cost。tier: unit。
   it.each([
     'unpriced-main',
     'unpriced-main-backend-model',
@@ -4144,8 +4688,6 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
-  // 回归价值：2026-11-19 #11456 Greptile P1；Pi 链路与 receipt 持久化在选定不透明模型但上游返回后端名时
-  // 同样按 selectedModel 查找报价与 opaque 判定，不跨名借用后端型号报价。tier: unit。
   it.each(['legacy-unpriced-backend-model', 'receipt-priced-backend-model'] as const)(
     'routes opaqueMagpie Pi turns safely (%s)',
     async (scenario) => {
@@ -4262,10 +4804,6 @@ describe('usage through the production event pipeline', () => {
     },
   );
 
-  // 回归价值：2026-11-22 PR #11464 Codex P2 (PRRT_kwDOTgdRUs66ehqz / PRRT_kwDOTgdRUs66ehq0)；
-  // 真实经过 handleSessionEvent -> captureTurnUsageContext -> sessionClaudeTurnUsageCore，
-  // 覆盖官方 Anthropic 自定义 ID（https://api.anthropic.com）保留 SDK actual-cost 而同 preset ID
-  // 中转（https://relay.example）走参考报价，且同轮子代理段（claude:2:toolu_1）不被主 opaqueModelId 劫持。tier: unit。
   it.each([
     { scenario: 'official-custom-id-reference', providerId: 'anthropic-work', upstream: 'https://api.anthropic.com', source: 'provider-reference' as const, expectKind: 'actual-cost' as const, expectAmount: 2.75 },
     { scenario: 'official-custom-id-override', providerId: 'anthropic-work', upstream: 'https://api.anthropic.com', source: 'user-override' as const, expectKind: 'value-estimate' as const, expectAmount: 3 },
@@ -4432,7 +4970,6 @@ describe('Bot adapters in the shared event pipeline', () => {
       h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(null);
     });
     h.emit(event('text', { text: 'private reply' }));
-    // The reply also records which input it answers (companion chats can show it above the reply).
     expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
       event: expect.objectContaining({ agentMeta: expect.objectContaining({
         botPrivateReply: true, replyToClientId: 'bot-dm:thread:delivery' }) }),
@@ -4443,7 +4980,6 @@ describe('Bot adapters in the shared event pipeline', () => {
     }));
   });
 
-  // B2B noise regression: accepted input owns visibility, including retry and human steering.
   it.each([
     ['bot-dm:thread:delivery', null, true],
     ['retry-input', { clientId: 'retry-input', autoResume: true, retrySourceClientId: 'bot-dm:thread:delivery' }, true],
@@ -4470,7 +5006,6 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
-  // Unit: target receipts must settle the accepted input even after the queue advances.
   it.each([false, true])('attributes plugin terminal to the original accepted input (retry=%s)', async retry => {
     const h = harness();
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(retry ? 'retry-receipt' : 'plugin-target:original');
@@ -4507,6 +5042,28 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    const clientId = 'bot-group:g1:turn:bot-a';
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(clientId);
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(pending);
+    h.emit(event('error', {
+      isTerminal: true, willRetry: false, reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.',
+    }));
+    await microtasks();
+    const terminal = expect.objectContaining({ activeInputClientId: clientId, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
+    if (pending) {
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', terminal);
+      expect(settleLaneTurn).not.toHaveBeenCalled();
+    } else {
+      expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(terminal);
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).not.toHaveBeenCalled();
+    }
+    await h.dispose();
+  });
+
   it('settles a recovered group reply against its original input and holds recoverable failures', async () => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);
@@ -4535,10 +5092,6 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
-  // Unit regression for #6671 review / bot-group-chat §4.4: existing tests
-  // covered generic recovery and pre-persist transfer, not the direct group
-  // hold after persistence. Drive the production pipeline and hold store so a
-  // capacity failure cannot finish the group lane before recovery has an outcome.
   it.each(['continued', 'rejected'] as const)('holds a persisted group capacity terminal through handoff: %s', async outcome => {
     const h = harness();
     const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
@@ -4664,7 +5217,6 @@ describe('Bot adapters in the shared event pipeline', () => {
     h.deps.attemptBotCompactRuntimeRefresh.mockImplementation(() => { void coordinator.attempt(h.session); });
     h.emit(event('compact_boundary'));
     expect(h.deps.botCompactRuntimeRefreshCoordinator.noteBoundary).not.toHaveBeenCalled();
-    // 原生摘要可能丢掉了环境说明:下一轮整体重发。
     expect(h.deps.wireNoteMemory.reset).toHaveBeenCalledWith('task');
     expect(h.deps.attemptBotCompactRuntimeRefresh).not.toHaveBeenCalled();
     h.deps.agentInputCoordinatorHolder.getQueueControlSnapshot.mockReturnValue({ pendingQueue: [{}] });
@@ -4732,7 +5284,6 @@ it.each([true, false])('settles only the claimed broadcast after duplicate termi
   const identity = { sessionInstanceId: 'old', sessionTurnGeneration: 1 };
   h.emit(event('error', rejection, identity));
   h.emit(event('error', rejection, identity));
-  // Another owner may have stashed its event before the old promise settles.
   const other = { event: event('error', rejection, { sessionInstanceId: 'other', sessionTurnGeneration: 2 }) };
   h.deps.overflowSuppressedBroadcasts.set('task', other as never);
   result.resolve(recovered);
@@ -4743,10 +5294,67 @@ it.each([true, false])('settles only the claimed broadcast after duplicate termi
   await h.dispose();
 });
 
+it('publishes a direct report terminal while the provider send is unresolved', async () => {
+  const events = createAsyncQueue<AgentEvent>();
+  const sendEntered = deferred();
+  const finishSend = deferred();
+  const h = harness({
+    id: 'native', agentKind: 'claude-code', model: 'fixture',
+    async send() { sendEntered.resolve(); await finishSend.promise; },
+    isTurnRunning: () => false, setInteractionResolver() {},
+    events: () => events, async close() { events.end(); },
+  } as unknown as AgentSessionHandle, 'claude-code');
+  const claim = vi.fn(() => true);
+  const recover = vi.fn();
+  const coordinator = new AgentInputCoordinator({
+    sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
+    emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
+    getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'native',
+    getTurnSessionIdentity: () => h.session, getTurnGeneration: () => h.session.getTurnGeneration(),
+    providerGroupSwitchCandidate: () => 'usage-limit', claimExternalAutomaticRecovery: claim, onUsageLimitedTurnError: recover,
+  });
+  const task = h.session.id;
+  const deps = { ...h.dependencies, redactEventForRenderer: (value: AgentEvent) => value, agentInputCoordinatorHolder: coordinator };
+  const wire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+  const rawTerminal = deferred();
+  const tap = h.session.onEvent(value => { if (value.type === 'done') rawTerminal.resolve(); });
+  const input: AgentInputQueuedMessage = {
+    clientId: 'report', text: 'worker report', persistedContent: 'worker report',
+    model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+    createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused', orcaRole: 'lead' },
+    chatMessage: { clientId: 'report', role: 'user', content: 'worker report', createdAt: '2026-12-04T00:00:00Z' },
+  };
+  const message = "You've hit your weekly limit";
+  let confirm: (() => void) | undefined;
+  const send = h.session.send('worker report', { onAccepted() {
+    confirm = coordinator.rememberDirectLeadReport(h.session, h.session.getTurnGeneration(), input,
+      coordinator.getInputAbortSignal(task)).confirm;
+  } });
+  try {
+    await sendEntered.promise;
+    events.push(event('error', { message, sdkError: 'rate_limit', isTerminal: true }, { source: 'claude-code' }));
+    events.push(event('done', {}, { source: 'claude-code' }));
+    await rawTerminal.promise;
+    expect(h.deps.log.error).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(task)).toMatchObject({ error: message, recovery: null });
+    expect(effects.fn('broadcast').mock.calls.filter(call => call[1]?.event?.type === 'error')).toHaveLength(1);
+    expect(claim).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    finishSend.resolve();
+    expect(await send).toEqual({ accepted: true });
+    confirm?.();
+    expect(claim).not.toHaveBeenCalled();
+    expect(coordinator.getProjection(task)).toMatchObject({ error: message, recovery: null });
+  } finally {
+    finishSend.resolve();
+    await send.catch(() => {});
+    tap(); wire();
+    coordinator.onSessionClosed(task);
+    await h.dispose();
+  }
+});
+
 describe('Codex generated images through the production event pipeline', () => {
-  // IM / hook replies subscribe to the same Session after the wire listener.
-  // The host stores a Codex native image asynchronously; before the stream
-  // hold, `done` reached them first and the image was never attached.
   function pushableCodexSession(log: SessionEventDependencies['log']) {
     const pushed: Array<AgentEvent | null> = [];
     let wake: (() => void) | null = null;
@@ -4833,9 +5441,6 @@ describe('Codex generated images through the production event pipeline', () => {
   });
 });
 
-// #10318: exercise the real pipeline and feedback adapter, not just tracker helpers.
-// One paired Codex write must retain its path across preparation/persistence; stale,
-// child and background traffic must never feed a foreground memory receipt (unit).
 describe('native memory receipt event wiring', () => {
   it.each(['foreground', 'failed', 'background', 'child', 'old-instance', 'old-generation'])
   ('keeps memory feedback scoped for %s events', async mode => {
@@ -4868,8 +5473,6 @@ describe('native memory receipt event wiring', () => {
   });
 });
 
-// 回归：运行时临时切模型(runtime override，如自动降级/Orca 切模型)不覆盖 DB sessions.model；
-// 改派判定必须以 turn start 捕获的生效模型(session.model)为准，且按路由归因外部供应商名。
 describe('claude turn model mismatch detection', () => {
   it('does not false-positive when live session.model runtime override matches actual modelUsage', async () => {
     const h = harness();
@@ -4943,13 +5546,6 @@ describe('claude turn model mismatch detection', () => {
     });
   });
 
-  // 2026-12-02 回归(ACP acpInputPatch:true 走 persistedOnly 早退导致常驻服务补参无法撤回 engineOpenTools):
-  // - 生产入口与可观察结果: handleSessionEvent 接到 ACP tool_use(acpInputPatch:true) 时仍不广播重复
-  //   tool_use(维持旧控制端兼容),但必须交给 observePluginEngineEvent 以撤回已登记的常驻服务调用。
-  // - 现有覆盖缺口: claudeSessionBackgroundActivity.test.ts 直接调 observePluginEngineEvent,未经过
-  //   handleSessionEvent 的 persistedOnly 短路分支。
-  // - 最小失败输入: session.agentKind='acp' + tool_use({ toolUseId:'dev', acpInputPatch:true, input:{ IsDaemon:true } })。
-  // - tier: unit。
   it('forwards ACP persistedOnly input patches to observePluginEngineEvent without re-broadcasting tool_use', () => {
     const h = harness(undefined, 'acp');
     effects.fn('getSessionDbAgentKind').mockReturnValue('acp');
@@ -5003,6 +5599,214 @@ describe('fallback turn-start git snapshots', () => {
       expect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandled);
+      await h.dispose();
+    }
+  });
+});
+
+it('reports only a top-level product safety refusal to the teammate receipt handler', async () => {
+  const h = harness(undefined, 'acp');
+  const notify = vi.fn(async () => {});
+  Object.assign(h.dependencies, { onTeammateTaskRefused: notify });
+  const data = { reason: 'provider-safety-refusal', message: 'Synthetic stop', isTerminal: true };
+  try {
+    h.emit(event('error', { ...data, reason: 'turn-failed' }));
+    h.emit(event('error', { ...data, isTerminal: false }));
+    h.emit(event('error', data, { turnScope: 'background' }));
+    expect(notify).not.toHaveBeenCalled();
+    h.emit(event('error', data));
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:'task', instanceId:h.session.instanceId}));
+  } finally { await h.dispose(); }
+});
+
+describe('auto-resume turn-ended marker hold', () => {
+  it.each(['abandon', 'pause', 'idle then abandon', 'close then abandon'] as const)(
+    'settles a silent continuation in SQLite after %s', async (boundary) => {
+      const fixture = harness(undefined, 'claude-code');
+      const { session } = fixture;
+      const id = session.id;
+      const sqlite = new Database(':memory:');
+      sqlite.exec(
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        "INSERT INTO sessions (id) VALUES ('task');",
+      );
+      const readTiming = sqlite.prepare('SELECT active_turn_started_at AS started, last_turn_ended_at AS ended FROM sessions');
+      const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+      effects.fn('getDbClient').mockReturnValue(db);
+      const barrier = Promise.withResolvers<void>();
+      const endAfterDrain = (sessionId: string, terminal: Parameters<typeof activeTurnMarkers.markSessionTurnEndedAfterBarrier>[2]) =>
+        activeTurnMarkers.markSessionTurnEndedAfterBarrier(sessionId, barrier.promise, terminal);
+      const holds = createAutoResumeTurnEnd({
+        getCoordinator: () => coordinator,
+        hasPendingProviderGroupContinuation: () => false,
+        markTurnEndedAfterPersistDrain: endAfterDrain,
+      });
+      const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+        sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
+        emitProjection: ({ sessionId }) => holds.reconcileHeldTurnEndForAutoResume(sessionId),
+        isTurnRunning: () => false, hasPendingInteraction: () => false,
+        getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'provider',
+        getTurnSessionIdentity: () => session, getTurnGeneration: () => session.getTurnGeneration(),
+        isResumableTurnErrorCandidate: ({ sdkError }) => sdkError === 'server_error',
+        onResumableTurnError: () => ({ attempt: 1, maxAttempts: 2, sessionTotal: 1 }),
+      });
+      Object.assign(fixture.dependencies, holds, {
+        agentInputCoordinatorHolder: coordinator,
+        markTurnEndedAfterPersistDrain: endAfterDrain,
+      });
+      const lifecycle = createSessionBindingLifecycle<Session, boolean>({
+        log: fixture.deps.log, restoreInteractionListener: vi.fn(), beforeReplace: vi.fn(),
+        onBind: vi.fn(), broadcastStatus: vi.fn(), beforeCloseTeardown: vi.fn(),
+        captureCloseContext: (closing) => coordinator.isAutoResumePending(closing.id),
+        cleanupClosedSession: (closing, preserveAutoResumeIntent) =>
+          coordinator.onSessionClosed(closing.id, { preserveAutoResumeIntent }),
+        finalizeClosedSession: holds.finalizeClosedTurnEnd,
+      });
+      if (boundary === 'close then abandon') lifecycle.attachStatusListener(lifecycle.beginBinding(session)!);
+      const source = 'claude-code';
+      const productStarted = 1_000;
+      const productEnded = 2_000;
+      const continuationStarted = 3_000;
+      const recoveryEnded = 4_000;
+      try {
+        vi.setSystemTime(productStarted);
+        await activeTurnMarkers.markSessionTurnStartedDurable(id);
+        vi.setSystemTime(productEnded);
+        activeTurnMarkers.markSessionTurnEnded(id);
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        vi.setSystemTime(continuationStarted);
+        await session.send('continue');
+        const identity = { sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration() };
+        const warn = vi.fn();
+        await activeTurnMarkers.markSessionSilentContinuationStarted(
+          id, identity.sessionInstanceId, identity.sessionTurnGeneration, () => db, () => true, warn,
+        );
+        expect(warn).not.toHaveBeenCalled();
+        const item: AgentInputQueuedMessage = {
+          clientId: 'continuation', text: 'continue', persistedContent: 'continue', model: 'fixture', effort: '',
+          workingDir: '/unused', permissionMode: 'auto', createOpts: { agentKind: source, model: 'fixture', workingDir: '/unused' },
+          chatMessage: { clientId: 'continuation', role: 'user', content: 'continue', createdAt: new Date().toISOString() },
+        };
+        coordinator.rememberDirectSessionInput(session, identity.sessionTurnGeneration, item,
+          coordinator.getInputAbortSignal(id), { permissionMode: 'auto', planMode: false }, { allowTrustedHostDirect: true });
+        const failure = { message: 'provider unavailable', sdkError: 'server_error', isTerminal: true };
+        if (boundary === 'idle then abandon' || boundary === 'close then abandon') {
+          coordinator.onTurnEvent(id, 'error', failure.message, failure, identity);
+        } else {
+          fixture.emit(event('error', failure, { source, ...identity }));
+        }
+        expect(coordinator.isAutoResumePending(id)).toBe(true);
+        if (boundary === 'pause') fixture.emit(event('status', { isRunning: false }, { source }));
+        if (boundary === 'idle then abandon') fixture.emit(event('status', { isRunning: false }, { source, ...identity }));
+        if (boundary === 'close then abandon') {
+          await session.close();
+          expect(lifecycle.getSession(id)).toBeUndefined();
+        }
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: productEnded });
+
+        vi.setSystemTime(recoveryEnded);
+        if (boundary === 'pause') coordinator.setExecutionPaused(id, true);
+        else coordinator.abandonAutoResume(id, failure.message, 1);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: productEnded });
+        barrier.resolve();
+        await Promise.resolve();
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: recoveryEnded });
+      } finally {
+        barrier.resolve();
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        await fixture.dispose();
+        activeTurnMarkers._resetSessionActiveTurnStateForTests();
+        sqlite.close();
+      }
+    },
+  );
+
+  it.each(['pending', 'deferred'] as const)(
+    'holds last_turn_ended_at across suppressed error, idle status, and paired done while auto-resume is %s',
+    async (mode) => {
+      const h = harness(undefined, 'acp');
+      try {
+        h.emit(event('status', { isRunning: true }));
+        expect(effects.fn('clear-turn-end-hold')).toHaveBeenCalledWith('task');
+        effects.fn('clear-turn-end-hold').mockClear();
+        effects.fn('turn-drain').mockClear();
+        effects.fn('hold-turn-end').mockClear();
+
+        if (mode === 'pending') h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+        else h.deps.agentInputCoordinatorHolder.isAutoResumeDeferred.mockReturnValue(true);
+
+        h.emit(event('error', { message: 'plugin process exited', reason: 'process_exited' }));
+        h.emit(event('status', { isRunning: false }));
+        h.emit(event('done', {}));
+
+        expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+        expect(effects.fn('hold-turn-end')).toHaveBeenCalledTimes(3);
+        expect(effects.fn('hold-turn-end')).toHaveBeenCalledWith('task', expect.objectContaining({ type: 'error' }));
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
+  it('does not hold last_turn_ended_at when execution is already paused', async () => {
+    const h = harness(undefined, 'acp');
+    try {
+      h.emit(event('status', { isRunning: true }));
+      effects.fn('turn-drain').mockClear();
+      effects.fn('hold-turn-end').mockClear();
+
+      h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+      h.deps.agentInputCoordinatorHolder.isExecutionPaused.mockReturnValue(true);
+
+      h.emit(event('error', { message: 'plugin process exited', reason: 'process_exited' }));
+      h.emit(event('status', { isRunning: false }));
+
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(2);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('uses hasPendingInMemoryAutoResumeRecovery to hold late paired done and idle status after pending transitions to queued or provider-group hold', async () => {
+    const h = harness(undefined, 'acp');
+    Object.assign(h.dependencies, {
+      hasPendingInMemoryAutoResumeRecovery: vi.fn(() => true),
+    });
+    try {
+      h.emit(event('status', { isRunning: true }));
+      effects.fn('turn-drain').mockClear();
+      effects.fn('hold-turn-end').mockClear();
+
+      h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+      h.deps.agentInputCoordinatorHolder.isAutoResumeDeferred.mockReturnValue(false);
+
+      h.emit(event('status', { isRunning: false }));
+      h.emit(event('done', {}));
+
+      expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+      expect(effects.fn('hold-turn-end')).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('still marks turn ended for normal errors, done, and silent-stop continuations without auto-resume hold', async () => {
+    const h = harness(undefined, 'claude-code');
+    try {
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('done', { silentStop: true }));
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+
+      effects.fn('turn-drain').mockClear();
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('error', { message: 'hard failure', reason: 'sdk_crash' }));
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+    } finally {
       await h.dispose();
     }
   });

@@ -5,6 +5,9 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron';
 const mocks = vi.hoisted(() => ({
   ipcHandle: vi.fn(),
   managerCreate: vi.fn(() => ({ shellId: 'bash', shellDisplayName: 'Bash', pid: 123 })),
+  managerHas: vi.fn(() => true),
+  managerRead: vi.fn(() => ({ generation: 'g1', chunks: [], cursor: 0, hasMore: false, resetRequired: false, exit: null })),
+  probeAvailableShells: vi.fn(() => [{ id: 'bash', command: '/bin/bash', displayName: 'Bash', isAutoDetectTarget: true }]),
   getDefaultShellPref: vi.fn(() => 'bash' as const),
 }));
 
@@ -13,11 +16,15 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../../terminal/terminalService.desktop.js', () => ({
-  getDesktopHostTerminalService: () => ({ bindUi: vi.fn(), manager: { create: mocks.managerCreate } }),
+  getDesktopHostTerminalService: () => ({ bindUi: vi.fn(), manager: {
+    create: mocks.managerCreate,
+    has: mocks.managerHas,
+    read: mocks.managerRead,
+  } }),
 }));
 
 vi.mock('../../terminal/shellResolver.js', () => ({
-  probeAvailableShells: vi.fn(() => []),
+  probeAvailableShells: mocks.probeAvailableShells,
 }));
 
 vi.mock('../../terminal/terminalPrefsStore.js', () => ({
@@ -41,10 +48,27 @@ function invokeCreate(params: Record<string, unknown>): unknown {
   return createHandler()({ sender } as IpcMainInvokeEvent, params);
 }
 
+function invokeRead(...args: unknown[]): unknown {
+  const call = mocks.ipcHandle.mock.calls.find(([channel]) => channel === TERMINAL_INVOKE.READ);
+  if (!call) throw new Error('terminal:read handler was not registered');
+  return (call[1] as (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown)({} as IpcMainInvokeEvent, ...args);
+}
+
 describe('terminal CREATE shell preference', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     registerTerminalHandlers();
+  });
+
+  it('answers shell discovery and preference reads from the embedded Desktop services', () => {
+    const handlers = new Map(mocks.ipcHandle.mock.calls.map(([channel, handler]) => [channel, handler]));
+    expect(handlers.get(TERMINAL_INVOKE.LIST_AVAILABLE_SHELLS)({})).toEqual([
+      { id: 'bash', command: '/bin/bash', displayName: 'Bash', isAutoDetectTarget: true },
+    ]);
+    expect(handlers.get(TERMINAL_INVOKE.GET_DEFAULT_SHELL_PREF)({})).toBe('bash');
+    expect(mocks.probeAvailableShells).toHaveBeenCalledOnce();
+    expect(mocks.getDefaultShellPref).toHaveBeenCalledOnce();
+    expect(mocks.managerCreate).not.toHaveBeenCalled();
   });
 
   it('resolves an omitted shellPref from the persisted main-process default', () => {
@@ -74,5 +98,10 @@ describe('terminal CREATE shell preference', () => {
     ).toThrow(/invalid shellPref/);
     expect(mocks.getDefaultShellPref).not.toHaveBeenCalled();
     expect(mocks.managerCreate).not.toHaveBeenCalled();
+  });
+
+  it('keeps embedded attach compatible with cursor zero', () => {
+    expect(invokeRead('terminal-1', 0)).toEqual(expect.objectContaining({ generation: 'g1', cursor: 0 }));
+    expect(mocks.managerRead).toHaveBeenCalledWith('terminal-1', 0, undefined);
   });
 });

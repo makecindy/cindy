@@ -1,3 +1,4 @@
+import { isPluginEngineProviderIdShape } from './subscriptionAccounts';
 import type { MakerEngineKindWire } from './agentKindConversion';
 
 export const SCHEDULED_BASELINE_PERMISSION_MODES = [
@@ -9,10 +10,8 @@ export function isScheduledBaselinePermissionMode(value: unknown): value is Sche
   return typeof value === 'string' && (SCHEDULED_BASELINE_PERMISSION_MODES as readonly string[]).includes(value);
 }
 
-/** Model preferences and permission mode restored after a temporary scheduled switch; native checkpoints keep their own lifecycle. */
 export interface ScheduledModelBaseline {
   scopeId: string;
-  /** Permanent profile save not yet accepted by the runtime; survives pause/restart. */
   pendingBotProfileVersion?: number;
   agentKind: MakerEngineKindWire;
   agentDeviceId?: string | null;
@@ -30,7 +29,6 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
     const parsed = JSON.parse(value) as Omit<ScheduledModelBaseline, 'effort'> & {
       effort: ScheduledModelBaseline['effort'] | '';
     };
-    // Older session rows used an empty string for models without adjustable effort.
     const effort = parsed?.effort === '' ? null : parsed?.effort;
     if (!parsed || typeof parsed.scopeId !== 'string' ||
       !['claude-code', 'codex', 'pi', 'acp'].includes(parsed.agentKind) ||
@@ -42,7 +40,9 @@ export function parseScheduledModelBaseline(value: unknown): ScheduledModelBasel
       (typeof parsed.fastMode !== 'boolean' && parsed.fastMode !== 'ultrafast') ||
       (parsed.thinking !== undefined && typeof parsed.thinking !== 'boolean') ||
       (parsed.permissionMode !== undefined && !isScheduledBaselinePermissionMode(parsed.permissionMode))) return null;
-    return { ...parsed, effort, fastMode: parsed.agentKind === 'acp' ? false : parsed.fastMode };
+    const agentKind = parsed.agentKind === 'claude-code' && isPluginEngineProviderIdShape(parsed.providerId)
+      ? 'acp' : parsed.agentKind;
+    return { ...parsed, agentKind, effort, fastMode: agentKind === 'acp' ? false : parsed.fastMode };
   } catch {
     return null;
   }

@@ -120,7 +120,6 @@ describe('background Git refresh respects shared-passive ownership', () => {
     vi.stubEnv('XDT_PASSIVE_SHARED_USER_DATA', scenario.sharedPassive);
     vi.stubEnv('XDT_SCHEDULER_PASSIVE', scenario.schedulerPassive);
     try {
-      // Focus and the periodic task share this entry without the auth startup gate.
       expect(await syncDefaultMarketPlugins()).toBe('completed');
       expect(await syncDefaultMarketPlugins()).toBe('completed');
       expect(foreground.snapshot).toHaveBeenCalledTimes(2);
@@ -134,8 +133,6 @@ describe('background Git refresh respects shared-passive ownership', () => {
   });
 });
 
-// PR #6667: foreground removals used to bypass the trusted notification path.
-// Exercise the production entry with no additional snapshot or scan to signal a notice.
 describe('foreground removal notification', () => {
   it.each(['completed', 'failed', 'rejected'] as const)('signals an existing removal notice after %s maintenance', async (outcome) => {
     const error = new Error('maintenance failed after removal');

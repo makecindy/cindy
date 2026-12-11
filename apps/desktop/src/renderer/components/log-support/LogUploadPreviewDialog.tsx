@@ -11,9 +11,15 @@ import { SegmentedControl, type SegmentedOption } from '@/components/ui/segmente
 import { Spinner } from '@/components/ui/spinner';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 import type { LogUploadPreviewPayload, LogUploadPreviewRecord } from '../../../shared/logUpload';
+import { StructuredDiagnosticsPreviewPanel } from './StructuredDiagnosticsPreviewPanel';
 import type { ManualLogUploadOutcome } from './useManualLogUpload';
 
 type LevelFilter = 'all' | 'warn' | 'error';
+type PreviewTab = 'logs' | 'events';
+
+function structuredPreviewAvailable(): boolean {
+  return typeof window !== 'undefined' && typeof window.electronAPI?.previewStructuredDiagnostics === 'function';
+}
 
 const PAGE_SIZE = 100;
 
@@ -39,10 +45,6 @@ export interface LogUploadPreviewDialogProps {
   onConfirmUpload: (previewToken: string) => Promise<ManualLogUploadOutcome>;
 }
 
-/**
- * 发送前预览将上传的脱敏诊断数据（环境元数据 + 经四层白名单与脱敏处理后的运行记录）。
- * 确认上传时携带 `previewToken`，确保主进程发出的正是用户刚审阅的那一份快照。
- */
 export function LogUploadPreviewDialog({
   open,
   onOpenChange,
@@ -59,9 +61,9 @@ export function LogUploadPreviewDialog({
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const [query, setQuery] = useState('');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [tab, setTab] = useState<PreviewTab>('logs');
+  const showTabs = structuredPreviewAvailable();
   const requestIdRef = useRef(0);
-  // Radix AlertDialog.Action clicks invoke onOpenChange(false) synchronously before the parent
-  // re-renders with uploading=true; hold dismissal while a confirmed upload is settling.
   const confirmInFlightRef = useRef(false);
 
   const loadPreview = useCallback(async () => {
@@ -93,6 +95,7 @@ export function LogUploadPreviewDialog({
       setLevelFilter('all');
       setQuery('');
       setVisibleCount(PAGE_SIZE);
+      setTab('logs');
       return;
     }
     void loadPreview();
@@ -150,6 +153,14 @@ export function LogUploadPreviewDialog({
       },
     ],
     [t, levelCounts.all, levelCounts.warn, levelCounts.error],
+  );
+
+  const tabOptions = useMemo<SegmentedOption<PreviewTab>[]>(
+    () => [
+      { value: 'logs', label: t('settings.about.logUpload.preview.tabLogs') },
+      { value: 'events', label: t('settings.about.logUpload.preview.tabEvents') },
+    ],
+    [t],
   );
 
   const canUploadThisPreview = Boolean(
@@ -220,7 +231,19 @@ export function LogUploadPreviewDialog({
       content={
         open ? (
           <div className="flex flex-col gap-3">
-            {loading ? (
+            {showTabs && (
+              <SegmentedControl
+                density="sm"
+                role="tablist"
+                aria-label={t('settings.about.logUpload.preview.tabsAria')}
+                value={tab}
+                options={tabOptions}
+                onValueChange={setTab}
+              />
+            )}
+            {showTabs && tab === 'events' ? (
+              <StructuredDiagnosticsPreviewPanel active={open && tab === 'events'} />
+            ) : loading ? (
               <div
                 role="status"
                 className="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-4 text-13 text-[var(--text-secondary)]"

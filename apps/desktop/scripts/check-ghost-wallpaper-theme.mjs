@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Run: node apps/desktop/scripts/check-ghost-wallpaper-theme.mjs
-// Browser integration regression for PR #8471: jsdom cannot resolve CSS variables,
-// so its off -> on -> off comparison could accept the wrong initial theme color.
-// Exercise the production injector and observer in separate host/guest documents;
-// assert concrete light/dark canvas and control colors, not an unchecked baseline.
-// Also cover ordinary author background-image rules: a host background shorthand
-// used to erase them on every injection, despite the main-view image contract.
-// Uses the installed Electron in a hidden, isolated profile; no network or user data.
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -52,7 +44,6 @@ try {
     { scheme: 'light', surface: '#f2f2ed', elevated: '#ffffff', canvas: 'rgb(242, 242, 237)', control: 'rgb(255, 255, 255)' },
     { scheme: 'dark', surface: '#181818', elevated: '#303030', canvas: 'rgb(24, 24, 24)', control: 'rgb(48, 48, 48)' },
   ];
-  // Both sources must update the guest without a reload or fading author controls.
   for (const theme of themes.flatMap(theme => ['data-wallpaper-active', 'data-desktop-background']
     .map(attribute => ({ ...theme, attribute })))) {
     const result = await page.evaluate(async ({ scheme, surface, elevated, attribute }) => {

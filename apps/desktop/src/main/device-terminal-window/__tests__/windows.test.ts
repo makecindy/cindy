@@ -1,14 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：DeviceTerminalWindows 注册的 IPC handler（open / start / write / resize / 关窗）与
- *   resolveSshProgram；观察开了几扇窗、启动了哪个程序带什么参数、哪些输入进了 PTY、推给窗口的输出与退出。
- * - 规则依据：electron-security-and-process-boundaries.md §5（IPC 校验真实 sender 与资源归属，不信任 renderer
- *   传入的命令）、§3.1（辅助窗口隐藏复用，二次打开不重建 BrowserWindow）。
- * - 现有覆盖缺口：新模块；远程桌面查看器的测试不涉及本机进程启动。
- * - 最小失败输入：任务窗口以外的 sender 调 open；别名未就绪；`-oProxyCommand=…` 形式的别名；
- *   另一扇窗或旧 generation 的 write；关窗后同一扇窗给下一台设备复用。
- * - tier：unit（electron 与 PTY 均为进程内 fake，不起真实 ssh）。
- */
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
@@ -19,9 +8,7 @@ const fixture = vi.hoisted(() => ({
   aliases: new Map<string, string>(),
   spawns: [] as any[],
   canUseDeviceLink: true,
-  /** Whether some device has a ready alias for the background spare (off: no spare is prepared). */
   prewarm: true,
-  /** Main-side listeners of "the hosts kept for the person's other devices changed". */
   hostsChanged: new Set<() => void>(),
 }));
 
@@ -129,7 +116,7 @@ function fakePty() {
 let manager: DeviceTerminalWindows | null = null;
 const mainSender: any = { id: 100, isDestroyed: () => false };
 
-function setup() {
+function setup(extra: { enableSpareReplenish?: boolean } = {}) {
   manager = new DeviceTerminalWindows((sender) => sender === mainSender, {
     spawn: ((command: string, args: string[], options: any) => {
       const pty = fakePty();
@@ -138,6 +125,7 @@ function setup() {
     }) as any,
     program: (alias) => ({ command: '/usr/bin/ssh', args: [alias] }),
     platform: 'darwin',
+    ...extra,
   });
   manager.register();
   return manager;
@@ -194,7 +182,6 @@ it('runs OpenSSH with the alias as its only argument and keeps each window to it
   expect(fixture.spawns).toEqual([
     expect.objectContaining({ command: '/usr/bin/ssh', args: ['cindy-singapore'], cols: 120, rows: 40 }),
   ]);
-  // A window cannot start another window's binding, nor an old one.
   await expect(call(DEVICE_TERMINAL.START, macWin, cloud.generation, 80, 24)).rejects.toThrow('DEVICE_TERMINAL_STALE');
   await expect(call(DEVICE_TERMINAL.START, cloudWin, cloud.generation, 0, 24)).rejects.toThrow('INVALID_PARAMS');
 
@@ -228,31 +215,26 @@ it('focuses the open window for the same device, keeps one hidden window for reu
   call(DEVICE_TERMINAL.PRESENTED, win);
   const first = call(DEVICE_TERMINAL.STATE, win);
   await call(DEVICE_TERMINAL.START, win, first.generation, 80, 24);
-  // A ready alias keeps one hidden, unbound spare in the background.
   await vi.waitFor(() => expect(live()).toHaveLength(2));
   const spare = fixture.windows[1];
 
   await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud (renamed)' });
-  // The device keeps its window and session.
   expect(fixture.windows.filter((w) => w.isVisible())).toEqual([win]);
   expect(call(DEVICE_TERMINAL.STATE, win)).toMatchObject({ generation: first.generation, target: { name: 'Cloud (renamed)' } });
   expect(fixture.spawns[0].pty.killed).toBe(false);
 
-  // Closing ends the ssh process. A spare already waits, so this window is released, not kept hidden.
   win.emit('close', { preventDefault: () => {} });
   expect(fixture.spawns[0].pty.killed).toBe(true);
   expect(win.isDestroyed()).toBe(true);
   fire(DEVICE_TERMINAL.WRITE, win, first.generation, 'late\r');
   expect(fixture.spawns[0].pty.written).toEqual([]);
 
-  // The next device takes the spare (a new spare is prepared behind it).
   await manager!.open(mainSender, { deviceId: 'mac', name: 'Mac' });
   expect(call(DEVICE_TERMINAL.STATE, spare).target).toMatchObject({ deviceId: 'mac' });
   call(DEVICE_TERMINAL.READY, spare);
   call(DEVICE_TERMINAL.PRESENTED, spare);
   expect(spare.isVisible()).toBe(true);
 
-  // Taking the spare prepared a new one, so this window is released too: one hidden, unbound window remains.
   await vi.waitFor(() => expect(live()).toHaveLength(2));
   spare.emit('close', { preventDefault: () => {} });
   expect(spare.isDestroyed()).toBe(true);
@@ -264,7 +246,6 @@ it('focuses the open window for the same device, keeps one hidden window for reu
 it('keeps the hidden spare only while some device is reachable over ssh', async () => {
   setup();
   const live = () => fixture.windows.filter((w) => !w.isDestroyed());
-  // Access that becomes ready after start prepares the spare.
   fixture.aliases.set('cloud', 'cindy-singapore');
   hostsChanged();
   await vi.waitFor(() => expect(live()).toHaveLength(1));
@@ -273,7 +254,6 @@ it('keeps the hidden spare only while some device is reachable over ssh', async 
   await call(DEVICE_TERMINAL.START, win, call(DEVICE_TERMINAL.STATE, win).generation, 80, 24);
   await vi.waitFor(() => expect(live()).toHaveLength(2));
 
-  // No device is reachable any more: the hidden spare is released, the open window keeps its session.
   fixture.aliases.clear();
   hostsChanged();
   await vi.waitFor(() => expect(live()).toEqual([win]));
@@ -297,6 +277,26 @@ it('hides a closed window for reuse when no spare waits', async () => {
   expect(fixture.windows).toEqual([win]);
   expect(call(DEVICE_TERMINAL.STATE, win).target).toMatchObject({ deviceId: 'mac' });
   expect(win.isVisible()).toBe(true);
+});
+
+it('does not prewarm or keep hidden spare windows when enableSpareReplenish is false', async () => {
+  setup({ enableSpareReplenish: false });
+  fixture.aliases.set('cloud', 'cindy-singapore');
+  await manager!.syncSpare();
+  hostsChanged();
+  await Promise.resolve();
+  expect(fixture.windows).toHaveLength(0);
+
+  await manager!.open(mainSender, { deviceId: 'cloud', name: 'Cloud' });
+  expect(fixture.windows).toHaveLength(1);
+  const win = fixture.windows[0];
+  call(DEVICE_TERMINAL.READY, win);
+  call(DEVICE_TERMINAL.PRESENTED, win);
+  expect(win.isVisible()).toBe(true);
+
+  win.emit('close', { preventDefault: () => {} });
+  expect(win.isDestroyed()).toBe(true);
+  expect(fixture.windows).toHaveLength(1);
 });
 
 it.each([

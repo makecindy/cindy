@@ -80,8 +80,6 @@ describe('newMakerWorktreeBranchPreferenceCache', () => {
       sourceBranch: 'feature/persisted',
     });
 
-    // Simulate the lazy electron-store instance being rebuilt after Desktop
-    // main-process restart while the on-disk backing data remains.
     _setNewMakerWorktreeBranchPreferenceStoreForTest(null);
 
     expect(getNewMakerWorktreeBranchPreference('/tmp/repo-a')).toEqual(first);

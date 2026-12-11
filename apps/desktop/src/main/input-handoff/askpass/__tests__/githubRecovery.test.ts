@@ -3,8 +3,6 @@ import type { InstalledGhost } from '../../../../shared/ghost.js';
 import { createGithubAuthRecovery, type GithubAuthRecoveryDeps } from '../githubRecovery.js';
 import type { AuthRecoveryRequest } from '../host.js';
 
-// Unit: recovery entry + real visibility policy. Old askpass always opened the
-// credential flow; these fixtures cover unavailable connections and in-flight changes.
 const request: AuthRecoveryRequest = {
   sessionId: 'task', prompt: "Username for 'https://github.com': ",
   asker: { program: 'git', command: 'git push origin main', gitOrigin: 'https://github.com' },

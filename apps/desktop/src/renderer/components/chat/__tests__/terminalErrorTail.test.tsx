@@ -19,9 +19,6 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({
   useCodexRuntimeRoute: () => ({ authInjection: 'env-key' }),
 }));
 
-// #10744, unit/jsdom: existing banner tests start with an already selected error.
-// Exercise real DB-row projection + tail selection + the recovery component for
-// the missing input: user, reconnect timeout, agent_switch, with no assistant output.
 const raw = 'The model connection has been retrying for 120s without making progress; the turn was interrupted automatically.';
 function restoredRows(): ChatMessage[] {
   const row = (clientId: string, role: Message['role'], content: unknown, time: number): Message => ({
@@ -72,13 +69,24 @@ describe('terminal error tail across noninteractive boundaries', () => {
     expect(findErrorTailMessage([...messages, progress, messages.at(-1)!])).toBeNull();
   });
 
+  it('keeps an IM dispatch diagnostic visible without resuming an older request', () => {
+    const [diagnostic] = makerChatStore.__mapServerMessagesForTest([{
+      id: 'dispatch', clientId: 'dispatch', sessionId: 'terminal-tail', role: 'error',
+      content: { message: 'Resend in chat', reason: 'unknown_startup_failure', diagnosticOnly: true },
+      createdAt: new Date().toISOString(),
+    } as Message]);
+    expect(diagnostic).toMatchObject({ role: 'error', content: 'Resend in chat', diagnosticOnly: true });
+    const messages = [...restoredRows(), diagnostic!];
+    expect(findErrorTailMessage(messages)).toBeNull();
+    expect(findDismissedErrorTailMessage(messages, 'dispatch')).toBeNull();
+  });
+
   it('does not scan past dismissed or disposed failures to revive an older error', () => {
     const messages = restoredRows();
     const earlier = { ...messages[1]!, clientId: 'earlier' };
     const dismissed = messages.map(message => message.role === 'error' ? { ...message, errorDismissed: true } : message);
     expect(findErrorTailMessage([earlier, ...dismissed])).toBeNull();
     expect(findErrorTailMessage([earlier, ...messages], 'timeout')).toBeNull();
-    // The closed failure still ends the task, so its history card keeps a retry entry.
     expect(findDismissedErrorTailMessage([earlier, ...dismissed])?.clientId).toBe('timeout');
     expect(findDismissedErrorTailMessage([earlier, ...messages], 'timeout')?.clientId).toBe('timeout');
     expect(findDismissedErrorTailMessage(messages)).toBeNull();

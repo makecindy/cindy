@@ -1,49 +1,22 @@
-/**
- * libraryBinding.ts — Library 自定义存储位置的持久 binding(2026-08-20 定案)。
- * ---------------------------------------------------------------------------
- * 装入确认框「更改…」/设置页随时迁移都由**宿主**发起,裁决结果落 owner-scoped
- * `libraries-binding.json`(与 pick-grants 同族:用户亲选事实,卸载/重装不清);
- * 插件永远接触不到该文件,也拿不到其中任何绝对路径。
- *
- * 漂移纪律(fail closed,绝不当空库):
- *   - realpath(root) 解析失败 → disk-missing(外接盘拔出/目录被删);
- *   - 解析成功但与授权快照不符(路径变了,或 grant 时记录了有效文件 identity
- *     而现在对不上——目录被删后原地重建)→ binding-moved,要求用户重新确认,
- *     绝不静默跟随到新目标。
- *   - identity 在 Windows 上不可靠(st_ino 多为 0):ino 为 0 时跳过 identity
- *     比对,只比路径字符串——「同路径删后重建」在 Windows 检不出来,这是已知
- *     平台限制,如实记入方案文档,不假装已覆盖。
- *
- * 与 dir/save_dir 一次性票据**不共享存储、不共享校验入口**:十分钟内存票据
- * 升级不成持久授权,持久授权也不借票据通道。
- */
-
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
 
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 
 export function isLibraryOwnerId(value: unknown): value is string {
   return isPluginInstanceKey(value) || isArchiveInstanceKey(value);
 }
 
-/** 单个插件的自定义位置记录。 */
 export interface LibraryBindingRecord {
-  /** 用户所选父目录(裁决时刻的 canonical realpath)。 */
   root: string;
-  /** 授权快照:realpath(root) @grant;打开时重解比对。 */
   realPathAtGrant: string;
-  /** grant 时刻根目录的文件 identity(dev/ino);ino=0 视为「平台不提供」。 */
   identity: { dev: number; ino: number } | null;
   grantedAt: number;
-  /** 每次重新绑定递增;迁移切换时原子写入。 */
   generation: number;
-  /**
-   * false = 授权后尚未成功建出 `<parent>/<ghostId>`。缺省/true = 已经建过,
-   * ghost 子目录 MISSING 时不得空库重建。旧文件无此字段按已建过处理。
-   */
   libraryReady?: boolean;
 }
 
@@ -94,7 +67,7 @@ function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is {
     (identity.ino > 0 || (allowZeroInode && identity.ino === 0));
 }
 
-function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
+export function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Partial<LibraryBindingRecord>;
   return typeof record.root === 'string' && path.isAbsolute(record.root) &&
@@ -105,16 +78,16 @@ function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
     (record.libraryReady === undefined || typeof record.libraryReady === 'boolean');
 }
 
-async function readLibraryMeta(root: string): Promise<Record<string, unknown> | null> {
+const LIBRARY_META_MAX_BYTES = 64 * 1024;
+
+async function readLibraryMeta(root: string, noFollowFlag?: number | null): Promise<Record<string, unknown> | null> {
   const file = path.join(root, '.cindy-library', 'meta.json');
-  let raw: string;
-  try {
-    raw = await fs.promises.readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !fs.existsSync(root)) return null;
-    throw error;
+  const read = await readBoundedSettingsFileStrict(file, LIBRARY_META_MAX_BYTES, { noFollowFlag });
+  if (read.kind === 'missing') {
+    if (!fs.existsSync(root)) return null;
+    throw Object.assign(new Error('library meta is unavailable'), { code: 'ENOENT' });
   }
-  const meta: unknown = JSON.parse(raw);
+  const meta: unknown = JSON.parse(read.text);
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
       (meta as { version?: unknown }).version !== 1 ||
       typeof (meta as { createdAt?: unknown }).createdAt !== 'number' ||
@@ -124,44 +97,95 @@ async function readLibraryMeta(root: string): Promise<Record<string, unknown> | 
   return meta as Record<string, unknown>;
 }
 
-export async function assertLibraryMetaOwner(root: string, ownerId: string): Promise<void> {
+export async function assertLibraryMetaOwner(root: string, ownerId: string, priorOwner?: string): Promise<void> {
   if (!isLibraryOwnerId(ownerId)) throw new Error('library owner id is invalid');
   const meta = await readLibraryMeta(root);
-  if (meta && meta.ghostId !== ownerId) throw new Error('library meta belongs to a different plugin');
+  if (meta && meta.ghostId !== ownerId && meta.ghostId !== priorOwner) throw new Error('library meta belongs to a different plugin');
 }
 
-export async function relocateLibraryMetaOwner(
-  root: string, fromId: string, toId: string, assertCurrent: () => void = () => {},
-  options: { clearOrphaned?: boolean } = {},
-): Promise<boolean> {
-  if (!isLibraryOwnerId(fromId) || !isLibraryOwnerId(toId)) {
-    throw new Error('library meta relocate ids are invalid');
-  }
-  const meta = await readLibraryMeta(root);
-  assertCurrent();
-  if (!meta) return false;
-  const owner = meta.ghostId;
-  const clearOrphaned = options.clearOrphaned === true && meta.orphaned !== undefined;
-  if (owner === toId && !clearOrphaned) return false;
-  if (owner !== fromId && owner !== toId) throw new Error('library meta belongs to a different plugin');
-  const next: Record<string, unknown> = { ...meta, ghostId: toId };
-  if (clearOrphaned) delete next.orphaned;
-  const file = path.join(root, '.cindy-library', 'meta.json');
+async function writeLibraryMetadata(
+  file: string,
+  value: Record<string, unknown>,
+  assertCurrent: () => void,
+  assertMetaUnchanged: () => Promise<void>,
+): Promise<void> {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
+    assertCurrent();
     const handle = await fs.promises.open(temporary, 'wx', 0o600);
     try {
-      await handle.writeFile(JSON.stringify(next), 'utf8');
+      assertCurrent();
+      await handle.writeFile(JSON.stringify(value), 'utf8');
+      assertCurrent();
       await handle.sync();
+      assertCurrent();
     } finally {
       await handle.close();
     }
+    await assertMetaUnchanged();
     assertCurrent();
     await fs.promises.rename(temporary, file);
     await syncDirectory(path.dirname(file));
   } finally {
     await fs.promises.rm(temporary, { force: true });
   }
+}
+
+export async function relocateLibraryMetaOwner(
+  root: string, fromId: string, toId: string, assertCurrent: () => void = () => {},
+  options: { clearOrphaned?: boolean; noFollowFlag?: number | null } = {},
+): Promise<boolean> {
+  if (!isLibraryOwnerId(fromId) || !isLibraryOwnerId(toId)) {
+    throw new Error('library meta relocate ids are invalid');
+  }
+  const meta = await readLibraryMeta(root, options.noFollowFlag);
+  assertCurrent();
+  if (!meta) return false;
+  const owner = meta.ghostId as string;
+  const metaCreatedAt = meta.createdAt as number;
+  const clearRequested = options.clearOrphaned === true;
+  if (owner !== fromId && owner !== toId) throw new Error('library meta belongs to a different plugin');
+  const metaDir = path.join(root, '.cindy-library');
+  const assertMetaUnchanged = async (): Promise<void> => {
+    assertCurrent();
+    const current = await readLibraryMeta(root, options.noFollowFlag);
+    if (!isDeepStrictEqual(current, meta)) {
+      throw Object.assign(new Error('library meta changed during relocation'), { code: 'LIBRARY_META_CHANGED' });
+    }
+  };
+  const targetState = libraryOrphanStateFile(metaDir, toId, metaCreatedAt);
+
+  if (owner === toId) {
+    if (!clearRequested) return false;
+    const current = await readEffectiveLibraryOrphanedStrict(metaDir, {
+      ghostId: owner, createdAt: metaCreatedAt, orphaned: meta.orphaned,
+    }, { noFollowFlag: options.noFollowFlag });
+    assertCurrent();
+    if (!current) return false;
+    await writeLibraryMetadata(targetState, {
+      version: 1, ghostId: toId, metaCreatedAt, state: 'cleared', at: Date.now(),
+    }, assertCurrent, assertMetaUnchanged);
+    return true;
+  }
+
+  const effective = clearRequested
+    ? undefined
+    : await readEffectiveLibraryOrphanedStrict(metaDir, {
+      ghostId: owner, createdAt: metaCreatedAt, orphaned: meta.orphaned,
+    }, { noFollowFlag: options.noFollowFlag });
+  assertCurrent();
+  const next: Record<string, unknown> = { ...meta, ghostId: toId };
+  if (clearRequested || !effective) delete next.orphaned;
+  else next.orphaned = effective;
+  await writeLibraryMetadata(targetState, {
+    version: 1,
+    ghostId: toId,
+    metaCreatedAt,
+    ...(!clearRequested && effective
+      ? { state: 'orphaned', at: effective.at, name: effective.name }
+      : { state: 'cleared', at: Date.now() }),
+  }, assertCurrent, assertMetaUnchanged);
+  await writeLibraryMetadata(path.join(metaDir, 'meta.json'), next, assertCurrent, assertMetaUnchanged);
   return true;
 }
 
@@ -171,11 +195,8 @@ export type LibraryLocationResolution =
   | { kind: 'custom'; root: null; drift: 'binding-moved' | 'disk-missing'; record: LibraryBindingRecord };
 
 export interface LibraryBindingDeps {
-  /** owner-scoped libraries-binding.json 的绝对路径(生产注入;测试 tmpdir)。 */
   getFile(): string;
-  /** 宿主受管根列表(userData、owners 树等):自定义库根不得落在其内。 */
   getManagedRoots(): string[];
-  /** 系统默认库根(无 binding 时的解析结果)。 */
   getDefaultRoot(ghostId: string): string;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
@@ -184,23 +205,18 @@ export interface LibraryBindingDeps {
   now?(): number;
 }
 
-/** 候选位置校验失败(独立类型,便于 setBinding 返回值判别收窄)。 */
 export type LocationValidationFailure = {
   ok: false;
   errorCode: 'PATH_INVALID' | 'LIBRARY_UNAVAILABLE' | 'DISK_FULL';
-  /** 中文诊断文案(日志与无 i18n 的调用方兜底);界面展示先经 toLibraryValidationMessage 翻译。 */
   message: string;
-  /** 有对应多语言文案的失败原因;界面按它取 i18n key,不直接展示 message。 */
   reason?: LibraryLocationFailureReason;
 };
 
-/** 候选位置失败原因 → 多语言 key(renderer common.json,main 的 t 与 renderer 共用同一份)。 */
 export const LIBRARY_LOCATION_REASON_KEYS = {
   NO_FILE_IDENTITY: 'settings.ghosts.library.noFileIdentity',
 } as const;
 export type LibraryLocationFailureReason = keyof typeof LIBRARY_LOCATION_REASON_KEYS;
 
-/** 给界面的失败文案:有 reason 时按当前界面语言翻译,否则沿用 message。 */
 export function toLibraryValidationMessage(
   failure: Pick<LocationValidationFailure, 'message' | 'reason'>,
   translate: (key: string) => string,
@@ -208,12 +224,10 @@ export function toLibraryValidationMessage(
   return failure.reason ? translate(LIBRARY_LOCATION_REASON_KEYS[failure.reason]) : failure.message;
 }
 
-/** 候选位置校验结果:ok 时可能带云盘等警告(允许但必须向用户如实展示)。 */
 export type LocationValidation =
   | { ok: true; libraryRoot: string; warnings: string[] }
   | LocationValidationFailure;
 
-/** 已知云同步目录特征(路径子串,大小写不敏感;命中 → 强警告,不阻断)。 */
 const CLOUD_SYNC_MARKERS = ['mobile documents', 'dropbox', 'onedrive', 'icloud', 'google drive', 'googledrive'];
 
 function foldCasePath(p: string): string {
@@ -226,14 +240,6 @@ function isInsideDir(base: string, target: string): boolean {
   return t === b || t.startsWith(b + path.sep);
 }
 
-/**
- * 候选位置校验:可写探针、受管根排斥(**realpath 后比较**——用户经 symlink/
- * junction 指进数据区时词法路径看不出来,review:先 realpath 再排斥)、
- * 网络盘拒绝(Windows UNC)、云同步目录强警告、剩余空间检查。candidate 是
- * **用户所选父目录**;实际库根 = `<candidate>/<ghostId>`。
- * allowInsideManagedRoot 仅供**迁回系统默认位置**的内部路径使用——默认根本来
- * 就在数据区内,那不是用户自选,不受该排斥约束。
- */
 export async function validateLibraryCandidateLocation(req: {
   candidate: string;
   ghostId: string;
@@ -245,26 +251,21 @@ export async function validateLibraryCandidateLocation(req: {
   if (typeof candidate !== 'string' || candidate.length === 0 || !path.isAbsolute(candidate)) {
     return { ok: false, errorCode: 'PATH_INVALID', message: '目录必须是绝对路径' };
   }
-  // Windows UNC(\\server\share)按网络盘拒:映射盘符检测需要 Win32 API,
-  // v1 不假装覆盖(方案文档记录为已知限制)。
   if (candidate.startsWith('\\\\')) {
     return { ok: false, errorCode: 'PATH_INVALID', message: '不支持网络位置(UNC);请选择本机目录——SQLite 放在网络盘会损坏' };
   }
   const libraryRoot = path.join(candidate, ghostId);
   if (req.allowInsideManagedRoot !== true) {
-    // 受管根比较先各自 realpath:词法路径挡不住「symlink 指进数据区」。
     let realCandidate = candidate;
     try {
       realCandidate = await fs.promises.realpath(candidate);
     } catch {
-      /* 尚不存在:可写探针阶段会建出来再失败 */
     }
     for (const managed of deps.getManagedRoots()) {
       let realManaged = managed;
       try {
         realManaged = await fs.promises.realpath(managed);
       } catch {
-        /* 受管根本身不存在(未登录早期)按词法比较 */
       }
       if (isInsideDir(realManaged, path.join(realCandidate, ghostId)) || isInsideDir(managed, libraryRoot)) {
         return { ok: false, errorCode: 'PATH_INVALID', message: '所选目录位于 Cindy 管理的数据区内;请选择其它位置' };
@@ -272,8 +273,6 @@ export async function validateLibraryCandidateLocation(req: {
     }
   }
   const warnings: string[] = [];
-  // 云盘特征匹配在**所有平台**都做小写比对(foldCasePath 只折 win32,路径
-  // 比较用;Linux 上 'My Dropbox Files' 也要能命中 'dropbox')。
   const foldedLower = candidate.toLowerCase();
   for (const marker of CLOUD_SYNC_MARKERS) {
     if (foldedLower.includes(marker)) {
@@ -281,8 +280,6 @@ export async function validateLibraryCandidateLocation(req: {
       break;
     }
   }
-  // 可写探针与文件 ID 探测:创建临时文件并用 bigint stat 确认磁盘提供非零文件 ID
-  // (与 libraryVault 读路径 fail-closed 口径对齐),关闭后删除(目录可能尚不存在 → mkdir 该父目录)。
   let probeIno: bigint;
   try {
     await fs.promises.mkdir(candidate, { recursive: true });
@@ -331,18 +328,14 @@ export async function validateLibraryCandidateLocation(req: {
   return { ok: true, libraryRoot, warnings };
 }
 
-/**
- * LibraryBindingStore — owner-scoped binding 文件的读写与漂移解析。
- * 文件损坏 → 按无自定义 binding 处理(全部回落系统默认根)+ warn:插件保持
- * 可用,用户自定义位置上的数据本体不动,重新绑定即可找回——比 fail closed
- * 到全部不可用更符合「恢复的是配置,不是授权」的兜底语义。
- */
+class RelocationNeedsLock extends Error {}
+
+interface BindingFileAccess {
+  file: string;
+  lockHeld: boolean;
+}
+
 export class LibraryBindingStore {
-  /**
-   * 模块级写互斥:binding 文件是多插件共享的单文件,两个并发 IPC(装 A +
-   * 迁移 B)各做「读-改-写」会丢更新(review:并发丢更新)。跨实例共享——
-   * 同进程内所有 store(槽与设置页各建)串行化到同一条链上。
-   */
   private static writeChain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: LibraryBindingDeps) {}
@@ -351,15 +344,38 @@ export class LibraryBindingStore {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /** 读-改-写整体串行(binding 文件的单写者语义)。 */
-  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-    const next = LibraryBindingStore.writeChain.then(fn, fn);
+  private assertOwnerFile(file: string): void {
+    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+  }
+
+  private async runSerialized<T>(fn: (access: BindingFileAccess) => Promise<T>, mutates = true): Promise<T> {
+    const file = this.deps.getFile();
+    const assertOwner = () => this.assertOwnerFile(file);
+    const locked = async (): Promise<T> => {
+      assertOwner();
+      if (!mutates) {
+        try {
+          return await fn({ file, lockHeld: false });
+        } catch (error) {
+          if (!(error instanceof RelocationNeedsLock)) throw error;
+        }
+        assertOwner();
+      }
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      return withCrossProcessLock(`${file}.lock`, {
+        label: 'library-binding', waitMs: 12_000, beforeAttempt: assertOwner,
+      }, async (lock) => {
+        if (!lock.held) throw new Error('library binding file is busy');
+        return fn({ file, lockHeld: true });
+      });
+    };
+    const next = LibraryBindingStore.writeChain.then(locked, locked);
     LibraryBindingStore.writeChain = next.catch(() => {});
     return next;
   }
 
-  private async readData(strict = false): Promise<LibraryBindingFileData> {
-    const file = this.deps.getFile();
+  private async readData({ file, lockHeld }: BindingFileAccess, strict = false): Promise<LibraryBindingFileData> {
+    this.assertOwnerFile(file);
     let data: LibraryBindingFileData;
     let hasRelocation = false;
     try {
@@ -385,14 +401,15 @@ export class LibraryBindingStore {
       }
       data = { version: 1, bindings: {} };
     }
-    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+    this.assertOwnerFile(file);
+    if (data.pendingRelocation !== undefined && !lockHeld) throw new RelocationNeedsLock();
     return this.recoverRelocation(data, file);
   }
 
-  /** 原子写(tmp+rename;损坏不放大)。 */
-  private async writeData(data: LibraryBindingFileData, file = this.deps.getFile()): Promise<void> {
-    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+  private async writeData(data: LibraryBindingFileData, file: string): Promise<void> {
+    this.assertOwnerFile(file);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    this.assertOwnerFile(file);
     const tmp = `${file}.${randomUUID()}.tmp`;
     const handle = await fs.promises.open(tmp, 'wx', 0o600);
     try {
@@ -401,7 +418,7 @@ export class LibraryBindingStore {
     } finally {
       await handle.close();
     }
-    if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+    this.assertOwnerFile(file);
     await fs.promises.rename(tmp, file);
     await syncDirectory(path.dirname(file));
   }
@@ -418,6 +435,7 @@ export class LibraryBindingStore {
 
   private async recoverRelocation(data: LibraryBindingFileData, file: string): Promise<LibraryBindingFileData> {
     if (data.pendingRelocation === undefined) return data;
+    this.assertOwnerFile(file);
     const pending = data.pendingRelocation;
     if (!pending || pending.version !== 1 || pending.ownerFile !== path.resolve(file) ||
         !isLibraryOwnerId(pending.fromGhostId) || !isLibraryOwnerId(pending.toGhostId) ||
@@ -446,7 +464,7 @@ export class LibraryBindingStore {
         throw new Error('library relocation directory identity changed');
       }
     } else if (beforeCommit && isDeepStrictEqual(sourceIdentity, pending.libraryIdentity) && targetIdentity === null) {
-      if (file !== this.deps.getFile()) throw new Error('library binding owner changed');
+      this.assertOwnerFile(file);
       await fs.promises.rename(fromRoot, toRoot);
     } else if (sourceIdentity !== null || !isDeepStrictEqual(targetIdentity, pending.libraryIdentity)) {
       throw new Error('library relocation directory identity changed');
@@ -467,10 +485,6 @@ export class LibraryBindingStore {
     return data;
   }
 
-  /**
-   * 绑定(裁决后调用):先校验候选位置,再记录 realpath 快照 + identity +
-   * generation。已存在 binding 时视为重新绑定,generation 递增。
-   */
   async setBinding(
     ghostId: string,
     candidate: string,
@@ -480,7 +494,7 @@ export class LibraryBindingStore {
     if (!isLibraryOwnerId(ghostId)) {
       return { ok: false, errorCode: 'PATH_INVALID', message: 'ghostId 非法' };
     }
-    return this.runSerialized(async () => {
+    return this.runSerialized(async (access) => {
       const validation = await validateLibraryCandidateLocation({
         candidate,
         ghostId,
@@ -502,7 +516,7 @@ export class LibraryBindingStore {
           message: `无法确认目录身份(${err instanceof Error ? err.message : String(err)})`,
         };
       }
-      const data = await this.readData();
+      const data = await this.readData(access);
       const prev = data.bindings[ghostId];
       const record: LibraryBindingRecord = {
         root: candidate,
@@ -513,25 +527,24 @@ export class LibraryBindingStore {
         libraryReady: false,
       };
       data.bindings[ghostId] = record;
-      await this.writeData(data);
+      await this.writeData(data, access.file);
       this.deps.log?.info('library binding set', { ghostId, generation: record.generation });
       return { ok: true, record, warnings: validation.warnings };
     });
   }
 
-  /** 撤销授权:删除 binding(数据本体不动;迁回默认走迁移状态机)。 */
   async removeBinding(ghostId: string): Promise<void> {
-    await this.runSerialized(async () => {
-      const data = await this.readData();
+    await this.runSerialized(async (access) => {
+      const data = await this.readData(access);
       if (!(ghostId in data.bindings)) return;
       delete data.bindings[ghostId];
-      await this.writeData(data);
+      await this.writeData(data, access.file);
       this.deps.log?.info('library binding removed', { ghostId });
     });
   }
 
   getBinding(ghostId: string, opts?: { strict?: boolean }): Promise<LibraryBindingRecord | null> {
-    return this.runSerialized(async () => (await this.readData(opts?.strict)).bindings[ghostId] ?? null);
+    return this.runSerialized(async (access) => (await this.readData(access, opts?.strict)).bindings[ghostId] ?? null, false);
   }
 
   async assertCanRelocateBinding(fromGhostId: string, toGhostId: string): Promise<void> {
@@ -539,10 +552,10 @@ export class LibraryBindingStore {
       throw new Error('library relocate ids are invalid');
     }
     if (fromGhostId === toGhostId) return;
-    await this.runSerialized(async () => {
-      const data = await this.readData(true);
+    await this.runSerialized(async (access) => {
+      const data = await this.readData(access, true);
       this.assertRelocationDestination(data, fromGhostId, toGhostId);
-    });
+    }, false);
   }
 
   private assertRelocationDestination(data: LibraryBindingFileData, fromGhostId: string, toGhostId: string): void {
@@ -557,15 +570,14 @@ export class LibraryBindingStore {
     }
   }
 
-  /** Move a custom binding key after a physical instance relocate. */
   async relocateBinding(fromGhostId: string, toGhostId: string): Promise<void> {
     if (fromGhostId === toGhostId) return;
     if (!isLibraryOwnerId(fromGhostId) || !isLibraryOwnerId(toGhostId)) {
       throw new Error('library relocate ids are invalid');
     }
-    await this.runSerialized(async () => {
-      const file = this.deps.getFile();
-      const data = await this.readData(true);
+    await this.runSerialized(async (access) => {
+      const { file } = access;
+      const data = await this.readData(access, true);
       const record = data.bindings[fromGhostId];
       if (!record) return;
       this.assertRelocationDestination(data, fromGhostId, toGhostId);
@@ -590,22 +602,16 @@ export class LibraryBindingStore {
     });
   }
 
-  /** First successful custom open: persist ready without bumping generation. */
   async markLibraryReady(ghostId: string): Promise<void> {
-    await this.runSerialized(async () => {
-      const data = await this.readData();
+    await this.runSerialized(async (access) => {
+      const data = await this.readData(access);
       const rec = data.bindings[ghostId];
       if (!rec || rec.libraryReady === true) return;
       data.bindings[ghostId] = { ...rec, libraryReady: true };
-      await this.writeData(data);
+      await this.writeData(data, access.file);
     });
   }
 
-  /**
-   * 解析库根:无 binding → 系统默认;有 binding → 漂移检测(realpath 重解 +
-   * identity 比对)。漂移时返回 root:null,上层必须进入 unavailable 状态并
-   * 引导重新确认,**绝不静默跟随、绝不当空库**。
-   */
   async resolveLibraryRoot(ghostId: string): Promise<LibraryLocationResolution> {
     const record = await this.getBinding(ghostId);
     if (!record) return { kind: 'default', root: this.deps.getDefaultRoot(ghostId) };
@@ -625,7 +631,6 @@ export class LibraryBindingStore {
       record.identity.ino !== 0 &&
       (st.dev !== record.identity.dev || st.ino !== record.identity.ino)
     ) {
-      // 同路径但对象已换(删后重建):POSIX 可检出;Windows ino=0 时上方已跳过。
       return { kind: 'custom', root: null, drift: 'binding-moved', record };
     }
     return { kind: 'custom', root: path.join(realRoot, ghostId), record };

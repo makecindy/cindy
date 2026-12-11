@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "Dari “",
+    "metaSuffix": "” · Disamarkan",
+    "recordingInfo": "Hanya log koneksi/audio, tanpa chat. Maks. {{mb}} MB, {{days}} hari.",
+    "recordingStatus": "Mencatat · {{size}}",
+    "reproduceHint": "Ulangi masalah, lalu kembali dan ketuk “Sudah diulangi, unggah”",
+    "estimateSize": "Sekitar {{size}} KB",
+    "recent": "30 menit terakhir",
+    "all": "Semua ({{days}} hari)",
+    "reproducedUpload": "Sudah diulangi, unggah",
+    "autoClose": "Hentikan pencatatan otomatis setelah 24 jam",
+    "noUpload": "Jangan unggah",
+    "noThanks": "Nanti saja",
+    "enable": "Aktifkan pencatatan",
+    "upload": "Unggah",
+    "working": "Menyiapkan…",
+    "uploading": "Mengunggah…",
+    "sending": "Mengirim ke tugas…",
+    "failed": "Tidak dapat menyelesaikan. Coba lagi.",
+    "retry": "Coba lagi",
+    "messageRecent": "Log diagnostik ponsel (30 menit terakhir)",
+    "messageAll": "Log diagnostik ponsel (semua catatan)",
+    "messageSinceEnabled": "Log diagnostik ponsel (sejak pencatatan dimulai)",
+    "fileName": "Log diagnostik ponsel {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Pasang",
     "installSourceUnverified": "Komputer ini tidak membagikan repositori untuk lokapasar kustom ini, jadi pemasangan tidak dapat dilakukan dari ponselmu. Kamu bisa memperbarui Cindy di komputer tersebut, menyegarkan lokapasar ini, dan meminta Agent mencoba lagi; di sini kamu hanya bisa menolaknya. Untuk memasang, konfirmasikan di komputer.",
@@ -17,9 +42,9 @@
     "kind": "Konfirmasi izin",
     "deny": "tolak",
     "denyAccessibility": "Tolak permintaan izin",
-    "alwaysAllow": "Selalu izinkan untuk sesi ini",
-    "alwaysAllowAccessibility": "Selalu izinkan permintaan izin untuk sesi ini",
-    "alwaysAllowConfirm": "Konfirmasi izinkan untuk sesi ini",
+    "alwaysAllow": "Selalu izinkan untuk tugas ini",
+    "alwaysAllowAccessibility": "Selalu izinkan permintaan izin untuk tugas ini",
+    "alwaysAllowConfirm": "Konfirmasi izinkan untuk tugas ini",
     "allowOnce": "Izinkan sekali",
     "allowOnceAccessibility": "Izinkan permintaan izin sekali",
     "allowOnceConfirm": "Konfirmasi izinkan sekali",
@@ -38,7 +63,13 @@
       "auto": "Tindakan disetujui oleh model AI sehingga bisa perlu menunggu lebih lama; kamu mengonfirmasi saat diperlukan.",
       "bypass": "Tindakan rutin diizinkan langsung, termasuk berkas di luar ruang kerja dan perintah jaringan.",
       "plan": "Hanya menganalisis dan merencanakan, tanpa mengubah berkas."
-    }
+    },
+    "trustShareTitle": "Percayai {{name}}",
+    "trustShareTitleWithProvider": "Percayai {{name}} ({{provider}})",
+    "trustShareScope": "Berlaku untuk berbagi ini di komputer tugas agar konfirmasi berikutnya dilewati.",
+    "trustShareAction": "Percayai & izinkan",
+    "trustShareConfirm": "Ketuk lagi untuk percaya & izinkan",
+    "trustShareAccessibility": "Percayai berbagi dari {{name}} ini dan izinkan"
   },
   "planMode": {
     "label": "Mode rencana",
@@ -171,6 +202,10 @@
     "fallback": {
       "title": "Permintaan jarak jauh perlu ditangani",
       "label": "Permintaan"
+    },
+    "phone_diagnostics": {
+      "title": "Log diagnostik ponsel",
+      "label": "Diagnostik"
     },
     "input_handoff": {
       "title": "Perlu serah terima input",

@@ -1,4 +1,3 @@
-/** Messages between Electron main and the speaker-gate worker thread. */
 export type SpeakerWorkerRequest =
   | { id: number; op: 'init'; vadModel: string; embeddingModel: string }
   | { id: number; op: 'vad-reset'; session: string }

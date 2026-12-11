@@ -1,8 +1,3 @@
-/**
- * 供应商分享受邀者的 Claude Code 请求(带路由令牌)只能经分享的那一个供应商、用它提供的模型。
- * 别的模型(包括本机其它供应商、订阅前缀模型)本地拒绝，不按模型推断改道，也不落默认网关；
- * 令牌无效或已撤销时拒绝。不带令牌的本机用户请求路由不变。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn() }));
@@ -87,9 +82,6 @@ async function statusOf(decision: RoutingDecision | null): Promise<number | unde
   return status;
 }
 
-// Unit / provider-groups §6.1: an explicit proxy scope refusal must remain
-// distinguishable from a member losing a model, including Claude and Pi.
-// Existing tests checked only HTTP status, missing the recovery consequence.
 async function expectScopeRefusal(decision: RoutingDecision | null, code = 'shared_provider_only'): Promise<void> {
   let status = 0;
   let body = '';
@@ -170,8 +162,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     expect(decision?.headerDelete).toContain(GUEST_ROUTE_HEADER);
   });
 
-  // Unit / provider-groups §6.1: token validation alone covered stale bindings,
-  // not a provider change between the async catalog check and final routing.
   it('stops group recovery when an admitted guest request finds a different session provider', async () => {
     const { token } = registerGuestProviderRoute('guest-session', 'shared-a');
     const request = () => Promise.resolve(transform(
@@ -180,8 +170,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     setSessionProvider('guest-session', 'other-b');
     expect(await statusOf(await request())).toBe(401);
     setSessionProvider('guest-session', 'shared-a');
-    // The real pending-switch read is after token/model admission and before
-    // the final provider check. Inject only the intervening binding change.
     setPendingCredentialSwitchReader(sessionId => {
       setSessionProvider(sessionId, 'other-b');
       return undefined;
@@ -229,7 +217,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     expect(getSessionProvider('guest-session')).toBeNull();
   });
 
-  // The catalog offers this model, but each person's current grant must remain the authority.
   it('isolates model grants for two people and enforces revocation on the next proxy request', async () => {
     let allowed = true;
     const first = registerGuestProviderRoute('first-person', 'shared-a', () => allowed);
@@ -243,9 +230,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     expect(await statusOf(await request(first.token))).toBe(403);
   });
 
-  // Unit regression for review 4327117965: the real proxy must return 403 when
-  // only the other catalog profile is granted. Existing coverage had one model
-  // with a compatible [1m] wire alias, never two independently authorized entries.
   it.each([
     ['shared-model', 'shared-model[1m]'],
     ['shared-model[1m]', 'shared-model'],
@@ -290,7 +274,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
   it('refuses a guest Pi request whose token belongs to another provider', async () => {
     registerGuestProviderRoute('pi-guest', 'shared-a');
     const disposeRoot = registerPiProxySession('pi-guest', 'root-token', () => 'shared-a');
-    // 假设子代理令牌被签发给了本机的其它供应商：受邀者守门仍然拒绝。
     const disposeChild = registerPiProxySession('pi-guest', 'child-token', () => 'other-b', { scope: 'subagent-route' });
     try {
       const foreign = await Promise.resolve(transform({ model: 'other-model' }, ctxWith({
@@ -317,8 +300,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     }
   });
 
-  // Unit through the actual Pi request router. The source policy sees the
-  // logical Pi ID; the private route must still match its own authenticated token.
   it.each(['guest', 'owner'])('routes only the leased Pi Key and exact model for %s', async trust => {
     const session = 'pool-pi';
     const wire = 'shared-model';
@@ -363,9 +344,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     } finally { lease(); dispose(); disposeChild(); grant.release(); }
   });
 
-  // Unit / PR #12818: inspect the dispatch gate returned for a normal hosted
-  // Pi request. Admission checks alone do not cover changes after routing.
-  // Only change in-memory state and call the gate; never forward a stale request.
   it.each([
     'token closed', 'token replaced', 'token provider changed',
     'grant revoked', 'grant replaced', 'model permission removed',
@@ -433,8 +411,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     }
   });
 
-  // A loopback mismatch alone is not evidence of shared scope. Only a live
-  // guest binding makes this the same scope family as the child-token refusal.
   it.each(['guest', 'owner'])('classifies a Pi token/provider mismatch for %s without changing its rejection', async trust => {
     if (trust === 'guest') registerGuestProviderRoute('pi-mismatch', 'shared-a');
     else setSessionProvider('pi-mismatch', 'shared-a');
@@ -460,9 +436,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     } finally { dispose(); }
   });
 
-  // Unit regression for #6592 / provider-sharing §12: the production routing transform must
-  // deny an ungranted Pi model before any upstream/native handler. Earlier coverage only
-  // changed providers. Minimal failure: two models at one provider, only the first granted.
   it.each(['guest', 'owner'].flatMap(trust => ['shared-a', 'openai', 'xai', 'xd'].map(providerId => ({ trust, providerId }))))('rechecks live Pi model grants for $trust $providerId root and child routes', async ({ trust, providerId }) => {
     const models = getActiveCatalog().providers.find(provider => provider.id === providerId)!.models.pi!;
     const [first, second] = models.filter(model => !model.disabled);
@@ -505,7 +478,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
         'x-cindy-pi-session-token': 'root-token',
         'x-cindy-pi-provider-id': providerId,
       }), url: `/v1beta/models/${encodeURIComponent(first.id)}:streamGenerateContent` };
-      // A URL naming an allowed model cannot hide a different/opaque subscription body.
       expect(await statusOf(await transform({ model: wireId(second.id) }, forgedPath))).toBe(403);
       expect(await statusOf(await transform(undefined, forgedPath))).toBe(403);
       if (providerId === 'xd') {
@@ -513,21 +485,17 @@ describe('Claude proxy routing for shared-provider guests', () => {
           ...forgedPath, url: `/v1beta/models/${encodeURIComponent(second.id)}:streamGenerateContent`,
         }))).toBe(403);
       }
-      // A live change must revoke the old model and allow the newly granted model without restart.
       allowedModel = second.id;
       for (const token of ['root-token', 'child-token']) {
         expect(await statusOf(await request(first.id, token))).toBe(403);
         await expectAllowed(await request(second.id, token));
       }
-      // Local Pi is independent of restrictions on guests sharing the same provider.
       await expectAllowed(await request(first.id, 'local-token', 'local-pi'));
     } finally {
       for (const dispose of disposers) dispose();
     }
   });
 
-  // Remote Pi's native ChatGPT adapter sends zstd. The proxy cannot read body.model
-  // until the native handler decodes it; an empty parsed body is not an empty model.
   it.each(['guest', 'owner'])('routes $0 compressed Pi subscription requests to the decoding handler', async trust => {
     const model = 'chatgpt/gpt-6.1-sol';
     const binding = trust === 'guest'
@@ -562,8 +530,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     } finally { dispose(); }
   });
 
-  // Regression #12818: an authenticated hosted Pi child shares the parent's
-  // business session ID, not its pooled credential or its model grant.
   it('keeps an authorized owner child independent of a live parent Key reservation', async () => {
     const session = 'owner-pooled-parent';
     let childAllowed = true;
@@ -613,9 +579,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     } finally { root(); child(); sameKey(); releasePool(); grant.release(); setMergedProviderPoolResolver(null); }
   });
 
-  // Unit regression for review 4328205893 / provider-sharing §12. Pi coverage
-  // missed CC's per-request provider inference. A hosted child must use
-  // the actual custom/subscription provider's live grant, not its parent's.
   it.each(['implicit', 'subscription'])('authorizes the resolved Claude child provider on the %s route', async (routeKind) => {
     const childProvider = routeKind === 'implicit' ? 'other-b' : 'xai';
     const parentProvider = routeKind === 'implicit' ? 'xai' : 'xd';
@@ -628,7 +591,6 @@ describe('Claude proxy routing for shared-provider guests', () => {
     else expect(await statusOf(await request())).toBe(204);
     childAllowed = false;
     expect(await statusOf(await request())).toBe(403);
-    // Granting only the parent cannot authorize a request routed elsewhere.
     bindHostedSessionProvider('owner-parent', parentProvider, providerId => providerId === parentProvider);
     expect(await statusOf(await request())).toBe(403);
   });

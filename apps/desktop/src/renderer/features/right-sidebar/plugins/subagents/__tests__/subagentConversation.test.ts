@@ -32,7 +32,6 @@ describe('buildSubagentConversation', () => {
     expect(conversation.system.map((item) => item.id)).toEqual(['b']);
   });
 
-  // Unit — a parallel overview may contain the same native tool id in both threads.
   it('pairs tool results within the child that executed the call', () => {
     const tool = (id: string, childId: string, toolPhase: 'start' | 'end') =>
       entry({ id, childId, role: 'tool', toolPhase, toolCallId: '1', content: id });
@@ -117,9 +116,6 @@ describe('buildSubagentConversation', () => {
   });
 
   it('folds a legacy phase-less tool entry body behind the card instead of into its header', () => {
-    // Older device-link hosts serialize the whole harness event into `content`.
-    // It must land in the expandable body, or the row is an unreadable truncated
-    // one-liner with nothing to open.
     const conversation = buildSubagentConversation([
       entry({ id: 'legacy', role: 'tool', toolName: 'read', content: '{"type":"tool_execution_start"}' }),
     ]);
