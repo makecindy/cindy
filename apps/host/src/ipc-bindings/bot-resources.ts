@@ -41,24 +41,22 @@ async function readOwnerLinkedProjects(profileDir: string, ownerId: string, botI
   const name = 'workbench.json';
   const parts = [...path.relative(profile, directory).split(path.sep), name];
   const flags = constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0);
-  const root = await open(profile, flags);
+  const profileHandle = await open(profile, flags);
   try {
-    const buddy = await open(directory, flags);
+    const originalBuddyHandle = await open(directory, flags);
     try {
-      // Anchor both the account traversal and the original buddy directory across replacement.
-      // Read through the very descriptor compared by both proofs; never reopen by pathname.
       const { attestOpenFileWithinDirectory } = await import('../../../../packages/lizi-im/src/feishu/outbound.js');
       const bytes = await readBoundedFileNoFollow(path.join(directory, name), MAX_WORKBENCH_BYTES, {
         nonBlocking: true, rejectHardLinks: true,
-        attestOpenFile: async fd => await attestOpenFileWithinDirectory(fd, root.fd, parts)
-          && await attestOpenFileWithinDirectory(fd, buddy.fd, [name]),
+        attestOpenFile: async fileDescriptor => await attestOpenFileWithinDirectory(fileDescriptor, profileHandle.fd, parts)
+          && await attestOpenFileWithinDirectory(fileDescriptor, originalBuddyHandle.fd, [name]),
       });
       const store = bytes && normalizeLinkedProjectStore(JSON.parse(bytes.toString('utf8')));
       if (store) return store.directories;
-    } finally { await buddy.close(); }
+    } finally { await originalBuddyHandle.close(); }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-  } finally { await root.close(); }
+  } finally { await profileHandle.close(); }
   throwIpcError('PRECONDITION_FAILED', 'Buddy project metadata could not be safely read');
 }
 
