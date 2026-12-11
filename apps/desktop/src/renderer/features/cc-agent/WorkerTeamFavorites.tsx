@@ -17,6 +17,7 @@ import {
   saveOrcaTeamFavorite,
   subscribeOrcaTeamFavorites,
   type OrcaTeamFavorite,
+  type OrcaTeamFavoriteMember,
   type OrcaTeamFavoriteWriteResult,
 } from '@/state/orcaTeamFavorites';
 import { cn } from '@/lib/utils';
@@ -42,6 +43,17 @@ type Failure = Extract<OrcaTeamFavoriteWriteResult<unknown>, { ok: false }>['rea
 const draftSignature = (members: Members, withTasks = true) => JSON.stringify(members.map(({ values }) => [
   withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
 ]));
+
+function favoriteProjectOf(snapshot: OrcaTeamFavoriteMember, directory = snapshot.workingDir ?? snapshot.projectPath) {
+  return directory && snapshot.projectPath && !snapshot.executionDeviceId && !snapshot.workerDialogue
+    ? { directory, projectPath: snapshot.projectPath } : undefined;
+}
+
+function snapshotForProjectCheck({ values, favoriteProject }: WorkerMemberDraft) {
+  const snapshot = snapshotWorkerTeamMember(values);
+  return favoriteProject && !snapshot.executionDeviceId && snapshot.workingDir === favoriteProject.directory
+    ? { ...snapshot, projectPath: favoriteProject.projectPath } : snapshot;
+}
 
 function withoutFavoriteDraft(drafts: ReadonlyMap<string, Members> | undefined, id: string) {
   if (!drafts?.has(id)) return drafts;
@@ -208,18 +220,25 @@ export function useWorkerTeamFavorites({
     const settled = draftSignature(settledMembers);
     try {
       const check = createFavoriteProjectCheck(context);
-      const unmodified = favorite.members.map((item) => ({ id: createId(), values: restoreWorkerTeamFavoriteMember(item) }));
+      const originalMembers = favorite.members.map((snapshot) => ({
+        snapshot,
+        member: {
+          id: createId(),
+          values: restoreWorkerTeamFavoriteMember(snapshot),
+          favoriteProject: favoriteProjectOf(snapshot),
+        },
+      }));
       const edited = discard ? undefined : selectingCurrent && hasEdits(settledMembers)
         ? settledMembers : favoriteDrafts?.get(favorite.id);
-      const next = await Promise.all((edited ?? unmodified).map(async ({ id, values }, index): Promise<WorkerMemberDraft> => {
-        const saved = favorite.members[index];
-        const snapshot = edited ? snapshotWorkerTeamMember(values) : saved;
-        if (edited && saved?.projectPath && snapshot.workingDir === (saved.workingDir ?? saved.projectPath)
-          && snapshot.executionDeviceId === saved.executionDeviceId) snapshot.projectPath = saved.projectPath;
+      const target = edited?.map((member) => ({ member, snapshot: snapshotForProjectCheck(member) })) ?? originalMembers;
+      const next = await Promise.all(target.map(async ({ member, snapshot }): Promise<WorkerMemberDraft> => {
         const { fields } = await check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId));
-        return { id, values, ...(fields.length ? { favoriteProjectIssues: fields.map((field) => ({
-          field, value: favoriteFieldValue(values, field),
-        })) } : {}) };
+        return {
+          ...member,
+          favoriteProjectIssues: fields.length
+            ? fields.map((field) => ({ field, value: favoriteFieldValue(member.values, field) }))
+            : undefined,
+        };
       }));
       const current = draftSignature(latest.current.members);
       if (!transaction.current() || (current !== original && current !== settled) || !commit(next)) return;
@@ -229,7 +248,7 @@ export function useWorkerTeamFavorites({
         favoriteDrafts: withoutFavoriteDraft(memory.favoriteDrafts, favorite.id),
         selection: {
           favoriteId: favorite.id,
-          signature: draftSignature(unmodified),
+          signature: draftSignature(originalMembers.map(({ member }) => member)),
           justSavedSignature: selectingCurrent && !discard ? selection?.justSavedSignature : undefined,
         },
       }));
@@ -253,12 +272,12 @@ export function useWorkerTeamFavorites({
         return;
       }
       const check = createFavoriteProjectCheck(context);
-      const checked = await Promise.all(target.map(({ values }) => {
-        const snapshot = snapshotWorkerTeamMember(values);
+      const checked = await Promise.all(target.map((member) => {
+        const snapshot = snapshotForProjectCheck(member);
         return check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId), true);
       }));
       if (!transaction.current()) return;
-      const byId = new Map(target.map(({ id, values }, index) => [id, { values, fields: checked[index].fields }]));
+      const byId = new Map(target.map(({ id, values }, index) => [id, { values, ...checked[index] }]));
       const updateSaveIssues = (members: Members): Members => {
         if (latest.current.draftScope !== draftScope || !isDataOwnerGenerationCurrent(owner)) return members;
         const next = members.map((member) => {
@@ -291,6 +310,12 @@ export function useWorkerTeamFavorites({
         setFailure(result.reason);
         return;
       }
+      updateMembers((current) => current.map((member) => {
+        const saved = byId.get(member.id);
+        if (!saved || favoriteFieldValue(saved.values, 'project') !== favoriteFieldValue(member.values, 'project')) return member;
+        const favoriteProject = favoriteProjectOf(saved.snapshot, snapshotWorkerTeamMember(saved.values).workingDir);
+        return favoriteProject || member.favoriteProject ? { ...member, favoriteProject } : member;
+      }));
       updateMemory((memory) => ({
         ...memory,
         unsavedDraft: !matched && hasEdits(target) ? undefined : memory.unsavedDraft,

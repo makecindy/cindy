@@ -70,6 +70,7 @@ export interface WorkerFavoriteProjectIssue {
 export interface WorkerMemberDraft {
   readonly id: string;
   values: WorkerDraftValues;
+  favoriteProject?: { directory: string; projectPath: string };
   favoriteProjectIssues?: readonly WorkerFavoriteProjectIssue[];
 }
 

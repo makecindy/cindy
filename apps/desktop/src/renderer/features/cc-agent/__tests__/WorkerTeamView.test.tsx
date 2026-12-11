@@ -434,6 +434,38 @@ describe('team favorites', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
+  it.each(['same favorite', 'switch through a template'])(
+    'keeps the remaining member bound to its saved project after removal and reapplying the %s', async (route) => {
+      setUpFavoriteStorage();
+      const model = { agent: 'codex', model: 'saved-model', providerId: 'saved-provider' } as const;
+      expect((await saveOrcaTeamFavorite(ownerId, { name: 'Two projects', members: [
+        { ...model, role: 'developer', workingDir: '/repo' },
+        { ...model, role: 'reviewer', workingDir: '/repo/service', projectPath: '/expected-repo' },
+      ] })).ok).toBe(true);
+      const { submit } = openFavorites();
+      const nav = within(screen.getByRole('navigation'));
+      const favorite = nav.getByRole('button', { name: 'Two projects' });
+      const reviewer = () => screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' });
+      const expectProjectIssue = () => {
+        expect(document.getElementById(reviewer().getAttribute('aria-describedby')!)?.textContent)
+          .toBe('orca.teamView.favorites.fix.project');
+      };
+      await act(async () => fireEvent.click(favorite));
+      expectProjectIssue();
+      const developer = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+      fireEvent.click(within(developer.parentElement!).getByRole('button', { name: 'orca.teamView.removeMember' }));
+      if (route === 'switch through a template') {
+        fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentTest' }));
+      }
+      await act(async () => fireEvent.click(favorite));
+      expectProjectIssue();
+      const start = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start 1' });
+      expect(start.disabled).toBe(true);
+      fireEvent.click(start);
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { field: 'project', settings: { projectPath: '/expected-repo' } },
     { field: 'worktree', settings: { worktree: { sourceBranch: 'missing-branch' } } },
