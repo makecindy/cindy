@@ -5600,7 +5600,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }>,
         expectedOwnerToken?: string,
         expectedAccountCounter?: number,
-      ): Promise<{ ok: true }> =>
+      ): Promise<{
+        ok: true;
+        written?: boolean;
+        persistedSessionIdsByDevice?: Record<string, string[]>;
+      }> =>
         ipcRenderer.invoke('device-link:mirror-cache:session-list:put', {
           devices,
           expectedOwnerToken,

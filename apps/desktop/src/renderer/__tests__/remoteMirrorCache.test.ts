@@ -27,7 +27,7 @@ import { projectHistoryView, type HistoryViewSnapshot } from '@cindy/maker-share
 import { decodeRemoteHistory, encodeRemoteHistory, fitsRemoteHistoryCache } from '../../shared/remoteHistoryCache';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
-import { listMessagesFor } from '@/lib/makerTransport';
+import { getSessionOnDevice, listMessagesFor } from '@/lib/makerTransport';
 import { collectSessionListSnapshot } from '@/features/device-link/refreshRemoteSessions';
 import {
   cancelSessionListPersist,
@@ -35,11 +35,16 @@ import {
   clearCachedMessages,
   clearMirrorCacheAccountState,
   isRemoteSessionPersistedInMirrorCache,
+  isRemoteSessionVerifiedInSwitchIndex,
+  noteVerifiedRemoteSessions,
   readCachedMessages,
   readCachedSessionList,
+  remoteSessionVerifiedVersion,
+  removeVerifiedRemoteSession,
   scheduleSessionListPersist,
   sessionListOwnerTokensReady,
   subscribePersistedSessionList,
+  subscribeVerifiedRemoteSessions,
   persistListMessage,
 } from '@/features/device-link/mirrorCacheClient';
 import { sharedTaskHostPeer } from '@cindy/device-link';
@@ -187,8 +192,26 @@ const putSessionList = vi.fn<
     devices: readonly Record<string, unknown>[],
     expectedOwnerToken?: string,
     expectedAccountCounter?: number,
-  ) => Promise<{ ok: true }>
->(async () => ({ ok: true as const }));
+  ) => Promise<{
+    ok: true;
+    written?: boolean;
+    persistedSessionIdsByDevice?: Record<string, string[]>;
+  }>
+>(async (devices, expectedOwnerToken, expectedAccountCounter) => {
+  if (typeof expectedOwnerToken !== 'string' || typeof expectedAccountCounter !== 'number') {
+    return { ok: true as const, written: false };
+  }
+  const persistedSessionIdsByDevice: Record<string, string[]> = {};
+  for (const device of devices) {
+    const id = typeof device.deviceId === 'string' ? device.deviceId : '';
+    const sessions = Array.isArray(device.sessions) ? device.sessions : [];
+    const ids = sessions
+      .map((s) => (s && typeof s === 'object' ? (s as { id?: unknown }).id : undefined))
+      .filter((v): v is string => typeof v === 'string' && v.length > 0);
+    if (id && ids.length > 0) persistedSessionIdsByDevice[id] = ids;
+  }
+  return { ok: true as const, written: true, persistedSessionIdsByDevice };
+});
 const clearCache = vi.fn(async () => ({ ok: true as const }));
 
 function stubApi(): void {
@@ -1791,6 +1814,175 @@ describe('列表快照的采集口径', () => {
 
       clearMirrorCacheAccountState();
       expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('updates persisted remote session ids strictly from main write result when shrunk, skipped, or cleared', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    clearMirrorCacheAccountState();
+    const notifications = vi.fn();
+    const unsubscribe = subscribePersistedSessionList(notifications);
+    try {
+      getSessionList.mockResolvedValueOnce({
+        devices: [] as never[],
+        ownerToken: 'owner-tok-1',
+        accountCounter: 2,
+      });
+      await readCachedSessionList();
+
+      putSessionList.mockResolvedValueOnce({
+        ok: true,
+        written: true,
+        persistedSessionIdsByDevice: { 'dev-a': ['remote-1'] },
+      });
+      vi.useFakeTimers();
+      try {
+        scheduleSessionListPersist(
+          () => [
+            {
+              deviceId: 'dev-a',
+              deviceName: 'Mac A',
+              sessions: [
+                { id: 'remote-1', status: 'active' },
+                { id: 'remote-2', status: 'active' },
+              ] as never,
+            },
+          ],
+          10,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      } finally {
+        vi.useRealTimers();
+      }
+      await Promise.resolve();
+      expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(true);
+      expect(isRemoteSessionPersistedInMirrorCache('remote-2')).toBe(false);
+      expect(notifications).toHaveBeenCalledTimes(1);
+
+      putSessionList.mockResolvedValueOnce({ ok: true, written: false });
+      vi.useFakeTimers();
+      try {
+        scheduleSessionListPersist(
+          () => [
+            {
+              deviceId: 'dev-a',
+              deviceName: 'Mac A',
+              sessions: [
+                { id: 'remote-1', status: 'active' },
+                { id: 'remote-2', status: 'active' },
+              ] as never,
+            },
+          ],
+          10,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      } finally {
+        vi.useRealTimers();
+      }
+      await Promise.resolve();
+      expect(isRemoteSessionPersistedInMirrorCache('remote-2')).toBe(false);
+      expect(notifications).toHaveBeenCalledTimes(1);
+
+      putSessionList.mockResolvedValueOnce({
+        ok: true,
+        written: true,
+        persistedSessionIdsByDevice: {},
+      });
+      vi.useFakeTimers();
+      try {
+        scheduleSessionListPersist(
+          () => [
+            {
+              deviceId: 'dev-a',
+              deviceName: 'Mac A',
+              sessions: [{ id: 'remote-1', status: 'active' }] as never,
+            },
+          ],
+          10,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      } finally {
+        vi.useRealTimers();
+      }
+      await Promise.resolve();
+      expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(false);
+      expect(notifications).toHaveBeenCalledTimes(2);
+
+      putSessionList.mockResolvedValueOnce({
+        ok: true,
+        written: true,
+        persistedSessionIdsByDevice: { 'dev-a': ['remote-1', 'remote-2'] },
+      });
+      vi.useFakeTimers();
+      try {
+        scheduleSessionListPersist(
+          () => [
+            {
+              deviceId: 'dev-a',
+              deviceName: 'Mac A',
+              sessions: [
+                { id: 'remote-1', status: 'active' },
+                { id: 'remote-2', status: 'active' },
+              ] as never,
+            },
+          ],
+          10,
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      } finally {
+        vi.useRealTimers();
+      }
+      await Promise.resolve();
+      expect(isRemoteSessionPersistedInMirrorCache('remote-1')).toBe(true);
+      expect(isRemoteSessionPersistedInMirrorCache('remote-2')).toBe(true);
+      expect(notifications).toHaveBeenCalledTimes(3);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('tracks verified switch-index remote sessions independently across list, getSessionOnDevice, clearDevice, and owner reset', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    clearMirrorCacheAccountState();
+    const notifications = vi.fn();
+    const unsubscribe = subscribeVerifiedRemoteSessions(notifications);
+    try {
+      noteVerifiedRemoteSessions('dev-a', [{ id: 'archived-500', status: 'archived' }]);
+      noteVerifiedRemoteSessions('dev-a', [{ id: 'archived-500', status: 'archived' }]);
+      noteVerifiedRemoteSessions(sharedTaskHostPeer('task-1', 'host-1'), [
+        { id: 'scoped-1', status: 'active' },
+      ]);
+      expect(isRemoteSessionVerifiedInSwitchIndex('archived-500')).toBe(true);
+      expect(remoteSessionVerifiedVersion('archived-500')).toBe(1);
+      expect(isRemoteSessionVerifiedInSwitchIndex('scoped-1')).toBe(false);
+      expect(notifications).toHaveBeenCalledTimes(1);
+
+      invoke.mockResolvedValueOnce({ id: 'archived-500', status: 'archived', source: 'desktop' } as never);
+      await getSessionOnDevice('archived-500', 'dev-a');
+      await Promise.resolve();
+      expect(remoteSessionVerifiedVersion('archived-500')).toBe(2);
+      expect(notifications).toHaveBeenCalledTimes(2);
+
+      invoke.mockRejectedValueOnce(new Error('[NOT_FOUND] gone'));
+      await expect(getSessionOnDevice('archived-500', 'dev-a')).rejects.toThrow(/NOT_FOUND/);
+      await Promise.resolve();
+      expect(isRemoteSessionVerifiedInSwitchIndex('archived-500')).toBe(false);
+      expect(remoteSessionVerifiedVersion('archived-500')).toBe(0);
+
+      noteVerifiedRemoteSessions('dev-a', [{ id: 'older-1', status: 'active' }]);
+      expect(isRemoteSessionVerifiedInSwitchIndex('older-1')).toBe(true);
+      removeVerifiedRemoteSession('dev-a', 'older-1');
+      expect(isRemoteSessionVerifiedInSwitchIndex('older-1')).toBe(false);
+
+      noteVerifiedRemoteSessions('dev-a', [{ id: 'older-2', status: 'active' }]);
+      clearCachedDevice('dev-a');
+      expect(isRemoteSessionVerifiedInSwitchIndex('older-2')).toBe(false);
+
+      noteVerifiedRemoteSessions('dev-b', [{ id: 'older-3', status: 'active' }]);
+      clearMirrorCacheAccountState();
+      expect(isRemoteSessionVerifiedInSwitchIndex('older-3')).toBe(false);
     } finally {
       unsubscribe();
     }

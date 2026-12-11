@@ -17,6 +17,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { ownerScopedUserDataPath } from '../appSessionState';
 import { decodeRemoteHistory, encodeRemoteHistory } from '../../shared/remoteHistoryCache';
+import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { withCrossProcessLock } from './crossProcessLock';
 import {
   bumpClearedCounter,
@@ -31,7 +32,7 @@ import {
   CLEARED_ANY,
   type ClearCounter,
 } from './mirrorCacheBarrier';
-import { shortDeviceRef } from '@cindy/device-link';
+import { isScopedPeer, shortDeviceRef } from '@cindy/device-link';
 import { createLogger } from '../logger';
 
 const log = createLogger('device-link:mirror-cache');
@@ -49,13 +50,46 @@ export {
 };
 
 const MESSAGES_DIR = 'messages';
+const SWITCH_INDEX_DIR = 'switch-index';
 const SESSION_LIST_FILE = 'session-list.json';
+export const MAX_SWITCH_INDEX_DEVICES = 16;
+export const MAX_SWITCH_INDEX_SESSIONS_PER_DEVICE = 1500;
+export const MAX_SWITCH_INDEX_FILE_BYTES = 256 * 1024;
+const MAX_SWITCH_INDEX_ID_CHARS = 128;
+const MAX_SWITCH_INDEX_FIELD_CHARS = 64;
+const MAX_SWITCH_INDEX_REMOTE_LEAD_CHARS = 8 * 1024;
 
 export interface CachedDeviceSessions {
   deviceId: string;
   deviceName: string;
   projectAliases?: import('@cindy/maker-shared/project-alias-sync').CachedProjectAliases;
   sessions: Record<string, unknown>[];
+}
+
+export interface CachedRemoteSessionSwitchEntry {
+  id: string;
+  source: string | null;
+  orcaRole: string | null;
+  orcaLeadSessionId: string | null;
+  agentKind?: string;
+  activityAt: number;
+}
+
+export interface CachedDeviceSwitchIndex {
+  deviceId: string;
+  entries: CachedRemoteSessionSwitchEntry[];
+}
+
+export interface RemoteSessionSwitchWriteContext {
+  ownerRoot: string;
+  accountCounter: number;
+  deviceCounter: number;
+  anyCounter: number;
+}
+
+export interface WriteSessionListResult {
+  status: 'written' | 'cleared' | 'skipped';
+  persistedSessionIdsByDevice?: Record<string, string[]>;
 }
 
 interface StoredMessages {
@@ -69,6 +103,196 @@ interface StoredSessionList {
   version: 1;
   updatedAt: number;
   devices: CachedDeviceSessions[];
+}
+
+interface StoredDeviceSwitchIndex {
+  version: 1;
+  deviceId: string;
+  updatedAt: number;
+  entries: CachedRemoteSessionSwitchEntry[];
+}
+
+export function switchIndexFileName(deviceId: string): string {
+  const device = deviceId.trim();
+  return `${safeSegment(device)}-${shortHash(device)}.json`;
+}
+
+export function coerceSwitchIndexEntry(input: unknown): CachedRemoteSessionSwitchEntry | null {
+  if (!isRecord(input)) return null;
+  if (typeof input.id !== 'string' || !input.id || input.id.length > MAX_SWITCH_INDEX_ID_CHARS) {
+    return null;
+  }
+  if (input.status !== undefined && input.status !== 'active' && input.status !== 'archived') {
+    return null;
+  }
+  const source =
+    typeof input.source === 'string' && input.source.length <= MAX_SWITCH_INDEX_FIELD_CHARS
+      ? input.source
+      : null;
+  const orcaRole =
+    typeof input.orcaRole === 'string' && input.orcaRole.length <= MAX_SWITCH_INDEX_FIELD_CHARS
+      ? input.orcaRole
+      : null;
+  let orcaLeadSessionId: string | null = null;
+  if (
+    typeof input.orcaLeadSessionId === 'string' &&
+    input.orcaLeadSessionId.length > 0 &&
+    input.orcaLeadSessionId.length <= MAX_SWITCH_INDEX_ID_CHARS
+  ) {
+    orcaLeadSessionId = input.orcaLeadSessionId;
+  } else if (
+    (typeof input.orcaRemoteLead === 'string' &&
+      input.orcaRemoteLead.length <= MAX_SWITCH_INDEX_REMOTE_LEAD_CHARS) ||
+    isRecord(input.orcaRemoteLead)
+  ) {
+    const parsedLead = parseOrcaRemoteLead(input.orcaRemoteLead)?.leadSessionId;
+    if (typeof parsedLead === 'string' && parsedLead.length > 0 && parsedLead.length <= MAX_SWITCH_INDEX_ID_CHARS) {
+      orcaLeadSessionId = parsedLead;
+    }
+  }
+  const agentKind =
+    typeof input.agentKind === 'string' &&
+    input.agentKind.length > 0 &&
+    input.agentKind.length <= MAX_SWITCH_INDEX_FIELD_CHARS
+      ? input.agentKind
+      : undefined;
+  const activityAt =
+    typeof input.activityAt === 'number' && Number.isFinite(input.activityAt) && input.activityAt >= 0
+      ? input.activityAt
+      : sessionListActivityTime(input);
+  return {
+    id: input.id,
+    source,
+    orcaRole,
+    orcaLeadSessionId,
+    ...(agentKind !== undefined ? { agentKind } : {}),
+    activityAt,
+  };
+}
+
+function sameSwitchIndexMetadata(
+  left: CachedRemoteSessionSwitchEntry,
+  right: CachedRemoteSessionSwitchEntry,
+): boolean {
+  return (
+    left.id === right.id &&
+    left.source === right.source &&
+    left.orcaRole === right.orcaRole &&
+    left.orcaLeadSessionId === right.orcaLeadSessionId &&
+    left.agentKind === right.agentKind
+  );
+}
+
+function normalizeStoredSwitchEntries(input: readonly unknown[]): CachedRemoteSessionSwitchEntry[] {
+  const byId = new Map<string, CachedRemoteSessionSwitchEntry>();
+  for (const item of input) {
+    const entry = coerceSwitchIndexEntry(item);
+    if (!entry) continue;
+    const prev = byId.get(entry.id);
+    if (!prev || entry.activityAt >= prev.activityAt) {
+      byId.set(entry.id, entry);
+    }
+  }
+  return [...byId.values()].slice(0, MAX_SWITCH_INDEX_SESSIONS_PER_DEVICE);
+}
+
+function mergeSwitchIndexEntries(
+  existing: readonly CachedRemoteSessionSwitchEntry[],
+  incoming: readonly CachedRemoteSessionSwitchEntry[],
+  priority: 'focus' | 'list',
+): { entries: CachedRemoteSessionSwitchEntry[]; changed: boolean } {
+  if (incoming.length === 0) return { entries: [...existing], changed: false };
+  const incomingById = new Map<string, CachedRemoteSessionSwitchEntry>();
+  for (const entry of incoming) {
+    const prev = incomingById.get(entry.id);
+    if (!prev || entry.activityAt >= prev.activityAt) {
+      incomingById.set(entry.id, entry);
+    }
+  }
+  const existingIndexById = new Map<string, number>();
+  for (let i = 0; i < existing.length; i += 1) {
+    existingIndexById.set(existing[i].id, i);
+  }
+  let allSameAndInPlace = true;
+  for (const next of incomingById.values()) {
+    const idx = existingIndexById.get(next.id);
+    if (idx === undefined) {
+      allSameAndInPlace = false;
+      break;
+    }
+    const prev = existing[idx];
+    if (!sameSwitchIndexMetadata(prev, next)) {
+      allSameAndInPlace = false;
+      break;
+    }
+    if (
+      priority === 'focus' &&
+      existing.length >= MAX_SWITCH_INDEX_SESSIONS_PER_DEVICE &&
+      idx >= 64
+    ) {
+      allSameAndInPlace = false;
+      break;
+    }
+  }
+  if (allSameAndInPlace) return { entries: [...existing], changed: false };
+  const merged: CachedRemoteSessionSwitchEntry[] = [];
+  const seen = new Set<string>();
+  for (const next of incomingById.values()) {
+    merged.push(next);
+    seen.add(next.id);
+  }
+  for (const prev of existing) {
+    if (seen.has(prev.id)) continue;
+    merged.push(prev);
+    seen.add(prev.id);
+  }
+  return {
+    entries: merged.slice(0, MAX_SWITCH_INDEX_SESSIONS_PER_DEVICE),
+    changed: true,
+  };
+}
+
+function fitSwitchIndexPayload(
+  deviceId: string,
+  entries: readonly CachedRemoteSessionSwitchEntry[],
+): { entries: CachedRemoteSessionSwitchEntry[]; serialized: string } {
+  let trimmed = entries.slice(0, MAX_SWITCH_INDEX_SESSIONS_PER_DEVICE);
+  const encode = (list: CachedRemoteSessionSwitchEntry[]): string =>
+    JSON.stringify({
+      version: 1,
+      deviceId,
+      updatedAt: Date.now(),
+      entries: list,
+    } satisfies StoredDeviceSwitchIndex);
+  let serialized = encode(trimmed);
+  if (Buffer.byteLength(serialized, 'utf8') <= MAX_SWITCH_INDEX_FILE_BYTES) {
+    return { entries: trimmed, serialized };
+  }
+  let lo = 0;
+  let hi = trimmed.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = encode(trimmed.slice(0, mid));
+    if (Buffer.byteLength(candidate, 'utf8') <= MAX_SWITCH_INDEX_FILE_BYTES) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  trimmed = trimmed.slice(0, lo);
+  serialized = encode(trimmed);
+  return { entries: trimmed, serialized };
+}
+
+function sessionIdsByDevice(devices: readonly CachedDeviceSessions[]): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const device of devices) {
+    const ids = device.sessions
+      .map((session) => session.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (ids.length > 0) out[device.deviceId] = ids;
+  }
+  return out;
 }
 
 export function messageFileName(deviceId: string, sessionId: string): string {
@@ -262,7 +486,22 @@ export interface MirrorCache {
     devices: readonly unknown[],
     expectedOwnerRoot?: string,
     expectedAccountCounter?: number,
-  ): Promise<void>;
+  ): Promise<WriteSessionListResult>;
+  readRemoteSessionSwitchIndex(): Promise<CachedDeviceSwitchIndex[]>;
+  captureRemoteSessionSwitchWriteContext(
+    deviceId: string,
+  ): Promise<RemoteSessionSwitchWriteContext | null>;
+  upsertRemoteSessionSwitchEntries(
+    deviceId: string,
+    sessions: readonly unknown[],
+    context: RemoteSessionSwitchWriteContext,
+    priority?: 'focus' | 'list',
+  ): Promise<boolean>;
+  removeRemoteSessionSwitchEntries(
+    deviceId: string,
+    sessionIds: readonly string[],
+    context: RemoteSessionSwitchWriteContext,
+  ): Promise<boolean>;
   clearDevice(deviceId: string): Promise<void>;
   clearAll(): Promise<void>;
 }
@@ -300,6 +539,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
   type SessionListWriteResult =
     | {
         outcome: 'written' | 'removed' | 'skipped' | 'stale' | 'failed' | 'invalidated';
+        devices?: CachedDeviceSessions[];
         stuck?: undefined;
       }
     | { outcome: 'purge-failed'; stuck: string };
@@ -346,7 +586,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       const serialized = JSON.stringify(payload);
       if (Buffer.byteLength(serialized, 'utf8') > MAX_SESSION_LIST_BYTES) continue;
       const body = JSON.stringify(normalized);
-      if (unchanged(file, body)) return { outcome: 'skipped' };
+      if (unchanged(file, body)) return { outcome: 'skipped', devices: normalized };
       await ensureDir(path.dirname(file));
       if (isStale(guard)) return { outcome: 'stale' };
       const written = await writeFileAtomic(file, serialized);
@@ -371,7 +611,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         return { outcome: 'stale' };
       }
       rememberWritten(file, body);
-      return { outcome: 'written' };
+      return { outcome: 'written', devices: normalized };
     }
     const smallestBody = JSON.stringify(
       normalizeDeviceSessions(
@@ -513,7 +753,24 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
         return left;
       };
 
+      const switchDir = path.join(rootAtStart, SWITCH_INDEX_DIR);
+      const switchFile = switchIndexFileName(id);
+      const switchPath = path.join(switchDir, switchFile);
+      const sweepSwitchIndex = async (): Promise<string[]> =>
+        serializeWrite(switchPath, async () => {
+          const left: string[] = [];
+          lastWritten.delete(switchPath);
+          try {
+            await fsp.rm(switchPath, { force: true });
+          } catch {
+            if (await pathMaybeExists(switchPath)) left.push(switchPath);
+          }
+          left.push(...(await removeTmpSiblings(switchDir, switchFile)));
+          return left;
+        });
+
       stuck.push(...(await sweepMessages()));
+      stuck.push(...(await sweepSwitchIndex()));
 
       const listFile = path.join(rootAtStart, SESSION_LIST_FILE);
       const outcome = await serializeWrite(listFile, async () => {
@@ -536,6 +793,7 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       }
 
       stuck.push(...(await sweepMessages()));
+      stuck.push(...(await sweepSwitchIndex()));
 
       try {
         await bumpClearCounters(rootAtStart, id);
@@ -814,24 +1072,28 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       const epoch = generation;
       const rootAtStart = resolveRoot();
       const hasContent = normalizeDeviceSessions(devices).length > 0;
-      return withRootMutex(rootAtStart, async () => {
+      return withRootMutex(rootAtStart, async (): Promise<WriteSessionListResult> => {
         const clearCounterAtStart = await readClearCounter(rootAtStart, CLEARED_ANY);
         const accountCounterAtStart = await readClearCounter(rootAtStart, CLEARED_ACCOUNT);
         if (hasContent && (typeof expectedOwnerRoot !== 'string' || expectedOwnerRoot !== rootAtStart)) {
-          return;
+          return { status: 'skipped' };
         }
         if (
           hasContent
           && (typeof expectedAccountCounter !== 'number'
             || await clearedSince(rootAtStart, CLEARED_ACCOUNT, expectedAccountCounter))
         ) {
-          return;
+          return { status: 'skipped' };
         }
-        return withCacheFileLock(rootAtStart, async (held) => {
+        if (hasContent && await hasPendingClears(rootAtStart)) {
+          return { status: 'skipped' };
+        }
+        return withCacheFileLock(rootAtStart, async (held): Promise<WriteSessionListResult> => {
           const listFile = path.join(rootAtStart, SESSION_LIST_FILE);
           const outcome = await serializeWrite(listFile, async () =>
             !hasContent ||
             (held &&
+              !(await hasPendingClears(rootAtStart)) &&
               !(await clearedSince(rootAtStart, CLEARED_ANY, clearCounterAtStart)) &&
               !(await clearedSince(rootAtStart, CLEARED_ACCOUNT, accountCounterAtStart)))
               ? writeSessionListLocked(devices, { kind: 'write', epoch }, listFile)
@@ -841,6 +1103,200 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
           if (outcome.outcome === 'purge-failed') {
             throw new MirrorCachePurgeError(rootAtStart, [outcome.stuck], null);
           }
+          if (outcome.outcome === 'written' || (outcome.outcome === 'skipped' && outcome.devices)) {
+            return {
+              status: 'written',
+              persistedSessionIdsByDevice: sessionIdsByDevice(outcome.devices ?? []),
+            };
+          }
+          if (outcome.outcome === 'removed' || outcome.outcome === 'invalidated') {
+            return { status: 'cleared', persistedSessionIdsByDevice: {} };
+          }
+          return { status: 'skipped' };
+        });
+      });
+    },
+
+    async readRemoteSessionSwitchIndex() {
+      const root = resolveRoot();
+      if (await hasPendingClears(root)) return [];
+      const keys = [CLEARED_ANY, CLEARED_ACCOUNT];
+      const before = await readCounters(root, keys);
+      const dir = path.join(root, SWITCH_INDEX_DIR);
+      const names = (await listFiles(dir)).slice(0, MAX_SWITCH_INDEX_DEVICES);
+      const devices: CachedDeviceSwitchIndex[] = [];
+      for (const name of names) {
+        const parsed = await readJson(path.join(dir, name));
+        if (!isRecord(parsed) || typeof parsed.deviceId !== 'string') continue;
+        const deviceId = parsed.deviceId.trim();
+        if (!deviceId || isScopedPeer(deviceId) || !Array.isArray(parsed.entries)) continue;
+        const entries = normalizeStoredSwitchEntries(parsed.entries);
+        if (entries.length > 0) devices.push({ deviceId, entries });
+      }
+      const after = await readCounters(root, keys);
+      if (await hasPendingClears(root) || !countersHeld(before, after)) return [];
+      return devices;
+    },
+
+    async captureRemoteSessionSwitchWriteContext(deviceId) {
+      const id = deviceId.trim();
+      if (!id || isScopedPeer(id)) return null;
+      const root = resolveRoot();
+      if (await hasPendingClears(root)) return null;
+      const [deviceCounter, anyCounter, accountCounter] = await readCounters(root, [
+        deviceClearKey(id),
+        CLEARED_ANY,
+        CLEARED_ACCOUNT,
+      ]);
+      if (
+        typeof deviceCounter !== 'number' ||
+        typeof anyCounter !== 'number' ||
+        typeof accountCounter !== 'number'
+      ) {
+        return null;
+      }
+      if (await hasPendingClears(root)) return null;
+      return {
+        ownerRoot: root,
+        accountCounter,
+        deviceCounter,
+        anyCounter,
+      };
+    },
+
+    async upsertRemoteSessionSwitchEntries(deviceId, sessions, context, priority = 'list') {
+      const id = deviceId.trim();
+      if (!id || isScopedPeer(id)) return false;
+      const incoming: CachedRemoteSessionSwitchEntry[] = [];
+      for (const raw of sessions) {
+        if (!isRecord(raw) || (raw.status !== 'active' && raw.status !== 'archived')) continue;
+        const entry = coerceSwitchIndexEntry(raw);
+        if (entry) incoming.push(entry);
+      }
+      if (incoming.length === 0) return false;
+      const epoch = generation;
+      const rootAtStart = resolveRoot();
+      if (context.ownerRoot !== rootAtStart) return false;
+      return withRootMutex(rootAtStart, async () => {
+        if (
+          await hasPendingClears(rootAtStart) ||
+          await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter) ||
+          await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter) ||
+          await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)
+        ) {
+          return false;
+        }
+        return withCacheFileLock(rootAtStart, async (held) => {
+          const dir = path.join(rootAtStart, SWITCH_INDEX_DIR);
+          const fileName = switchIndexFileName(id);
+          const file = path.join(dir, fileName);
+          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId: id };
+          const canCommit = async (): Promise<boolean> => {
+            if (!held || isStale(writeGuard)) return false;
+            if (resolveRoot() !== rootAtStart) return false;
+            if (await hasPendingClears(rootAtStart)) return false;
+            if (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) return false;
+            if (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter)) return false;
+            if (await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)) return false;
+            return true;
+          };
+          return serializeWrite(file, async () => {
+            if (!(await canCommit())) return false;
+            const parsed = await readJson(file);
+            const existing =
+              isRecord(parsed) && parsed.deviceId === id && Array.isArray(parsed.entries)
+                ? normalizeStoredSwitchEntries(parsed.entries)
+                : [];
+            const { entries: merged, changed } = mergeSwitchIndexEntries(existing, incoming, priority);
+            const fitted = fitSwitchIndexPayload(id, merged);
+            const body = JSON.stringify({ deviceId: id, entries: fitted.entries });
+            if (!changed && existing.length > 0 && fitted.entries.length === existing.length) {
+              rememberWritten(file, body);
+              return true;
+            }
+            if (unchanged(file, body)) return true;
+            await ensureDir(dir);
+            if (!(await canCommit())) return false;
+            const written = await writeFileAtomic(file, fitted.serialized);
+            if (!written.ok) {
+              lastWritten.delete(file);
+              return false;
+            }
+            if (isStale(writeGuard)) {
+              lastWritten.delete(file);
+              await fsp.rm(file, { force: true }).catch(() => undefined);
+              return false;
+            }
+            rememberWritten(file, body);
+            await evictSwitchIndexIfNeeded(dir, fileName, lastWritten);
+            return true;
+          });
+        });
+      });
+    },
+
+    async removeRemoteSessionSwitchEntries(deviceId, sessionIds, context) {
+      const id = deviceId.trim();
+      if (!id || isScopedPeer(id)) return false;
+      const toRemove = new Set(
+        sessionIds.filter((value): value is string => typeof value === 'string' && value.length > 0),
+      );
+      if (toRemove.size === 0) return false;
+      const epoch = generation;
+      const rootAtStart = resolveRoot();
+      if (context.ownerRoot !== rootAtStart) return false;
+      return withRootMutex(rootAtStart, async () => {
+        if (
+          await hasPendingClears(rootAtStart) ||
+          await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter) ||
+          await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter) ||
+          await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)
+        ) {
+          return false;
+        }
+        return withCacheFileLock(rootAtStart, async (held) => {
+          const dir = path.join(rootAtStart, SWITCH_INDEX_DIR);
+          const fileName = switchIndexFileName(id);
+          const file = path.join(dir, fileName);
+          const writeGuard: WriteGuard = { kind: 'write', epoch, deviceId: id };
+          const canCommit = async (): Promise<boolean> => {
+            if (!held || isStale(writeGuard)) return false;
+            if (resolveRoot() !== rootAtStart) return false;
+            if (await hasPendingClears(rootAtStart)) return false;
+            if (await clearedSince(rootAtStart, CLEARED_ACCOUNT, context.accountCounter)) return false;
+            if (await clearedSince(rootAtStart, deviceClearKey(id), context.deviceCounter)) return false;
+            if (await clearedSince(rootAtStart, CLEARED_ANY, context.anyCounter)) return false;
+            return true;
+          };
+          return serializeWrite(file, async () => {
+            if (!(await canCommit())) return false;
+            const parsed = await readJson(file);
+            if (!isRecord(parsed) || parsed.deviceId !== id || !Array.isArray(parsed.entries)) {
+              return true;
+            }
+            const existing = normalizeStoredSwitchEntries(parsed.entries);
+            const remaining = existing.filter((entry) => !toRemove.has(entry.id));
+            if (remaining.length === existing.length) return true;
+            if (remaining.length === 0) {
+              lastWritten.delete(file);
+              await fsp.rm(file, { force: true }).catch(() => undefined);
+              return true;
+            }
+            const fitted = fitSwitchIndexPayload(id, remaining);
+            const body = JSON.stringify({ deviceId: id, entries: fitted.entries });
+            const written = await writeFileAtomic(file, fitted.serialized);
+            if (!written.ok) {
+              lastWritten.delete(file);
+              return false;
+            }
+            if (isStale(writeGuard)) {
+              lastWritten.delete(file);
+              await fsp.rm(file, { force: true }).catch(() => undefined);
+              return false;
+            }
+            rememberWritten(file, body);
+            return true;
+          });
         });
       });
     },
@@ -911,6 +1367,34 @@ export function createMirrorCache(resolveRoot: () => string): MirrorCache {
       });
     },
   };
+}
+
+async function evictSwitchIndexIfNeeded(
+  dir: string,
+  keepName: string,
+  lastWritten: Map<string, string>,
+): Promise<void> {
+  await sweepStaleTmpFiles(dir);
+  const names = await listFiles(dir);
+  if (names.length <= MAX_SWITCH_INDEX_DEVICES) return;
+  const stats: Array<{ name: string; mtimeMs: number }> = [];
+  for (const name of names) {
+    if (name === keepName) continue;
+    try {
+      const stat = await fsp.stat(path.join(dir, name));
+      stats.push({ name, mtimeMs: stat.mtimeMs });
+    } catch {
+    }
+  }
+  stats.sort((a, b) => a.mtimeMs - b.mtimeMs);
+  let count = names.length;
+  for (const entry of stats) {
+    if (count <= MAX_SWITCH_INDEX_DEVICES) break;
+    const file = path.join(dir, entry.name);
+    lastWritten.delete(file);
+    await fsp.rm(file, { force: true }).catch(() => undefined);
+    count -= 1;
+  }
 }
 
 async function evictMessagesIfNeeded(dir: string, lastWritten: Map<string, string>): Promise<void> {
@@ -1081,7 +1565,9 @@ export function getMirrorCache(): MirrorCache {
 
 export const __testing = {
   messagesDirName: MESSAGES_DIR,
+  switchIndexDirName: SWITCH_INDEX_DIR,
   sessionListFileName: SESSION_LIST_FILE,
+  switchIndexFileName,
   safeSegment,
   shortHash,
   purgeContents,

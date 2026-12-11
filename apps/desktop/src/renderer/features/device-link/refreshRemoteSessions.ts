@@ -19,7 +19,10 @@ import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
 import { reconcileRemoteLegacyErrorTurn, removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
 import { unresponsiveDevicesStore } from './unresponsiveDevicesStore';
-import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
+import {
+  noteVerifiedRemoteSessions,
+  type CachedDeviceSessionsSnapshot,
+} from './mirrorCacheClient';
 
 const log = createLogger('device-link-refresh');
 
@@ -623,6 +626,7 @@ async function runRefreshRemoteDeviceSessions(
         if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
           return 'superseded';
         const ordinary = parseRemoteSessionList(value, status);
+        noteVerifiedRemoteSessions(deviceId, ordinary);
         remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, ordinary, status);
         if (status === 'active') {
           for (const session of ordinary) reconcileRemoteLegacyErrorTurn(deviceId, session);

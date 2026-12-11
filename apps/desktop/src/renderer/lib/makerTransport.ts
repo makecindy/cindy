@@ -3,13 +3,20 @@ import {
   remoteProjectsStore,
 } from '@/features/device-link/remoteProjectsStore';
 import { invalidateLocalSessionReadFlight } from '@/lib/localSessionReadFlight';
-import { isDataOwnerPushCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+  isDataOwnerPushStampCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import {
   accountCounterAtRequestStart,
   invalidationAtRequestStart,
+  noteVerifiedRemoteSessions,
   ownerTokenAtRequestStart,
   persistCachedMessages,
+  removeVerifiedRemoteSession,
   sessionCacheInvalidationToken,
 } from '@/features/device-link/mirrorCacheClient';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -416,7 +423,25 @@ export function getSessionFor(sessionId: string): Promise<Session> {
 }
 
 export function getSessionOnDevice(sessionId: string, deviceId: string): Promise<Session> {
-  return invokeRemote(deviceId, 'local-db:sessions:get', [sessionId]) as Promise<Session>;
+  const ownerAtStart = getDataOwnerGeneration();
+  const promise = invokeRemote(deviceId, 'local-db:sessions:get', [sessionId]) as Promise<Session>;
+  void promise.then(
+    (row) => {
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      if (!row || row.id !== sessionId || row.status === 'deleted') {
+        removeVerifiedRemoteSession(deviceId, sessionId);
+        return;
+      }
+      noteVerifiedRemoteSessions(deviceId, [row], true);
+    },
+    (error) => {
+      if (!isDataOwnerGenerationCurrent(ownerAtStart)) return;
+      if (extractIpcError(error)?.code === 'NOT_FOUND') {
+        removeVerifiedRemoteSession(deviceId, sessionId);
+      }
+    },
+  );
+  return promise;
 }
 
 export async function getSessionTurnActiveOn(

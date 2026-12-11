@@ -20,6 +20,8 @@ import {
   MAX_MESSAGE_FILES,
   __testing,
 } from '../mirrorCacheStore';
+import { sharedTaskHostPeer, providerShareHostPeer } from '@cindy/device-link';
+import { clearPendingMark, markClearPending } from '../mirrorCacheBarrier';
 
 let root: string;
 
@@ -2024,5 +2026,150 @@ describe('跨账号 owner 切换(#1783)', () => {
     );
     expect(fs.existsSync(path.join(root, 'messages', fileName))).toBe(true);
     expect((await c.readMessages('dev-1', 'sess-1')).map((m) => m.id)).toEqual(['m2']);
+  });
+});
+
+describe('writeSessionList 返回实际落盘结果与 switch-index 核验索引', () => {
+  it('writeSessionList 在缩容/清空/跳过时返回精确的落盘状态与会话 ID', async () => {
+    const c = rawCache(() => root);
+    const { ownerRoot, accountCounter } = await c.readSessionListWithInvalidation();
+
+    const bulky = (deviceId: string) => ({
+      deviceId,
+      deviceName: deviceId,
+      sessions: Array.from({ length: 100 }, (_, i) => ({
+        id: `${deviceId}-s${i}`,
+        status: 'active' as const,
+        title: 'x'.repeat(MAX_CACHED_TEXT_CHARS),
+        preview: 'y'.repeat(MAX_CACHED_TEXT_CHARS),
+        workingDir: 'z'.repeat(MAX_CACHED_TEXT_CHARS),
+        updatedAt: new Date(2026, 0, 1, 0, 0, i).toISOString(),
+      })),
+    });
+    const shrunk = await c.writeSessionList(
+      Array.from({ length: 8 }, (_, i) => bulky(`dev-${i}`)),
+      ownerRoot,
+      accountCounter,
+    );
+    expect(shrunk.status).toBe('written');
+    const disk = await c.readSessionList();
+    expect(shrunk.persistedSessionIdsByDevice).toEqual(
+      Object.fromEntries(disk.map((d) => [d.deviceId, d.sessions.map((s) => String(s.id))])),
+    );
+    expect(shrunk.persistedSessionIdsByDevice?.['dev-0']?.length).toBeLessThan(100);
+
+    const skippedOwner = await c.writeSessionList(
+      [{ deviceId: 'dev-0', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+      '/wrong/owner/root',
+      accountCounter,
+    );
+    expect(skippedOwner).toEqual({ status: 'skipped' });
+
+    const skippedCounter = await c.writeSessionList(
+      [{ deviceId: 'dev-0', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+      ownerRoot,
+      accountCounter + 10,
+    );
+    expect(skippedCounter).toEqual({ status: 'skipped' });
+
+    await markClearPending(root, 'pending-test');
+    try {
+      const skippedPending = await c.writeSessionList(
+        [{ deviceId: 'dev-0', deviceName: 'Mac', sessions: [{ id: 's-new', status: 'active' }] }],
+        ownerRoot,
+        accountCounter,
+      );
+      expect(skippedPending).toEqual({ status: 'skipped' });
+    } finally {
+      await clearPendingMark(root, 'pending-test');
+    }
+
+    const cleared = await c.writeSessionList([]);
+    expect(cleared).toEqual({ status: 'cleared', persistedSessionIdsByDevice: {} });
+  });
+
+  it('switch-index 持久化超 100 条远端会话、支持删除与设备/账号隔离清理，且拒绝跨账号 peer', async () => {
+    const c = rawCache(() => root);
+    expect(await c.captureRemoteSessionSwitchWriteContext(sharedTaskHostPeer('t1', 'p1'))).toBeNull();
+    expect(await c.captureRemoteSessionSwitchWriteContext(providerShareHostPeer('s1', 'p2'))).toBeNull();
+
+    const ctxA = await c.captureRemoteSessionSwitchWriteContext('dev-a');
+    expect(ctxA).not.toBeNull();
+    const listRows = Array.from({ length: 260 }, (_, i) => ({
+      id: `archived-${i}`,
+      status: i < 60 ? 'active' : 'archived',
+      source: 'desktop',
+      orcaRole: i === 250 ? 'lead' : null,
+      agentKind: 'cc',
+      updatedAt: new Date(2026, 0, 1, 0, 0, i).toISOString(),
+    }));
+    expect(await c.upsertRemoteSessionSwitchEntries('dev-a', listRows, ctxA!, 'list')).toBe(true);
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [
+          {
+            id: 'deep-old',
+            status: 'archived',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'archived-250',
+            agentKind: 'codex',
+            updatedAt: '2024-01-01T00:00:00.000Z',
+          },
+          { id: 'deleted-row', status: 'deleted', source: 'desktop' },
+        ],
+        ctxA!,
+        'focus',
+      ),
+    ).toBe(true);
+
+    const ctxB = await c.captureRemoteSessionSwitchWriteContext('dev-b');
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-b',
+        [{ id: 'b-1', status: 'active', source: 'desktop', agentKind: 'pi' }],
+        ctxB!,
+        'focus',
+      ),
+    ).toBe(true);
+
+    const index = await c.readRemoteSessionSwitchIndex();
+    const devA = index.find((d) => d.deviceId === 'dev-a');
+    expect(devA?.entries.length).toBe(261);
+    expect(devA?.entries[0]).toMatchObject({
+      id: 'deep-old',
+      orcaRole: 'worker',
+      orcaLeadSessionId: 'archived-250',
+      agentKind: 'codex',
+    });
+    expect(devA?.entries.some((e) => e.id === 'deleted-row')).toBe(false);
+    expect(devA?.entries.some((e) => e.id === 'archived-250')).toBe(true);
+
+    expect(await c.removeRemoteSessionSwitchEntries('dev-a', ['deep-old'], ctxA!)).toBe(true);
+    const afterRemove = (await c.readRemoteSessionSwitchIndex()).find((d) => d.deviceId === 'dev-a');
+    expect(afterRemove?.entries.some((e) => e.id === 'deep-old')).toBe(false);
+
+    await c.clearDevice('dev-a');
+    expect((await c.readRemoteSessionSwitchIndex()).map((d) => d.deviceId)).toEqual(['dev-b']);
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-a',
+        [{ id: 'stale-after-clear', status: 'active', source: 'desktop' }],
+        ctxA!,
+        'focus',
+      ),
+    ).toBe(false);
+
+    await c.clearAll();
+    expect(await c.readRemoteSessionSwitchIndex()).toEqual([]);
+    expect(
+      await c.upsertRemoteSessionSwitchEntries(
+        'dev-b',
+        [{ id: 'stale-after-logout', status: 'active', source: 'desktop' }],
+        ctxB!,
+        'focus',
+      ),
+    ).toBe(false);
   });
 });

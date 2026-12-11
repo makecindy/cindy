@@ -35,11 +35,13 @@ vi.mock('../../appSessionState', () => ({
 }));
 
 import {
+  handleInvoke,
   handleMirrorCacheClear,
   handleMirrorCacheGetMessages,
   handleMirrorCacheGetSessionList,
   handleMirrorCachePutMessages,
   handleMirrorCachePutSessionList,
+  type DeviceLinkIpcDeps,
 } from '../ipc';
 import { MirrorCachePurgeError, type MirrorCache } from '../mirrorCacheStore';
 
@@ -60,6 +62,15 @@ function fakeCache() {
       accountCounter: 0,
     })),
     writeSessionList: vi.fn(async () => undefined),
+    readRemoteSessionSwitchIndex: vi.fn(async () => []),
+    captureRemoteSessionSwitchWriteContext: vi.fn(async () => ({
+      ownerRoot: '/data/owners/owner-a/device-link-mirror-cache',
+      accountCounter: 0,
+      deviceCounter: 0,
+      anyCounter: 0,
+    })),
+    upsertRemoteSessionSwitchEntries: vi.fn(async () => true),
+    removeRemoteSessionSwitchEntries: vi.fn(async () => true),
     clearDevice: vi.fn(async () => undefined),
     clearAll: vi.fn(async () => undefined),
   } satisfies Record<keyof MirrorCache, unknown> as unknown as MirrorCache & {
@@ -69,6 +80,10 @@ function fakeCache() {
     readSessionList: ReturnType<typeof vi.fn>;
     readSessionListWithInvalidation: ReturnType<typeof vi.fn>;
     writeSessionList: ReturnType<typeof vi.fn>;
+    readRemoteSessionSwitchIndex: ReturnType<typeof vi.fn>;
+    captureRemoteSessionSwitchWriteContext: ReturnType<typeof vi.fn>;
+    upsertRemoteSessionSwitchEntries: ReturnType<typeof vi.fn>;
+    removeRemoteSessionSwitchEntries: ReturnType<typeof vi.fn>;
     clearDevice: ReturnType<typeof vi.fn>;
     clearAll: ReturnType<typeof vi.fn>;
   };
@@ -1238,5 +1253,132 @@ describe('clear', () => {
     await expect(handleMirrorCacheClear(cache, 'dev-1', async () => undefined)).rejects.toThrow(
       /boom/,
     );
+  });
+});
+
+describe('putSessionList 落盘回执与 handleInvoke 同账号核验索引写入', () => {
+  it('putSessionList 透传实际落盘状态与持久化会话 ID', async () => {
+    cache.writeSessionList.mockResolvedValueOnce({
+      status: 'written',
+      persistedSessionIdsByDevice: { 'dev-1': ['s1', 's2'] },
+    });
+    await expect(
+      handleMirrorCachePutSessionList(cache, [
+        { deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id: 's1', status: 'active' }] },
+      ]),
+    ).resolves.toEqual({
+      ok: true,
+      written: true,
+      persistedSessionIdsByDevice: { 'dev-1': ['s1', 's2'] },
+    });
+
+    cache.writeSessionList.mockResolvedValueOnce({ status: 'skipped' });
+    await expect(
+      handleMirrorCachePutSessionList(cache, [
+        { deviceId: 'dev-1', deviceName: 'Mac', sessions: [{ id: 's3', status: 'active' }] },
+      ]),
+    ).resolves.toEqual({
+      ok: true,
+      written: false,
+    });
+
+    cache.writeSessionList.mockResolvedValueOnce({
+      status: 'cleared',
+      persistedSessionIdsByDevice: {},
+    });
+    await expect(handleMirrorCachePutSessionList(cache, [])).resolves.toEqual({
+      ok: true,
+      written: true,
+      persistedSessionIdsByDevice: {},
+    });
+  });
+
+  it('handleInvoke 为同账号 sessions:get / get-many / list 写入核验索引并忽略跨账号或账号切换中响应', async () => {
+    const invoke = vi.fn();
+    const deps = {
+      invoke,
+      getState: () => ({ disabledControlDeviceIds: [] }),
+      getMirrorCache: () => cache,
+    } as unknown as DeviceLinkIpcDeps;
+
+    const getRow = { id: 'old-150', status: 'archived', source: 'desktop', agentKind: 'cc' };
+    invoke.mockResolvedValueOnce({ ok: true, result: getRow });
+    await expect(handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['old-150'])).resolves.toEqual(getRow);
+    expect(cache.upsertRemoteSessionSwitchEntries).toHaveBeenCalledWith(
+      'dev-1',
+      [getRow],
+      expect.objectContaining({ ownerRoot: '/data/owners/owner-a/device-link-mirror-cache' }),
+      'focus',
+    );
+
+    cache.upsertRemoteSessionSwitchEntries.mockClear();
+    invoke.mockResolvedValueOnce({ ok: false, error: { code: 'NOT_FOUND', message: 'missing' } });
+    await expect(handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['gone-1'])).rejects.toThrow();
+    expect(cache.removeRemoteSessionSwitchEntries).toHaveBeenCalledWith(
+      'dev-1',
+      ['gone-1'],
+      expect.any(Object),
+    );
+
+    cache.upsertRemoteSessionSwitchEntries.mockClear();
+    cache.removeRemoteSessionSwitchEntries.mockClear();
+    invoke.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        sessions: [
+          { id: 'batch-1', status: 'active', source: 'desktop' },
+          { id: 'batch-del', status: 'deleted', source: 'desktop' },
+        ],
+      },
+    });
+    await handleInvoke(deps, 'dev-1', 'local-db:sessions:get-many', [['batch-1', 'batch-del']]);
+    expect(cache.upsertRemoteSessionSwitchEntries).toHaveBeenCalledWith(
+      'dev-1',
+      [{ id: 'batch-1', status: 'active', source: 'desktop' }],
+      expect.any(Object),
+      'focus',
+    );
+    expect(cache.removeRemoteSessionSwitchEntries).toHaveBeenCalledWith(
+      'dev-1',
+      ['batch-del'],
+      expect.any(Object),
+    );
+
+    cache.upsertRemoteSessionSwitchEntries.mockClear();
+    invoke.mockResolvedValueOnce({
+      ok: true,
+      result: [{ id: 'list-120', status: 'archived', source: 'desktop' }],
+    });
+    await handleInvoke(deps, 'dev-1', 'local-db:sessions:list', [1000, 'archived']);
+    expect(cache.upsertRemoteSessionSwitchEntries).toHaveBeenCalledWith(
+      'dev-1',
+      [{ id: 'list-120', status: 'archived', source: 'desktop' }],
+      expect.any(Object),
+      'list',
+    );
+
+    cache.upsertRemoteSessionSwitchEntries.mockClear();
+    cache.captureRemoteSessionSwitchWriteContext.mockClear();
+    const scopedPeer = sharedTaskHostPeer('task-1', 'peer-1');
+    invoke.mockResolvedValueOnce({ ok: true, result: getRow });
+    await handleInvoke(deps, scopedPeer, 'local-db:sessions:get', ['old-150']);
+    expect(cache.captureRemoteSessionSwitchWriteContext).not.toHaveBeenCalled();
+    expect(cache.upsertRemoteSessionSwitchEntries).not.toHaveBeenCalled();
+
+    cache.upsertRemoteSessionSwitchEntries.mockClear();
+    invoke.mockImplementationOnce(async () => {
+      ownerKey = 'owner-b';
+      ownerGeneration = 2;
+      return { ok: true, result: getRow };
+    });
+    await handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['old-150']);
+    expect(cache.upsertRemoteSessionSwitchEntries).not.toHaveBeenCalled();
+
+    ownerKey = 'owner-a';
+    ownerGeneration = 1;
+    pendingPurges = 1;
+    invoke.mockResolvedValueOnce({ ok: true, result: getRow });
+    await handleInvoke(deps, 'dev-1', 'local-db:sessions:get', ['old-150']);
+    expect(cache.upsertRemoteSessionSwitchEntries).not.toHaveBeenCalled();
   });
 });

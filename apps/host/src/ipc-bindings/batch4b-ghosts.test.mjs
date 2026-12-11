@@ -45,6 +45,7 @@ import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostK
 import { createPluginUiPromptPreferences, deferPluginUiPrompt } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.ts';
 import { publishedRouteModelsForGhost } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.ts';
 import { readRemoteSessionSwitchSnapshot } from '../../../desktop/src/main/cindy-brain/remoteSessionSwitchCore.ts';
+import { createMirrorCache } from '../../../desktop/src/main/device-link/mirrorCacheStore.ts';
 import { isGhostSessionSwitchEligibleRow } from '../../../desktop/src/main/cindy-brain/subscriptionGateway.ts';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { ghostsIpcBindings } from './ghosts.ts';
@@ -822,6 +823,59 @@ test('ghosts:session-focused dispatches did-session-switched for same-account re
   assert.deepEqual(fx.publishedEvents, [
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-ordinary', deviceId: 'peer-mac' } },
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'remote-lead', deviceId: 'peer-mac' } },
+  ]);
+});
+
+test('ghosts:session-focused dispatches did-session-switched for older remote sessions present only in switch-index', async (t) => {
+  const fx = createFixture(t, {
+    isGhostEligibleSession: async (sessionId) => {
+      const remote = await readRemoteSessionSwitchSnapshot(sessionId);
+      if (!remote) return { outcome: 'retry' };
+      return isGhostSessionSwitchEligibleRow(remote)
+        ? { outcome: 'eligible', agentKind: remote.agentKind, deviceId: remote.deviceId }
+        : { outcome: 'ineligible' };
+    },
+  });
+  const emptyLocalClient = {
+    drizzle: {
+      select: () => ({ from: () => ({ where: () => ({ limit: () => [] }) }) }),
+    },
+  };
+  setCurrentDbClient(emptyLocalClient, 'owner-a');
+  t.after(() => clearCurrentDbClient(emptyLocalClient));
+
+  const cacheDir = ownerScopedUserDataPath('device-link-mirror-cache');
+  const mirrorCache = createMirrorCache(() => cacheDir);
+  const ctx = await mirrorCache.captureRemoteSessionSwitchWriteContext('peer-archive');
+  assert.ok(ctx);
+  assert.equal(
+    await mirrorCache.upsertRemoteSessionSwitchEntries(
+      'peer-archive',
+      [
+        { id: 'archived-500', status: 'archived', source: 'desktop', orcaRole: 'lead', agentKind: 'codex' },
+        {
+          id: 'archived-worker-501',
+          status: 'archived',
+          source: 'desktop',
+          orcaRole: 'worker',
+          orcaLeadSessionId: 'archived-500',
+          agentKind: 'cc',
+        },
+        { id: 'archived-bot-502', status: 'archived', source: 'bot', orcaRole: null },
+      ],
+      ctx,
+      'focus',
+    ),
+    true,
+  );
+
+  assert.equal((await fx.invoke('ghosts:session-focused', ['archived-worker-501'])).status, 200);
+  await flushFocus();
+  assert.equal((await fx.invoke('ghosts:session-focused', ['archived-bot-502'])).status, 200);
+  await flushFocus();
+
+  assert.deepEqual(fx.publishedEvents, [
+    { group: 'session', name: 'did-session-switched', payload: { sessionId: 'archived-500', deviceId: 'peer-archive' } },
   ]);
 });
 

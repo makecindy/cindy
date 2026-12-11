@@ -270,6 +270,10 @@ let knownSessionListAccountCounter: number | undefined;
 const persistedSessionIdsByDevice = new Map<string, Set<string>>();
 let persistedRemoteSessionIds: ReadonlySet<string> = new Set();
 const persistedSessionListListeners = new Set<() => void>();
+const verifiedSessionIdsByDevice = new Map<string, Set<string>>();
+const verifiedSessionVersions = new Map<string, number>();
+let verifiedRemoteSessionIds: ReadonlySet<string> = new Set();
+const verifiedSessionListeners = new Set<() => void>();
 let sessionListWriteSeq = 0;
 
 function emitPersistedSessionListChange(): void {
@@ -287,6 +291,25 @@ function emitPersistedSessionListChange(): void {
   for (const listener of persistedSessionListListeners) listener();
 }
 
+function emitVerifiedSessionChange(force = false): void {
+  const next = new Set<string>();
+  for (const ids of verifiedSessionIdsByDevice.values()) {
+    for (const id of ids) next.add(id);
+  }
+  for (const id of [...verifiedSessionVersions.keys()]) {
+    if (!next.has(id)) verifiedSessionVersions.delete(id);
+  }
+  if (
+    !force &&
+    next.size === verifiedRemoteSessionIds.size &&
+    [...next].every((id) => verifiedRemoteSessionIds.has(id))
+  ) {
+    return;
+  }
+  verifiedRemoteSessionIds = next;
+  for (const listener of verifiedSessionListeners) listener();
+}
+
 function replacePersistedSessionList(devices: readonly CachedDeviceSessionsSnapshot[]): void {
   persistedSessionIdsByDevice.clear();
   for (const device of devices) {
@@ -298,6 +321,59 @@ function replacePersistedSessionList(devices: readonly CachedDeviceSessionsSnaps
     if (ids.size > 0) persistedSessionIdsByDevice.set(device.deviceId, ids);
   }
   emitPersistedSessionListChange();
+}
+
+function replacePersistedSessionIdsByDevice(
+  byDevice: Readonly<Record<string, readonly string[]>>,
+): void {
+  persistedSessionIdsByDevice.clear();
+  for (const [deviceId, rawIds] of Object.entries(byDevice)) {
+    if (!deviceId || isScopedPeer(deviceId) || !Array.isArray(rawIds)) continue;
+    const ids = new Set<string>();
+    for (const id of rawIds) {
+      if (typeof id === 'string' && id.length > 0) ids.add(id);
+    }
+    if (ids.size > 0) persistedSessionIdsByDevice.set(deviceId, ids);
+  }
+  emitPersistedSessionListChange();
+}
+
+export function noteVerifiedRemoteSessions(
+  deviceId: string,
+  sessions: ReadonlyArray<{ id?: unknown; status?: unknown }>,
+  bumpRevision = false,
+): void {
+  const trimmedDeviceId = deviceId.trim();
+  if (!trimmedDeviceId || isScopedPeer(trimmedDeviceId) || sessions.length === 0) return;
+  let ids = verifiedSessionIdsByDevice.get(trimmedDeviceId);
+  let changed = false;
+  let bumped = false;
+  for (const session of sessions) {
+    if (typeof session?.id !== 'string' || !session.id) continue;
+    if (session.status !== 'active' && session.status !== 'archived') continue;
+    if (!ids) {
+      ids = new Set<string>();
+      verifiedSessionIdsByDevice.set(trimmedDeviceId, ids);
+    }
+    if (!ids.has(session.id)) {
+      ids.add(session.id);
+      verifiedSessionVersions.set(session.id, (verifiedSessionVersions.get(session.id) ?? 0) + 1);
+      changed = true;
+    } else if (bumpRevision) {
+      verifiedSessionVersions.set(session.id, (verifiedSessionVersions.get(session.id) ?? 0) + 1);
+      bumped = true;
+    }
+  }
+  if (changed || bumped) emitVerifiedSessionChange(bumped);
+}
+
+export function removeVerifiedRemoteSession(deviceId: string, sessionId: string): void {
+  const trimmedDeviceId = deviceId.trim();
+  if (!trimmedDeviceId || !sessionId) return;
+  const ids = verifiedSessionIdsByDevice.get(trimmedDeviceId);
+  if (!ids || !ids.delete(sessionId)) return;
+  if (ids.size === 0) verifiedSessionIdsByDevice.delete(trimmedDeviceId);
+  emitVerifiedSessionChange();
 }
 
 export function isRemoteSessionPersistedInMirrorCache(sessionId: string | null | undefined): boolean {
@@ -315,6 +391,39 @@ export function useIsRemoteSessionPersistedInMirrorCache(sessionId: string | nul
   return useSyncExternalStore(
     subscribePersistedSessionList,
     () => isRemoteSessionPersistedInMirrorCache(sessionId),
+    () => false,
+  );
+}
+
+export function isRemoteSessionVerifiedInSwitchIndex(sessionId: string | null | undefined): boolean {
+  return typeof sessionId === 'string' && sessionId.length > 0 && verifiedRemoteSessionIds.has(sessionId);
+}
+
+export function subscribeVerifiedRemoteSessions(listener: () => void): () => void {
+  verifiedSessionListeners.add(listener);
+  return () => {
+    verifiedSessionListeners.delete(listener);
+  };
+}
+
+export function remoteSessionVerifiedVersion(sessionId: string | null | undefined): number {
+  return typeof sessionId === 'string' && sessionId.length > 0
+    ? (verifiedSessionVersions.get(sessionId) ?? 0)
+    : 0;
+}
+
+export function useRemoteSessionVerifiedVersion(sessionId: string | null): number {
+  return useSyncExternalStore(
+    subscribeVerifiedRemoteSessions,
+    () => remoteSessionVerifiedVersion(sessionId),
+    () => 0,
+  );
+}
+
+export function useIsRemoteSessionVerifiedInSwitchIndex(sessionId: string | null): boolean {
+  return useSyncExternalStore(
+    subscribeVerifiedRemoteSessions,
+    () => isRemoteSessionVerifiedInSwitchIndex(sessionId),
     () => false,
   );
 }
@@ -391,10 +500,6 @@ function writeSessionListNow(
   if (!api) return;
   const ownerAtWrite = getDataOwnerGeneration();
   const seq = ++sessionListWriteSeq;
-  const canTrackPersisted =
-    typeof expectedOwnerToken === 'string' &&
-    expectedOwnerToken.length > 0 &&
-    typeof expectedAccountCounter === 'number';
   void api
     .putSessionList(
       devices.map((device) => ({
@@ -406,9 +511,10 @@ function writeSessionListNow(
       expectedOwnerToken,
       expectedAccountCounter,
     )
-    .then(() => {
-      if (!canTrackPersisted || seq !== sessionListWriteSeq || !isDataOwnerGenerationCurrent(ownerAtWrite)) return;
-      replacePersistedSessionList(devices);
+    .then((result) => {
+      if (seq !== sessionListWriteSeq || !isDataOwnerGenerationCurrent(ownerAtWrite)) return;
+      if (!result || result.written !== true || !result.persistedSessionIdsByDevice) return;
+      replacePersistedSessionIdsByDevice(result.persistedSessionIdsByDevice);
     })
     .catch((err: unknown) => log.debug('persist session list failed', err));
 }
@@ -417,6 +523,7 @@ export function clearCachedDevice(deviceId: string): void {
   const api = bridge();
   if (!api || !deviceId) return;
   if (persistedSessionIdsByDevice.delete(deviceId)) emitPersistedSessionListChange();
+  if (verifiedSessionIdsByDevice.delete(deviceId)) emitVerifiedSessionChange();
   void api.clear(deviceId).catch((err: unknown) => log.debug('clear device cache failed', err));
 }
 
@@ -435,6 +542,8 @@ export function clearMirrorCacheAccountState(): void {
   sessionListWriteSeq += 1;
   persistedSessionIdsByDevice.clear();
   emitPersistedSessionListChange();
+  verifiedSessionIdsByDevice.clear();
+  emitVerifiedSessionChange();
   pendingProtectedRead.clear();
   pendingMessageClears.clear();
 }

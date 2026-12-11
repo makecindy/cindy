@@ -33,7 +33,9 @@ import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createSubscriptionGatewayReader, createRuntimePluginHost } from '../runtimePluginHostCore.js';
 import {
+  findBestRemoteSessionSwitchRow,
   findRemoteSessionSwitchRow,
+  readRemoteSessionSwitchSnapshot,
   resolveGhostFocusPrimarySessionId,
 } from '../remoteSessionSwitchCore.js';
 import { sharedTaskHostPeer, providerShareHostPeer } from '@cindy/device-link';
@@ -285,6 +287,114 @@ describe('did-session-switched primary session resolution', () => {
     ).resolves.toBeNull();
     expect(resolveLocalWorkerLead).toHaveBeenCalledTimes(1);
     expect(resolveLocalWorkerLead).toHaveBeenCalledWith('local-worker');
+  });
+
+  it('resolves older remote sessions and workers from peer-verified switch-index outside truncated session-list', async () => {
+    const switchIndex = [
+      {
+        deviceId: 'dev-archive',
+        entries: [
+          {
+            id: 'archived-500',
+            source: 'desktop',
+            orcaRole: 'lead',
+            orcaLeadSessionId: null,
+            agentKind: 'codex',
+            activityAt: Date.parse('2025-06-01T00:00:00.000Z'),
+          },
+          {
+            id: 'archived-worker-501',
+            source: 'desktop',
+            orcaRole: 'worker',
+            orcaLeadSessionId: 'archived-500',
+            agentKind: 'cc',
+            activityAt: Date.parse('2025-06-01T00:01:00.000Z'),
+          },
+          {
+            id: 'tie-session',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'codex',
+            activityAt: Date.parse('2026-01-01T00:00:00.000Z'),
+          },
+        ],
+      },
+      {
+        deviceId: sharedTaskHostPeer('task-9', 'host-9'),
+        entries: [
+          {
+            id: 'scoped-in-index',
+            source: 'desktop',
+            orcaRole: null,
+            orcaLeadSessionId: null,
+            agentKind: 'cc',
+            activityAt: Date.parse('2026-02-01T00:00:00.000Z'),
+          },
+        ],
+      },
+    ];
+    const truncatedSessionList = [
+      {
+        deviceId: 'dev-archive',
+        deviceName: 'Archive Mac',
+        sessions: [
+          {
+            id: 'tie-session',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'cc',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+          {
+            id: 'list-only-recent',
+            status: 'active',
+            source: 'desktop',
+            orcaRole: null,
+            agentKind: 'pi',
+            updatedAt: '2026-03-01T00:00:00.000Z',
+          },
+        ],
+      },
+    ];
+
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'archived-500')).toEqual({
+      deviceId: 'dev-archive',
+      source: 'desktop',
+      orcaRole: 'lead',
+      orcaLeadSessionId: null,
+      agentKind: 'codex',
+    });
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'tie-session')).toEqual({
+      deviceId: 'dev-archive',
+      source: 'desktop',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+      agentKind: 'codex',
+    });
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'list-only-recent')).toEqual({
+      deviceId: 'dev-archive',
+      source: 'desktop',
+      orcaRole: null,
+      orcaLeadSessionId: null,
+      agentKind: 'pi',
+    });
+    expect(findBestRemoteSessionSwitchRow(switchIndex, truncatedSessionList, 'scoped-in-index')).toBeNull();
+
+    const readRemoteSession = (id: string) =>
+      readRemoteSessionSwitchSnapshot(
+        id,
+        async () => truncatedSessionList,
+        async () => switchIndex,
+      );
+    await expect(
+      resolveGhostFocusPrimarySessionId('archived-worker-501', {
+        readLocalSession: async () => null,
+        resolveLocalWorkerLead: async () => null,
+        readRemoteSession,
+      }),
+    ).resolves.toBe('archived-500');
   });
 
   it('evaluates remote session-switch eligibility with deviceId and no local workdir while keeping default scope local-only', async () => {

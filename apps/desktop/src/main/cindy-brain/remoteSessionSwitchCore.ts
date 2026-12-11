@@ -1,5 +1,9 @@
 import { isScopedPeer } from '@cindy/device-link';
-import { getMirrorCache, type CachedDeviceSessions } from '../device-link/mirrorCacheStore.js';
+import {
+  getMirrorCache,
+  type CachedDeviceSessions,
+  type CachedDeviceSwitchIndex,
+} from '../device-link/mirrorCacheStore.js';
 import { sessionListActivityTime } from '../../shared/mirrorCacheSessionList.js';
 import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { resolveGhostPrimarySessionId } from './subscriptionGateway.js';
@@ -12,10 +16,10 @@ export interface RemoteSessionSwitchRow {
   agentKind?: string;
 }
 
-export function findRemoteSessionSwitchRow(
+function findSessionListSwitchMatch(
   devices: readonly CachedDeviceSessions[],
   sessionId: string,
-): RemoteSessionSwitchRow | null {
+): { row: RemoteSessionSwitchRow; activity: number } | null {
   let best: RemoteSessionSwitchRow | null = null;
   let bestActivity = -1;
   for (const device of devices) {
@@ -40,16 +44,71 @@ export function findRemoteSessionSwitchRow(
       bestActivity = activity;
     }
   }
-  return best;
+  return best ? { row: best, activity: bestActivity } : null;
+}
+
+function findSwitchIndexMatch(
+  devices: readonly CachedDeviceSwitchIndex[],
+  sessionId: string,
+): { row: RemoteSessionSwitchRow; activity: number } | null {
+  let best: RemoteSessionSwitchRow | null = null;
+  let bestActivity = -1;
+  for (const device of devices) {
+    if (typeof device.deviceId !== 'string' || !device.deviceId || isScopedPeer(device.deviceId)) continue;
+    for (const entry of device.entries) {
+      if (entry.id !== sessionId) continue;
+      const activity = typeof entry.activityAt === 'number' && Number.isFinite(entry.activityAt) ? entry.activityAt : 0;
+      if (best && activity <= bestActivity) continue;
+      best = {
+        deviceId: device.deviceId,
+        source: entry.source,
+        orcaRole: entry.orcaRole,
+        orcaLeadSessionId: entry.orcaLeadSessionId,
+        ...(typeof entry.agentKind === 'string' && entry.agentKind.length > 0
+          ? { agentKind: entry.agentKind }
+          : {}),
+      };
+      bestActivity = activity;
+    }
+  }
+  return best ? { row: best, activity: bestActivity } : null;
+}
+
+export function findRemoteSessionSwitchRow(
+  devices: readonly CachedDeviceSessions[],
+  sessionId: string,
+): RemoteSessionSwitchRow | null {
+  return findSessionListSwitchMatch(devices, sessionId)?.row ?? null;
+}
+
+export function findBestRemoteSessionSwitchRow(
+  switchIndex: readonly CachedDeviceSwitchIndex[],
+  devices: readonly CachedDeviceSessions[],
+  sessionId: string,
+): RemoteSessionSwitchRow | null {
+  const fromSwitchIndex = findSwitchIndexMatch(switchIndex, sessionId);
+  const fromSessionList = findSessionListSwitchMatch(devices, sessionId);
+  if (!fromSwitchIndex) return fromSessionList?.row ?? null;
+  if (!fromSessionList) return fromSwitchIndex.row;
+  return fromSessionList.activity > fromSwitchIndex.activity
+    ? fromSessionList.row
+    : fromSwitchIndex.row;
 }
 
 export async function readRemoteSessionSwitchSnapshot(
   sessionId: string,
-  readDevices: () => Promise<readonly CachedDeviceSessions[]> = () => getMirrorCache().readSessionList(),
+  readDevices?: () => Promise<readonly CachedDeviceSessions[]>,
+  readSwitchIndex?: () => Promise<readonly CachedDeviceSwitchIndex[]>,
 ): Promise<RemoteSessionSwitchRow | null> {
   try {
-    const devices = await readDevices();
-    return findRemoteSessionSwitchRow(devices, sessionId);
+    const useDefaultCache = !readDevices && !readSwitchIndex;
+    const [switchIndex, devices] = await Promise.all([
+      (readSwitchIndex ?? (useDefaultCache ? () => getMirrorCache().readRemoteSessionSwitchIndex() : async () => []))()
+        .catch(() => [] as readonly CachedDeviceSwitchIndex[]),
+      (readDevices ?? (useDefaultCache ? () => getMirrorCache().readSessionList() : async () => []))()
+        .catch(() => [] as readonly CachedDeviceSessions[]),
+    ]);
+    return findBestRemoteSessionSwitchRow(switchIndex, devices, sessionId);
   } catch {
     return null;
   }

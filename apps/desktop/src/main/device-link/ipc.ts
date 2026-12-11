@@ -290,6 +290,7 @@ export interface DeviceLinkIpcDeps {
     options?: OutboundSessionReferenceRewriteOptions,
   ): Promise<unknown[]>;
   getSelfDeviceId?(): string | null;
+  getMirrorCache?(): MirrorCache;
 }
 
 export function defaultDeps(): DeviceLinkIpcDeps {
@@ -373,6 +374,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     rewriteOutboundMedia,
     rewriteOutboundSessionReferences,
     getSelfDeviceId: () => getSelfDeviceId(),
+    getMirrorCache,
   };
 }
 
@@ -1128,6 +1130,87 @@ export async function handleRestore(
 
 export { createOptionalReadProbeFence, type OptionalReadProbeFence } from './optionalReadProbeFence';
 
+const REMOTE_SESSION_SWITCH_RECORD_CHANNELS = new Set([
+  'local-db:sessions:get',
+  'local-db:sessions:get-many',
+  'local-db:sessions:list',
+]);
+
+async function recordVerifiedRemoteSessionSwitchMetadata(
+  cache: MirrorCache,
+  deviceId: string,
+  channel: string,
+  callArgs: readonly unknown[],
+  result: InvokeResultPayload,
+  context: Awaited<ReturnType<MirrorCache['captureRemoteSessionSwitchWriteContext']>>,
+  ownerScopeAtStart: string,
+): Promise<void> {
+  if (!context || activeOwnerScopeKey() !== ownerScopeAtStart || isAppSessionBoundaryPending()) return;
+  if (await mirrorCacheReadsBlocked()) return;
+  if (!result.ok) {
+    if (
+      channel === 'local-db:sessions:get' &&
+      (result.error.code === 'NOT_FOUND' ||
+        (result.error.code === 'IPC_ERROR' && result.error.message.includes('[NOT_FOUND]')))
+    ) {
+      const requestedId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
+      if (requestedId) {
+        await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+      }
+    }
+    return;
+  }
+  if (channel === 'local-db:sessions:get') {
+    const value = result.result;
+    if (value === null) {
+      const requestedId = typeof callArgs[0] === 'string' ? callArgs[0].trim() : '';
+      if (requestedId) {
+        await cache.removeRemoteSessionSwitchEntries(deviceId, [requestedId], context);
+      }
+      return;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const row = value as { id?: unknown; status?: unknown };
+    if (typeof row.id !== 'string' || !row.id) return;
+    if (row.status === 'deleted') {
+      await cache.removeRemoteSessionSwitchEntries(deviceId, [row.id], context);
+      return;
+    }
+    if (row.status === 'active' || row.status === 'archived') {
+      await cache.upsertRemoteSessionSwitchEntries(deviceId, [row], context, 'focus');
+    }
+    return;
+  }
+  const rows =
+    channel === 'local-db:sessions:list'
+      ? (Array.isArray(result.result) ? result.result : [])
+      : Array.isArray(result.result)
+        ? result.result
+        : result.result && typeof result.result === 'object' && Array.isArray((result.result as { sessions?: unknown }).sessions)
+          ? (result.result as { sessions: unknown[] }).sessions
+          : [];
+  const upserts: unknown[] = [];
+  const removals: string[] = [];
+  for (const item of rows) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const row = item as { id?: unknown; status?: unknown };
+    if (typeof row.id !== 'string' || !row.id) continue;
+    if (row.status === 'deleted') removals.push(row.id);
+    else if (row.status === 'active' || row.status === 'archived') upserts.push(row);
+  }
+  if (removals.length > 0) {
+    await cache.removeRemoteSessionSwitchEntries(deviceId, removals, context);
+  }
+  if (upserts.length > 0) {
+    await cache.upsertRemoteSessionSwitchEntries(
+      deviceId,
+      upserts,
+      context,
+      channel === 'local-db:sessions:get-many' ? 'focus' : 'list',
+    );
+  }
+}
+
 export async function handleInvoke(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
@@ -1293,6 +1376,15 @@ export async function handleInvoke(
     assertControlTargetEnabled(deps, normalizedDeviceId);
   }
 
+  const switchCache =
+    !isScopedPeer(normalizedDeviceId) && REMOTE_SESSION_SWITCH_RECORD_CHANNELS.has(channel)
+      ? deps.getMirrorCache?.()
+      : undefined;
+  const switchOwnerScopeAtStart = switchCache ? activeOwnerScopeKey() : '';
+  const switchWriteContext = switchCache
+    ? await switchCache.captureRemoteSessionSwitchWriteContext?.(normalizedDeviceId).catch(() => null)
+    : null;
+
   let result: InvokeResultPayload;
   try {
     const background = scheduling && typeof scheduling === 'object'
@@ -1317,6 +1409,18 @@ export async function handleInvoke(
       : await deps.invoke(normalizedDeviceId, channel, callArgs);
   } catch (err) {
     rethrowDeviceLinkError(err);
+  }
+
+  if (switchCache && switchWriteContext) {
+    await recordVerifiedRemoteSessionSwitchMetadata(
+      switchCache,
+      normalizedDeviceId,
+      channel,
+      callArgs,
+      result,
+      switchWriteContext,
+      switchOwnerScopeAtStart,
+    ).catch(() => undefined);
   }
 
   if (result.ok) return decodeModelSpeedPayload(channel, result.result);
@@ -2010,7 +2114,11 @@ export async function handleMirrorCachePutSessionList(
   ) => Promise<void> = enqueuePurge,
   expectedOwnerToken?: unknown,
   expectedAccountCounter?: unknown,
-): Promise<{ ok: true }> {
+): Promise<{
+  ok: true;
+  written?: boolean;
+  persistedSessionIdsByDevice?: Record<string, string[]>;
+}> {
   if (!Array.isArray(devices)) throwIpcError('INVALID_PARAMS', 'devices must be an array');
   const boundedDevices: Array<{
     deviceId: string | undefined;
@@ -2114,7 +2222,16 @@ export async function handleMirrorCachePutSessionList(
       ? expectedAccountCounter
       : undefined;
   try {
-    await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
+    const result = await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
+    if (result) {
+      return {
+        ok: true,
+        written: result.status !== 'skipped',
+        ...(result.persistedSessionIdsByDevice !== undefined
+          ? { persistedSessionIdsByDevice: result.persistedSessionIdsByDevice }
+          : {}),
+      };
+    }
   } catch (err) {
     await queuePurgeRetry(err, enqueueRetry, 'writeSessionList');
   }
