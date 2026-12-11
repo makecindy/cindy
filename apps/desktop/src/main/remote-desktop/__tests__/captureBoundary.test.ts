@@ -85,6 +85,7 @@ const h = vi.hoisted(() => ({
   lockState: vi.fn(async (): Promise<'locked' | 'unlocked' | 'unavailable'> => 'unlocked'),
   lockDesktopScreen: vi.fn(async () => {}),
   awayEnabled: false,
+  linuxPrivacyAvailable: false,
   coverRemoteDesktopExit: vi.fn(async () => {}),
   coverDesktopLockFailure: vi.fn(async () => {}),
   iceConfig: vi.fn(async (): Promise<any[]> => [
@@ -328,11 +329,13 @@ vi.mock('../inputHost', () => ({
 }));
 vi.mock('../awayGuardService', async (original) => {
   const actual = await original<typeof import('../awayGuardService')>();
+  const available = () =>
+    process.platform === 'darwin' || (process.platform === 'linux' && h.linuxPrivacyAvailable);
   return {
     ...actual,
     supportsRemoteExitPrivacy: () => process.platform === 'darwin',
-    privacyScreenAvailable: () => process.platform === 'darwin',
-    privacyScreenEnabled: () => process.platform === 'darwin' && h.awayEnabled,
+    privacyScreenAvailable: available,
+    privacyScreenEnabled: () => available() && h.awayEnabled,
     coverRemoteDesktopExit: (...args: Parameters<typeof actual.coverRemoteDesktopExit>) =>
       h.coverRemoteDesktopExit(...args),
     coverDesktopLockFailure: (...args: Parameters<typeof actual.coverDesktopLockFailure>) =>
@@ -394,6 +397,7 @@ vi.mock('../../computer-permission-guide/request', () => ({
 }));
 import { registerRemoteDesktopIpc, requestRemoteDesktop } from '../index';
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
+import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { PrivacyScreen } from '../privacyScreen';
 const event = (owner = h.owner) => ({ sender: owner, senderFrame: owner.mainFrame });
 const flush = async () => {
@@ -407,6 +411,8 @@ const offer = () =>
 beforeEach(() => {
   vi.stubGlobal('process', { ...process, platform: 'darwin', getSystemVersion: () => '26.0' });
   vi.useFakeTimers();
+  h.awayEnabled = false;
+  h.linuxPrivacyAvailable = false;
   h.wayland = false;
   h.background = false;
   h.hyprland = false;
@@ -2172,7 +2178,9 @@ it('fails closed when X11 privacyScreen is requested without an active X11 Compo
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'linux' });
   try {
-    h.wayland = false;
+    h.awayEnabled = false;
+  h.linuxPrivacyAvailable = false;
+  h.wayland = false;
     h.hyprland = false;
     h.x11Capture = true;
     h.x11LocalOnly = true;
@@ -2199,7 +2207,9 @@ it('never falls back to desktopCapturer screenshot on Linux X11 while privacy ma
     excluded([]);
   });
   try {
-    h.wayland = false;
+    h.awayEnabled = false;
+  h.linuxPrivacyAvailable = false;
+  h.wayland = false;
     h.hyprland = false;
     h.x11Capture = true;
     h.x11LocalOnly = true;
@@ -2269,7 +2279,9 @@ it('advertises liveDisplaySwitch on X11 native capture and falls back when targe
   const platform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'linux' });
   try {
-    h.wayland = false;
+    h.awayEnabled = false;
+  h.linuxPrivacyAvailable = false;
+  h.wayland = false;
     h.hyprland = false;
     h.gnomeSession = false;
     h.gnomeReady = false;
@@ -2355,7 +2367,9 @@ it('reuses layout-keyed X11 RandR capture resolution across consecutive screensh
   const displaysSpy = vi.spyOn(screen, 'getAllDisplays');
   const primarySpy = vi.spyOn(screen, 'getPrimaryDisplay');
   try {
-    h.wayland = false;
+    h.awayEnabled = false;
+  h.linuxPrivacyAvailable = false;
+  h.wayland = false;
     h.hyprland = false;
     h.gnomeSession = false;
     h.gnomeReady = false;
@@ -2891,7 +2905,7 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
 });
 
 it(
-  'locks instead of covering on remote exit when host privacy screen is disabled',
+  'locks instead of covering on remote exit when host privacy screen is disabled on macOS and Linux',
   async () => {
     h.lockDesktopScreen.mockClear();
     h.coverRemoteDesktopExit.mockClear();
@@ -2933,6 +2947,62 @@ it(
     expect(onOutcome).toBe('covered');
     expect(h.coverRemoteDesktopExit).toHaveBeenCalledTimes(1);
     expect(h.lockDesktopScreen).not.toHaveBeenCalled();
-    h.awayEnabled = false;
+
+    const linuxCover = vi.spyOn(LinuxPrivacyScreen.prototype, 'coverOnExit').mockResolvedValue(undefined);
+    try {
+      vi.stubGlobal('process', { ...process, platform: 'linux' });
+      h.awayEnabled = false;
+      h.linuxPrivacyAvailable = true;
+      h.lockDesktopScreen.mockClear();
+      h.coverDesktopLockFailure.mockClear();
+      expect(h.deps.exitProtection()).toBe('lock');
+      await expect(h.deps.protectOnExit(() => true, new AbortController().signal)).resolves.toBeUndefined();
+      expect(h.lockDesktopScreen).toHaveBeenCalledTimes(1);
+      expect(linuxCover).not.toHaveBeenCalled();
+
+      h.lockDesktopScreen.mockRejectedValueOnce(new Error('DESKTOP_LOCK_FAILED'));
+      await expect(h.deps.protectOnExit(() => true, new AbortController().signal)).resolves.toBeUndefined();
+      expect(linuxCover).toHaveBeenCalledTimes(1);
+      expect(h.coverDesktopLockFailure).not.toHaveBeenCalled();
+
+      linuxCover.mockClear();
+      h.lockDesktopScreen.mockRejectedValueOnce(new Error('DESKTOP_LOCK_FAILED'));
+      linuxCover.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+      await expect(h.deps.protectOnExit(() => true, new AbortController().signal)).rejects.toThrow(
+        'DESKTOP_LOCK_FAILED',
+      );
+      expect(linuxCover).toHaveBeenCalledTimes(1);
+
+      linuxCover.mockClear();
+      const linuxCancelled = new AbortController();
+      h.lockDesktopScreen.mockImplementationOnce(async () => {
+        linuxCancelled.abort();
+        throw new Error('DESKTOP_LEASE_EXPIRED');
+      });
+      await expect(h.deps.protectOnExit(() => true, linuxCancelled.signal)).rejects.toThrow(
+        'DESKTOP_LEASE_EXPIRED',
+      );
+      expect(linuxCover).not.toHaveBeenCalled();
+
+      h.linuxPrivacyAvailable = false;
+      expect(h.deps.exitProtection()).toBeUndefined();
+      h.lockDesktopScreen.mockRejectedValueOnce(new Error('DESKTOP_LOCK_FAILED'));
+      await expect(h.deps.protectOnExit(() => true, new AbortController().signal)).rejects.toThrow(
+        'DESKTOP_LOCK_FAILED',
+      );
+      expect(linuxCover).not.toHaveBeenCalled();
+
+      h.linuxPrivacyAvailable = true;
+      h.awayEnabled = true;
+      h.lockDesktopScreen.mockClear();
+      expect(h.deps.exitProtection()).toBe('privacy-screen');
+      await expect(h.deps.protectOnExit(() => true, new AbortController().signal)).resolves.toBe('covered');
+      expect(linuxCover).toHaveBeenCalledTimes(1);
+      expect(h.lockDesktopScreen).not.toHaveBeenCalled();
+    } finally {
+      linuxCover.mockRestore();
+      h.awayEnabled = false;
+      h.linuxPrivacyAvailable = false;
+    }
   },
 );

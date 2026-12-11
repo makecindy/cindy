@@ -1718,9 +1718,15 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
             try {
               await lockDesktopScreen(isCurrent, signal);
             } catch (error) {
-              if (!isCurrent() || signal.aborted || !supportsRemoteExitPrivacy()) throw error;
+              const coverFailure =
+                process.platform === 'linux' && privacyScreenAvailable()
+                  ? () => linuxPrivacy.coverOnExit(isCurrent)
+                  : supportsRemoteExitPrivacy()
+                    ? coverDesktopLockFailure
+                    : null;
+              if (!isCurrent() || signal.aborted || !coverFailure) throw error;
               log.warn('Exit screen lock failed; keeping the desktop covered', error);
-              await coverDesktopLockFailure().catch(() => {
+              await coverFailure().catch(() => {
                 throw error;
               });
             }
