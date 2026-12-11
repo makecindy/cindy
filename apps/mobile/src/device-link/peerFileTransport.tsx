@@ -191,14 +191,24 @@ export function PeerFileTransport() {
     for (const operation of pending.current.values()) operation.refresh?.();
     return true;
   }
-  function streamCommand(stream: { device: string; remote: string }, action: string, args: unknown[]): Promise<unknown> {
+  function streamCommand(
+    stream: { device: string; remote: string },
+    action: string,
+    args: unknown[],
+    preSend?: () => void,
+  ): Promise<unknown> {
     if (action === "close") { streams.current.delete(String(args[0])); return Promise.resolve(undefined); }
     if (action === "stats") return Promise.resolve(undefined);
     if (action === "invoke") {
       const [, payload, timeoutMs, body] = args as [string, string, number | undefined, string | undefined];
-      return link.invoke<unknown>(stream.device, FILE_PEER_CHANNEL, [{ action: "stream-rpc", connection: stream.remote, payload,
-        ...(body !== undefined ? { body } : {}),
-        ...(timeoutMs ? { timeoutMs } : {}) }]).then((result) => {
+      return link.invoke<unknown>(
+        stream.device,
+        FILE_PEER_CHANNEL,
+        [{ action: "stream-rpc", connection: stream.remote, payload,
+          ...(body !== undefined ? { body } : {}),
+          ...(timeoutMs ? { timeoutMs } : {}) }],
+        preSend ? { preSend } : undefined,
+      ).then((result) => {
         if (typeof result !== "string") throw new Error("FILE_PEER_UNAVAILABLE");
         return result;
       });
@@ -257,9 +267,9 @@ export function PeerFileTransport() {
       })().catch((error) => fail(error instanceof Error ? error : new Error("FILE_PEER_BLOCK")));
     });
   }
-  async function command(action: string, args: unknown[], timeoutMs?: number) {
+  async function command(action: string, args: unknown[], timeoutMs?: number, preSend?: () => void) {
     const stream = typeof args[0] === "string" ? streams.current.get(args[0]) : undefined;
-    if (stream) return streamCommand(stream, action, args);
+    if (stream) return streamCommand(stream, action, args, preSend);
     return new Promise<unknown>((resolve, reject) => {
       const id = randomUUID();
       let timer = setTimeout(
@@ -421,7 +431,7 @@ export function PeerFileTransport() {
         const invokeArgs = body === undefined
           ? (timeoutMs === undefined ? [id, payload] : [id, payload, timeoutMs])
           : [id, payload, timeoutMs, body];
-        return await command("invoke", invokeArgs, timeoutMs);
+        return await command("invoke", invokeArgs, timeoutMs, beforeSend);
       } finally {
         let handedOff = false;
         while (slot.waiters.length > 0) {
