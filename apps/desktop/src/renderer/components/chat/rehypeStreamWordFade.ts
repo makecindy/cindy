@@ -264,14 +264,27 @@ const SPLIT_CACHE_MAX = 500;
 const SPLIT_CACHE_MAX_BYTES = 2 * 1024 * 1024;
 let splitCacheBytes = 0;
 
+function isJsWhitespaceCode(code: number): boolean {
+  if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) return true;
+  if (code < 0xa0) return false;
+  return (
+    code === 0xa0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
 function isWhitespaceOnly(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code > 32 && code !== 160 && (code < 0x2000 || code > 0x200b) && code !== 0xfeff) {
-      return false;
-    }
+    if (!isJsWhitespaceCode(text.charCodeAt(i))) return false;
   }
-  return text.trim().length === 0;
+  return true;
 }
 
 function splitWordsUncached(text: string): string[] {
@@ -329,6 +342,7 @@ interface TextSlot {
   kind: 'text';
   parent: Root | Element;
   index: number;
+  blockIndex: number;
   words: string[];
   segmentStart: number;
   segmentEnd: number;
@@ -338,6 +352,7 @@ interface InlineCodeSlot {
   kind: 'inline-code';
   parent: Root | Element;
   index: number;
+  blockIndex: number;
   node: Element;
   segmentStart: number;
 }
@@ -372,12 +387,18 @@ function elementText(node: Element): string {
   return out;
 }
 
-function collectChild(parent: Root | Element, index: number, child: ElementContent, out: Collected): void {
+function collectChild(
+  parent: Root | Element,
+  index: number,
+  child: ElementContent,
+  blockIndex: number,
+  out: Collected,
+): void {
   if (child.type === 'element') {
     if (SKIP_TAGS.has(child.tagName) || isKatexSubtree(child)) return;
     if (child.tagName === 'code') {
       const segmentStart = out.segments.length;
-      out.slots.push({ kind: 'inline-code', parent, index, node: child, segmentStart });
+      out.slots.push({ kind: 'inline-code', parent, index, blockIndex, node: child, segmentStart });
       out.segments.push({ kind: 'inline-code', content: elementText(child) });
       return;
     }
@@ -388,11 +409,11 @@ function collectChild(parent: Root | Element, index: number, child: ElementConte
         segmentEnd: 0,
       };
       out.markers.push(entry);
-      collect(child, out);
+      collect(child, blockIndex, out);
       entry.segmentEnd = out.segments.length;
       return;
     }
-    collect(child, out);
+    collect(child, blockIndex, out);
     return;
   }
   if (child.type !== 'text') return;
@@ -404,16 +425,17 @@ function collectChild(parent: Root | Element, index: number, child: ElementConte
     kind: 'text',
     parent,
     index,
+    blockIndex,
     words,
     segmentStart,
     segmentEnd: out.segments.length,
   });
 }
 
-function collect(node: Element, out: Collected): void {
+function collect(node: Element, blockIndex: number, out: Collected): void {
   const children = node.children;
   for (let i = 0; i < children.length; i++) {
-    collectChild(node, i, children[i], out);
+    collectChild(node, i, children[i], blockIndex, out);
   }
 }
 
@@ -422,13 +444,15 @@ function collectRoot(tree: Root, out: Collected): void {
   for (let i = 0; i < children.length; i++) {
     const child = children[i];
     if (child.type === 'element') {
+      const blockIndex = out.topLevelBlocks.length;
       const start = out.segments.length;
-      collectChild(tree, i, child, out);
-      out.topLevelBlocks.push({ node: child, start, end: out.segments.length });
+      out.topLevelBlocks.push({ node: child, start, end: start });
+      collectChild(tree, i, child, blockIndex, out);
+      out.topLevelBlocks[blockIndex]!.end = out.segments.length;
       continue;
     }
     if (child.type === 'text') {
-      collectChild(tree, i, child, out);
+      collectChild(tree, i, child, -1, out);
     }
   }
 }
@@ -525,19 +549,208 @@ function renderDelay(
     : Math.round(startAt - nowMs);
 }
 
+const SELECTION_BLOCK_TAGS = new Set([
+  'P',
+  'LI',
+  'BLOCKQUOTE',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'TD',
+  'TH',
+  'DT',
+  'DD',
+]);
+const SELECTION_BLOCK_SELECTOR = 'p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, dt, dd';
+
+interface ActiveSelectionSnapshot {
+  blockKeys: Set<string>;
+  domSpanKeys: Set<string>;
+  plainBlockTexts: Set<string>;
+}
+
+function nodeToDomElement(node: Node | null): globalThis.Element | null {
+  if (!node) return null;
+  if (node.nodeType === 1) return node as globalThis.Element;
+  return node.parentElement;
+}
+
+function isEditableDomElement(element: globalThis.Element): boolean {
+  const tag = element.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+  return (element as HTMLElement).isContentEditable === true;
+}
+
+function findSelectionBlockAncestor(element: globalThis.Element): globalThis.Element | null {
+  let current: globalThis.Element | null = element;
+  while (current) {
+    if (SELECTION_BLOCK_TAGS.has(current.tagName)) return current;
+    if (current.classList?.contains('msg-markdown') || current.tagName === 'BODY') return null;
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function collectDomBlockSelection(
+  element: globalThis.Element,
+  blockKeys: Set<string>,
+  domSpanKeys: Set<string>,
+  plainBlockTexts: Set<string>,
+): void {
+  const ownKey = element.getAttribute('data-wf-key');
+  let foundKey = false;
+  if (ownKey) {
+    blockKeys.add(ownKey);
+    if (element.tagName === 'SPAN') domSpanKeys.add(ownKey);
+    foundKey = true;
+  }
+  const keyedNodes = element.querySelectorAll('[data-wf-key]');
+  for (let i = 0; i < keyedNodes.length; i++) {
+    const node = keyedNodes[i]!;
+    const key = node.getAttribute('data-wf-key');
+    if (key) {
+      blockKeys.add(key);
+      if (node.tagName === 'SPAN') domSpanKeys.add(key);
+      foundKey = true;
+    }
+  }
+  if (!foundKey) {
+    const text = element.textContent;
+    if (text) plainBlockTexts.add(text);
+  }
+}
+
+function readActiveSelectionSnapshot(): ActiveSelectionSnapshot | null {
+  if (typeof document === 'undefined' || typeof document.getSelection !== 'function') return null;
+  const selection = document.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+
+  const blockKeys = new Set<string>();
+  const domSpanKeys = new Set<string>();
+  const plainBlockTexts = new Set<string>();
+
+  for (let i = 0; i < selection.rangeCount; i++) {
+    const range = selection.getRangeAt(i);
+    const startEl = nodeToDomElement(range.startContainer);
+    const endEl = nodeToDomElement(range.endContainer);
+    if (startEl && isEditableDomElement(startEl) && (!endEl || isEditableDomElement(endEl))) {
+      continue;
+    }
+    const startBlock = startEl && !isEditableDomElement(startEl)
+      ? findSelectionBlockAncestor(startEl)
+      : null;
+    const endBlock = endEl && !isEditableDomElement(endEl)
+      ? findSelectionBlockAncestor(endEl)
+      : null;
+
+    for (const endpoint of [startEl, endEl]) {
+      if (!endpoint || isEditableDomElement(endpoint)) continue;
+      const keyedAncestor = endpoint.closest?.('[data-wf-key]');
+      const directKey = keyedAncestor?.getAttribute('data-wf-key');
+      if (directKey) {
+        blockKeys.add(directKey);
+        if (keyedAncestor?.tagName === 'SPAN') domSpanKeys.add(directKey);
+      }
+    }
+    if (startBlock) {
+      collectDomBlockSelection(startBlock, blockKeys, domSpanKeys, plainBlockTexts);
+    }
+    if (endBlock && endBlock !== startBlock) {
+      collectDomBlockSelection(endBlock, blockKeys, domSpanKeys, plainBlockTexts);
+    }
+
+    const commonEl = nodeToDomElement(range.commonAncestorContainer);
+    if (
+      commonEl &&
+      !isEditableDomElement(commonEl) &&
+      typeof range.intersectsNode === 'function' &&
+      (!startBlock || startBlock !== endBlock)
+    ) {
+      const blockNodes = commonEl.querySelectorAll(SELECTION_BLOCK_SELECTOR);
+      for (let j = 0; j < blockNodes.length; j++) {
+        const blockNode = blockNodes[j]!;
+        if (blockNode === startBlock || blockNode === endBlock) continue;
+        if (!range.intersectsNode(blockNode)) continue;
+        collectDomBlockSelection(blockNode, blockKeys, domSpanKeys, plainBlockTexts);
+      }
+      if (!startBlock && !endBlock) {
+        const keyedNodes = commonEl.querySelectorAll('[data-wf-key]');
+        for (let j = 0; j < keyedNodes.length; j++) {
+          const node = keyedNodes[j]!;
+          if (!range.intersectsNode(node)) continue;
+          const key = node.getAttribute('data-wf-key');
+          if (key) {
+            blockKeys.add(key);
+            if (node.tagName === 'SPAN') domSpanKeys.add(key);
+          }
+        }
+      }
+    }
+  }
+
+  return blockKeys.size > 0 || plainBlockTexts.size > 0
+    ? { blockKeys, domSpanKeys, plainBlockTexts }
+    : null;
+}
+
+function blockIntersectsSelection(
+  block: TopLevelBlockEntry,
+  keys: readonly string[],
+  selection: ActiveSelectionSnapshot,
+): boolean {
+  for (let i = block.start; i < block.end; i++) {
+    if (selection.blockKeys.has(keys[i]!)) return true;
+  }
+  if (selection.plainBlockTexts.size === 0) return false;
+  const blockText = elementText(block.node);
+  if (!blockText) return false;
+  for (const plainText of selection.plainBlockTexts) {
+    if (blockText.includes(plainText)) return true;
+  }
+  return false;
+}
+
+function slotIntersectsSelection(
+  slot: FadeSlot,
+  keys: readonly string[],
+  selection: ActiveSelectionSnapshot,
+): boolean {
+  const end = slot.kind === 'inline-code' ? slot.segmentStart + 1 : slot.segmentEnd;
+  for (let i = slot.segmentStart; i < end; i++) {
+    if (selection.blockKeys.has(keys[i]!)) return true;
+  }
+  return false;
+}
+
+function shouldCollapseKey(
+  timeline: WordFadeTimeline,
+  key: string,
+  deferCollapse: boolean,
+  selection: ActiveSelectionSnapshot | null,
+  previousKeys: ReadonlySet<string> | null,
+): boolean {
+  if (!hasSettled(timeline, key)) return false;
+  if (!deferCollapse || !selection || !previousKeys) return true;
+  return previousKeys.has(key) && !selection.domSpanKeys.has(key);
+}
+
 function makeFadeNode(
   children: ElementContent[],
   key: string,
   state: WordFadeState,
   nowMs: number,
   segmentIndex: number,
+  settled = false,
 ): ElementContent {
   return {
     type: 'element',
     tagName: 'span',
     properties: {
-      className: ['stream-word'],
-      style: `--wf-delay:${renderDelay(key, state, nowMs, segmentIndex)}ms`,
+      ...(settled ? {} : { className: ['stream-word'] }),
+      ...(settled ? {} : { style: `--wf-delay:${renderDelay(key, state, nowMs, segmentIndex)}ms` }),
       dataWfKey: key,
     },
     children,
@@ -549,20 +762,32 @@ function makeSlotNodes(
   keys: string[],
   state: WordFadeState,
   nowMs: number,
+  deferCollapse: boolean,
+  selection: ActiveSelectionSnapshot | null,
+  previousKeys: ReadonlySet<string> | null,
 ): ElementContent[] | null {
   if (slot.kind === 'inline-code') {
     const key = keys[slot.segmentStart];
-    if (hasSettled(state.timeline, key)) return null;
-    return [makeFadeNode([slot.node], key, state, nowMs, slot.segmentStart)];
+    if (shouldCollapseKey(state.timeline, key, deferCollapse, selection, previousKeys)) return null;
+    return [
+      makeFadeNode(
+        [slot.node],
+        key,
+        state,
+        nowMs,
+        slot.segmentStart,
+        hasSettled(state.timeline, key),
+      ),
+    ];
   }
-  let allSettled = true;
+  let allCollapsed = true;
   for (let i = slot.segmentStart; i < slot.segmentEnd; i++) {
-    if (!hasSettled(state.timeline, keys[i])) {
-      allSettled = false;
+    if (!shouldCollapseKey(state.timeline, keys[i], deferCollapse, selection, previousKeys)) {
+      allCollapsed = false;
       break;
     }
   }
-  if (allSettled) return null;
+  if (allCollapsed) return null;
   const nodes: ElementContent[] = [];
   let segmentIndex = slot.segmentStart;
   let plainBuffer = '';
@@ -573,7 +798,7 @@ function makeSlotNodes(
     }
     const currentIndex = segmentIndex++;
     const key = keys[currentIndex];
-    if (hasSettled(state.timeline, key)) {
+    if (shouldCollapseKey(state.timeline, key, deferCollapse, selection, previousKeys)) {
       plainBuffer += word;
       continue;
     }
@@ -588,6 +813,7 @@ function makeSlotNodes(
         state,
         nowMs,
         currentIndex,
+        hasSettled(state.timeline, key),
       ),
     );
   }
@@ -621,6 +847,14 @@ export const rehypeStreamWordFade: Plugin<[WordFadeState], Root> = (state) => {
     collectRoot(tree, collected);
     const { slots, segments, markers, topLevelBlocks } = collected;
     if (segments.length === 0 && markers.length === 0) return;
+    const selection = readActiveSelectionSnapshot();
+    let previousKeys: Set<string> | null = null;
+    if (selection) {
+      previousKeys = new Set();
+      for (let i = 0; i < state.previous.length; i++) {
+        previousKeys.add(state.previous[i]!.key);
+      }
+    }
     const keys = assignKeys(segments, state);
     for (const block of topLevelBlocks) {
       blockWordFadeKeys.set(block.node, { keys, start: block.start, end: block.end });
@@ -639,9 +873,23 @@ export const rehypeStreamWordFade: Plugin<[WordFadeState], Root> = (state) => {
         addSettled(state.timeline, key);
       }
     }
+    let blockDefersCollapse: Uint8Array | null = null;
+    if (selection && topLevelBlocks.length > 0) {
+      blockDefersCollapse = new Uint8Array(topLevelBlocks.length);
+      for (let b = 0; b < topLevelBlocks.length; b++) {
+        if (blockIntersectsSelection(topLevelBlocks[b]!, keys, selection)) {
+          blockDefersCollapse[b] = 1;
+        }
+      }
+    }
     for (let s = slots.length - 1; s >= 0; s--) {
       const slot = slots[s];
-      const nodes = makeSlotNodes(slot, keys, state, nowMs);
+      const deferCollapse = selection
+        ? slot.blockIndex >= 0
+          ? blockDefersCollapse![slot.blockIndex] === 1
+          : slotIntersectsSelection(slot, keys, selection)
+        : false;
+      const nodes = makeSlotNodes(slot, keys, state, nowMs, deferCollapse, selection, previousKeys);
       if (nodes) slot.parent.children.splice(slot.index, 1, ...nodes);
     }
     for (const m of markers) applyMarkerFade(m, keys, state, nowMs);

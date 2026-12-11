@@ -142,6 +142,30 @@ describe('splitWords', () => {
     const src = 'mixed 中文 and English,标点。 done';
     expect(splitWords(src).join('')).toBe(src);
   });
+
+  it('完整覆盖 JavaScript Unicode 空白字符并入前一词，不把零宽空格误判为空白', () => {
+    expect(splitWords('甲\u3000乙')).toEqual(['甲\u3000', '乙']);
+    expect(splitWords('甲\u202f乙')).toEqual(['甲\u202f', '乙']);
+    for (const ws of ['\u00a0', '\u1680', '\u2000', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000']) {
+      expect(splitWords(`甲${ws}乙`), `U+${ws.charCodeAt(0).toString(16)}`).toEqual([`甲${ws}`, '乙']);
+    }
+    for (const ws of ['\u00a0', '\u1680', '\u2000', '\u200a', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000', '\ufeff']) {
+      const wsTree = root(el('p', [textNode(ws)]));
+      run(wsTree, createWordFadeState());
+      expect(collectWords(wsTree), `standalone U+${ws.charCodeAt(0).toString(16)}`).toEqual([]);
+    }
+
+    const state = createWordFadeState();
+    const tree = root(el('p', [textNode('甲\u3000乙\u202f丙')]));
+    run(tree, state);
+    const words = collectWords(tree);
+    expect(words.map((w) => w.text)).toEqual(['甲\u3000', '乙\u202f', '丙']);
+    expect(words.map((w) => w.delay)).toEqual([0, 16, 32]);
+
+    const zwspTree = root(el('p', [textNode('\u200b')]));
+    run(zwspTree, createWordFadeState());
+    expect(collectWords(zwspTree).map((w) => w.text)).toEqual(['\u200b']);
+  });
 });
 
 describe('rehypeStreamWordFade', () => {
