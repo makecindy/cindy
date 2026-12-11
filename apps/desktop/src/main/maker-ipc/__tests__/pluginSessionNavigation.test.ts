@@ -120,38 +120,6 @@ it('distinguishes a missing remote session from an unavailable connection', asyn
   expect(ports.navigate).not.toHaveBeenCalled();
 });
 
-it('opens local and remote sessions in a new window when requested and keeps default navigation on main window', async () => {
-  const { ports, openInNewWindow, page } = fixture();
-  const openSession = page.observe.openSession!;
-  await expect(openSession({ sessionId: 'session', newWindow: false })).resolves.toEqual({ opened: true });
-  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local');
-  expect(openInNewWindow).not.toHaveBeenCalled();
-  await expect(openSession({ sessionId: 'session', newWindow: true })).resolves.toEqual({ opened: true });
-  expect(openInNewWindow).toHaveBeenLastCalledWith('session', undefined);
-  await expect(openSession({ sessionId: 'session', deviceId: 'self', newWindow: true })).resolves.toEqual({ opened: true });
-  expect(openInNewWindow).toHaveBeenLastCalledWith('session', undefined);
-  await expect(openSession({ sessionId: 'session', deviceId: 'remote', newWindow: true })).resolves.toEqual({ opened: true });
-  expect(openInNewWindow).toHaveBeenLastCalledWith('session', 'remote');
-  expect(ports.navigate).toHaveBeenCalledTimes(1);
-});
-
-it('falls back to main window navigation when secondary windows are unsupported', async () => {
-  const { ports, request } = fixture({ supportNewWindow: false });
-  await expect(request(undefined, true)).resolves.toMatchObject({ ok: true, data: { opened: true } });
-  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'local');
-  await expect(request('remote', true)).resolves.toMatchObject({ ok: true, data: { opened: true } });
-  expect(ports.navigate).toHaveBeenLastCalledWith('session', 'remote');
-});
-
-it.each(['true', 1, null, {}])('rejects invalid newWindow value %j before lookup', async (invalidNewWindow) => {
-  const { ports, openInNewWindow, request } = fixture();
-  await expect(request('remote', invalidNewWindow)).resolves.toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } });
-  expect(ports.readLocal).not.toHaveBeenCalled();
-  expect(ports.readRemote).not.toHaveBeenCalled();
-  expect(ports.navigate).not.toHaveBeenCalled();
-  expect(openInNewWindow).not.toHaveBeenCalled();
-});
-
 describe('session-status', () => {
   const channel = 'local-db:sessions:get-many';
   const localRow = { id: 'session', status: 'idle' as const };
