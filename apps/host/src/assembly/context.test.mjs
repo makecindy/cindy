@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 
 import { createHostAssemblyContext } from './context.ts';
 import * as domains from './domains/index.ts';
 import { HOST_FAMILY_ASSEMBLY } from './manifest.ts';
+import { hostAssemblySources } from './wiring/index.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 test('the manifest preserves every domain assembly in global family order', () => {
@@ -80,4 +82,75 @@ test('the test assembly context refuses writes through ports a test did not pass
   passed.assertWritable();
   held = true;
   assert.throws(() => passed.assertWritable(), /held/);
+});
+
+function capturedServices() {
+  return {
+    runtime: { state: 'ready', owner: 'first' },
+    hostAutoTitle: {}, hostSessionStop: { ipc: {} }, hostAuxiliaryModels: { ipc: {} },
+    hostLog: { warn() {} }, generatedImages: {}, interactionBroker: {}, inputQueue: {},
+    profileHolds: {}, ownerBoundary: {}, taskWriteAdmission: {},
+    hostGoal: {}, piSubagentControl: {}, hostProfile: {}, messageTurn: {},
+  };
+}
+
+test('the production composition mounts every domain source with one owner', async () => {
+  const directory = new URL('./wiring/', import.meta.url);
+  const owners = new Map();
+  const services = capturedServices();
+  for (const file of await readdir(directory)) {
+    if (file === 'index.ts' || file === 'services.ts' || !file.endsWith('.ts')) continue;
+    const module = await import(new URL(file, directory).href);
+    const factories = Object.entries(module).filter(([name]) => name.startsWith('wire'));
+    assert.equal(factories.length, 1, file);
+    for (const key of Object.keys(factories[0][1](services))) {
+      assert.equal(owners.has(key), false, `${file} and ${owners.get(key)} both supply ${key}`);
+      owners.set(key, file);
+    }
+  }
+  assert.deepEqual(Object.keys(hostAssemblySources(services)).sort(), [...owners.keys()].sort());
+});
+
+test('domain wiring preserves captured services and reads replaceable runtimes at invocation', async () => {
+  const calls = [];
+  let live;
+  const services = {
+    ...capturedServices(),
+    getWorktreeLifecycle: () => { calls.push('worktree'); return live.worktree; },
+    memberCatalogAccess: () => { calls.push('memberCatalogAccess'); return live.catalogAuthority; },
+    refreshByokOwner: () => { calls.push('refresh'); },
+  };
+  for (const key of ['orca', 'hostSsh', 'telegram', 'byokProjection', 'currentSessionToken', 'accountUser', 'platformClient']) {
+    Object.defineProperty(services, key, { get() { calls.push(key); return live[key]; } });
+  }
+  const sources = hostAssemblySources(services);
+  const ctx = createHostAssemblyContext(sources);
+  assert.deepEqual(calls, []);
+  assert.equal(ctx.goal, services.hostGoal);
+  assert.equal(ctx.sessionStop, services.hostSessionStop.ipc);
+  assert.equal(sources.auxiliaryModels, services.hostAuxiliaryModels.ipc);
+  assert.equal(sources.learn.inputQueue, services.inputQueue);
+
+  for (const owner of ['first', 'second']) {
+    services.runtime.owner = owner;
+    live = {
+      orca: {}, catalogAuthority: () => owner, hostSsh: { pool: {} }, telegram: { bindingWrites: {} }, byokProjection: {},
+      currentSessionToken: owner, accountUser: { membershipKind: owner }, worktree: {},
+      platformClient: { callReviewWindow: (...args) => ({ owner, args }) },
+    };
+    assert.equal(ctx.ownerId(), owner);
+    assert.equal(sources.memberOrca(), live.orca);
+    assert.equal(ctx.memberCatalogAccess(), live.catalogAuthority);
+    assert.equal(calls.at(-1), 'memberCatalogAccess');
+    assert.equal(ctx.remoteSsh.getSshRuntime(), live.hostSsh);
+    assert.equal(sources.gitReview.getSshPool(), live.hostSsh.pool);
+    assert.equal(sources.imBindings.getImBindingWrites(), live.telegram.bindingWrites);
+    assert.equal(sources.billing.token(), owner);
+    assert.equal(sources.billing.membershipKind(), owner);
+    assert.equal(sources.byok(), live.byokProjection);
+    assert.deepEqual(calls.slice(-2), ['refresh', 'byokProjection']);
+    assert.equal(sources.worktreeWrites.getLifecycle(), live.worktree);
+    const args = ['peer', { session: 'session' }, new AbortController().signal];
+    assert.deepEqual(await sources.reviewStart.window(...args), { owner, args });
+  }
 });

@@ -114,6 +114,13 @@ import { useAuth } from '@/auth/AuthContext';
 import { dismissStackToRoot } from '@/utils/navigationReset';
 import { HomeTeammatesSection, useHomeTeammatesSectionContext } from './HomeTeammatesSection';
 import {
+  HomeActiveSelectionContext,
+  isSessionRowActive,
+  resolveSidebarActiveFill,
+  useHomeActiveSelection,
+  type HomeActiveSelection,
+} from './HomeActiveSelectionContext';
+import {
   createMobileTeammateKeyResolver,
   collectMobileOrcaLeadFollowingKeys,
   groupHomeTeammateTasks,
@@ -484,19 +491,31 @@ function estimateHomeSessionRowHeight(item: RemoteSessionListItem, textMode: boo
   return hasPreview ? HOME_SESSION_ROW_HEIGHT : HOME_SESSION_SINGLE_LINE_ROW_HEIGHT;
 }
 
+function resolveHomeAutomationPreview(group: RemoteAutomationSessionGroup, activeSessionId?: string) {
+  const preview = getRemoteSessionPreviewCollapse(group.items, {
+    limit: PROJECT_PREVIEW_LIMIT,
+    isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
+  });
+  if (!activeSessionId || preview.hiddenCount === 0 || preview.visibleItems.some((item) => item.session.id === activeSessionId)) {
+    return preview;
+  }
+  const hiddenActiveRun = group.items.find((item) => item.session.id === activeSessionId);
+  if (!hiddenActiveRun) return preview;
+  const includedRuns = new Set([...preview.visibleItems, hiddenActiveRun]);
+  return { ...preview, visibleItems: group.items.filter((item) => includedRuns.has(item)), hiddenCount: preview.hiddenCount - 1 };
+}
+
 function estimateHomeProjectChildHeight(
   item: RemoteSessionListItem,
   expandedAutomationGroups: ReadonlySet<string>,
   textMode: boolean,
   showAutomation: boolean,
+  activeAutomationSessionId?: string,
 ): number {
   const rowHeight = estimateHomeSessionRowHeight(item, textMode, showAutomation);
   const group = item.automationGroup;
   if (!group || !expandedAutomationGroups.has(group.key)) return rowHeight;
-  const { visibleItems, hiddenCount } = getRemoteSessionPreviewCollapse(group.items, {
-    limit: PROJECT_PREVIEW_LIMIT,
-    isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
-  });
+  const { visibleItems, hiddenCount } = resolveHomeAutomationPreview(group, activeAutomationSessionId);
   const childrenHeight = visibleItems.reduce(
     (height, child) => height + estimateHomeSessionRowHeight(child, textMode, showAutomation),
     0,
@@ -571,6 +590,10 @@ export interface MobileHomeProps {
   active?: boolean;
   width?: number;
   currentSessionId?: string;
+  highlightSidebarSelection?: boolean;
+  currentDeviceId?: string;
+  currentBotId?: string;
+  currentGroupId?: string;
   newSessionInSystemBar?: boolean;
   newSessionInHeader?: boolean;
   onSelectSession?: (item: RemoteSessionListItem) => void;
@@ -578,7 +601,6 @@ export interface MobileHomeProps {
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
-const ActiveHomeSession = createContext<string | undefined>(undefined);
 const OrcaLeadRunningSessions = createContext<ReadonlySet<string>>(new Set());
 export const HomeListViewportContext = createContext<{
   scrollY: SharedValue<number>;
@@ -600,13 +622,23 @@ function useHomeFilterClock(enabled: boolean): number {
 export function MobileHome(props: MobileHomeProps) {
   const screenFocused = useIsFocused();
   const { accountGeneration } = useAuth();
+  const activeSelection = useMemo<HomeActiveSelection>(
+    () => ({
+      highlightSidebarSelection: props.highlightSidebarSelection,
+      sessionId: props.currentSessionId || undefined,
+      deviceId: props.currentDeviceId || undefined,
+      botId: props.currentBotId || undefined,
+      groupId: props.currentGroupId || undefined,
+    }),
+    [props.currentSessionId, props.currentDeviceId, props.currentBotId, props.currentGroupId, props.highlightSidebarSelection],
+  );
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
     <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
-      <ActiveHomeSession.Provider value={props.currentSessionId}>
+      <HomeActiveSelectionContext.Provider value={activeSelection}>
         <HomeRosterProvider key={accountGeneration}>
           <HomeScreenContent {...props} />
         </HomeRosterProvider>
-      </ActiveHomeSession.Provider>
+      </HomeActiveSelectionContext.Provider>
     </RemoteSessionStoreSubscriptionGate>
   </AnimationVisibilityProvider>;
 }
@@ -620,7 +652,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const residentList = useResidentHomeList(embedded);
   const teammatesSectionContext = useHomeTeammatesSectionContext();
   const [teammatesRefreshKey, setTeammatesRefreshKey] = useState(0);
-  const activeHomeSession = useContext(ActiveHomeSession);
+  const activeHomeSelection = useHomeActiveSelection();
   const rememberTask = rememberRecentTask;
   const viewSession = getHomeViewSession();
   const [restoredView] = useState(() => viewSession.has('preferencesHydrated'));
@@ -4966,14 +4998,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       {residentList.enabled ? (
         <ResidentHomeList focused={screenFocused && active} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
-          <ActiveHomeSession.Provider value={activeHomeSession}>
+          <HomeActiveSelectionContext.Provider value={activeHomeSelection}>
               <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
                 {homeListNode}
               </View>
               <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: -chromeHeight }]}>
                 {homeListOverlays}
               </View>
-          </ActiveHomeSession.Provider>
+          </HomeActiveSelectionContext.Provider>
         </ResidentHomeList>
       ) : <>{homeListNode}{homeListOverlays}</>}
 
@@ -5780,10 +5812,12 @@ function ProjectRow({
   const prepareDisclosure = useDisclosurePrepare();
   const [windowAnchor, setWindowAnchor] = useState(0);
   const projectLayoutRevision = useSharedValue(0);
+  const { highlightSidebarSelection, sessionId: activeSessionId } = useHomeActiveSelection();
+  const activeAutomationSessionId = highlightSidebarSelection ? activeSessionId : undefined;
   const estimatedChildHeights = useMemo(() => {
     const expandedKeys = new Set(expandedAutomationGroups);
-    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation));
-  }, [expandedAutomationGroups, homeStatusVersion, showAutomation, textMode, visibleSessions]);
+    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation, activeAutomationSessionId));
+  }, [activeAutomationSessionId, expandedAutomationGroups, homeStatusVersion, showAutomation, textMode, visibleSessions]);
   const estimatedChildOffsets = useMemo(
     () => buildHomeProjectChildOffsets(estimatedChildHeights),
     [estimatedChildHeights],
@@ -6404,12 +6438,11 @@ function HomeSessionRowInner({
   testID: string;
   titleTestIDPrefix?: string;
 }) {
-  const activeSessionId = useContext(ActiveHomeSession);
-  const active = item.session.id === activeSessionId || !!(activeSessionId && item.automationGroup?.sessionIds.includes(activeSessionId));
+  const activeSelection = useHomeActiveSelection();
   const prepareDisclosure = useDisclosurePrepare();
   const styles = useHomeStyles();
   const { colors, mode } = useTheme();
-  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const wallpaperChoice = useWallpaper();
   const { t, i18n } = useTranslation();
   const latestItem = latestMobileSessionRow(item);
   const followers = useTaskFollowers(latestItem.session);
@@ -6441,6 +6474,13 @@ function HomeSessionRowInner({
     || item.liveActivity?.attention === true;
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
+  const active = isSessionRowActive(activeSelection, {
+    sessionId: item.session.id,
+    deviceId: (item.session as RemoteSession).deviceLinkDeviceId,
+    source: item.session.source,
+    automationGroupSessionIds: activeSelection.highlightSidebarSelection ? group?.sessionIds : item.automationGroup?.sessionIds,
+    automationGroupExpanded: groupExpanded,
+  });
   const groupChevronVisible = !!group && !selectionMode;
   const { status: rightStatus, target: statusTarget } = resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded);
   const showDraftIndicator = readBooleanField(item.session, 'hasDraft')
@@ -6571,7 +6611,9 @@ function HomeSessionRowInner({
         rowStyle={styles.sessionListRow}
         style={({ pressed }) => [
           pinnedView === 'card' && styles.pinnedCard,
-          active && { backgroundColor: wallpaper === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, paperAppearance) },
+          active && { backgroundColor: activeSelection.highlightSidebarSelection
+            ? resolveSidebarActiveFill(colors, mode, wallpaperChoice)
+            : wallpaperChoice.selected === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, wallpaperChoice.appearance) },
           !showPreviewLine && styles.sessionListRowSingleLine,
           pressed && !dragging && styles.pressed,
           dragging && styles.projectRowDragging,
@@ -6828,11 +6870,9 @@ function AutomationGroupChildren({
   const styles = useHomeStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const { highlightSidebarSelection, sessionId: activeSessionId } = useHomeActiveSelection();
   useRemoteHomeStatusVersion();
-  const { visibleItems, hiddenCount } = getRemoteSessionPreviewCollapse(group.items, {
-    limit: PROJECT_PREVIEW_LIMIT,
-    isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
-  });
+  const { visibleItems, hiddenCount } = resolveHomeAutomationPreview(group, highlightSidebarSelection ? activeSessionId : undefined);
   const hasViewAllRow = hiddenCount > 0 && !!onOpenGroup;
   const viewport = useContext(HomeListViewportContext);
   const childrenRef = useAnimatedRef<ViewInstance>();
