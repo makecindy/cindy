@@ -111,14 +111,22 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
   const deviceForgetSeq = new Map<string, number>();
   let clearAllGeneration = 0;
   let nextForgetSeq = 0;
+  let evictionFloor = 0;
 
   const currentEpoch = (deviceId: string): string =>
-    `${clearAllGeneration}:${deviceForgetSeq.get(deviceId) ?? 0}`;
+    `${clearAllGeneration}:${deviceForgetSeq.get(deviceId) ?? evictionFloor}`;
 
   const bumpDeviceForgetSeq = (deviceId: string): void => {
     nextForgetSeq += 1;
-    if (!deviceForgetSeq.has(deviceId) && deviceForgetSeq.size >= MAX_TRACKED_PEERS) {
-      deviceForgetSeq.delete(deviceForgetSeq.keys().next().value!);
+    if (deviceForgetSeq.has(deviceId)) {
+      deviceForgetSeq.delete(deviceId);
+    } else if (deviceForgetSeq.size >= MAX_TRACKED_PEERS) {
+      const oldest = deviceForgetSeq.entries().next().value;
+      if (oldest) {
+        const [evictedId, evictedSeq] = oldest;
+        deviceForgetSeq.delete(evictedId);
+        if (evictedSeq > evictionFloor) evictionFloor = evictedSeq;
+      }
     }
     deviceForgetSeq.set(deviceId, nextForgetSeq);
   };
@@ -142,6 +150,7 @@ export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
   const clearAll = (): void => {
     peers.clear();
     deviceForgetSeq.clear();
+    evictionFloor = 0;
     clearAllGeneration += 1;
   };
 

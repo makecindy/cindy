@@ -318,4 +318,37 @@ describe('remotePrReadSupport', () => {
     expect(results.every((entry) => entry.status === 'rejected')).toBe(true);
     expect(send).toHaveBeenCalledTimes(2);
   });
+
+  it('prevents stale pre-forget refusal from poisoning cache even after 256 other peers evict its sequence record', async () => {
+    const cache = createRemotePrReadSupportCache();
+    let rejectStale!: (error: unknown) => void;
+    const staleRead = runWithRemotePrReadSupport(
+      cache,
+      'upgraded-host',
+      'git-context:pr-refs:list',
+      () => new Promise((_resolve, reject) => {
+        rejectStale = reject;
+      }),
+    );
+
+    cache.observePresence('upgraded-host', { available: false });
+    for (let i = 0; i < 256; i += 1) {
+      cache.observePresence(`other-peer-${i}`, { available: false });
+    }
+    cache.observeLinkAccept('upgraded-host', {
+      appVersion: '2.1.0',
+      allowlistHash: 'hash-upgraded',
+      capabilities: ['github-read'],
+    });
+
+    rejectStale(new DeviceLinkError('CHANNEL_NOT_ALLOWED', "channel 'git-context:pr-refs:list' not allowed remotely"));
+    await expect(staleRead).rejects.toThrow("channel 'git-context:pr-refs:list' not allowed remotely");
+    expect(cache.getRefusal('upgraded-host', 'git-context:pr-refs:list')).toBeNull();
+
+    const freshSend = vi.fn(async () => [{ prNumber: 17445 }]);
+    await expect(
+      runWithRemotePrReadSupport(cache, 'upgraded-host', 'git-context:pr-refs:list', freshSend),
+    ).resolves.toEqual([{ prNumber: 17445 }]);
+    expect(freshSend).toHaveBeenCalledTimes(1);
+  });
 });
