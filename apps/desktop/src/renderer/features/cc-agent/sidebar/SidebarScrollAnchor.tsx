@@ -9,6 +9,7 @@ import {
   USER_SCROLL_SETTLE_MS,
   captureSidebarScrollSnapshot,
   focusedSidebarAnchor,
+  isScrolledToTop,
   sidebarInteractionAnchor,
   sidebarProgrammaticScrollAt,
   sidebarScrollCorrection,
@@ -51,8 +52,8 @@ function captureAnchor(tracker: SidebarScrollAnchorTracker, list: HTMLElement, n
 function applyAnchor(tracker: SidebarScrollAnchorTracker, list: HTMLElement, snapshot: SidebarScrollSnapshot): void {
   const next = sidebarScrollCorrection(list, snapshot);
   if (next === null) return;
+  tracker.correctedScrollTop = next;
   list.scrollTop = next;
-  tracker.correctedScrollTop = list.scrollTop;
 }
 
 function beginSidebarCommit(tracker: SidebarScrollAnchorTracker): void {
@@ -154,7 +155,14 @@ export function useSidebarScrollAnchor(
     const followTransition = () => {
       frame = 0;
       const now = performance.now();
-      if (frameSnapshot) applyAnchor(tracker, list, frameSnapshot);
+      if (
+        frameSnapshot &&
+        !anchoringSuspended(tracker, now) &&
+        !isScrolledToTop(list.scrollTop) &&
+        Math.abs(list.scrollTop - frameSnapshot.scrollTop) < 1
+      ) {
+        applyAnchor(tracker, list, frameSnapshot);
+      }
       for (const target of transitioning) {
         if (!(target instanceof Node) || !target.isConnected) transitioning.delete(target);
       }

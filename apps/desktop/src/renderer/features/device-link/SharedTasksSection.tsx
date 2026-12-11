@@ -251,6 +251,7 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
       onMoveSession: navigationOnly ? undefined : onMoveSession,
       projectOptions: navigationOnly ? [] : projectOptions,
       sharedTaskRole: role,
+      scrollAnchorKey: `shared:${role}:${key}`,
     };
     return mode === 'list'
       ? <SessionCard key={key} {...props} variant="list" />
@@ -262,7 +263,7 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
       event.preventDefault();
       event.stopPropagation();
     }}>
-    <div className="flex min-h-8 items-center justify-between gap-2">
+    <div data-scroll-key="shared:heading" className="flex min-h-8 items-center justify-between gap-2">
       <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(value => !value)}
         className="flex min-h-8 min-w-0 items-center gap-1.5 rounded-full px-2 text-12 text-[var(--text-secondary)] hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]">
         {collapsed ? <ChevronRight size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
@@ -305,7 +306,7 @@ export function SharedTasksSection({ scrollAnchor, activeSessionId, localSession
           }, row.key, false, 'owned', item.sharedTaskId)}
         </div>;
       }
-      return <button key={row.key} type="button"
+      return <button key={row.key} type="button" data-scroll-key={`shared:owned:${row.key}`}
         aria-current={item.sessionId === activeSessionId ? 'page' : undefined} disabled={!!opening} aria-busy={opening === item.sharedTaskId || undefined}
         onMouseDown={preventMiddleClickAutoscroll}
         onClick={(event) => void openOwned(item, isSidebarNewWindowActivation(event))}

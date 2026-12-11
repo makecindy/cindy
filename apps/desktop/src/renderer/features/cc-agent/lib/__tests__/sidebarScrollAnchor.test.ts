@@ -42,10 +42,23 @@ describe('scrollAnchorShift', () => {
     expect(shift({ visibleRows: rows, topsAfter, viewportHeight: 96, pointerOffset: 60 })).toBe(50);
   });
 
-  it('breaks ties with the first row that starts inside the viewport', () => {
+  it('breaks ties with the first fully visible row', () => {
     const rows = [row('g:top', -20, 40), row('t:a', 20, 20), row('t:b', 40, 20)];
     const topsAfter = new Map([['g:top', -20], ['t:a', 50], ['t:b', 100]]);
     expect(shift({ visibleRows: rows, topsAfter, viewportHeight: 60 })).toBe(30);
+  });
+
+  it('weighs only the exposed pixels of a clipped row without moving its measurement origin', () => {
+    const rows = [{ ...row('t:clipped', -25, 115), clip: { top: 0, bottom: 10 } }, row('t:visible', 10, 30)];
+    const topsAfter = new Map([['t:clipped', -20], ['t:visible', 20]]);
+    expect(shift({ visibleRows: rows, topsAfter, viewportHeight: 40 })).toBe(10);
+    expect(shift({ visibleRows: rows, topsAfter, viewportHeight: 40, preferredKey: 't:clipped' })).toBe(5);
+  });
+
+  it('does not give pointer priority to the clipped portion of a row', () => {
+    const rows = [{ ...row('t:clipped', 0, 40), clip: { top: 0, bottom: 20 } }, row('t:visible', 20, 20)];
+    const topsAfter = new Map([['t:clipped', 5], ['t:visible', 34]]);
+    expect(shift({ visibleRows: rows, topsAfter, viewportHeight: 40, pointerOffset: 30 })).toBe(14);
   });
 
   it('pins the header the user toggled even when most rows move', () => {

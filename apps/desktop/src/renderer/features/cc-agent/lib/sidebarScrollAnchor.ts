@@ -10,12 +10,11 @@ export const COLLAPSE_TRANSITION_PROPERTY = 'grid-template-rows';
 
 export const TRANSITION_ANCHOR_MAX_MS = 1_000;
 
-const PREFERRED_ANCHOR_KEY = '\u0000preferred';
-
 export interface ScrollAnchorRow {
   key: string;
   top: number;
   bottom: number;
+  clip?: { top: number; bottom: number };
 }
 
 export interface ScrollAnchorInput {
@@ -34,17 +33,19 @@ export function scrollAnchorShift(input: ScrollAnchorInput): number | null {
   const preferred = preferredKey === null ? undefined : persisting.find((row) => row.key === preferredKey);
   if (preferred) return shiftOf(preferred);
   const weightByShift = new Map<number, number>();
+  const visibleTop = (row: ScrollAnchorRow) => Math.max(row.top, row.clip?.top ?? row.top, 0);
+  const visibleBottom = (row: ScrollAnchorRow) => Math.min(row.bottom, row.clip?.bottom ?? row.bottom, viewportHeight);
   for (const row of persisting) {
     const shift = Math.round(shiftOf(row));
-    const visibleHeight = Math.max(0, Math.min(row.bottom, viewportHeight) - Math.max(row.top, 0));
+    const visibleHeight = Math.max(0, visibleBottom(row) - visibleTop(row));
     weightByShift.set(shift, (weightByShift.get(shift) ?? 0) + visibleHeight);
   }
   const underPointer =
     pointerOffset === null
       ? undefined
-      : persisting.find((row) => row.top <= pointerOffset && pointerOffset < row.bottom);
-  const firstStarting = persisting.find((row) => row.top >= 0) ?? persisting[0];
-  const tieOrder = [underPointer, firstStarting, ...persisting].filter(
+      : persisting.find((row) => visibleTop(row) <= pointerOffset && pointerOffset < visibleBottom(row));
+  const firstFullyVisible = persisting.find((row) => row.top === visibleTop(row) && row.bottom === visibleBottom(row));
+  const tieOrder = [underPointer, firstFullyVisible, ...persisting].filter(
     (row): row is ScrollAnchorRow => row !== undefined,
   );
   let best = tieOrder[0];
@@ -71,6 +72,7 @@ export function isScrolledToTop(scrollTop: number): boolean {
 export interface SidebarScrollSnapshot {
   visibleRows: ScrollAnchorRow[];
   elements: ReadonlyMap<string, Element>;
+  scrollTop: number;
   viewportHeight: number;
   pointerOffset: number | null;
   preferredKey: string | null;
@@ -87,6 +89,7 @@ export function sidebarProgrammaticScrollAt(): number {
 }
 
 const INTERACTIVE_ANCHOR_SELECTOR = 'button, [role="button"], a[href], summary';
+const SECTION_CLIP_SELECTOR = '[data-sidebar-section-clip]';
 
 function keyedRows(list: HTMLElement): HTMLElement[] {
   return Array.from(list.querySelectorAll<HTMLElement>(`[${SIDEBAR_SCROLL_KEY_ATTR}]`));
@@ -99,6 +102,33 @@ function renderedRect(list: HTMLElement, element: Element): DOMRect | null {
   const rect = element.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return null;
   return rect;
+}
+
+function measureSidebarRow(list: HTMLElement, listTop: number) {
+  const clips = new Map<Element, DOMRect>();
+  return (element: Element): Omit<ScrollAnchorRow, 'key'> | null => {
+    const rect = renderedRect(list, element);
+    if (!rect) return null;
+    let top = rect.top;
+    let bottom = rect.bottom;
+    let ancestor = element.parentElement?.closest(SECTION_CLIP_SELECTOR);
+    while (ancestor && ancestor !== list && list.contains(ancestor)) {
+      let clip = clips.get(ancestor);
+      if (!clip) {
+        clip = ancestor.getBoundingClientRect();
+        clips.set(ancestor, clip);
+      }
+      top = Math.max(top, clip.top);
+      bottom = Math.min(bottom, clip.bottom);
+      if (bottom <= top) return null;
+      ancestor = ancestor.parentElement?.closest(SECTION_CLIP_SELECTOR);
+    }
+    return {
+      top: rect.top - listTop,
+      bottom: rect.bottom - listTop,
+      clip: top === rect.top && bottom === rect.bottom ? undefined : { top: top - listTop, bottom: bottom - listTop },
+    };
+  };
 }
 
 function matchesFocusVisible(element: Element): boolean {
@@ -129,39 +159,30 @@ export function captureSidebarScrollSnapshot(
   list: HTMLElement,
   input: { pointerClientY: number | null; preferredElement: Element | null },
 ): SidebarScrollSnapshot | null {
-  if (isScrolledToTop(list.scrollTop)) return null;
+  const scrollTop = list.scrollTop;
+  if (isScrolledToTop(scrollTop)) return null;
   const listTop = list.getBoundingClientRect().top;
   const viewportHeight = list.clientHeight;
   const visibleRows: ScrollAnchorRow[] = [];
   const elements = new Map<string, Element>();
-  const measure = (key: string, element: Element) => {
-    const rect = renderedRect(list, element);
-    if (!rect) return;
-    const top = rect.top - listTop;
-    const bottom = rect.bottom - listTop;
-    if (bottom <= 0 || top >= viewportHeight) return;
-    elements.set(key, element);
-    visibleRows.push({ key, top, bottom });
-  };
-  for (const row of keyedRows(list)) {
-    const key = row.getAttribute(SIDEBAR_SCROLL_KEY_ATTR)!;
-    if (!elements.has(key)) measure(key, row);
-  }
+  const measure = measureSidebarRow(list, listTop);
   let preferredKey: string | null = null;
+  const capture = (element: Element) => {
+    const row = measure(element);
+    if (!row || (row.clip?.bottom ?? row.bottom) <= 0 || (row.clip?.top ?? row.top) >= viewportHeight) return;
+    const key = String(visibleRows.length);
+    elements.set(key, element);
+    visibleRows.push({ key, ...row });
+    if (element === input.preferredElement) preferredKey = key;
+  };
+  for (const row of keyedRows(list)) capture(row);
   const preferred = input.preferredElement;
-  if (preferred) {
-    const ownKey = preferred.getAttribute(SIDEBAR_SCROLL_KEY_ATTR);
-    if (ownKey !== null && elements.get(ownKey) === preferred) {
-      preferredKey = ownKey;
-    } else {
-      measure(PREFERRED_ANCHOR_KEY, preferred);
-      if (elements.has(PREFERRED_ANCHOR_KEY)) preferredKey = PREFERRED_ANCHOR_KEY;
-    }
-  }
+  if (preferred && !preferred.hasAttribute(SIDEBAR_SCROLL_KEY_ATTR)) capture(preferred);
   if (visibleRows.length === 0) return null;
   return {
     visibleRows,
     elements,
+    scrollTop,
     viewportHeight,
     pointerOffset: input.pointerClientY === null ? null : input.pointerClientY - listTop,
     preferredKey,
@@ -171,23 +192,10 @@ export function captureSidebarScrollSnapshot(
 export function sidebarScrollCorrection(list: HTMLElement, snapshot: SidebarScrollSnapshot): number | null {
   const listTop = list.getBoundingClientRect().top;
   const topsAfter = new Map<string, number>();
-  const relocated: string[] = [];
+  const measure = measureSidebarRow(list, listTop);
   for (const [key, element] of snapshot.elements) {
-    const rect = renderedRect(list, element);
-    if (rect) topsAfter.set(key, rect.top - listTop);
-    else if (!element.isConnected && key !== PREFERRED_ANCHOR_KEY) relocated.push(key);
-  }
-  if (relocated.length > 0) {
-    const wanted = new Set(relocated);
-    for (const row of keyedRows(list)) {
-      const key = row.getAttribute(SIDEBAR_SCROLL_KEY_ATTR)!;
-      if (!wanted.has(key)) continue;
-      const rect = renderedRect(list, row);
-      if (!rect) continue;
-      topsAfter.set(key, rect.top - listTop);
-      wanted.delete(key);
-      if (wanted.size === 0) break;
-    }
+    const row = measure(element);
+    if (row) topsAfter.set(key, row.top);
   }
   const shift = scrollAnchorShift({
     visibleRows: snapshot.visibleRows,

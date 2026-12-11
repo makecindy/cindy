@@ -331,6 +331,42 @@ describe('sidebar scroll anchoring', () => {
     expect(visibleKeys()).toEqual(['t:b1', 't:b2', 'g:gamma']);
   });
 
+  it('ignores a detached project row even when the same task is still listed elsewhere', () => {
+    const page = render(<Sidebar groups={initialGroups} sharedTask="b1" />);
+    const list = listElement();
+    list.scrollTop = 4 * ROW_HEIGHT;
+    const projectCopy = list.querySelectorAll('[data-scroll-key="t:b1"]')[1];
+    fireEvent.click(projectCopy);
+
+    page.rerender(<Sidebar groups={initialGroups.map((group) => group.key === 'beta'
+      ? { ...group, tasks: ['replacement', 'b2'] }
+      : group)} sharedTask="b1" />);
+
+    expect(projectCopy.isConnected).toBe(false);
+    expect(list.scrollTop).toBe(4 * ROW_HEIGHT);
+    expect(visibleKeys()).toEqual(['t:replacement', 't:b2', 'g:gamma']);
+  });
+
+  it('does not count a correction as user scrolling during a following reorder', () => {
+    const page = render(<Sidebar groups={initialGroups} />);
+    const list = listElement();
+    list.scrollTop = 3 * ROW_HEIGHT;
+    Object.defineProperty(list, 'scrollTop', {
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+        list.dispatchEvent(new Event('scroll'));
+      },
+    });
+
+    page.rerender(<Sidebar groups={promote(initialGroups, 'delta')} />);
+    expect(list.scrollTop).toBe(6 * ROW_HEIGHT);
+    page.rerender(<Sidebar groups={initialGroups} />);
+
+    expect(list.scrollTop).toBe(3 * ROW_HEIGHT);
+    expect(visibleKeys()).toEqual(['t:b1', 't:b2', 'g:gamma']);
+  });
+
   it('leaves a drag-and-drop reorder where the user dropped it', () => {
     const page = render(<Sidebar groups={initialGroups} />);
     listElement().scrollTop = 3 * ROW_HEIGHT;
@@ -385,5 +421,57 @@ describe('sidebar scroll anchoring', () => {
     frames.shift()!(now);
     expect(frames).toHaveLength(0);
     grown.remove();
+  });
+
+  it.each(['wheel input', 'programmatic scroll', 'scrollbar movement'])('discards an animation snapshot after %s', (input) => {
+    render(<Sidebar groups={initialGroups} />);
+    const list = listElement();
+    list.scrollTop = 3 * ROW_HEIGHT;
+    const collapse = list.querySelector('[data-scroll-key="g:alpha"]')!.parentElement!;
+    collapse.dispatchEvent(Object.assign(new Event('transitionrun', { bubbles: true }), { propertyName: 'grid-template-rows' }));
+    const grown = document.createElement('div');
+    grown.setAttribute('data-scroll-key', 't:a0');
+    collapse.insertBefore(grown, collapse.children[1]);
+    const targetTop = input === 'scrollbar movement' ? 3 * ROW_HEIGHT + 16 : 3 * ROW_HEIGHT;
+    if (input === 'wheel input') fireEvent.wheel(list, { deltaY: 16 });
+    if (input === 'programmatic scroll') noteSidebarProgrammaticScroll();
+    list.scrollTop = targetTop;
+
+    frames.shift()!(now);
+
+    expect(list.scrollTop).toBe(targetTop);
+  });
+
+  it('keeps reading visible rows when expanding content is still clipped above them', () => {
+    render(<Sidebar groups={initialGroups} />);
+    const list = listElement();
+    const initialScroll = 3 * ROW_HEIGHT;
+    list.scrollTop = initialScroll;
+    const collapse = list.querySelector('[data-scroll-key="g:alpha"]')!.parentElement!;
+    const clip = document.createElement('div');
+    clip.setAttribute('data-sidebar-section-clip', '');
+    let heightShift = 0;
+    const rect = (top: number, height = ROW_HEIGHT) => new DOMRect(0, top + initialScroll - scrollTop, 300, height);
+    vi.spyOn(clip, 'getBoundingClientRect').mockImplementation(() => rect(-2 * ROW_HEIGHT, ROW_HEIGHT + heightShift));
+    const readingRows = [...list.querySelectorAll<HTMLElement>('[data-scroll-key^="t:b"], [data-scroll-key="g:gamma"]')];
+    for (const row of readingRows) {
+      const firstTop = row.getBoundingClientRect().top;
+      vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() => rect(firstTop + heightShift));
+    }
+    collapse.appendChild(clip);
+    for (const [index, key] of ['a0', 'a2', 'a3'].entries()) {
+      const row = document.createElement('div');
+      row.setAttribute('data-scroll-key', key);
+      clip.appendChild(row);
+      vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() => rect(index * ROW_HEIGHT));
+    }
+    fireEvent.pointerMove(list, { clientY: 12 });
+    clip.dispatchEvent(Object.assign(new Event('transitionrun', { bubbles: true }), { propertyName: 'grid-template-rows' }));
+    heightShift = 16;
+
+    frames.shift()!(now);
+
+    expect(list.scrollTop).toBe(initialScroll + 16);
+    expect(readingRows[0].getBoundingClientRect().top).toBe(0);
   });
 });
