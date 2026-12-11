@@ -67,6 +67,8 @@ export interface ReadContext {
   cindySessionId: string;
   nativeSessionId?: string;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
+  pathFor?: (logicalPath: string) => string;
   onBytes?: (bytes: number) => void;
   ownerId?: string;
   route?: { providerId: string | null; model: string };

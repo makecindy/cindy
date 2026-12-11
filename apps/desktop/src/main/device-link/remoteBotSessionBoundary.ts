@@ -248,6 +248,14 @@ export async function projectRemoteSessionResult(channel: string, value: unknown
       await assertHistoryReferences(row.relationships.map(item => record(item)?.sessionId), 'session');
       return value;
     }
+    if (Array.isArray(row.tasks)) {
+      const taskRows = [
+        ...row.tasks,
+        ...(Array.isArray(row.recentInView) ? row.recentInView : []),
+      ];
+      await assertHistoryReferences(taskRows.map((item) => record(item)?.id), 'session');
+      return value;
+    }
     const listing = Array.isArray(row.sessions);
     if (!listing && !Array.isArray(row.hits)) throw new Error('[INVALID_PARAMS] Invalid history result');
     const entries = (listing ? row.sessions : row.hits) as unknown[];

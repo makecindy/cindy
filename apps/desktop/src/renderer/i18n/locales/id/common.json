@@ -4214,6 +4214,7 @@
     "providers": {
       "imagesOnly": "Hanya gambar",
       "tasksInUse": {
+        "nextTurnTarget": "Giliran berikutnya → {{target}}",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",
@@ -7505,6 +7506,7 @@
         "description": "Hubungkan Slack, Telegram, Feishu / Lark, dan kanal lain ke Cindy yang sama: semua pesan dikirim ke perangkat ini dan memakai daftar proyek serta penjalan tugas di sini; model dan izin tiap proyek dipakai bersama semua kanal, sedangkan tautan akun disimpan terpisah per kanal.",
         "slackDescription": "Hubungkan Slack workspace dan kirim tugas ke Cindy dari Slack.",
         "slackDisabledHint": "Nyalakan sakelar untuk memulai otorisasi Slack; setelah terhubung, tugas bisa dikirim dari Slack.",
+        "slackPluginHint": "Untuk mencari, membaca, atau mengirim pesan Slack di beberapa komputer tanpa mengambil alih Bot, pasang plugin Slack mandiri di bagian Plugin.",
         "slackBoundHint": "Penghubungan selesai. Mematikan sakelar akan memutus perangkat ini; menyalakannya lagi perlu otorisasi ulang.",
         "lifecycleAnnouncement": {
           "label": "Pemberitahuan online/offline",
@@ -10380,6 +10382,8 @@
         "libraryPersist": "Bisa memakai pustaka karya permanen (banyak berkas dan basis data)",
         "libraryPersistDetail": "Ia mendapat area penyimpanan terpisah yang dikelola Cindy untuk menyimpan data karyamu (misalnya kanvas, gambar, basis data), tanpa batas kuota data Plugin biasa. Semua operasi berkas dan basis data dijalankan host; Plugin hanya memakai path relatif di dalam pustakanya dan tidak bisa menyentuh berkas lain milikmu. Ia juga bisa meminta Cindy menampilkan berkas pustaka di folder sistem, atau memunculkan dialog Simpan sebagai milik sistem agar kamu memilih lokasi salinannya; bila dibatalkan, tidak ada berkas yang disalin keluar. Ia juga bisa menulis bitmap PNG ke clipboard sistem; tanpa dialog konfirmasi, dan ini menimpa isi clipboard saat ini. Mencopot Plugin tidak menghapus data ini; penghapusan harus dikonfirmasi terpisah di pengaturan Cindy.",
         "networkHost": "Mengakses alamat jaringan {{host}}",
+        "downloadHost": "Unduh dari {{host}}",
+        "downloadHostApproval": "Cindy akan meminta izin sebelum mengunduh.",
         "networkHosts": "Target jaringan",
         "networkSecret": "Butuh kredensial darimu: “{{name}}”",
         "networkSecretGhostInputDetail": "Kredensial dikumpulkan lewat antarmuka pengaturan Plugin ini sendiri, dan halaman Plugin melihat nilainya saat diisi; setelah itu nilainya diserahkan sekali ke host untuk disimpan dalam bentuk terenkripsi, dan setelah tersimpan Plugin tidak bisa membacanya kembali—host hanya menyuntikkannya saat domain yang dideklarasikannya diminta.",
@@ -10848,6 +10852,16 @@
         "incomplete": "Beberapa kolom wajib masih kosong",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "Plugin “{{name}}” meminta kamu mengisi formulir ini"
+      },
+      "downloadConsent": {
+        "unavailable": "Konfirmasi unduhan tidak dapat dibuka. Buka jendela Cindy dan coba lagi.",
+        "title": "Izinkan unduhan ini?",
+        "host": "Sumber: {{host}}",
+        "filename": "File: {{filename}}",
+        "size": "Ukuran: {{size}}",
+        "unknown": "Tidak diketahui",
+        "pluginNote": "Catatan plugin: {{note}}",
+        "download": "Unduh"
       },
       "confirm": {
         "dialogTitle": "Plugin “{{name}}” meminta konfirmasimu"
@@ -13249,6 +13263,7 @@
       "hintWork": "Setelah selesai, {{appName}} akan melanjutkan tugas secara otomatis",
       "hintService": "Layanan tetap berjalan dan tidak berhenti sendiri",
       "hintEnded": "{{appName}} sudah menerima hasil ini",
+      "outputMissingRecord": "Tidak ada catatan tugas untuk membaca output perintah ini.",
       "outputUnavailableTitle": "Output tidak tersedia"
     },
     "resourceUsage": {
@@ -14814,7 +14829,14 @@
           "topicPostPermissionManagers": "Hanya pemilik dan admin",
           "topicPostPermissionAllHint": "Semua anggota grup dapat membuat topik baru.",
           "topicPostPermissionManagersHint": "Hanya pemilik grup dan admin yang dapat membuat topik baru; anggota lain tetap dapat membalas di topik yang ada.",
-          "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan."
+          "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan.",
+          "leaveAndDissolveHint": "Tidak ada anggota lain; membubarkan dan menghapus dari daftar",
+          "transferLeaveTitle": "Alihkan kepemilikan dan keluar",
+          "transferLeaveDescription": "Pilih pemilik grup baru sebelum keluar. Rekanmu juga akan keluar dari grup ini.",
+          "transferLeaveLabel": "Pemilik grup baru",
+          "transferLeaveConfirm": "Alihkan dan keluar",
+          "transferLeaveRowHint": "Pilih pemilik baru dan keluar dalam satu langkah",
+          "hideQuiet": "Hanya sembunyikan dari daftarku"
         },
         "edit": {
           "bannerTitle": "Edit pesan",
@@ -14839,7 +14861,7 @@
       },
       "lifecycle": {
         "dissolve": "Bubarkan grup",
-        "dissolveNote": "Pembubaran tidak bisa dipulihkan. Semua anggota tidak bisa mengirim pesan, pekerjaan yang berjalan berhenti, dan undangan tidak berlaku. Anggota tetap bisa melihat riwayat pesan yang memang boleh mereka akses.",
+        "dissolveNote": "Tindakan ini tidak dapat dibatalkan. Pengiriman pesan dan pekerjaan berjalan akan berhenti untuk semua orang, undangan kedaluwarsa, dan grup otomatis dihapus dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian.",
         "hide": "Hapus dari daftarku",
         "hiddenGroups": "Chat grup tersembunyi",
         "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
@@ -14852,7 +14874,9 @@
         "unavailable": "Server atau komputer saat ini belum mendukung tindakan ini.",
         "dissolved": "Grup ini sudah dibubarkan. Riwayat yang boleh kamu akses masih bisa dibaca.",
         "failed": "Tindakan belum selesai. Coba lagi.",
-        "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar."
+        "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
+        "leaveAndDissolve": "Keluar dan bubarkan grup",
+        "leaveAndDissolveNote": "Tidak ada anggota lain di grup ini. Keluar akan membubarkan grup dan menghapusnya dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian."
       },
       "externalBadge": "Eksternal",
       "links": {
@@ -17990,6 +18014,18 @@
       "switchToQueue": "Antrekan sebagai bawaan"
     },
     "pluginEngines": {
+      "byokManaged": "Dikelola penyedia BYOK {{name}}",
+      "byokManagedInstallation": "Diinstal oleh organisasi Anda",
+      "byokPermissionsBlocked": "Tidak tersedia: plugin ini meminta izin tambahan.",
+      "byokEnterpriseManaged": "Dikelola perusahaan",
+      "byokBindingRequired": "Tidak ada penautan BYOK yang tersedia untuk akun ini. Minta admin perusahaan memeriksa penautan penyedia dan akses Anda ke model.",
+      "byokInstalling": "Menginstal",
+      "byokInstallFailed": "Instalasi gagal",
+      "byokUnsupported": "Tidak didukung di perangkat ini",
+      "byokBindingUnconfirmed": "Penautan penyedia belum dapat dikonfirmasi. Coba lagi nanti.",
+      "byokConfirmationRequired": "Instalasi memerlukan persetujuan",
+      "byokReviewInstall": "Tinjau dan instal",
+      "byokRetryInstall": "Ulangi instalasi",
       "group": "Mesin plugin",
       "genericName": "Mesin plugin",
       "defaultModel": "Model bawaan",
@@ -18618,6 +18654,8 @@
       "sharedTurnStopped": "Pesanmu tidak terkirim. Komputer yang menjalankan Agent menghentikannya sebelum dikirim.",
       "acpPluginUpdateInterrupted": "Plugin engine dihentikan untuk pembaruan sehingga balasan ini terputus. Anda dapat melanjutkan tugas ini setelah Plugin dimulai ulang.",
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
+      "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
+      "chooseAnotherModel": "Pilih model lain",
       "replyFailed": "Balasan belum selesai",
       "queuedSendRecovery": "Pesanmu tidak terkirim. Pilih Coba lagi untuk mengirim apa adanya. Mengirim pesan baru akan menggantikannya.",
       "retryTitle": "Kirim ulang pesan terakhir",
@@ -19599,6 +19637,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "Komputer ini tidak bisa melanjutkan status berjalan tugas sebelumnya. Pilih model dari komputer atau penyedia lain untuk melanjutkan lewat serah terima konteks; pesan asli tetap disimpan.",
       "REMOTE_AGENT_INVALID": "Terjadi kesalahan saat berkomunikasi dengan komputer yang menjalankan Agent. Coba lagi; jika terus terjadi, perbarui Cindy di kedua komputer ke versi terbaru.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "Mesin plugin tidak dapat memulihkan percakapan sebelumnya. Pesan kamu tetap tersimpan. Pilih mesin lain atau mulai tugas baru.",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "Mesin plugin tidak merespons tepat waktu. Periksa pengaturan jaringan atau proksi, lalu coba lagi di tugas ini.",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Mesin plugin ini tidak dapat memakai alat di komputer tempat tugas berada, jadi belum bisa menjalankan tugas ini dari komputer lain. Pilih mesin atau model lain.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Mesin plugin ini hanya dapat menjalankan tugas di komputer ini. Komputer lain belum bisa memakainya.",
       "REMOTE_AGENT_RESUME_REJECTED": "Komputer yang menjalankan model tidak bisa melanjutkan tugas ini. Buat tugas baru dari daftar tugas dan salin isi yang perlu dilanjutkan. Tugas asli dan pesan yang mengantre tetap disimpan.",

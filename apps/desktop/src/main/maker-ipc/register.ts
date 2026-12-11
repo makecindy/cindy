@@ -65,7 +65,6 @@ import {
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
-  readSessionBoundPluginEngineAccount,
 } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
@@ -108,10 +107,12 @@ import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryRead
 import {
   createVoiceSessionController,
   summarizeInteractionRequestForVoice,
-  VOICE_OPEN_TASK_SQL,
-  VOICE_VISIBLE_SESSIONS_SQL,
-  type VoiceVisibleSessionRow,
 } from './voiceSessionController.js';
+import {
+  queryFollowingSessionIds,
+  queryVisibleOpenSessionTarget,
+  queryVisibleTaskInboxRows,
+} from '../localDb/taskInboxViewCore.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
@@ -978,7 +979,7 @@ import { refineGroupTopic } from './groupTaskNaming.js';
 import { markGroupCindyTask } from './groupCollaborationSkill.js';
 import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
+import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
 import { ensureBotGroupLaneSession } from '../localDb/ipc/bots.js';
 import {
@@ -1780,6 +1781,7 @@ import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
   pickModelGroupRoute,
+  readDesktopModelGroupTaskAccount,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
@@ -2891,8 +2893,15 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
   if (record.autoResumeStoppedAt !== undefined) {
     releaseInterruptedRemoteRead(record);
     const row = await getSessionRowSnapshot(sessionId);
+    if (scope !== activeOwnerScopeKey() || networkRecoverySuspended || coordinator !== agentInputCoordinatorHolder
+      || !networkRecoveryStore.readAll().some(wait => wait.sessionId === sessionId && wait.id === record.id)) return;
     if (!isSameStartupInterruptedTurn(record, row)) {
       await networkRecoveryStore.take(sessionId, record.id);
+    } else if (row?.status === 'active' && (row.userSendAt ?? 0) <= record.savedAt && record.remoteRead
+      && (record.remoteRead.readOutcome === 'unresolved-request' || record.remoteRead.readOutcome === 'failed'
+        || record.remoteRead.readOutcome === 'cancelled')
+      && usageLimitSavedRoute(row) === record.route && remoteRunRecoveryRoute(sessionId, row, record.remoteRead) !== 'invalid') {
+      coordinator.restoreStoppedRemoteReadError(sessionId, generation, record.error);
     }
     return;
   }
@@ -3708,6 +3717,25 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
       if (!await isSavedNetworkRecoveryWaitValid(saved.record) || !isCurrent()) return 'superseded';
       if (holdForSleep()) return 'capacity-wait';
       if (outcome === 'invalid') return 'no-progress';
+      if (outcome === 'unresolved-request' || outcome === 'failed' || outcome === 'cancelled') {
+        const error = outcome === 'unresolved-request'
+          ? 'A request from the original remote run could not be recovered. Check the other computer before continuing manually.'
+          : outcome === 'cancelled' ? 'The original remote run was cancelled.' : 'The original remote run failed.';
+        try {
+          await settleInterruptedRemoteSchedule(saved.record, error);
+          if (!isCurrent()) return 'superseded';
+          if (!await networkRecoveryStore.save({ ...saved.record, error, autoResumeStoppedAt: Date.now() }, isCurrent)) {
+            return 'capacity-wait';
+          }
+        } catch {
+          return 'capacity-wait';
+        }
+        if (!isCurrent()) return 'superseded';
+        savedNetworkRecoveryWaits.delete(sessionId);
+        releaseInterruptedRemoteRead(saved.record);
+        coordinator.discardRemoteReadRecovery(sessionId, token, error);
+        return 'superseded';
+      }
       if (outcome === 'completed') {
         try {
           await settleInterruptedRemoteSchedule(saved.record);
@@ -5142,6 +5170,7 @@ onAppSessionInvalidated(() => {
   mcpSetupBridge.cleanupAll();
   clearAllLocalDeltaBroadcasts();
   resetDesktopComposerDraftCaches();
+  settleCompanionOwner();
 });
 
 export function requestMcpSetupForSession(
@@ -6782,11 +6811,7 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
 function routedLocalAccountStep(
   sessionId: string, providerId: string, accountId: string | undefined, changes = false, commitRoute?: () => void,
 ) {
-  const bound = accountId
-    ? (pluginEngineKeyFromProviderId(providerId)
-        ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-        : readSessionBoundSubscriptionAccount(sessionId, providerId))
-    : undefined;
+  const bound = accountId ? readDesktopModelGroupTaskAccount(sessionId, providerId) : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
   return {
     changes: moves,
@@ -8416,6 +8441,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -16472,6 +16498,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     closeLanes: async (sessionIds) => {
       await Promise.all(sessionIds.map((id) => maker.closeSession(id).catch(() => undefined)));
     },
+    archiveGroupLanes: async (groupId, isCurrent) => {
+      if (!isCurrent()) return;
+      const db = getDbClient();
+      const archived = (await db.tx('botGroups.archiveLanes', {
+        routeKey: botGroupLaneRouteKey(groupId),
+        routeKeyPrefix: botGroupAllLanesRouteKeyPrefix(groupId),
+        botIds: null,
+        now: Date.now(),
+      })).archivedSessionIds;
+      if (isCurrent()) await Promise.all(archived.map((id) => maker.closeSession(id).catch(() => undefined)));
+    },
+    listActiveCloudGroupLaneRoomIds: async () => {
+      const rows = await getDbClient().drizzle
+        .select({ routeKey: botSessionLinks.routeKey })
+        .from(botSessionLinks)
+        .where(and(eq(botSessionLinks.role, 'group'), isNull(botSessionLinks.archivedAt)));
+      const roomIds = new Set<string>();
+      for (const row of rows) {
+        if (!row.routeKey?.includes(':access:')) continue;
+        const parsed = parseBotGroupIdFromRouteKey(row.routeKey);
+        if (parsed) roomIds.add(parsed);
+      }
+      return [...roomIds];
+    },
     syncLanePermission: async (laneSessionId) => syncBotLanePermission(laneSessionId),
     hasPendingInteraction: (sessionId) => hasPendingAgentInteractionForSession(sessionId),
     decidePlan: createBotGroupPlanDecider((prompt, opts) => requestUtilityText(maker, prompt, { ...opts, source: 'group-planning' })),
@@ -21769,10 +21819,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     steerStoredControlMessage,
     moveStoredControlMessage,
-    queryVisibleSessions: async () =>
-      getDbClient().query<VoiceVisibleSessionRow>(
-        VOICE_VISIBLE_SESSIONS_SQL,
-      ),
+    queryVisibleSessions: () => queryVisibleTaskInboxRows(getDbClient().drizzle),
+    queryFollowingSessionIds: () => queryFollowingSessionIds(getDbClient().drizzle),
+    isProjectMuted: isSessionProjectMutedSync,
     createBatchActivityReader: (persisted, rows) => {
       const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
       return createCanonicalSessionActivityBatchReader(persisted, async (sessionId) => {
@@ -21780,13 +21829,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return createdAt == null ? undefined : { status: 'error', createdAt };
       });
     },
-    getVisibleSessionTarget: async (sessionId) => {
-      const row = await getDbClient().queryOne<{ id: string; title: string | null }>(
-        VOICE_OPEN_TASK_SQL,
-        [sessionId],
-      );
-      return row ?? null;
-    },
+    getVisibleSessionTarget: (sessionId) => queryVisibleOpenSessionTarget(getDbClient().drizzle, sessionId),
     openSessionWindow: (sessionId) => openMainWindowSession(sessionId, { focus: true }),
     getPendingInteractionSummary: (sessionId) => {
       for (const entry of getPendingInteractionsForSession(sessionId)) {

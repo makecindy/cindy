@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "唯生圖",
       "tasksInUse": {
+        "nextTurnTarget": "次輪 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
@@ -7458,6 +7459,7 @@
         "description": "將 Slack、Telegram、飛書 / Lark 諸渠道接入同一 Cindy：訊皆派至此臺裝置，共用此間案之清單與差事；每案之模型與權限，諸渠道共用一份，名籍繫結依渠道各自隔離。",
         "slackDescription": "繫結 Slack workspace，於 Slack 中 @Cindy 派差事。",
         "slackDisabledHint": "開此開關即發起 Slack 授權，繫結畢即可於 Slack 中派活。",
+        "slackPluginHint": "若但欲於多機查閱、檢索或傳書 Slack 而不代掌 Bot 言談，可於「法器」裝獨立 Slack 法器。",
         "slackBoundHint": "繫結已畢。關此開關將解除繫結，重開須再授權。",
         "lifecycleAnnouncement": {
           "label": "上下線之告",
@@ -10299,6 +10301,8 @@
         "libraryPersist": "可用持久作品庫(大量檔案與資料庫)",
         "libraryPersistDetail": "其將得一 Cindy 所管之獨立儲存區，用以存君之作品資料(如畫布、圖、資料庫)，不受一般法器資料配額所限。檔案與資料庫之操作全由主機代行，法器僅能用庫內相對路徑，不能觸君之他檔案。其亦可請 Cindy 於系統資料夾中顯示庫內檔案，或彈系統另存為視窗由君擇拷貝之處；罷之則不拷出任何檔案。其亦可將 PNG 點陣圖寫入系統剪貼簿；無確認框，將覆蓋當前剪貼簿內容。卸除法器不刪此等資料；刪除須於 Cindy 規制中另行確認。",
         "networkHost": "存取網路位址 {{host}}",
+        "downloadHost": "自 {{host}} 下載",
+        "downloadHostApproval": "下載之前將詢問",
         "networkHosts": "存取網路位址",
         "networkSecret": "須君提供憑證「{{name}}」",
         "networkSecretGhostInputDetail": "憑證由此法器自身之設定介面收集，錄入時經法器頁面；隨即一次交主機加密保管，存入後法器不能讀回，主機僅於請求其所宣告之網域時注入。",
@@ -10786,6 +10790,16 @@
         "incomplete": "尚有必填之項未填",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "法器「{{name}}」請君填寫"
+      },
+      "downloadConsent": {
+        "unavailable": "未能啟下載確認。請啟 Cindy 之窗而後重試。",
+        "title": "允此次下載乎？",
+        "host": "來處網域：{{host}}",
+        "filename": "檔案名：{{filename}}",
+        "size": "檔案大小：{{size}}",
+        "unknown": "未詳",
+        "pluginNote": "法器說明：{{note}}",
+        "download": "下載"
       },
       "confirm": {
         "dialogTitle": "法器「{{name}}」請君確認"
@@ -13198,6 +13212,7 @@
       "hintWork": "畢則 {{appName}} 自續此差事",
       "hintService": "常役長行，不自止",
       "hintEnded": "{{appName}} 已得此果",
+      "outputMissingRecord": "此令無可據以讀所出之錄。",
       "outputUnavailableTitle": "暫不可見所出"
     },
     "resourceUsage": {
@@ -14761,7 +14776,14 @@
           "topicPostPermissionManagers": "唯群長與管事",
           "topicPostPermissionAllHint": "合群皆可啟新題。",
           "topicPostPermissionManagersHint": "唯群長與管事可啟新題，餘者仍可於既成之題內答議。",
-          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。"
+          "replyModeTopicAllNote": "話題之制下，無 @ 自動應答唯施於新題首帖；題內續議仍須點名或引語。",
+          "leaveAndDissolveHint": "群中別無他人，退出即解散並自錄移出",
+          "transferLeaveTitle": "讓渡群主並退出",
+          "transferLeaveDescription": "擇一新群主執掌群議，定奪後即完成讓渡並退出，君之同伴亦隨之離席。",
+          "transferLeaveLabel": "將群主讓渡予",
+          "transferLeaveConfirm": "讓渡並退出",
+          "transferLeaveRowHint": "擇新群主一步讓渡並退出",
+          "hideQuiet": "僅自吾錄隱去"
         },
         "edit": {
           "bannerTitle": "改訂此言",
@@ -14786,7 +14808,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群議",
-        "dissolveNote": "解散之後不可復原。全體成員將不能遣訊，進行中之役將止，邀請皆失效。成員仍可覽原有權存取之舊訊。",
+        "dissolveNote": "解散之後不可復原。眾人皆不得再發訊，方興之事俱止，邀約盡廢，此群亦自君錄中移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。",
         "hide": "自我列表移除",
         "hiddenGroups": "已隱群聊",
         "hiddenGroupsEmpty": "並無已隱群聊",
@@ -14799,7 +14821,9 @@
         "unavailable": "當前伺服器或電腦尚不支此操作。",
         "dissolved": "群議已散，仍可覽有權存取之舊訊。",
         "failed": "操作未竟，請再試。",
-        "lastOwner": "請先轉讓群主或解散群議，再退出。"
+        "lastOwner": "請先轉讓群主或解散群議，再退出。",
+        "leaveAndDissolve": "退出並解散群議",
+        "leaveAndDissolveNote": "群中別無他人，退出即解散此群議並自君錄移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。"
       },
       "externalBadge": "外部",
       "links": {
@@ -17913,6 +17937,18 @@
       "switchToQueue": "默改排隊"
     },
     "pluginEngines": {
+      "byokManaged": "由 BYOK 供應商 {{name}} 管理",
+      "byokManagedInstallation": "隨企業設定安裝",
+      "byokPermissionsBlocked": "此法器另求權限，未可用。",
+      "byokEnterpriseManaged": "企業所管",
+      "byokBindingRequired": "此帳號暫無可用之 BYOK 綁定。可請企業管理員查驗供應商綁定及模型使用權限。",
+      "byokInstalling": "安裝中",
+      "byokInstallFailed": "安裝未成",
+      "byokUnsupported": "此機不支援",
+      "byokBindingUnconfirmed": "暫不能確認綁定，稍後再試。",
+      "byokConfirmationRequired": "須確認安裝",
+      "byokReviewInstall": "審閱並安裝",
+      "byokRetryInstall": "再試安裝",
       "group": "法器引擎",
       "genericName": "法器引擎",
       "defaultModel": "預設模型",
@@ -18525,6 +18561,8 @@
       "sharedTurnStopped": "此信未發：行 Agent 之機於發前止之。",
       "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
+      "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
+      "chooseAnotherModel": "另擇模型",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
       "retryTitle": "再遣末一訊",
@@ -19506,6 +19544,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "此機不能復差事舊態。請選他機或供方之模型，交接上下文以續行；舊訊皆存。",
       "REMOTE_AGENT_INVALID": "與行 Agent 之機通訊有謬。請再試；若屢現，請將兩機之 Cindy 皆更新至最新版。",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "法器引擎未能復前話。訊息猶存。可擇他引擎續之，或新建任務。",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "法器引擎久未應。請察網絡或 Proxy 之設，於此差事再試。",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "此法器引擎不能用差事所在之機之工具，暫不可自他機行此差事。請易他引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "此法器引擎唯行本機之差事，尚不可為他機所用。",
       "REMOTE_AGENT_RESUME_REJECTED": "運行模型之電腦無法續此差事。請由差事列表新建差事，複製所需內容以續。原差事及待發之訊皆保留。",

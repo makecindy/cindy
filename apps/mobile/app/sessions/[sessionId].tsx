@@ -710,6 +710,7 @@ import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
   getSentMessageImagePreview,
   pruneSentMessageImagePreviews,
@@ -7193,7 +7194,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {
-            await mobileDurableOutbox.add(record);
+            if (handoff && pendingSources.length > 0) {
+              const saved = record;
+              await mobileDurableOutbox.add(saved, () => handoff.release(true, {
+                adopt: (localId) => {
+                  const slot = item.slotByLocalId[localId];
+                  if (slot === undefined) return null;
+                  return {
+                    key: outboxUploadAdoptionKey(saved, slot),
+                    prefix: outboxUploadAdoptionPrefix(saved),
+                  };
+                },
+              }));
+            } else {
+              await mobileDurableOutbox.add(record);
+            }
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
@@ -7204,7 +7219,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
-          handoff?.release(true);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
@@ -14229,7 +14243,7 @@ function SessionComposerPalette({
         canUseSideChats ? mergeMobileSideChatCommand(slashCommands, t('session.sideChat.commandDescription'))
           : slashCommands.filter(
                       (command) => command.kind !== 'desktop' || command.name !== 'side'),
-        t('session.common.goalMode'))), composerTrigger.query, 5)
+        t('session.common.goalMode'))), composerTrigger.query, 'all')
       : [],
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
@@ -14438,6 +14452,7 @@ function SessionComposerPalette({
               errorText={slashPaletteError}
               loading={slashPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
+              scrollable
               testID="session.slashPalette"
             >
               {visibleSlashCommands.map((command) => (
@@ -15680,6 +15695,7 @@ function ComposerPaletteFrame({
   errorText,
   loading,
   maxHeight,
+  scrollable = false,
   testID,
 }: {
   children: ReactNode;
@@ -15687,6 +15703,7 @@ function ComposerPaletteFrame({
   errorText: string | null;
   loading: boolean;
   maxHeight: number;
+  scrollable?: boolean;
   testID: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -15702,6 +15719,10 @@ function ComposerPaletteFrame({
         </View>
       ) : errorText ? (
         <Text style={styles.paletteStatusText}>{errorText}</Text>
+      ) : hasRows && scrollable ? (
+        <ScrollView contentContainerStyle={styles.paletteRows} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+          {children}
+        </ScrollView>
       ) : hasRows ? (
         children
       ) : (
@@ -16268,6 +16289,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     maxHeight: 260,
     padding: spacing.sm,
   },
+  paletteRows: { gap: spacing.xs },
   paletteRow: {
     alignItems: 'center',
     borderRadius: radius.container,
