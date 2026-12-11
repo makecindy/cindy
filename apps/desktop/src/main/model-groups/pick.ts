@@ -457,7 +457,7 @@ export function pickModelGroupCandidate(
     }
     const entries = rows.filter((row) => !benched.has(row.index)
       && (!row.group || innerWhy.has(row.group)
-        || row === (pool.find((member) => member.group === row.group) ?? groups.get(row.group)![0])));
+        || row === (pool.find((member) => member.group === row.group) ?? groups.get(row.group)!.find((member) => !benched.has(member.index)))));
     const result = pickRouteMember(entries.map((row) => {
       const cost = costOf(facts[row.index]);
       return {

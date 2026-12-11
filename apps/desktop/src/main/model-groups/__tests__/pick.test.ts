@@ -50,6 +50,22 @@ const fact = (windows: ModelGroupTraceQuota[] | null, available = true): ModelGr
 const FACTS = [fact([week(26, 100)]), fact([week(39, 20)]), fact(null)];
 
 describe('pickModelGroupCandidate', () => {
+  it.each(['rotate', 'drain'] as const)('%s keeps an outer placeholder when a merged source only has a limited channel left', (strategy) => {
+    const grouped: ModelGroupRoute = { id: 'outer', name: 'Outer', strategy, candidates: [
+      { agentKind: 'codex', providerId: 'b', model: 'gpt' },
+      ...['first/gpt', 'second/gpt'].map((model) => ({ agentKind: 'codex' as const, providerId: 'a', model,
+        via: { key: 'combined', name: 'Combined', strategy: 'order' as const },
+      })),
+      { agentKind: 'codex', providerId: 'c', model: 'gpt' },
+    ] };
+    const picked = pickModelGroupCandidate(grouped, [fact(null), fact(null, false), fact([week(100, 3)]), fact(null)], {
+      now: NOW, lastPickedKey: modelGroupCandidateKey(grouped.candidates[1]), lastPickedRowKey: 'combined',
+    });
+    expect(picked.index).toBe(3);
+    expect(picked.trace.slice(1, 3).map(({ why }) => why)).toEqual(['unavailable', 'limited']);
+    if (strategy === 'drain') expect(picked.trace[3].why).toBe('drainNext');
+  });
+
   it.each([['rotate', false], ['rotate', true], ['drain', false], ['drain', true]] as const)('%s advances past an unavailable multi-channel source (nested: %s)', (strategy, nested) => {
     const grouped: ModelGroupRoute = { id: 'src:cursor', name: 'GPT', strategy: nested ? 'order' : strategy,
       ...(nested ? {} : { parent: { id: 'sources', name: 'Sources' } }),
