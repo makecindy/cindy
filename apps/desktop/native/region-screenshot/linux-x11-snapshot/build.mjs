@@ -34,6 +34,7 @@ const result = spawnSync(
     '-Werror',
     '-O2',
     path.join(source, 'main.c'),
+    '-lm',
     '-ldl',
     '-o',
     temporary,
