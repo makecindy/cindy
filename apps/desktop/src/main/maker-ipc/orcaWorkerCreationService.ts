@@ -267,6 +267,7 @@ export type OrcaRemoteWorkerOpenResult =
     };
 
 export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
+  assertLease?: () => void;
   teamId: string;
   workerPermissionMode?: OrcaWorkerPermissionMode;
 }
@@ -316,7 +317,7 @@ export interface OrcaWorkerCreationDeps {
     createOpts: MakerSessionCreateOpts;
   }) => Promise<void>;
   allocateDialogueWorkspace?(sessionId: string, nowMs: number): string;
-  bootstrapSession(opts: MakerSessionCreateOpts): Promise<{
+  bootstrapSession(opts: MakerSessionCreateOpts, assertLease?: () => void): Promise<{
     session: { id: string; agentKind: EngineKind };
     didInjectOrcaInstructions: boolean;
     didInjectProjectContext: boolean;
@@ -330,8 +331,8 @@ export interface OrcaWorkerCreationDeps {
   }):
     | { model: string; effort: string; permissionMode: string }
     | Promise<{ model: string; effort: string; permissionMode: string }>;
-  addOrUpdateWorker(worker: OrcaWorkerRecordInput): Promise<void>;
-  markOrcaRoleIfNeeded(sessionId: string, role: 'worker'): Promise<void>;
+  addOrUpdateWorker(worker: OrcaWorkerRecordInput, assertLease?: () => void): Promise<void>;
+  markOrcaRoleIfNeeded(sessionId: string, role: 'worker', assertLease?: () => void): Promise<void>;
   resolveBotWorkerSpec?(botId: string): Promise<
     | {
         ok: true;
@@ -347,7 +348,7 @@ export interface OrcaWorkerCreationDeps {
       }
     | { ok: false; errorCode: 'NOT_FOUND' | 'INVALID_PARAMS'; message: string }
   >;
-  linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
+  linkBotToCollabSession?(botId: string, sessionId: string, assertLease?: () => void): Promise<boolean>;
   unlinkBotCollabSession?(sessionId: string): Promise<void>;
   closeWorkerSession(sessionId: string): Promise<void>;
   archiveWorkerSession(sessionId: string): Promise<void>;
@@ -968,6 +969,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     return createWorkerInTeam({
       ...params,
+      assertLease: undefined,
       teamId: team.id,
       ...(params.workerPermissionMode !== undefined
         ? { workerPermissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode) }
@@ -1717,13 +1719,14 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           vendorOptions: workerVendorOptions,
         });
 
+        const leaseArgs: [check?: () => void] = params.assertLease ? [params.assertLease] : [];
         let workerSession: { id: string; agentKind: EngineKind };
         try {
           if (workerLead.remoteHostId && deps.ensureRemoteReadyForSessionStart) {
             await deps.ensureRemoteReadyForSessionStart({ createOpts: workerOpts });
           }
           await assertCurrent?.();
-          const bootstrapped = await deps.bootstrapSession(workerOpts);
+          const bootstrapped = await deps.bootstrapSession(workerOpts, ...leaseArgs);
           workerSession = bootstrapped.session;
         } catch (err) {
           if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);
@@ -1740,6 +1743,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
 
         try {
           await assertCurrent?.();
+          params.assertLease?.();
           await deps.addOrUpdateWorker({
             id: workerId,
             teamId: params.teamId,
@@ -1748,7 +1752,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
             label: labelValue,
             role: roleValue,
             focused: false,
-          });
+          }, ...leaseArgs);
         } catch (err) {
           await cleanupBootstrappedWorkerSession(workerSession.id);
           if (isWorkerLabelConstraintError(err)) {
@@ -1758,9 +1762,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         }
 
         try {
-          await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker');
+          await assertCurrent?.();
+          params.assertLease?.();
+          await deps.markOrcaRoleIfNeeded(workerSession.id, 'worker', ...leaseArgs);
           if (params.botId && deps.linkBotToCollabSession) {
-            const linked = await deps.linkBotToCollabSession(params.botId, workerSession.id);
+            params.assertLease?.();
+            const linked = await deps.linkBotToCollabSession(params.botId, workerSession.id, ...leaseArgs);
             if (!linked) {
               throw new Error(`companion ${params.botId} is no longer active`);
             }

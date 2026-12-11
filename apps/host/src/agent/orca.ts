@@ -133,10 +133,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     if (!current()) throwIpcError('PRECONDITION_FAILED', 'Account changed');
     ports.input.assertOrcaDispatchAllowed();
   }
-  function captureAuthority() {
+  function captureAuthority(assertLease?: () => void) {
     const controller = controllerAuthority.getStore();
     const holdGeneration = ports.input.profileHoldGeneration();
     const assertCurrent = () => {
+      assertLease?.();
       assertOwner();
       if (ports.input.profileHoldGeneration() !== holdGeneration)
         throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
@@ -645,8 +646,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     createId: randomUUID,
     createSessionId: randomUUID,
     buildCreateOptsWithStderr: opts => ports.input.startPorts().buildCreateOptsWithStderr(opts),
-    async bootstrapSession(opts) {
-      const assertCurrent = captureAuthority();
+    async bootstrapSession(opts, check) {
+      const assertCurrent = captureAuthority(check);
       const id = opts.id!;
       assertHostTaskExecutionSupported(opts, true);
       ports.assertProviderExecutionSupported(id, opts.providerId);
@@ -655,7 +656,9 @@ export function createHostOrca(ports: HostOrcaPorts) {
       assertCurrent();
       const taskMaker = maker();
       try {
-        const session = await controllerAuthority.exit(() => taskMaker.createSession(opts, ports.input.profileRouteStartupSignal()));
+        const session = await controllerAuthority.exit(() => taskMaker.createSession(
+          opts, ports.input.profileRouteStartupSignal(), { assertStartCurrent: assertCurrent },
+        ));
         assertCurrent();
         const worktree = getWorkerOwnedWorktree(id);
         if (worktree) {
@@ -664,6 +667,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
           assertCurrent();
         }
         if (startToken) await ports.modelGroups.attach(session.id, startToken);
+        assertCurrent();
         controllerAuthority.exit(() => ports.input.startPorts().bindSession(id, session));
         return { session, didInjectOrcaInstructions: true, didInjectProjectContext: false };
       } catch (error) {
@@ -674,10 +678,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
       }
     },
     admitPluginEngineWorker: ports.admitPluginEngine,
-    addOrUpdateWorker: async input => { await store.addOrUpdateWorker(input); },
-    async markOrcaRoleIfNeeded(id, role) {
-      const assertCurrent = captureAuthority();
+    addOrUpdateWorker: async (input, check) => { await store.addOrUpdateWorker(input, check); },
+    async markOrcaRoleIfNeeded(id, role, check) {
+      const assertCurrent = captureAuthority(check);
       await store.setSessionOrcaRole(id, role, { owner: owner!, assertCurrent });
+      assertCurrent();
       markKnownOrcaWorkerSession(id);
     },
     closeWorkerSession: id => ports.input.closeRuntime(id),
@@ -765,13 +770,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
     workerCreations.add(work);
     return work.finally(() => { workerCreations.delete(work); });
   }
-  const createWorker: typeof lifecycle.createWorker = params =>
+  const createWorker: typeof lifecycle.createWorker = (params, check) =>
     trackCreation(async () => {
       const checkNew = ports.captureNewWork?.();
       await alignWorkerPermissionMode();
       checkNew?.();
       return lifecycle.createWorker(localExecution(params.executionDeviceId)
-        ? { ...params, executionDeviceId: undefined } : params);
+        ? { ...params, executionDeviceId: undefined } : params, check);
     });
 
   const end = createOrcaTeamEnd({
@@ -936,12 +941,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
         return { fields: {}, async remember() {} };
       },
       assertLead: admitLead,
-      async enableOrca(id, opts) {
+      async enableOrca(id, opts, check) {
         const admittedLeadAgentKind = await admitLead(id);
         await alignWorkerPermissionMode();
         const result = await trackCreation(() => lifecycle.enableTeam({ ...opts,
           ...(localExecution(opts.executionDeviceId) ? { executionDeviceId: undefined } : {}),
-          leadSessionId: id, admittedLeadAgentKind }));
+          leadSessionId: id, admittedLeadAgentKind }, check));
         if (!result.ok) throwOrcaServiceFailure(result);
         const { ok: _ok, ...receipt } = result;
         return receipt;

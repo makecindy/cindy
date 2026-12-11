@@ -10095,11 +10095,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     orcaRole: CreateOpts['orcaRole'],
     memberAccessOverride?: () => void,
     memberFenceOverride?: MemberFence,
+    assertLease?: () => void,
   ): Promise<void> {
     if (orcaRole !== 'lead' && orcaRole !== 'worker') return;
     const owner = getCurrentDbClientSnapshot();
     const { assertCurrent, persistIfMember } = createEmbeddedMemberRoleWriter(
-      owner, assertSessionCreationCurrent,
+      owner, () => { assertLease?.(); assertSessionCreationCurrent(); },
       { memberAccess: memberAccessOverride, memberFence: memberFenceOverride },
     );
     assertCurrent();
@@ -10537,7 +10538,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (o.agentKind === 'acp' && !o.agentDeviceId && !o.remoteHostId) {
             getPluginHarnessRegistry().list();
           }
-          return createSessionWithRuntimePlugins(o, creationSignal);
+          return createSessionWithRuntimePlugins(o, creationSignal, assertAccess);
         };
         if (reconnect) {
           if (o.resumeSessionId && o.agentDeviceId === reconnect.shareDeviceId && !o.remoteHostId) {
@@ -13643,7 +13644,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     targetSessionId: string;
     preferredCanonicalSessionId?: string;
     titleOverride?: string;
-  }): Promise<void> {
+  }, check?: () => void): Promise<void> {
     const ownerScope = captureDataOwnerBroadcastScope();
     const db = getDbClient().drizzle;
     let canonicalSessionId: string | null = null;
@@ -13663,8 +13664,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (preferred?.sessionId) canonicalSessionId = preferred.sessionId;
     }
     if (!canonicalSessionId) {
+      check?.();
       const ensured = await ensureBotCanonicalSession(params.botId, {
-        onCreated: broadcastSessionCreated,
+        beforeRecovery: check && (async () => check()),
+        onCreated: id => { check?.(); broadcastSessionCreated(id); },
       });
       if (!ensured.ok) return;
       canonicalSessionId = ensured.sessionId;
@@ -13683,6 +13686,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       targetSessionId: params.targetSessionId,
       locale: getResolvedMainLocale(),
     });
+    check?.();
     await createDbMessage(
       canonicalSessionId,
       {
@@ -13691,13 +13695,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         content,
         agentKind: null,
       },
-      { broadcastOwnerScope: ownerScope },
+      { broadcastOwnerScope: ownerScope, assertCommit: check, shouldBroadcast: check && (() => { check(); return true; }) },
     );
   }
 
   async function enableOrcaInternal(
     leadSessionId: string,
     opts: EnableOrcaOptions,
+    check?: () => void,
   ): Promise<{
     teamId: string;
     workerSessionId: string;
@@ -13708,6 +13713,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     dispatchOutcome?: CollabDispatchOutcome;
   }> {
     const admittedLeadAgentKind = await assertLeadCollabProjectEnabled(leadSessionId);
+    check?.();
     const result = await orcaLifecycleService.enableTeam({
       leadSessionId,
       admittedLeadAgentKind,
@@ -13733,7 +13739,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(opts.botId !== undefined ? { botId: opts.botId } : {}),
       ...(opts.sourceContextHandoff ? { sourceContextHandoff: opts.sourceContextHandoff } : {}),
       ...(opts.agentDeviceId !== undefined ? { agentDeviceId: opts.agentDeviceId } : {}),
-    });
+    }, check);
     if (!result.ok) throwOrcaServiceFailure(result);
     log.info('enableOrca done', {
       leadSessionId,
@@ -18876,8 +18882,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     projectOptions: (event, id, body) => workerProjectHandlers.options(event as IpcMainInvokeEvent, id, body),
     assertLead: assertLeadCollabProjectEnabled,
     enableOrca: enableOrcaInternal,
-    disableOrca: disableOrcaInternal,
-    createWorker: params => orcaLifecycleService.createWorker(params),
+    disableOrca: (lead, check) => disableOrcaInternal(lead, check && (async () => check())),
+    createWorker: (params, check) => orcaLifecycleService.createWorker(params, check),
     sendToWorker: (params, assertCurrent) => orcaTeamService.sendToWorker(params, assertCurrent),
     listWorkersByLead,
     setWorkerFocus,
@@ -18897,23 +18903,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     waitForLeadHistory: (...args) => orcaUiAssignmentHistoryGate.waitUntilQueryable(...args),
     runAssignmentOnce: (...args) => orcaUiAssignmentDispatchClaims.runOnce(...args),
     isRemoteWorker: id => orcaRemoteWorkersForHost?.runtime.isRemote(id) === true,
-    linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+    linkBotToCollabSession: async (botId, sessionId, check) => Boolean(await linkBotToCollabSession(botId, sessionId, check)),
     unlinkBotCollabSession,
-    recordBotCreatedTask: async (sourceSessionId, createdSessionId) => {
-      const record = await captureBotCreatedTaskResponsibility(sourceSessionId);
+    recordBotCreatedTask: async (sourceSessionId, createdSessionId, check) => {
+      const record = await captureBotCreatedTaskResponsibility(sourceSessionId, undefined, check);
       if (record) await record(createdSessionId);
     },
-    recordBotCollabLead: async (leadBotId, leadSessionId) => {
-      await recordBotCollabLeadResponsibility(leadBotId, leadSessionId);
+    recordBotCollabLead: async (leadBotId, leadSessionId, check) => {
+      await recordBotCollabLeadResponsibility(leadBotId, leadSessionId, check);
     },
-    notifyBotStartedCollab: async ({ botId, leadSessionId, sourceSessionId }) => {
+    notifyBotStartedCollab: async ({ botId, leadSessionId, sourceSessionId }, check) => {
       await postCompanionCollabEntryMessage({
         role: 'lead',
         botId,
         leadSessionId,
         targetSessionId: leadSessionId,
         preferredCanonicalSessionId: sourceSessionId,
-      });
+      }, check);
     },
     prepareCompanionCollabContext: async ({
       leadSessionId,
@@ -18921,7 +18927,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sourceSessionId,
       initialGoal,
       workerLabel,
-    }) => {
+    }, check) => {
       const [botRow] = await getDbClient().drizzle
         .select({ displayName: botProfiles.displayName })
         .from(botProfiles)
@@ -18951,6 +18957,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         workerLabel,
       });
       const generation = agentHandoffPending.readGeneration(leadSessionId);
+      check?.();
       agentHandoffPending.set(leadSessionId, leadHandoff, generation);
       rememberCollabLeadSourceSession(leadSessionId, sourceSessionId, launchedAt);
       const workerContextHandoff = buildCompanionWorkerSourceContext({
@@ -19496,16 +19503,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ensureRemoteReadyForSessionStart: async (params) => {
       await ensureRemoteReadyForSessionStart({ createOpts: params.createOpts });
     },
-    bootstrapSession: (...args: Parameters<typeof bootstrapSession>) => bootstrapSession(...args),
+    bootstrapSession,
     admitPluginEngineWorker: resolveDispatchedPluginEngine,
-    addOrUpdateWorker: async (worker) => {
-      await addOrUpdateWorker(worker);
+    addOrUpdateWorker: async (worker, check) => {
+      await addOrUpdateWorker(worker, check);
     },
-    markOrcaRoleIfNeeded: async (sessionId, role) => {
-      await markOrcaRoleIfNeeded(sessionId, role);
-    },
+    markOrcaRoleIfNeeded: (id, role, check) => markOrcaRoleIfNeeded(id, role, undefined, undefined, check),
     resolveBotWorkerSpec: resolveLocalBotWorkerSpec,
-    linkBotToCollabSession: async (botId, sessionId) => Boolean(await linkBotToCollabSession(botId, sessionId)),
+    linkBotToCollabSession: async (botId, sessionId, check) => Boolean(await linkBotToCollabSession(botId, sessionId, check)),
     unlinkBotCollabSession,
     closeWorkerSession: async (sessionId) => {
       if (!maker.getSession(sessionId)) return;
@@ -19544,13 +19549,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const orcaUiAssignmentDispatchClaims = createOrcaUiAssignmentDispatchClaims();
 
   const orcaLifecycleService = createOrcaLifecycleService({
-    notifyBotJoinedCollab: async ({ botId, leadSessionId, workerSessionId }) => {
+    notifyBotJoinedCollab: async ({ botId, leadSessionId, workerSessionId }, check) => {
       await postCompanionCollabEntryMessage({
         role: 'worker',
         botId,
         leadSessionId,
         targetSessionId: workerSessionId,
-      });
+      }, check);
     },
     promoteSideChatLead: async (sessionId, teamId, workerId, assertCurrent) => {
       try {

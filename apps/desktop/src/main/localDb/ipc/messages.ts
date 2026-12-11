@@ -1244,6 +1244,7 @@ export async function createMessage(
     beforePublish?: () => Promise<void>;
     onPublished?: () => void;
     publicationGuard?: MessageWriteOptions['publicationGuard'];
+    assertCommit?: MessageWriteOptions['assertCommit'];
     deferMediaRefs?: boolean;
     expectedClearBoundaryMs?: number | null;
     requireNoUserMessage?: boolean;

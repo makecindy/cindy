@@ -788,3 +788,48 @@ describe('isCwdIndependentPrGateCommand', () => {
     )).toBe(false);
   });
 });
+
+describe('hook installation ownership and admission', () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('checks the lease after model completion before creating any directories', async () => {
+    let current = true;
+    await expect(generateHookScript({
+      maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true,
+      requestText: async () => { current = false; return utilitySuccess('```js\nprocess.exit(0)\n```'); },
+      assertCurrent: () => { if (!current) throw Error('lease revoked'); },
+    }, { workingDir: root, description: 'test fixture' })).rejects.toThrow('lease revoked');
+    expect(existsSync(path.join(root, 'scripts'))).toBe(false);
+  });
+
+  it.each(['file', 'directory'])('requires a physical %s for a previous script', async kind => {
+    const dir = path.join(root, 'physical');
+    mkdirSync(dir);
+    const original = path.join(dir, 'original.mjs');
+    writeFileSync(original, 'original');
+    const alias = path.join(root, kind === 'file' ? 'alias.mjs' : 'alias');
+    symlinkSync(kind === 'file' ? original : dir, alias, kind === 'file' ? 'file' : 'junction');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    await expect(generateHookScript({ maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true, requestText }, {
+      description: 'fixture', currentCommand: buildHookCommand(kind === 'file' ? alias : path.join(alias, 'original.mjs')),
+    })).rejects.toThrow();
+    expect(requestText).not.toHaveBeenCalled();
+    expect(readFileSync(original, 'utf8')).toBe('original');
+  });
+
+  it('rechecks admission at the spawn boundary after the cwd probe', async () => {
+    const { executePreRunHook } = await import('../pre-run-hook');
+    const marker = path.join(root, 'started');
+    const file = path.join(root, 'fixture.cjs');
+    writeFileSync(file, 'require("node:fs").writeFileSync(' + JSON.stringify(marker) + ', "yes")');
+    let current = true;
+    const run = executePreRunHook({ command: 'cindy-node-script "' + file + '"', cwd: root,
+      assertCurrent: () => { if (!current) throw Error('lease revoked'); },
+      stdinPayload: { event: 'schedule-pre-run', scheduleId: 's', scheduleName: 'test', runId: 'r', firedAt: 0 } });
+    current = false;
+    await expect(run).rejects.toThrow('lease revoked');
+    expect(existsSync(marker)).toBe(false);
+  });
+});

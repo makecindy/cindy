@@ -1,3 +1,9 @@
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
+import { linkBotToCollabSession } from '../../localDb/orcaTeamStore.js';
+import * as schema from '../../localDb/schema.js';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -736,6 +742,59 @@ function createDeps(overrides: Partial<OrcaWorkerCreationDeps> = {}) {
     service: createOrcaWorkerCreationService(deps),
   };
 }
+
+describe('Worker creation lease at local write boundaries', () => {
+  it.each(['bootstrap', 'worker record', 'role', 'companion lookup', 'authorized'] as const)(
+    'honors the original lease during %s', async stage => {
+      const db = new Database(':memory:');
+      let revoked = false;
+      const afterRead = (point: string) => { if (stage === point) revoked = true; };
+      const check = () => { if (revoked) throw new Error('creation lease revoked'); };
+      db.function('profile_status', () => {
+        queueMicrotask(() => afterRead('companion lookup'));
+        return 'active';
+      });
+      db.exec(`
+        CREATE TABLE effects (name TEXT);
+        CREATE VIEW bot_profiles AS SELECT 'buddy' AS id, 'Buddy' AS display_name, '' AS avatar,
+          '' AS avatar_color, profile_status() AS status, 1 AS current_version;
+        CREATE TABLE bot_session_links (id TEXT, bot_id TEXT, session_id TEXT UNIQUE, profile_version INTEGER,
+          role TEXT, route_key TEXT, created_at INTEGER, archived_at INTEGER);
+      `);
+      const record = db.prepare('INSERT INTO effects VALUES (?)');
+      const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+      setCurrentDbClient(client, 'worker-creation-fixture');
+      try {
+        const { service } = createDeps({
+          resolveBotWorkerSpec: async botId => ({ ok: true, botId, displayName: 'Buddy', agent: 'codex' }),
+          bootstrapSession: async (opts, assertLease) => {
+            await Promise.resolve().then(() => afterRead('bootstrap'));
+            assertLease?.();
+            record.run('session');
+            return { session: { id: opts.id!, agentKind: 'codex' }, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+          },
+          addOrUpdateWorker: async () => { record.run('worker'); await Promise.resolve().then(() => afterRead('worker record')); },
+          markOrcaRoleIfNeeded: async (_id, _role, assertLease) => {
+            await Promise.resolve().then(() => afterRead('role'));
+            assertLease?.();
+            record.run('role');
+          },
+          linkBotToCollabSession: async (bot, id, assertLease) => Boolean(await linkBotToCollabSession(bot, id, assertLease)),
+        });
+        const result = await service.createWorkerInTeam({
+          teamId: 'team-1', leadSessionId: 'lead-1', label: 'tail', role: 'reviewer', agent: 'codex', botId: 'buddy', assertLease: check,
+        }, async () => check());
+        const expected = stage === 'bootstrap' ? [] : stage === 'role' || stage === 'worker record' ? ['session', 'worker'] : ['session', 'worker', 'role'];
+        expect(db.prepare('SELECT name FROM effects ORDER BY rowid').pluck().all()).toEqual(expected);
+        expect(db.prepare('SELECT count(*) FROM bot_session_links').pluck().get()).toBe(stage === 'authorized' ? 1 : 0);
+        expect(result).toMatchObject(stage === 'authorized' ? { ok: true } : { ok: false, message: 'creation lease revoked' });
+      } finally {
+        clearCurrentDbClient(client);
+        db.close();
+      }
+    },
+  );
+});
 
 describe('plugin engine Worker', () => {
   const PROVIDER = 'acp-plugin:dsh-acp:dsh';

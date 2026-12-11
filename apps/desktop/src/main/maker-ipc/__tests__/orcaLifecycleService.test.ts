@@ -126,6 +126,16 @@ function createDeps(overrides: Partial<OrcaLifecycleDeps> = {}) {
   };
 }
 
+it.each(['create', 'enable'])('forwards the original creation lease for %s', async action => {
+  const check = vi.fn();
+  const { deps, service } = createDeps({ getActiveTeamByLead: async () => action === 'create' ? activeTeam() : null });
+  const result = action === 'create'
+    ? await service.createWorker({ leadSessionId: 'lead-1', label: 'tail', role: 'reviewer', agent: 'codex' }, check)
+    : await service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check);
+  expect(result.ok).toBe(true);
+  expect(deps.createWorkerInTeam).toHaveBeenCalledWith(expect.objectContaining({ assertLease: check }), expect.any(Function), expect.any(Function));
+});
+
 describe('OrcaLifecycleService', () => {
   it.each([false, true])('publishes a companion entry only after committing the team (failure=%s)', async failure => {
     const notifyBotJoinedCollab = vi.fn(async () => {});
