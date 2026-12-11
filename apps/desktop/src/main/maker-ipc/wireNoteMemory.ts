@@ -20,7 +20,9 @@ export function createWireNoteMemory(): WireNoteMemory {
   const lastSent = new Map<string, Map<RepeatableWireNoteKind, string | null>>();
   const lastDeviceWasRemote = new Set<string>();
   const resetEpoch = new Map<string, number>();
-  const epochOf = (sessionId: string): number => resetEpoch.get(sessionId) ?? 0;
+  const compactEpoch = new Map<string, number>();
+  const resetEpochOf = (sessionId: string): number => resetEpoch.get(sessionId) ?? 0;
+  const compactEpochOf = (sessionId: string): number => compactEpoch.get(sessionId) ?? 0;
   const tails = new Map<string, { promise: Promise<void>; generation: symbol }>();
   const memory: WireNoteMemory = {
     async reserve(sessionId, notes, opts) {
@@ -55,7 +57,8 @@ export function createWireNoteMemory(): WireNoteMemory {
     },
     plan(sessionId, notes, opts) {
       const previous = lastSent.get(sessionId);
-      const epoch = epochOf(sessionId);
+      const resetVersion = resetEpochOf(sessionId);
+      const compactVersion = compactEpochOf(sessionId);
       const planned: RepeatableWireNotes = {};
       const remote = notes['client-environment'];
       if (remote == null && opts?.confirmedLocal && lastDeviceWasRemote.has(sessionId)) {
@@ -69,14 +72,15 @@ export function createWireNoteMemory(): WireNoteMemory {
       return {
         notes: planned,
         commit() {
-          if (epochOf(sessionId) !== epoch) return;
+          if (resetEpochOf(sessionId) !== resetVersion) return;
+          if (remote) lastDeviceWasRemote.add(sessionId);
+          else if (opts?.confirmedLocal) lastDeviceWasRemote.delete(sessionId);
+          if (compactEpochOf(sessionId) !== compactVersion) return;
           const next = new Map<RepeatableWireNoteKind, string | null>();
           for (const kind of KINDS) next.set(kind, notes[kind] ?? null);
           if (remote == null && !opts?.confirmedLocal) {
             next.set('client-environment', lastSent.get(sessionId)?.get('client-environment') ?? null);
           }
-          if (remote) lastDeviceWasRemote.add(sessionId);
-          else if (opts?.confirmedLocal) lastDeviceWasRemote.delete(sessionId);
           lastSent.set(sessionId, next);
         },
       };
@@ -84,11 +88,13 @@ export function createWireNoteMemory(): WireNoteMemory {
     reset(sessionId) {
       tails.delete(sessionId);
       lastDeviceWasRemote.delete(sessionId);
-      memory.compact(sessionId);
+      lastSent.delete(sessionId);
+      resetEpoch.set(sessionId, resetEpochOf(sessionId) + 1);
+      compactEpoch.delete(sessionId);
     },
     compact(sessionId) {
       lastSent.delete(sessionId);
-      resetEpoch.set(sessionId, epochOf(sessionId) + 1);
+      compactEpoch.set(sessionId, compactEpochOf(sessionId) + 1);
     },
   };
   return memory;
