@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -2445,12 +2446,7 @@ export async function canSwitchHostedSubscriptionAccount(
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
   }, { remote: true });
-  if (view.state === 'bound') {
-    return (view.account.blocked === true || view.account.paused === true)
-      && view.account.switchAvailable === true
-      && (!view.replacementProviderId || view.replacementProviderId === providerId);
-  }
-  return view.state === 'unavailable' && view.replacementProviderId === providerId;
+  return hasSamePoolReplacement(view, providerId);
 }
 
 export async function readSubscriptionPoolUsage(

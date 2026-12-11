@@ -5651,6 +5651,17 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     expect(within(list).queryByText(/A very long English description/)).toBeNull();
   });
 
+  it('点最近行时把历史配置随模型交给新任务', async () => {
+    recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex', effort: 'medium' }, 1000);
+    const onUnifiedSelect = vi.fn();
+    renderPanel({ onUnifiedSelect });
+    await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement));
+    await act(async () => fireEvent.click(within(screen.getByRole('listbox')).getByText('GPT-5.6')));
+    expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'openai', modelId: 'gpt-5.6', engine: 'codex', effort: 'medium', fromRecent: true,
+    }));
+  });
+
   it('最近视图为空时显示引导空态', async () => {
     renderPanel();
     await act(async () => {

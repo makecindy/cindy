@@ -805,6 +805,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 服务返回异常（HTTP {{status}}），本次回复未完成。",
     "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
     "modelAccessDeniedWithProvider": "当前 {{provider}} 账号无权访问此模型。请切换模型，或确认模型访问权限",
+    "requestBudgetExceeded": "本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。",
     "providerQuotaExhausted": "模型供应商账户配额或余额不足，请检查供应商账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账户配额或余额不足，请检查账户状态",
     "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限"

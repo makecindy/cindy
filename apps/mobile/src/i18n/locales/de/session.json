@@ -805,6 +805,7 @@
     "upstreamStatusErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
     "modelAccessDenied": "Dein aktuelles Modellanbieter-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
     "modelAccessDeniedWithProvider": "Dein {{provider}}-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
+    "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget. Kürze die Anfrage oder wähle ein Modell mit höherem Budget und versuche es erneut.",
     "providerQuotaExhausted": "Nicht genügend Kontingent oder Guthaben im Modellanbieter-Konto. Bitte prüfe dein Konto.",
     "providerQuotaExhaustedWithProvider": "Dein {{provider}}-Konto hat nicht genügend Kontingent oder Guthaben. Bitte prüfe dein Konto.",
     "usageLimitReachedWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht"
