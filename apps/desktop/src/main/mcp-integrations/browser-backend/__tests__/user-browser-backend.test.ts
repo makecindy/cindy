@@ -1080,20 +1080,119 @@ describe('UserBrowserBackend · 读取与动作', () => {
     });
   });
 
-  it.each([false, true])('waits for an expired client omitted from status (first read: %s)', async (firstRead) => {
+  it.each(['start', 'open'] as const)('waits for authentication after wake for %s and concurrent status', async action => {
     vi.useFakeTimers();
     try {
-      const fake = fakeControl();
-      const connected = await fake.control.bridge.status();
+      const clients: string[] = [];
+      const fake = fakeControl({ clients, version: '0.4.68' });
+      const snapshot = await fake.control.bridge.status();
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok || !snapshot.ok) throw new Error('fixture status failed');
+      const handshake = { ...ready.clients[0], connected: false, trusted: false, authenticationPending: true };
+      let waking = false;
+      fake.control.bridge.status = vi.fn(async () => clients.length ? ready : {
+        ...snapshot, clients: waking ? [handshake] : [],
+      });
+      fake.responses.set('open', payload => ({ ok: true, tabId: 8, url: payload.url }));
+      const startBrowser = vi.fn(async () => { waking = true; });
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+      const result = b.call({ action, url: 'https://example.test/' });
+      await vi.advanceTimersByTimeAsync(500);
+      const status = b.call({ action: 'status' });
+      await vi.advanceTimersByTimeAsync(100);
+      clients.push(ready.clients[0].id);
+      await vi.advanceTimersByTimeAsync(400);
+      expect((await result).ok).toBe(true);
+      expect(await status).toMatchObject({ data: { connected: true } });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('joins an existing handshake without a launcher or connection history', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients });
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok) throw new Error('fixture status failed');
+      vi.spyOn(fake.control.bridge, 'status').mockResolvedValueOnce({
+        ...ready, clients: [{ ...ready.clients[0], trusted: false, connected: false, authenticationPending: true }],
+      }).mockResolvedValue(ready);
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, logger: { info: vi.fn(), warn: vi.fn() } });
+      const result = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(100);
+      clients.push(ready.clients[0].id);
+      await vi.advanceTimersByTimeAsync(250);
+      expect((await result).ok).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('launches if the pending client disappears without connecting', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients });
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok) throw new Error('fixture status failed');
+      const disconnected = { ...ready, clients: [] };
+      vi.spyOn(fake.control.bridge, 'status').mockResolvedValueOnce({
+        ...ready, clients: [{ ...ready.clients[0], trusted: false, connected: false, authenticationPending: true }],
+      }).mockResolvedValue(disconnected);
+      const startBrowser = vi.fn(async () => { clients.push(ready.clients[0].id); });
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+      const result = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(250);
+      expect((await result).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('gives a new handshake during reconnect its own wait after the previous client disappears', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients });
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok) throw new Error('fixture status failed');
+      const pending = { ...ready.clients[0], trusted: false, connected: false, authenticationPending: true };
       vi.spyOn(fake.control.bridge, 'status')
-        .mockResolvedValueOnce(firstRead ? { ...connected, clients: [], hadConnectedClient: true } : connected)
-        .mockResolvedValueOnce({ ...connected, clients: [], hadConnectedClient: true })
-        .mockResolvedValue(connected);
-      const b = new UserBrowserBackend({ getPageControl: () => fake.control, reconnectWaitMs: 5000, logger: { info: vi.fn(), warn: vi.fn() } });
-      if (!firstRead) await call(b, { action: 'status' });
-      const pending = call(b, { action: 'status' });
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(await pending).toMatchObject({ ok: true, data: { connected: true } });
+        .mockResolvedValueOnce({ ...ready, clients: [{ ...pending, id: 'previous-client' }] })
+        .mockResolvedValueOnce({ ...ready, hadConnectedClient: true, clients: [] })
+        .mockResolvedValueOnce({ ...ready, clients: [pending] })
+        .mockResolvedValue(ready);
+      const startBrowser = vi.fn(async () => {});
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, startupWaitMs: 500, logger: { info: vi.fn(), warn: vi.fn() } });
+      const result = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(750);
+      clients.push(ready.clients[0].id);
+      await vi.advanceTimersByTimeAsync(250);
+      expect((await result).ok).toBe(true);
+      expect(startBrowser).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports a pending handshake timeout and allows a new launch after the client disappears', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients });
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok) throw new Error('fixture status failed');
+      const disconnected = { ...ready, clients: [] };
+      const pending = { ...ready, clients: [{ ...ready.clients[0], trusted: false, connected: false, authenticationPending: true }] };
+      const status = vi.spyOn(fake.control.bridge, 'status').mockResolvedValue(disconnected);
+      const startBrowser = vi.fn(async () => { status.mockResolvedValue(pending); });
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, startupWaitMs: 500, logger: { info: vi.fn(), warn: vi.fn() } });
+      const first = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await first).toMatchObject({ ok: false, message: expect.stringContaining('完成认证超时') });
+      const stillPending = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await stillPending).toMatchObject({ ok: false, message: expect.stringContaining('完成认证超时') });
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      status.mockResolvedValue(disconnected);
+      startBrowser.mockImplementationOnce(async () => { clients.push(ready.clients[0].id); });
+      expect((await b.call({ action: 'start' })).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(2);
     } finally { vi.useRealTimers(); }
   });
 
@@ -1109,16 +1208,14 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(statusRead).toHaveBeenCalledTimes(1);
   });
 
-  it('ends reconnect grace when the browser remains closed', async () => {
+  it('returns immediately when a previously connected browser remains closed', async () => {
     vi.useFakeTimers();
     try {
       const fake = fakeControl({ clients: [] });
       const disconnected = await fake.control.bridge.status();
       vi.spyOn(fake.control.bridge, 'status').mockResolvedValue({ ...disconnected, hadConnectedClient: true });
       const b = new UserBrowserBackend({ getPageControl: () => fake.control, reconnectWaitMs: 1000, logger: { info: vi.fn(), warn: vi.fn() } });
-      const pending = call(b, { action: 'status' });
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(await pending).toMatchObject({ ok: true, data: { connected: false } });
+      expect(await call(b, { action: 'status' })).toMatchObject({ ok: true, data: { connected: false } });
     } finally { vi.useRealTimers(); }
   });
 

@@ -3999,6 +3999,7 @@
         "imported": "已納之差事",
         "sourceError": "{{name}} 之記錄讀之未成"
       },
+      "directoryUnconfirmed": "目錄存否未明",
       "missingDir": "原卷匣已不存",
       "groupTasks_other": "差事 {{count}}",
       "dialogue": "言談",
@@ -7428,6 +7429,7 @@
       },
       "toast": {
         "revoked": "已撤此裝置之存取權",
+        "databasePending": "設定已存，資料庫待核",
         "revokeFailed": "撤銷未成",
         "restored": "已復此裝置之存取權",
         "restoreFailed": "恢復未成"
@@ -14886,6 +14888,7 @@
         "description": "遇須君親書之登入資訊、密碼或驗證碼，許此同伴請君於任一裝置填之。君所填者不交予它。"
       },
       "intro": "擇此同伴可用之技藝、器具與 MCP，自下一訊始行。",
+      "projectIntro": "此同伴之本機法器技藝，承自所屬之案。",
       "alwaysOn": "常開",
       "core": {
         "group": "本技",
@@ -18027,6 +18030,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
+      "branchOnlyTitle": "本地分支頗多",
+      "branchOnlyEmpty": "本地分支多，故有此示。今無可徑清之 worktree。",
       "entryUrgentTitle": "宜清理閒置 worktree",
       "entrySub": "已積舊枝 {{cindyBranches}}、閒院 {{idleWorktrees}}",
       "entrySubWithFailed": "含舊枝 {{cindyBranches}}、閒院 {{idleWorktrees}}、殘件 {{failed}}",
@@ -18512,6 +18517,7 @@
       "acpImagePromptTooLarge": "信未發。請分次傳圖，或縮圖再試。",
       "piRetryHistoryTooLarge": "此信未發。Pi 讀取舊錄以重試時，一幀逾本機 16 MiB 之限。可另啟任務。",
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
+      "requestBudgetExceeded": "此請逾可用之資。",
       "upstreamServerError": "模型供方返異（server_error），此覆未竟。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未發。",
@@ -19539,6 +19545,7 @@
     },
     "turnChanges": {
       "title": "已改 {{count}} 卷",
+      "recordedTitle": "已錄 {{count}} 卷",
       "partialTitle": "此訊之卷變更未盡錄",
       "review": "審",
       "undo": "撤",
