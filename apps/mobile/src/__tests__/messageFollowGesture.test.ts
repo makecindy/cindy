@@ -11,6 +11,7 @@ import { createMobileTailFollower } from '@/session/messageTailFollower';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { mobileDebugEnabled, mobileDebugLog, setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
+import { spacing } from '@/theme/tokens';
 
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
@@ -105,6 +106,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
     ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
+    Platform: { OS: 'android' }, spacing,
     sampleScrollDebug: createScrollDebugSampler(),
     initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
     listRef: ref({
@@ -814,10 +816,20 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
 
+  it('reveals an Android history at the native end when the virtual height includes the last row gap', () => {
+    const h = harness();
+    h.state.scrollMetricsRef.current = { contentHeight: 1702.48, offsetY: 788.19, viewportHeight: 914.29 };
+    h.listContentLength.current = 1718.375;
+    h.runStickToLatestVerify();
+    vi.advanceTimersByTime(64);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.setListRevealed).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('recovers when a delayed short-layout onScroll arrives after LegendList has already expanded', () => {
     const h = harness();
     h.state.scrollMetricsRef.current = { contentHeight: 141834, offsetY: 140878, viewportHeight: 956 };
-    h.listContentLength.current = 141834;
+    h.listContentLength.current = 141834 + spacing.lg;
     h.handleScroll({ nativeEvent: { contentSize: { height: 18618 },
       contentOffset: { y: 17662 }, layoutMeasurement: { height: 956 } } });
     settle();

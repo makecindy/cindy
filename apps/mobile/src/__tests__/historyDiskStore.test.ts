@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
 import { HistoryDiskStore, HISTORY_DISK_BUDGET_BYTES, HISTORY_DISK_DOCUMENT_BUDGET_BYTES, HISTORY_DISK_ITEM_BYTES, historyExactValueBytes, historyValueBytes, type HistoryDiskIO } from '../session/historyDiskStore';
 
+const sha256 = async (text: string) => createHash('sha256').update(text).digest('hex');
 function fixture(budget = HISTORY_DISK_BUDGET_BYTES) {
   const files = new Map<string, string>();
   const io: HistoryDiskIO = {
@@ -9,7 +11,7 @@ function fixture(budget = HISTORY_DISK_BUDGET_BYTES) {
     remove: vi.fn(async name => { files.delete(name); }),
     files: vi.fn(async () => [...files.keys()]),
   };
-  return { files, io, cache: new HistoryDiskStore(io, budget) };
+  return { files, io, cache: new HistoryDiskStore(io, sha256, budget) };
 }
 const current = () => true;
 describe('history disk cache', () => {
@@ -34,7 +36,7 @@ describe('history disk cache', () => {
     expect(h.io.write).not.toHaveBeenCalled();
     h.files.set('index.json', JSON.stringify({ old: { file: 'view-old.json', bytes: HISTORY_DISK_ITEM_BYTES + 1, accessed: 1 } }));
     h.files.set('view-old.json', 'large legacy body');
-    expect(await new HistoryDiskStore(h.io).read('old', current)).toBeNull();
+    expect(await new HistoryDiskStore(h.io, sha256).read('old', current)).toBeNull();
     expect(h.io.read).not.toHaveBeenCalledWith('view-old.json');
   });
   it('has no total quota and survives a new store without reading every body', async () => {
@@ -43,7 +45,7 @@ describe('history disk cache', () => {
     await h.cache.write('first', 'hello', current);
     await h.cache.write('second', 'world', current);
     vi.mocked(h.io.read).mockClear();
-    const restarted = new HistoryDiskStore(h.io);
+    const restarted = new HistoryDiskStore(h.io, sha256);
     expect(await restarted.read('first', current)).toBe('hello');
     expect(h.io.read).toHaveBeenCalledTimes(2);
   });
@@ -90,7 +92,7 @@ describe('history disk cache', () => {
     await h.cache.write('a', 'one', current);
     await h.cache.write('b', 'two', current);
     await h.cache.clear(key => key === 'a');
-    const restarted = new HistoryDiskStore(h.io);
+    const restarted = new HistoryDiskStore(h.io, sha256);
     expect(await restarted.read('a', current)).toBeNull();
     expect(await restarted.read('b', current)).toBe('two');
   });
@@ -142,8 +144,72 @@ describe('history disk cache', () => {
     vi.mocked(h.io.remove).mockRejectedValueOnce(Error('temporarily busy'));
     await expect(h.cache.clear()).rejects.toThrow('temporarily busy');
     await h.cache.clear();
-    expect(await new HistoryDiskStore(h.io).read('s', current)).toBeNull();
+    expect(await new HistoryDiskStore(h.io, sha256).read('s', current)).toBeNull();
     expect([...h.files.keys()]).toEqual(['index.json']);
+  });
+  it('delivers cold cached history before hashing finishes and still deduplicates the next write', async () => {
+    const h = fixture();
+    const body = '{"messages":["cached"]}';
+    await h.cache.write('chat', body, current);
+    vi.mocked(h.io.write).mockClear();
+    let finishDigest!: (digest: string) => void;
+    const pendingDigest = new Promise<string>(resolve => { finishDigest = resolve; });
+    const digest = vi.fn(async () => 'same-body').mockReturnValueOnce(pendingDigest);
+    const restarted = new HistoryDiskStore(h.io, digest);
+    expect(await restarted.read('chat', current)).toBe(body);
+    let settled = false;
+    const duplicate = restarted.write('chat', body, current).finally(() => { settled = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      expect(settled).toBe(false);
+    } finally {
+      finishDigest('same-body');
+      await duplicate;
+    }
+    expect(await duplicate).toBe(true);
+    expect(h.io.write).not.toHaveBeenCalled();
+  });
+  it.each(['global', 'scoped'])('allows reads and %s cleanup while a write waits for its digest', async scope => {
+    const h = fixture();
+    await h.cache.write('other', 'cached', current);
+    await h.cache.write('task', 'before clear', current);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<string>();
+    const cache = new HistoryDiskStore(h.io, text => {
+      if (text !== 'pending') return sha256(text);
+      started.resolve();
+      return held.promise;
+    });
+    const pending = cache.write('task', 'pending', current);
+    await started.promise;
+    let read: string | null | undefined;
+    let cleared = false;
+    const reading = cache.read('other', current).then(value => { read = value; });
+    const checkpoint = () => new Promise<void>(resolve => setImmediate(resolve));
+    let clearing: Promise<void> | undefined;
+    let next: Promise<boolean> | undefined;
+    try {
+      await checkpoint();
+      expect(read).toBe('cached');
+      clearing = cache.clear(scope === 'scoped' ? key => key === 'task' : undefined)
+        .then(() => { cleared = true; });
+      await checkpoint();
+      expect(cleared).toBe(true);
+      expect(await cache.read('task', current)).toBeNull();
+      let saved: boolean | undefined;
+      next = cache.write('task', 'new owner', current).then(result => {
+        saved = result;
+        return result;
+      });
+      await checkpoint();
+      expect(saved).toBe(true);
+    } finally {
+      held.resolve('held');
+      await Promise.all([pending, reading, clearing, next]);
+    }
+    expect(await pending).toBe(false);
+    expect(await cache.read('other', current)).toBe(scope === 'scoped' ? 'cached' : null);
+    expect(await cache.read('task', current)).toBe('new owner');
   });
   it('skips redundant view and index disk writes when content is unchanged', async () => {
     const h = fixture();
@@ -162,7 +228,7 @@ describe('history disk cache', () => {
     expect(h.cache.peek('s')).toBe(true);
     expect(h.cache.peek('missing')).toBe(false);
 
-    const restarted = new HistoryDiskStore(h.io);
+    const restarted = new HistoryDiskStore(h.io, sha256);
     expect(restarted.peek('s')).toBeNull();
     vi.mocked(h.io.read).mockClear();
     expect(await restarted.has('s', current)).toBe(true);

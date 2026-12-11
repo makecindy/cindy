@@ -74,6 +74,16 @@ export function mobileMessageListEndOffset(metrics: MessageScrollMetrics): numbe
   return Math.max(0, metrics.contentHeight - metrics.viewportHeight);
 }
 
+export function mobileMessageListEffectiveContentHeight(
+  nativeHeight: number,
+  legendLength: number | undefined,
+  trailingGap: number,
+): number {
+  if (legendLength === undefined || !Number.isFinite(legendLength)) return nativeHeight;
+  const nativeLength = legendLength - trailingGap;
+  return nativeLength > nativeHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE ? nativeLength : nativeHeight;
+}
+
 export const MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE = 8;
 
 export const MOBILE_FOLLOW_REPIN_DIRECTION_DEAD_ZONE = 1;

@@ -18,8 +18,13 @@ let epoch = 0;
 const keyEpochs = new Map<string, number>();
 const disk = () => store ??= import('./historyDiskStoreExpo')
   .then(({ createHistoryDiskIO }) => {
+    let crypto: Promise<typeof import('expo-crypto')> | undefined;
     loadedStore = new HistoryDiskStore(
       createHistoryDiskIO('history-views-v1', { storage: 'document' }),
+      async text => {
+        const { CryptoDigestAlgorithm, digestStringAsync } = await (crypto ??= import('expo-crypto'));
+        return digestStringAsync(CryptoDigestAlgorithm.SHA256, text);
+      },
       HISTORY_DISK_DOCUMENT_BUDGET_BYTES,
     );
     return loadedStore;

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
@@ -5,8 +6,8 @@ import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, nextHistoryCacheReceipt, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, parkHistoryDiskWrite, readHistoryDisk,
-  writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import { clearHistoryDisk, flushParkedHistoryDiskWrites, hasHistoryDisk, historyDiskAuthority, parkHistoryDiskWrite,
+  readHistoryDisk, writeHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { cacheSessionMessages, getCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { registerBackgroundCacheFlusher, startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
@@ -22,11 +23,19 @@ const gate = vi.hoisted(() => ({
   writeCount: 0,
   ioCalls: [] as Array<{ dir?: string; options?: unknown }>,
 }));
+const digestGate = vi.hoisted(() => ({ wait: undefined as ((text: string) => Promise<void>) | undefined }));
 const appState = vi.hoisted(() => new Set<(state: string) => void>());
 vi.mock('react-native', () => ({ AppState: { addEventListener: (_event: string, listener: (state: string) => void) => {
   appState.add(listener);
   return { remove: () => { appState.delete(listener); } };
 } } }));
+vi.mock('expo-crypto', () => ({
+  CryptoDigestAlgorithm: { SHA256: 'sha256' },
+  digestStringAsync: async (algorithm: string, text: string) => {
+    await digestGate.wait?.(text);
+    return createHash(algorithm).update(text).digest('hex');
+  },
+}));
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: (dir?: string, options?: unknown) => {
   gate.ioCalls.push({ dir, options });
   return {
@@ -53,9 +62,9 @@ const snapshot = (text: string): HistoryViewSnapshot<RemoteMessage> => ({
   loading: false, error: null,
 });
 const releases: Array<() => void> = [];
-function mount(entry: ReturnType<typeof getRemoteHistoryView>, source: ReturnType<typeof transport>) {
+function mount(entry: ReturnType<typeof getRemoteHistoryView>, source: ReturnType<typeof transport>, onCacheSettled?: () => void) {
   rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: entry.deviceId, sessionId: entry.sessionId, deviceName: 'PC' } });
-  const release = mountRemoteHistoryView(entry, source, true);
+  const release = mountRemoteHistoryView(entry, source, true, onCacheSettled);
   releases.push(release);
   return () => { releases.splice(releases.indexOf(release), 1); release(); };
 }
@@ -173,28 +182,54 @@ describe('persistent history integration', () => {
       await vi.waitFor(async () => expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'open-task')))).toContain('network'), { timeout: 500 });
     } finally { appState.delete(page); stop(); }
   });
-  it('restores an evicted sixth task from disk without a network request', async () => {
+  it.each([false, true])('restores the newest snapshot when reopening during its write digest (old cache: %s)', async hasOldCache => {
     setMobileAuthOwner('five-task-cache');
+    const authority = historyDiskAuthority('d', 'saved-task');
+    if (hasOldCache) await writeHistoryDisk(authority, snapshot('old snapshot'));
     const source = transport();
     const entry = getRemoteHistoryView('d', 'saved-task', source);
-    const leave = mount(entry, source);
+    const firstRestore = Promise.withResolvers<void>();
+    const leave = mount(entry, source, firstRestore.resolve);
+    await firstRestore.promise;
     await entry.view.refresh();
-    leave();
-    for (let i = 0; i < MAX_RECENT_TASKS; i++) {
-      rememberRecentTask({ pathname: '/sessions/[sessionId]', params: {
-        deviceId: 'd', deviceName: 'PC', sessionId: `recent-${i}`,
-      } });
+    const digestStarted = Promise.withResolvers<void>();
+    const releaseDigest = Promise.withResolvers<void>();
+    digestGate.wait = async text => {
+      if (!text.includes('network')) return;
+      digestStarted.resolve();
+      await releaseDigest.promise;
+    };
+    try {
+      leave();
+      for (let i = 0; i < MAX_RECENT_TASKS; i++) {
+        rememberRecentTask({ pathname: '/sessions/[sessionId]', params: {
+          deviceId: 'd', deviceName: 'PC', sessionId: `recent-${i}`,
+        } });
+      }
+      expect(findRemoteHistoryView('d', 'saved-task')).toBeUndefined();
+      await digestStarted.promise;
+      const offline = transport();
+      const reopened = getRemoteHistoryView('d', 'saved-task', offline);
+      reopened.view.setNetworkAvailable(false);
+      const restore = Promise.withResolvers<void>();
+      let restored = false;
+      mount(reopened, offline, () => { restored = true; restore.resolve(); });
+      let membership: boolean | undefined;
+      const hasCache = hasHistoryDisk(authority).then(hit => { membership = hit; return hit; });
+      await nextEventLoopTurn();
+      const restoredBeforeWrite = restored;
+      const membershipBeforeWrite = membership;
+      releaseDigest.resolve();
+      await restore.promise;
+      expect(reopened.view.getSnapshot()).toMatchObject({ ready: true, items: snapshot('network').items });
+      expect(restoredBeforeWrite).toBe(false);
+      expect(await hasCache).toBe(true);
+      expect(membershipBeforeWrite).toBeUndefined();
+      expect(offline.readHistoryView).not.toHaveBeenCalled();
+    } finally {
+      digestGate.wait = undefined;
+      releaseDigest.resolve();
     }
-    expect(findRemoteHistoryView('d', 'saved-task')).toBeUndefined();
-    await vi.waitFor(async () => expect(await readHistoryDisk(historyDiskAuthority('d', 'saved-task'))).not.toBeNull());
-    const offline = transport();
-    const reopened = getRemoteHistoryView('d', 'saved-task', offline);
-    expect(reopened.view).not.toBe(entry.view);
-    reopened.view.setNetworkAvailable(false);
-    mount(reopened, offline);
-    await vi.waitFor(() => expect(reopened.view.getSnapshot().ready).toBe(true));
-    expect(JSON.stringify(reopened.view.getSnapshot().items)).toContain('network');
-    expect(offline.readHistoryView).not.toHaveBeenCalled();
   });
   it.each(['UNSUPPORTED_CAPABILITY', 'CHANNEL_NOT_ALLOWED'])('removes %s disk projection before LRU recreation and fences old writes', async (code) => {
     setMobileAuthOwner('a');

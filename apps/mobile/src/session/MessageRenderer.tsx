@@ -463,6 +463,7 @@ import {
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
   mobileMessageListBottomPadding,
+  mobileMessageListEffectiveContentHeight,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
   shouldPreserveMobileHistoryBrowseIntent,
@@ -1253,11 +1254,13 @@ export function MessageRenderer({
       tailFollowerRef.current = createMobileTailFollower({
         read: () => {
           const nativeMetrics = scrollMetricsRef.current;
-          const listContentLength = listRef.current?.getState()?.contentLength;
-          const metrics = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-            && listContentLength > nativeMetrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-            ? { ...nativeMetrics, contentHeight: listContentLength }
-            : nativeMetrics;
+          const listState = listRef.current?.getState();
+          const trailingGap = Platform.OS === 'android' && listState?.data?.length ? spacing.lg : 0;
+          const contentHeight = mobileMessageListEffectiveContentHeight(
+            nativeMetrics.contentHeight, listState?.contentLength, trailingGap,
+          );
+          const metrics = contentHeight === nativeMetrics.contentHeight
+            ? nativeMetrics : { ...nativeMetrics, contentHeight };
           return {
             metrics,
             stickToLatest: nearBottomRef.current && inlineEditorCountRef.current === 0,
@@ -2682,10 +2685,11 @@ export function MessageRenderer({
       setIsAwayFromBottom(!nearBottom);
       if (nearBottom) setHasNewMessages(false);
     }
-    const listContentLength = listRef.current?.getState()?.contentLength;
-    const effectiveContentHeight = typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-      ? listContentLength : metrics.contentHeight;
+    const listState = listRef.current?.getState();
+    const trailingGap = Platform.OS === 'android' && listState?.data?.length ? spacing.lg : 0;
+    const effectiveContentHeight = mobileMessageListEffectiveContentHeight(
+      metrics.contentHeight, listState?.contentLength, trailingGap,
+    );
     if (nearBottomRef.current && !isDragSample && !isUserControllingScroll()
       && effectiveContentHeight > 0 && metrics.viewportHeight > 0
       && effectiveContentHeight - metrics.viewportHeight - metrics.offsetY > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
