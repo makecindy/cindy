@@ -14964,7 +14964,14 @@
           "topicPostPermissionManagers": "Somente proprietário e administradores",
           "topicPostPermissionAllHint": "Todos os membros do grupo podem criar novos tópicos.",
           "topicPostPermissionManagersHint": "Somente o proprietário e os administradores podem criar novos tópicos; outros membros podem responder nos tópicos existentes.",
-          "replyModeTopicAllNote": "No modo de tópicos, respostas automáticas sem @menção valem apenas para novos tópicos; respostas dentro do tópico exigem @menção ou citação."
+          "replyModeTopicAllNote": "No modo de tópicos, respostas automáticas sem @menção valem apenas para novos tópicos; respostas dentro do tópico exigem @menção ou citação.",
+          "leaveAndDissolveHint": "Não há outros membros; dissolve e remove da sua lista",
+          "transferLeaveTitle": "Transferir propriedade e sair",
+          "transferLeaveDescription": "Escolha um novo responsável pelo grupo antes de sair. Seus amigos também sairão deste grupo.",
+          "transferLeaveLabel": "Novo responsável do grupo",
+          "transferLeaveConfirm": "Transferir e sair",
+          "transferLeaveRowHint": "Escolha um novo responsável e saia em um passo",
+          "hideQuiet": "Apenas ocultar da minha lista"
         },
         "replyCount_many": "{{count}} respostas",
         "reactorsUnavailable_many": "Nomes indisponíveis para mais {{count}} membros",
@@ -14992,7 +14999,7 @@
       },
       "lifecycle": {
         "dissolve": "Dissolver grupo",
-        "dissolveNote": "Esta ação não pode ser desfeita. O envio de mensagens será interrompido para todos, os trabalhos ativos serão interrompidos e os convites expirarão. Os membros manterão acesso ao histórico que já podem ler.",
+        "dissolveNote": "Esta ação não pode ser desfeita. As mensagens e o trabalho em andamento serão interrompidos para todos, os convites expirarão e o grupo sairá da sua lista. O histórico continua acessível em grupos ocultos ou na busca.",
         "hide": "Remover da minha lista",
         "hiddenGroups": "Conversas em grupo ocultas",
         "hiddenGroupsEmpty": "Nenhuma conversa em grupo oculta",
@@ -15005,7 +15012,9 @@
         "unavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
         "dissolved": "Este grupo foi dissolvido. Você ainda pode ler o histórico disponível.",
         "failed": "Não foi possível concluir esta ação. Tente novamente.",
-        "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair."
+        "lastOwner": "Transfira a propriedade ou dissolva este grupo antes de sair.",
+        "leaveAndDissolve": "Sair e dissolver grupo",
+        "leaveAndDissolveNote": "Não há outros membros neste grupo. Ao sair, o grupo será dissolvido e removido da sua lista. O histórico continua acessível em grupos ocultos ou na busca."
       },
       "memberCount_many": "{{count}} membros",
       "externalBadge": "Externo",
