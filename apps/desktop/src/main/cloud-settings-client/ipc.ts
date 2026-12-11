@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { cloudLoginHandleSchema, cloudLoginDispatchSchema } from '../../shared/cloudInstanceLogin';
 import {
   cloudInstanceTargetSchema,
   cloudInstancePowerSchema,
@@ -77,13 +76,6 @@ export function cloudSettingsClientHandlers(service: Service) {
     instanceClaim: handler(z.strictObject({ another: z.literal(true).optional() }), (c, v) =>
       service.instanceClaim(c, v.another === true),
     ),
-    instanceInitialize: handler(cloudInstanceTargetSchema, (c, v) =>
-      service.instanceInitialize(c, v.deviceId),
-    ),
-    instanceLoginStart: handler(cloudInstanceTargetSchema, (c, v) => service.instanceLoginStart(c, v.deviceId)),
-    instanceLoginDispatch: handler(cloudLoginDispatchSchema, (c, v) => service.instanceLoginDispatch(c, v.handle, v.action)),
-    instanceLoginPoll: handler(cloudLoginHandleSchema, (c, v) => service.instanceLoginPoll(c, v.handle)),
-    instanceLoginClose: handler(cloudLoginHandleSchema, (c, v) => service.instanceLoginClose(c, v.handle)),
     instanceRead: handler(cloudInstanceTargetSchema, (c, v) => service.instanceRead(c, v.deviceId)),
   };
 }

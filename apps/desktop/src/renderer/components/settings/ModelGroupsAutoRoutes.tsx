@@ -1,4 +1,4 @@
-import { wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
+import { sourceCreditsStatus, sourceUsesPoolCredits, wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
@@ -78,7 +78,7 @@ import {
   subscriptionAccountDisplayName,
   subscriptionProviderContainerName,
 } from '../../../shared/subscriptionProviderName';
-import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, TierSelect, WeightInput } from './ModelGroupRowControls';
+import { EditableRouteTitle, RouteTypeSection, RouteTypeSelect, RowIconButton, sourceRowClassName, sourceRowHint, SourceCreditsControl, SourcePoolCreditsNote, TierSelect, WeightInput } from './ModelGroupRowControls';
 
 import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
 import { isDeviceModelVisible } from '@/lib/providerModels';
@@ -854,7 +854,7 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
     const away = (latest.autoSources?.[route.id] ?? []).filter((item) => !shown.has(optionKey(item)));
     return { ...latest, autoSources: { ...(latest.autoSources ?? {}), [route.id]: [...next, ...away] } };
   }, route.auto ? undefined : rowEdit);
-  const patchSource = (key: string, field: 'off' | 'weight' | 'tier', patch: (source: ModelGroupSource) => ModelGroupSource) =>
+  const patchSource = (key: string, field: 'off' | 'weight' | 'tier' | 'allowCredits', patch: (source: ModelGroupSource) => ModelGroupSource) =>
     setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)), { id: route.id, change: 'setting', key, field });
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
@@ -974,9 +974,12 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                   option?.displayDetail,
                 ].filter(Boolean).join(' · ') || null;
                 const tier = source.tier ?? DEFAULT_MODEL_GROUP_TIER;
+                const credits = sourceCreditsStatus(options, source);
+                const poolUsesCredits = sourceUsesPoolCredits(options, source);
                 const reason = !source.off && wholeSourceStatus(options, source, t, localProvidersLoaded);
                 const offHint = !route.auto ? null
-                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !wholeSourceStatus(options, other, t, localProvidersLoaded))
+                  : route.sources.some((other) => optionKey(other) !== key && !other.off && !sourceCreditsStatus(options, other)?.blocked
+                    && !wholeSourceStatus(options, other, t, localProvidersLoaded))
                     ? t('modelGroups.settings.sourceOffHint')
                     : t('modelGroups.settings.sourceOffHintNoAlternative');
                 const local = option && !source.agentDeviceId ? option : undefined;
@@ -1009,9 +1012,23 @@ function SourceRouteDetailBody({ route, config, options, localProvidersLoaded = 
                       </span>
                     }
                     title={<ProviderLink source={source} name={rowTitle} ariaName={label} />}
-                    hint={sourceRowHint([rowDetailHint, sameHint, summary].filter(Boolean).join(' · '), reason)}
+                    hint={(() => {
+                      const detail = [rowDetailHint, sameHint, summary].filter(Boolean).join(' · ');
+                      if (!credits && !poolUsesCredits) return sourceRowHint(detail, reason);
+                      return <>
+                        {sourceRowHint(detail, reason)}
+                        {credits && <>
+                          {(detail || reason) && ' · '}
+                          <SourceCreditsControl status={credits} checked={source.allowCredits === true}
+                            onChange={(checked) => void patchSource(key, 'allowCredits', (item) => ({
+                              ...item, allowCredits: checked ? true : undefined,
+                            }))} />
+                        </>}
+                        {poolUsesCredits && <SourcePoolCreditsNote />}
+                      </>;
+                    })()}
                     {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
-                    className={sourceRowClassName(source.off, !!reason)}
+                    className={sourceRowClassName(source.off, !!reason || credits?.blocked === true)}
                     trailing={
                       <div className="flex shrink-0 items-center gap-1">
                         {tasksByProvider && showTasks && (

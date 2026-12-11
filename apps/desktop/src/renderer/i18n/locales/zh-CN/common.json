@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "模型未切换：正在整理当前任务的上下文。请等待完成后再试",
     "SESSION_RUNNING": "当前任务正在运行，请稍后再试。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启“支持图片输入”，然后新建 Pi 任务。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "当前模型不支持图片输入。请切换到支持图片的模型，或在模型设置中开启“支持图片输入”后重试。",
     "CREDENTIAL_SWITCH_BUSY": "Codex 正在其它任务中运行，本次来源切换未生效（本任务仍使用原来源）。等它结束后再试。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "模型目录重载未确认，已终止本任务。请重新打开任务后再切换模型。",
     "REMOTE_MODEL_SWITCH_ROUTE_CHANGE": "目标模型或来源需要不同的远端路由，请关闭并重新创建远程任务后生效。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID 键和 ⌃⌘Q 也会先打开隐私屏，再按一次才锁屏。",
           "change": "更改",
           "set": "设置快捷键",
-          "permissionMissing": "隐私屏需要辅助功能权限。",
+          "permissionMissing": "隐私屏需要辅助功能权限",
           "grant": "去授权",
-          "inactive": "开启「用隐私屏代替锁屏」后生效。"
+          "inactive": "开启「用隐私屏代替锁屏」后生效"
         }
       }
     },
@@ -9139,7 +9140,7 @@
       "items": {
         "away-guard": {
           "label": "打开隐私屏",
-          "description": "立即遮住所有屏幕，AI 继续工作；有人按键或点按就锁屏。"
+          "description": "立即遮住所有屏幕，AI 继续工作；有人按键或点按就锁屏"
         },
         "region-screenshot": {
           "label": "截图",
@@ -9680,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "打开伙伴对话",
-        "description": "打开这位伙伴的主对话，并聚焦消息输入框。"
+        "description": "打开这位伙伴的主对话，并聚焦消息输入框"
       },
       "quickSwitchRange": {
         "label": "快速切换到第 1–9 个可见任务",
@@ -16274,6 +16275,7 @@
           "awaitingPlan": "等待审阅 · 需要你确认计划",
           "awaitingFallback": "等待你的确认",
           "cancelledBeforeRun": "任务已被用户喊停，本条消息没有执行。",
+          "sessionBusyUndelivered": "这个任务一直在处理其他内容，这条消息没能发出，请稍后重新发送。",
           "liveSessionDirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把该目录添加为项目，或在桌面端关掉这个任务后重发。",
           "interactionExpired": "任务已结束，此交互已失效",
           "telegramOfficialBot": "Telegram 官方 bot"
@@ -19160,6 +19162,10 @@
         "labelNeutral": "重新连接",
         "labelUsageReset": "用量已重置，已自动继续",
         "labelNetworkRecovered": "网络已恢复，已自动继续",
+        "labelStreamInterrupted": "回复中途中断，已自动继续",
+        "labelNoResponse": "长时间没有回复，已自动继续",
+        "labelServerError": "服务暂时出错，已自动继续",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断原因",
           "attempt": "本次重试 {{attempt}}/{{total}}",
@@ -20450,7 +20456,6 @@
         "dirtyWorktreeWarning": "当前任务有尚未提交的文件更改。归档时默认保存这些更改，以后可以在任务中恢复。",
         "unmergedWorktreeWarning": "当前任务存在未解决的 Git 合并冲突。归档时会保留该 worktree 目录以便后续处理，也可以勾选下方选项丢弃未提交更改。",
         "gitOperationWorktreeWarning": "当前任务有进行中的 Git 操作或未解决的冲突。归档时默认保存这些状态，以后可以在任务中恢复。",
-        "timedOutWorktreeWarning": "未能及时确认该任务的 worktree 状态。归档时默认保留工作内容，以后可以在任务中恢复。",
         "unknownWorktreeWarning": "无法确认该任务的 worktree 状态。归档时默认保留工作内容，以后可以在任务中恢复。",
         "discardChanges": "丢弃未提交的更改",
         "discardWarning": "未提交的更改和新文件将无法恢复。",
@@ -21424,6 +21429,8 @@
       "tipProjectTotal": "使用中 worktree {{size}}（{{count}} 个）",
       "tipReclaimable": "可清理 {{size}}（{{count}} 个）",
       "tipDiskLow": "磁盘仅剩 {{free}}（{{percent}}%）",
+      "footerReclaimable": "可清理 {{size}}",
+      "footerDiskLow": "磁盘仅剩 {{free}}",
       "riskLinkedTask": "关联任务「{{title}}」",
       "lockClickForceHint": "点击可强制删除",
       "forceConfirmTitle": "强制删除 · {{name}}",
@@ -24021,6 +24028,38 @@
       "retryFailed": "重试没建成的"
     },
     "teamView": {
+      "favorites": {
+        "title": "收藏",
+        "navigation": "收藏和通用模板",
+        "new": "新的收藏",
+        "empty": "还没有收藏。",
+        "unavailable": "这台任务电脑暂不能保存收藏。",
+        "customized": "已自定义",
+        "save": "存为收藏",
+        "saved": "已收藏",
+        "remove": "取消收藏",
+        "removeNamed": "取消收藏「{{name}}」",
+        "rename": "改名",
+        "renameNamed": "为「{{name}}」改名",
+        "name": "收藏名称",
+        "limit": "最多保存 50 个收藏。先取消一个，再保存新的。",
+        "invalid": "有设置需要修正。",
+        "writeFailed": "无法保存收藏的更改。",
+        "fix": {
+          "executionDevice": "请检查这个成员的运行设备。",
+          "companion": "请检查选中的伙伴。",
+          "model": "请检查模型和权限。",
+          "project": "请选择可用的项目目录。",
+          "directoryUnchecked": "目录尚未核验。电脑在线后，请重新套用收藏。",
+          "worktree": "请选择可用的 worktree 分支。"
+        },
+        "blank": "空白编排",
+        "modified": "已修改",
+        "saveChanges": "保存修改",
+        "restore": "还原为收藏原样",
+        "removeModifiedWarning": "这条收藏还有没保存的修改，取消收藏后修改也会一起丢掉。",
+        "keepFavorite": "先不"
+      },
       "templates": "通用模板",
       "developmentReview": "开发 + 审查",
       "developmentTest": "开发 + 测试",
@@ -27273,6 +27312,8 @@
       "coveredByMerged": "已包含在智能供应商 {{name}} 里，只算一次",
       "notConnected": "没有连接",
       "remove": "移出这个路由",
+      "allowCredits": "配额用完后用 credits 继续",
+      "poolCreditsNote": "账号组按组内规则使用 credits，这里无法单独设置",
       "useSource": "让这个路由使用 {{name}}",
       "sourceOffHint": "关掉后，新任务不再用它；正在用它的任务不会被打断，从下一条消息起自动换到别的来源。",
       "sourceOffHintNoAlternative": "现在没有别的来源能接替它。关掉后，正在用它的任务会先继续用它，等有别的来源可用了再自动换走；新任务会用你原来选的模型。",
@@ -27351,6 +27392,8 @@
         "off": "没在用",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 未启用",
+        "creditsDisabledHint": "智能路由不会用这些 credits，可在路由里勾选开启",
         "creditsUnlimited": "{{left}}% · credits 不限"
       },
       "recentTitle": "最近的选择",

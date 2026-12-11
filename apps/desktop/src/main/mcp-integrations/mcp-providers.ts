@@ -246,6 +246,8 @@ import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } f
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest, type SubscriptionUsageAction } from './subscriptionUsageRemote.js';
+import { isSessionProjectMutedSync } from '../projectNotificationMuteStore.js';
+import { createDesktopCompleteSessionsHandler, createDesktopOpenSessionHandler } from './sessionInboxControl.desktop.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import { asWechatIlinkError } from '@cindy/wechat-ilink';
@@ -1932,6 +1934,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       setRemoteSessionsSnooze: deps.historyRemote
         ? createRemoteSessionsSnoozeSetter({ captureAccess: deps.historyRemote.captureAccess, invoke: deps.invokeRemote })
         : undefined,
+      completeSessions: createDesktopCompleteSessionsHandler({
+        historyRemote: deps.historyRemote,
+        invokeRemote: deps.invokeRemote,
+        withAccountDataAccess,
+      }),
+      openSession: createDesktopOpenSessionHandler({
+        historyRemote: deps.historyRemote,
+        invokeRemote: deps.invokeRemote,
+        withAccountDataAccess,
+      }),
       listAvailableModels: async params => {
         if (params.callerSessionId && isSessionSharedTaskActive(params.callerSessionId))
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
@@ -2574,7 +2586,26 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         authorizePath: (request) => authorizeDesktopSessionPath(request, deps.getLiveSessionGrantState),
       }),
       history: {
-        ...createHistoryToolCallbacks({ authorizeCall: authorizeTaskToolCall, invokeRemote: deps.invokeRemote }),
+        ...createHistoryToolCallbacks({
+          authorizeCall: authorizeTaskToolCall,
+          invokeRemote: deps.invokeRemote,
+          taskInbox: {
+            createActivityReader: (persisted, rows) => {
+              const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
+              return createCanonicalSessionActivityBatchReader(persisted, async (sessionId) => {
+                const createdAt = terminalErrors.get(sessionId);
+                return createdAt == null ? undefined : { status: 'error', createdAt };
+              });
+            },
+            getLiveSession: getTaskActionSession,
+            isProjectMuted: isSessionProjectMutedSync,
+            listQueuedCounts: async (sessionIds) => {
+              const svc = tryGetOrcaCollabService();
+              const res = svc ? await svc.listSessionQueuedCounts(sessionIds) : null;
+              return res?.ok ? res.counts : null;
+            },
+          },
+        }),
         readSharedTaskProgress: createSharedTaskProgressReader({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote }),
         readSessionAttachment: (args, context) => withAccountDataAccess(context?.sessionId, async assertCurrent => {
           const result = await readDesktopHistoryAttachment(args, context);

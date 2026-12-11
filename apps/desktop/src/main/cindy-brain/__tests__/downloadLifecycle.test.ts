@@ -206,7 +206,7 @@ const createDesktopUninstall = createGhostProductionCallbacks<{
 
 const createDesktopInstall = createGhostProductionCallbacks<{
   install(event: unknown, file: string, opts: unknown): Promise<{ ghost: InstalledGhost }>;
-}>({ variables: ['installLocalFile'], callbacks: { install: ['ipcMain.handle', 'ghosts:install'] } });
+}>({ variables: ['packageInspection', 'installLocalFile'], callbacks: { install: ['ipcMain.handle', 'ghosts:install'] } });
 
 it.each([
   'restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked',

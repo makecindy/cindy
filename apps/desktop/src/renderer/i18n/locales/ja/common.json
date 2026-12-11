@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "モデルは切り替わっていません。このタスクのコンテキストを整理しています。完了してから再試行してください。",
     "SESSION_RUNNING": "このタスクは現在実行中です。しばらくしてからもう一度お試しください。",
     "PI_IMAGE_INPUT_UNSUPPORTED": "現在の Pi モデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えてください。カスタムモデルの場合は、プロバイダー設定で「画像入力に対応」を有効にしてから、新しい Pi タスクを開始してください。",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "現在のモデルでは画像入力が有効になっていません。画像に対応するモデルへ切り替えるか、モデル設定で「画像入力に対応」を有効にして再試行してください。",
     "CREDENTIAL_SWITCH_BUSY": "他の Codex タスクが実行中のため、今回のプロバイダー切り替えは適用されませんでした（このタスクは元のプロバイダーのままです）。他のタスクが終わってからもう一度お試しください。",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "モデルカタログの再読み込みを確認できなかったため、このタスクを終了しました。タスクを開き直してからモデルを切り替えてください。",
     "REMOTE_WORKDIR_INVALID": "リモートプロジェクトのパスが無効です。プロジェクトディレクトリを選び直してください。",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID ボタンや ⌃⌘Q でも、まずプライバシースクリーンが開きます。もう一度押すとロックします。",
           "change": "変更",
           "set": "ショートカットを設定",
-          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です。",
+          "permissionMissing": "プライバシースクリーンにはアクセシビリティの許可が必要です",
           "grant": "許可する",
-          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます。"
+          "inactive": "「ロックの代わりにプライバシースクリーンを使う」がオンのときに使えます"
         }
       }
     },
@@ -9145,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "プライバシースクリーンを開く",
-          "description": "すぐにすべての画面を覆います。AI は作業を続け、キー入力かクリックで Mac がロックされます。"
+          "description": "すぐにすべての画面を覆って AI の作業を続け、キー入力かクリックで Mac をロックします"
         },
         "region-screenshot": {
           "label": "スクリーンショット",
@@ -9680,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "仲間との会話を開く",
-        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します"
       },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
@@ -16274,6 +16275,7 @@
           "awaitingPlan": "レビュー待ち · 計画の確認が必要です",
           "awaitingFallback": "確認待ちです",
           "cancelledBeforeRun": "タスクはユーザーによって停止されたため、このメッセージは実行されませんでした。",
+          "sessionBusyUndelivered": "このタスクは別の処理で取り込み中だったため、このメッセージは送信されませんでした。少し時間をおいてもう一度送ってください。",
           "liveSessionDirUnmapped": "このタスクは、どのプロジェクトにも属さなくなったディレクトリで実行中のため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加するか、デスクトップ版でこのタスクを閉じてから再送してください。",
           "interactionExpired": "タスクが終了したため、この操作は無効になりました",
           "telegramOfficialBot": "Telegram 公式 bot"
@@ -19160,6 +19162,10 @@
         "labelNeutral": "再接続",
         "labelUsageReset": "使用量が回復したため自動で続行しました",
         "labelNetworkRecovered": "ネットワークが復旧し、自動で続行しました",
+        "labelStreamInterrupted": "応答が途中で中断したため、自動で続行しました",
+        "labelNoResponse": "しばらく応答がなかったため、自動で続行しました",
+        "labelServerError": "サービスで一時的なエラーが発生したため、自動で続行しました",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断の理由",
           "attempt": "今回の再試行 {{attempt}}/{{total}}",
@@ -20450,7 +20456,6 @@
         "dirtyWorktreeWarning": "このタスクには未コミットのファイル変更があります。アーカイブ時には既定で変更が保存され、後からタスク内で復元できます。",
         "unmergedWorktreeWarning": "このタスクには未解決の Git マージ競合があります。アーカイブ時は worktree ディレクトリを保持するため後から解決できます。未コミットの変更を破棄する場合は下のオプションを選択してください。",
         "gitOperationWorktreeWarning": "このタスクには進行中の Git 操作または未解決の競合があります。アーカイブ時は既定でこの状態を保存し、後からタスク内で復元できます。",
-        "timedOutWorktreeWarning": "このタスクの worktree 状態を時間内に確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
         "unknownWorktreeWarning": "このタスクの worktree 状態を確認できませんでした。アーカイブ時は既定で worktree を安全に保持し、後から復元できます。",
         "discardChanges": "未コミットの変更を破棄",
         "discardWarning": "未コミットの変更と新しいファイルは復元できなくなります。",
@@ -21424,6 +21429,8 @@
       "tipProjectTotal": "使用中の worktree {{size}}（{{count}} 件）",
       "tipReclaimable": "整理可能: {{size}}（{{count}} 件）",
       "tipDiskLow": "ディスク残り {{free}}（{{percent}}%）",
+      "footerReclaimable": "整理可能: {{size}}",
+      "footerDiskLow": "ディスク残り {{free}}",
       "riskLinkedTask": "タスク「{{title}}」に紐づき中",
       "lockClickForceHint": "クリックで強制削除",
       "forceConfirmTitle": "強制削除 · {{name}}",
@@ -24021,6 +24028,38 @@
       "retryFailed": "作成できなかったメンバーを再試行"
     },
     "teamView": {
+      "favorites": {
+        "title": "お気に入り",
+        "navigation": "お気に入りとテンプレート",
+        "new": "新しいお気に入り",
+        "empty": "お気に入りはまだありません。",
+        "unavailable": "このコンピューターではチームのお気に入りを保存できません。",
+        "customized": "カスタマイズ済み",
+        "save": "チームをお気に入りに保存",
+        "saved": "お気に入りに保存済み",
+        "remove": "チームをお気に入りから削除",
+        "removeNamed": "{{name}}をお気に入りから削除",
+        "rename": "名前を変更",
+        "renameNamed": "{{name}}の名前を変更",
+        "name": "お気に入りの名前",
+        "limit": "お気に入りは50件まで保存できます。新しく保存するには1件削除してください。",
+        "invalid": "確認が必要な設定があります。",
+        "writeFailed": "お気に入りの変更を保存できませんでした。",
+        "fix": {
+          "executionDevice": "このメンバーを実行するコンピューターを確認してください。",
+          "companion": "選択した仲間を確認してください。",
+          "model": "モデルと権限を確認してください。",
+          "project": "利用できるプロジェクトのディレクトリを選択してください。",
+          "directoryUnchecked": "フォルダーは未確認です。コンピューターがオンラインになったら、もう一度お気に入りを適用してください。",
+          "worktree": "利用できるワークツリーのブランチを選択してください。"
+        },
+        "blank": "空の編成",
+        "modified": "変更済み",
+        "saveChanges": "変更を保存",
+        "restore": "お気に入りの内容に戻す",
+        "removeModifiedWarning": "このお気に入りには未保存の変更があります。お気に入りから外すと、その変更も失われます。",
+        "keepFavorite": "そのままにする"
+      },
       "templates": "共通テンプレート",
       "developmentReview": "開発とレビュー",
       "developmentTest": "開発とテスト",
@@ -27274,6 +27313,8 @@
       "coveredByMerged": "スマートプロバイダー {{name}} に含まれています。1 回だけ数えます",
       "notConnected": "未接続",
       "remove": "このルートから外す",
+      "allowCredits": "利用枠を使い切ったら credits で続ける",
+      "poolCreditsNote": "アカウントグループはグループ内のルールに従って credits を使用します。ここでは個別に設定できません。",
       "useSource": "このルートで {{name}} を使う",
       "sourceOffHint": "オフにすると、新しいタスクでは使われなくなります。使用中のタスクは中断されず、次のメッセージから自動的にほかのソースに切り替わります。",
       "sourceOffHintNoAlternative": "今はほかに代わりになるソースがありません。オフにすると、使用中のタスクはひとまずこのソースを使い続け、ほかのソースが使えるようになったら自動的に切り替わります。新しいタスクでは最初に選んだモデルが使われます。",
@@ -27352,6 +27393,8 @@
         "off": "使用していません",
         "memberNote": "{{name}}：{{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits（無効）",
+        "creditsDisabledHint": "スマートルーティングではこの credits を使用しません。ルート設定で有効にできます。",
         "creditsUnlimited": "{{left}}% · credits 無制限"
       },
       "recentTitle": "最近の選択",
