@@ -3,7 +3,6 @@ import { Bot, ChevronDown, Clock3, Folder, GitBranch, Monitor, Network, Plus, Sq
 import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { selfDeviceName } from '@/components/settings/deviceLabels';
-import { engineIconKindOf, VendorIcon } from '@/components/sidebar/VendorIcon';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
@@ -14,12 +13,12 @@ import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDev
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 import { protocolKindLabel, type ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
-import { providerAgentSupportLabel } from '@/lib/providerSubtitle';
 import type { WorkerLeadModelDefault } from '@/state/workerCreationPrefs';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
 import { cn } from '@/lib/utils';
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
+import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
 import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
 import {
@@ -75,6 +74,7 @@ export interface WorkerTeamViewProps {
   lead: {
     name: string;
     agent?: WorkerLeadModelDefault['agent'];
+    engineName?: string;
     modelLabel?: string;
     computer?: { name: string; platform: string | null; isCurrent: boolean };
   };
@@ -91,6 +91,7 @@ export interface WorkerTeamViewProps {
   memberError?: (id: string) => string | undefined;
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
+  engineName?: (id: string) => string | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
   favoritesContext?: WorkerTeamFavoritesContext;
   onSubmit: (members: readonly WorkerMemberDraft[], displayNames: readonly string[]) => void;
@@ -117,7 +118,7 @@ interface TeamMemberCard {
 
 export function WorkerTeamView({
   open, onClose, lead, draft, draftMemoryScope = null, onDraftChange, devices, roles, companions, limits,
-  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, Editor, favoritesContext, onSubmit, title, headerControls,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, Editor, favoritesContext, onSubmit, title, headerControls,
   prepareAllMembers = false, submitLabel, submitHint, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -248,10 +249,8 @@ export function WorkerTeamView({
   const localDescription = lead.computer?.isCurrent === false
     ? t('orca.createWorker.leadComputer')
     : t('orca.teamView.localComputerDescription');
-  const leadEngine = lead.agent === 'acp' ? t('orca.teamView.acpEngine')
-    : lead.agent && providerAgentSupportLabel({ agents: [lead.agent] });
   const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : t('orca.createWorker.thisComputer');
-  const leadSubtitle = [leadEngine, lead.modelLabel, leadLocation].filter(Boolean).join(' · ');
+  const leadSubtitle = [lead.modelLabel, leadLocation].filter(Boolean).join(' · ');
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices]);
   const addDevice = addDeviceId == null ? undefined : deviceById.get(addDeviceId);
@@ -483,13 +482,13 @@ export function WorkerTeamView({
 
   const renderMember = (card: TeamMemberCard) => {
     const { values, id } = card.member;
-    const vendor = values.pluginEngine ? 'acp' : engineIconKindOf(values.agent);
+    const kind = values.pluginEngine || values.modelGroup ? 'acp' : values.agent;
+    const name = values.modelGroup ? card.model : engineName?.(id);
     const followsCompanion = !!values.selectedBotKey && !values.modelSelectionChosen && !values.modelGroup && !values.pluginEngine;
     const effort = values.pluginEngine ? values.pluginEngine.effort : values.effort;
     const model = followsCompanion
       ? t('orca.teamView.companionModel')
       : [
-        values.pluginEngine ? t('orca.teamView.acpEngine') : !values.modelGroup && providerAgentSupportLabel({ agents: [values.agent] }),
         card.model ?? (values.pluginEngine?.modelId || values.model),
         !values.modelGroup && effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
       ].filter(Boolean).join(' · ');
@@ -511,6 +510,7 @@ export function WorkerTeamView({
           data-team-action
           aria-pressed={selectedId === id}
           aria-label={card.name || t('orca.teamView.invalidMember')}
+          aria-description={followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name)}
           aria-describedby={card.valid && !card.error ? undefined : `${card.member.id}-error`}
           className={cn(
             'grid w-full min-w-0 gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
@@ -529,7 +529,7 @@ export function WorkerTeamView({
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
-              <VendorIcon vendor={vendor} size={13} colorClassName="text-[var(--text-secondary)]" />
+              <OrcaTeamEngineMark kind={kind} name={name} />
             )}
             <span title={model} className="truncate">{model}</span>
           </span>
@@ -735,7 +735,7 @@ export function WorkerTeamView({
                       <div className="min-w-0">
                         <div className="truncate text-14 font-semibold" title={lead.name}>{lead.name}</div>
                         <div className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-                          {lead.agent && <VendorIcon vendor={engineIconKindOf(lead.agent)} size={13} colorClassName="text-[var(--text-secondary)]" />}
+                          {lead.agent && <OrcaTeamEngineMark kind={lead.agent} name={lead.engineName} />}
                           <span className="truncate" title={leadSubtitle}>{leadSubtitle}</span>
                         </div>
                       </div>

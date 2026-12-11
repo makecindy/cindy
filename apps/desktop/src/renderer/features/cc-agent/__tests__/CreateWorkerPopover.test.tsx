@@ -526,7 +526,9 @@ describe('CreateWorkerPopover', () => {
     await user.keyboard('{ArrowRight}');
 
     expect(screen.getByRole('radio', { name: 'orca.teamMode.team' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
+    expect(screen.getByText('codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
+    expect(screen.queryByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeNull();
+    expect(screen.getByRole('img', { name: 'Codex' }).getAttribute('title')).toBe('Codex');
     expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
     const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });

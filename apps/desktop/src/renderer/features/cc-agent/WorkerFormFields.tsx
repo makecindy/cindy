@@ -415,7 +415,7 @@ export function WorkerModelField({ selector, fastToggle, savedModelUnavailable, 
         <CircleAlert size={14} className="shrink-0 text-[var(--error-fg)]" aria-hidden />
       ) : null}
       {selector ? <ModelSelector {...selector} purpose="task-config"
-        {...(panel ? { triggerVariant: 'field', showEffortField: true, ariaContext: t('orca.teamView.engineAndModel') } : {})} /> : (
+        {...(panel ? { triggerVariant: 'field', engineIconOnly: true, showEffortField: true, ariaContext: t('orca.teamView.engineAndModel') } : {})} /> : (
         <Button type="button" size="sm" variant="secondary" disabled>
           {t('settings.remote.deviceUnavailable')}
         </Button>

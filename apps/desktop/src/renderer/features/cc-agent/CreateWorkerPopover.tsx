@@ -2440,6 +2440,10 @@ function CreateWorkerPopoverForm({
           lead={{
             name: t('orca.teamView.lead', { name: leadSessionId ? teamEnable.leadName : t('ccAgent.common.newSession') }),
             agent: leadModel?.agent,
+            engineName: leadModel?.agent === 'acp'
+              ? pickerPluginEngines.engines.find(({ providerId, deviceId }) => providerId === leadModel.providerId
+                && (deviceId ?? null) === (leadAgentDeviceId ?? null))?.name
+              : undefined,
             modelLabel: teamLeadModelLabel,
             computer: {
               name: teamLeadName || leadComputerLabel,
@@ -2463,6 +2467,7 @@ function CreateWorkerPopoverForm({
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
           memberNotice={id => teamEnable.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
+          engineName={(id) => preparedMembers.get(id)?.pluginEngineName}
           Editor={TeamWorkerEditor}
           prepareAllMembers
           autoOpenAddMember

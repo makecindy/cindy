@@ -783,6 +783,7 @@ export interface ModelSelectorBaseProps {
   ultraCompactToolbar?: boolean;
   composerRef?: { readonly current: HTMLElement | null };
   triggerVariant?: 'toolbar' | 'field';
+  engineIconOnly?: boolean;
   visualVariant?: 'default' | 'create-agent';
   useMorphPopover?: boolean;
   showEffortShortcut?: boolean;
@@ -4059,6 +4060,7 @@ export function ModelSelector({
   ultraCompactToolbar = false,
   composerRef,
   triggerVariant = 'toolbar',
+  engineIconOnly = false,
   visualVariant = 'default',
   useMorphPopover = false,
   showEffortShortcut = false,
@@ -4904,11 +4906,17 @@ export function ModelSelector({
     `${dense}|${compactToolbar}|${ultraCompactToolbar}|${displayedEngineMarkVendor ?? ''}|${modelId}|${effort ?? ''}|${triggerFastOn}|${triggerEngine?.engine?.providerId ?? ''}|${triggerEngine?.modelId ?? ''}|${triggerEngine?.effort ?? ''}|${triggerEngine?.pending ? '1' : '0'}|${managedCustomCompactModelName ?? ''}|${shownModelGroupEffortLabel ?? ''}`,
   );
   const showTriggerTailContent = showTriggerTail && !collapseTriggerTail;
+  const engineMarkLabel = engineIconOnly && engineMarkOption
+    ? displayedEngineMarkVendor === 'cc' ? t('newChat.modelSelector.trigger.agent.claudeCode') : engineMarkOption.label
+    : undefined;
   const engineMarkNode = engineMarkOption ? (
     <span
       data-composer-engine-mark={displayedEngineMarkVendor}
       className="flex shrink-0 items-center"
-      aria-hidden="true"
+      aria-hidden={engineMarkLabel ? undefined : true}
+      role={engineMarkLabel ? 'img' : undefined}
+      aria-label={engineMarkLabel}
+      title={engineMarkLabel}
     >
       <engineMarkOption.Mark
         size={isCreateAgentVariant ? 11 : dense ? 11 : 12}
@@ -4923,6 +4931,7 @@ export function ModelSelector({
   ) : null;
   const agentIdentityPrefix =
     agentName &&
+    !engineIconOnly &&
     !isCompactToolbar &&
     !engineMarkOption ? (
       <>
@@ -5399,7 +5408,7 @@ export function ModelSelector({
     followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
     modelDescription,
   ].filter(Boolean).join('\n');
-  const fieldModelLabel = fieldEngine ? `${fieldEngine.label} · ${modelLabelContent}` : modelLabelContent;
+  const fieldModelLabel = fieldEngine && !engineIconOnly ? `${fieldEngine.label} · ${modelLabelContent}` : modelLabelContent;
   const fieldNativeTitle = effortField && !draftModelWarning && !triggerNativeTitle.includes(fieldModelLabel)
     ? [fieldModelLabel, triggerNativeTitle].filter(Boolean).join('\n') : triggerNativeTitle;
   const useShortcutTip = Boolean(shortcut && morphEnabled);
@@ -5456,7 +5465,11 @@ export function ModelSelector({
       )}
       {triggerEngine ? (
         <>
-          <span data-plugin-engine-trigger className="flex shrink-0 items-center" aria-hidden="true">
+          <span data-plugin-engine-trigger className="flex shrink-0 items-center"
+            aria-hidden={engineIconOnly ? undefined : true}
+            role={engineIconOnly ? 'img' : undefined}
+            aria-label={engineIconOnly ? triggerEngine.name : undefined}
+            title={engineIconOnly ? triggerEngine.name : undefined}>
             {activeRouteBadgeName && !triggerEngine.pending ? (
               <span
                 className={cn(
@@ -5469,7 +5482,7 @@ export function ModelSelector({
                 <RouteSourceMark markSize={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}>
                   <PluginEngineIcon
                     size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                    iconDataUrl={triggerEngine.engine?.iconDataUrl}
+                    iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine?.iconDataUrl}
                     className="text-current"
                   />
                 </RouteSourceMark>
@@ -5486,14 +5499,14 @@ export function ModelSelector({
               >
                 <PluginEngineIcon
                   size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                  iconDataUrl={triggerEngine.engine.iconDataUrl}
+                  iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine.iconDataUrl}
                   className="text-current"
                 />
               </RemoteSourceMark>
             ) : (
               <PluginEngineIcon
                 size={isCreateAgentVariant ? 12 : dense ? 12.3 : 13}
-                iconDataUrl={triggerEngine.engine?.iconDataUrl}
+                iconDataUrl={engineIconOnly ? undefined : triggerEngine.engine?.iconDataUrl}
                 className={cn(
                   'mr-1.5',
                   isCreateAgentVariant
@@ -5503,7 +5516,7 @@ export function ModelSelector({
               />
             )}
           </span>
-          {!isCompactToolbar && !triggerEngineKnownModelName && (
+          {!engineIconOnly && !isCompactToolbar && !triggerEngineKnownModelName && (
             <>
               <span
                 className={cn(
@@ -5579,7 +5592,11 @@ export function ModelSelector({
         </>
       ) : shownModelGroupRow ? (
         <>
-          {(() => {
+          {engineIconOnly ? (
+            <span className="inline-flex shrink-0" role="img" aria-label={shownModelGroupRow.name} title={shownModelGroupRow.name}>
+              <PluginEngineIcon size={14} className="text-current" />
+            </span>
+          ) : (() => {
             if (!modelGroups?.managedMeta?.pendingSwitch || !modelGroups.managedMeta.isSourceRoute) {
               return <ModelGroupIcon size={14} />;
             }
@@ -5732,7 +5749,7 @@ export function ModelSelector({
           {!currentModel && triggerRemoteModelLoadFailed && (
             <CircleAlert size={dense ? 12 : 13} className="shrink-0 text-[var(--error-fg)]" />
           )}
-          {fieldEngine && !activeRouteBadgeName && !agentDevice ? engineMarkNode : markSourceId && activeRouteBadgeName ? (
+          {fieldEngine && (engineIconOnly || (!activeRouteBadgeName && !agentDevice)) ? engineMarkNode : markSourceId && activeRouteBadgeName ? (
             <span className={cn('mr-1.5 inline-flex', isCreateAgentVariant ? 'text-[var(--create-agent-control-icon)]' : 'text-[var(--model-trigger-text)]')}>
               <RouteSourceMark markSize={14}>
                 <ModelIconMark

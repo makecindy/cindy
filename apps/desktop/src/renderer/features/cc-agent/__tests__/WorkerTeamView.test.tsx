@@ -11,6 +11,7 @@ import { listOrcaTeamFavorites, removeOrcaTeamFavorite, saveOrcaTeamFavorite, ty
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
 import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../shared/orca-worker-project';
+import { OrcaTeamEngineMark } from '../OrcaTeamEngineMark';
 import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTeamMemberFields';
 import { WorkerTeamView } from '../WorkerTeamView';
 import { createOrcaEnableRequest } from '../orcaMemberCreation';
@@ -252,6 +253,13 @@ describe('team planner voice tasks', () => {
 });
 
 describe('team planner device layout', () => {
+  it('labels an unrecognized engine with its full name on the generic icon', () => {
+    render(<OrcaTeamEngineMark kind="acp" name="Studio Engine" />);
+    const mark = screen.getByRole('img', { name: 'Studio Engine' });
+    expect(mark.getAttribute('title')).toBe('Studio Engine');
+    expect(mark.querySelector('svg.lucide-puzzle')).toBeTruthy();
+  });
+
   it('opens the local add popover on entry and keeps member settings empty until selection', async () => {
     const onSubmit = vi.fn();
     const planner = (limits: WorkerTeamLimits) => <Planner onSubmit={onSubmit} limits={limits} autoOpenAddMember />;
