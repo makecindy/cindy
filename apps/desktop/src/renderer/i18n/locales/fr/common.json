@@ -4923,6 +4923,7 @@
           "menu": "Modifier l'estimation du prix API",
           "title": "Estimation du prix API de {{model}}",
           "description": "Sert uniquement à estimer la consommation sur votre propre API ou route d'abonnement. Cela ne modifie pas la facture du fournisseur.",
+          "subscriptionEstimateHint": "Abonnement · estimé d’après les tarifs officiels de l’API",
           "currency": "Devise",
           "input": "Entrée",
           "output": "Sortie",

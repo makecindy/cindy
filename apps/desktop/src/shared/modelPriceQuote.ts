@@ -1,7 +1,9 @@
 import {
+  resolveBaseModelReferencePrice,
   resolveModelReferencePrice,
   type AgentKind,
   type CatalogModel,
+  type ModelReferencePrice,
   type ModelRegistry,
 } from '@cindy/model-providers';
 
@@ -326,46 +328,16 @@ export function modelCostQuote(
   };
 }
 
-export function providerReferencePriceQuote(
+function quoteFromResolvedReferencePrice(
   providerId: string,
   modelId: string,
-  registry: ModelRegistry | null | undefined,
-  options: ReferencePriceOptions = {},
-): ModelPriceQuote | undefined {
-  const quote = referencePriceQuoteForVariant(providerId, modelId, registry, options);
-  if (!quote || (options.variant ?? 'standard') !== 'standard') return quote;
-  const fast =
-    referencePriceQuoteForVariant(providerId, modelId, registry, { ...options, variant: 'fast' }) ??
-    referencePriceQuoteForVariant(providerId, modelId, registry, { ...options, variant: 'priority' });
-  if (!fast || fast.currency !== quote.currency) return quote;
-  const {
-    inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, cacheCreate1hPerMtok,
-    inputTokenPriceBands,
-  } = fast;
-  return {
-    ...quote,
-    priority: {
-      inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, cacheCreate1hPerMtok,
-      inputTokenPriceBands,
-    },
-  };
-}
-
-function referencePriceQuoteForVariant(
-  providerId: string,
-  modelId: string,
-  registry: ModelRegistry | null | undefined,
-  options: ReferencePriceOptions = {},
-): ModelPriceQuote | undefined {
-  const resolved = resolveModelReferencePrice(registry, providerId, modelId, {
-    ...options,
-    agent: options.agent === 'pi' ? undefined : options.agent,
-  });
-  if (!resolved) return undefined;
+  resolved: { price: ModelReferencePrice; prices: readonly ModelReferencePrice[] },
+  options: { at?: string | Date; variant?: 'standard' | 'priority' | 'batch' | 'fast' } = {},
+): ModelPriceQuote {
   const day = referencePriceCalendarDate(options.at);
   const variant = options.variant ?? 'standard';
   const inputTokenPriceBands = resolved.prices
-    ?.filter(
+    .filter(
       (price) =>
         price.variant === variant &&
         price.currency === resolved.price.currency &&
@@ -403,10 +375,76 @@ function referencePriceQuoteForVariant(
     ...(resolved.price.cacheWrite1hPerMtok !== undefined
       ? { cacheCreate1hPerMtok: resolved.price.cacheWrite1hPerMtok }
       : {}),
-    ...(inputTokenPriceBands && inputTokenPriceBands.length > 0
+    ...(inputTokenPriceBands.length > 0
       ? { inputTokenPriceBands }
       : {}),
   });
+}
+
+function attachPriorityQuote(
+  quote: ModelPriceQuote | undefined,
+  resolveVariant: (variant: 'fast' | 'priority') => ModelPriceQuote | undefined,
+): ModelPriceQuote | undefined {
+  if (!quote) return undefined;
+  const fast = resolveVariant('fast') ?? resolveVariant('priority');
+  if (!fast || fast.currency !== quote.currency) return quote;
+  const {
+    inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, cacheCreate1hPerMtok,
+    inputTokenPriceBands,
+  } = fast;
+  return {
+    ...quote,
+    priority: {
+      inputPerMtok, outputPerMtok, cacheReadPerMtok, cacheCreatePerMtok, cacheCreate1hPerMtok,
+      inputTokenPriceBands,
+    },
+  };
+}
+
+export function baseModelReferencePriceQuote(
+  providerId: string,
+  modelId: string,
+  baseModelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: { priceGroup?: string; currency?: MoneyCurrency; at?: string | Date; variant?: 'standard' | 'priority' | 'batch' | 'fast' } = {},
+): ModelPriceQuote | undefined {
+  const resolveVariant = (variant: 'standard' | 'priority' | 'batch' | 'fast') => {
+    const resolved = resolveBaseModelReferencePrice(registry, baseModelId, { ...options, variant });
+    return resolved
+      ? quoteFromResolvedReferencePrice(providerId, modelId, resolved, { at: options.at, variant })
+      : undefined;
+  };
+  const variant = options.variant ?? 'standard';
+  const quote = resolveVariant(variant);
+  if (!quote || variant !== 'standard') return quote;
+  return attachPriorityQuote(quote, resolveVariant);
+}
+
+export function providerReferencePriceQuote(
+  providerId: string,
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: ReferencePriceOptions = {},
+): ModelPriceQuote | undefined {
+  const quote = referencePriceQuoteForVariant(providerId, modelId, registry, options);
+  if (!quote || (options.variant ?? 'standard') !== 'standard') return quote;
+  return attachPriorityQuote(quote, (variant) =>
+    referencePriceQuoteForVariant(providerId, modelId, registry, { ...options, variant }),
+  );
+}
+
+function referencePriceQuoteForVariant(
+  providerId: string,
+  modelId: string,
+  registry: ModelRegistry | null | undefined,
+  options: ReferencePriceOptions = {},
+): ModelPriceQuote | undefined {
+  const resolved = resolveModelReferencePrice(registry, providerId, modelId, {
+    ...options,
+    agent: options.agent === 'pi' ? undefined : options.agent,
+  });
+  if (!resolved) return undefined;
+  return quoteFromResolvedReferencePrice(providerId, modelId, resolved, options);
 }
 
 export function registryPricingCatalog(

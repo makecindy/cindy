@@ -4834,6 +4834,7 @@
           "menu": "Ubah estimasi harga API",
           "title": "Estimasi harga API {{model}}",
           "description": "Hanya untuk memperkirakan pemakaian pada API atau jalur langgananmu sendiri; tidak mengubah tagihan sebenarnya dari penyedia.",
+          "subscriptionEstimateHint": "Langganan · diperkirakan dari harga API resmi",
           "currency": "Mata uang",
           "input": "Input",
           "output": "Output",

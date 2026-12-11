@@ -4923,6 +4923,7 @@
           "menu": "Editar estimación de precio API",
           "title": "Estimación de precio API de {{model}}",
           "description": "Se utiliza únicamente para estimar el uso en su propia API o ruta de suscripción. Esto no cambia la factura del proveedor.",
+          "subscriptionEstimateHint": "Suscripción · estimado según precios oficiales de la API",
           "currency": "Moneda",
           "input": "Entrada",
           "output": "Salida",

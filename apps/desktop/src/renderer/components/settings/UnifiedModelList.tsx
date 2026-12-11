@@ -1088,7 +1088,10 @@ export function UnifiedModelList({
         {!capability && (() => {
           const windows = rowContextWindows(row, provider.source === 'user');
           const price = facts.priced ? pricePresentationOf(row.avail[0], rep) : null;
-          const quote = price?.kind === 'priced' && price.current.source !== 'subscription-reference' ? price.current : null;
+          const quote = price?.kind === 'priced' ? price.current : null;
+          const quoteTitle = quote?.source === 'subscription-reference'
+            ? t('newChat.modelSelector.pricing.subscriptionEstimate')
+            : undefined;
           return (
             <>
               <span data-model-fact="context" title={windows.length > 1 ? windows.map(value => value || '—').join(' / ') : undefined}
@@ -1097,10 +1100,10 @@ export function UnifiedModelList({
               </span>
               {facts.priced && (
                 <>
-                  <span data-model-fact="input-price" className={cn(MODEL_FACT_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
+                  <span data-model-fact="input-price" title={quoteTitle} className={cn(MODEL_FACT_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
                     {quote ? formatModelPriceAmount(quote.inputPerMtok, quote.currency) : ''}
                   </span>
-                  <span data-model-fact="output-price" className={cn(MODEL_FACT_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
+                  <span data-model-fact="output-price" title={quoteTitle} className={cn(MODEL_FACT_CLASS, 'w-[68px] [@container(min-width:680px)]:block')}>
                     {quote ? formatModelPriceAmount(quote.outputPerMtok, quote.currency) : ''}
                   </span>
                 </>

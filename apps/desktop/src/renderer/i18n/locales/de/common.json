@@ -4848,6 +4848,7 @@
           "menu": "API-Preisschätzung bearbeiten",
           "title": "API-Preisschätzung für {{model}}",
           "description": "Dient nur zur Schätzung der Nutzung über deine eigene API oder dein Abonnement. Die Rechnung des Anbieters wird dadurch nicht geändert.",
+          "subscriptionEstimateHint": "Abo · geschätzt anhand offizieller API-Preise",
           "currency": "Währung",
           "input": "Eingabe",
           "output": "Ausgabe",

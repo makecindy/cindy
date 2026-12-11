@@ -544,4 +544,167 @@ describe('API-key preset reference prices and static cost precedence', () => {
       ],
     });
   });
+
+  it.each([
+    ['USD', { k3: [3, 15], pro: [2, 10], highspeed: [4, 20] }],
+    ['CNY', { k3: [20, 100], pro: [13, 68], highspeed: [26, 136] }],
+  ] as const)('estimates Kimi Code plan prices from official Registry base models in %s without leaking Pi static costs', (currency, expected) => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'moonshot-kimi-code')!;
+    const planModels = [
+      { id: 'k3', name: 'K3' },
+      { id: 'k3-256k', name: 'K3-256k' },
+      { id: 'k3.1-pro', name: 'K3.1 Pro' },
+      { id: 'k3.1-pro-highspeed', name: 'K3.1 Pro Highspeed' },
+      { id: 'kimi-for-coding', name: 'Kimi K2.8 Preview' },
+      { id: 'kimi-for-coding-highspeed', name: 'Kimi For Coding HighSpeed' },
+    ];
+    const provider = buildUserProvider({
+      id: 'kimi-code-plan',
+      name: 'Kimi Code',
+      runtimes: {
+        'claude-code': { ...preset.runtimes['claude-code']!, catalogPresetId: preset.id, models: planModels },
+        codex: { ...preset.runtimes.codex!, catalogPresetId: preset.id, models: planModels },
+        pi: { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: planModels },
+      },
+    });
+    expect(provider.models.pi?.find(m => m.id === 'k3-256k')?.cost).toMatchObject({ input: 0, output: 0 });
+    expect(provider.models.pi?.find(m => m.id === 'kimi-for-coding-highspeed')?.cost).toMatchObject({ input: 1.9, output: 8 });
+
+    setActiveLedgerCurrency(currency);
+    try {
+      const pricing = getReferenceModelPricing({ at: '2026-11-20', providers: [provider] });
+      for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+        for (const [modelId, [inputPerMtok, outputPerMtok]] of [
+          ['k3', expected.k3],
+          ['k3-256k', expected.k3],
+          ['k3.1-pro', expected.pro],
+          ['k3.1-pro-highspeed', expected.highspeed],
+        ] as const) {
+          const tableQuote = getModelPriceQuote(pricing, provider.id, modelId, agent);
+          expect(tableQuote).toMatchObject({
+            providerId: provider.id,
+            modelId,
+            currency,
+            source: 'subscription-reference',
+            inputPerMtok,
+            outputPerMtok,
+          });
+          const panelView = readModelPriceOverrideView(
+            { providerId: provider.id, agent, modelId },
+            BUNDLED_CATALOG.modelRegistry,
+            provider,
+          );
+          expect(panelView.reference).toMatchObject({
+            providerId: provider.id,
+            modelId,
+            currency,
+            source: 'subscription-reference',
+            inputPerMtok,
+            outputPerMtok,
+          });
+          expect(panelView.effective).toEqual(panelView.reference);
+        }
+        for (const unpricedId of ['kimi-for-coding', 'kimi-for-coding-highspeed']) {
+          expect(getModelPriceQuote(pricing, provider.id, unpricedId, agent)).toBeUndefined();
+          expect(
+            readModelPriceOverrideView(
+              { providerId: provider.id, agent, modelId: unpricedId },
+              BUNDLED_CATALOG.modelRegistry,
+              provider,
+            ).reference,
+          ).toBeNull();
+        }
+      }
+      expect(resolveTurnCost({
+        agent: 'codex',
+        rawModel: 'k3.1-pro',
+        pricing,
+        tokens: { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0 },
+        context: { providerId: provider.id, billingRoute: 'provider-api', region: 'global' },
+      })).toMatchObject({
+        source: 'reference',
+        money: {
+          currency,
+          amount: expected.pro[0],
+          kind: 'value-estimate',
+          estimateReasons: ['subscription-value', 'reference-price'],
+        },
+      });
+    } finally {
+      __resetActiveLedgerCurrencyForTesting();
+    }
+  });
+
+  it('uses regional Registry official prices on coding plans and blocks Pi static cost fallback on Registry-managed API providers', () => {
+    const cnPlanPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'zhipu-coding-plan-cn')!;
+    const globalPlanPreset = BUNDLED_CATALOG.presets!.find(item => item.id === 'zai-coding-plan-global')!;
+    const cnPlan = buildUserProvider({
+      id: 'zhipu-plan-cn',
+      name: 'Zhipu Plan CN',
+      runtimes: {
+        'claude-code': {
+          ...cnPlanPreset.runtimes['claude-code']!,
+          catalogPresetId: cnPlanPreset.id,
+          models: [
+            { id: 'glm-5.3', name: 'GLM-5.3' },
+            { id: 'glm-5.3[1m]', name: 'GLM-5.3 1M' },
+            { id: 'glm-4.7', name: 'GLM-4.7' },
+          ],
+        },
+      },
+    });
+    const globalPlan = buildUserProvider({
+      id: 'zai-plan-global',
+      name: 'Z.ai Plan Global',
+      runtimes: {
+        'claude-code': {
+          ...globalPlanPreset.runtimes['claude-code']!,
+          catalogPresetId: globalPlanPreset.id,
+          models: [{ id: 'glm-5.3', name: 'GLM-5.3' }],
+        },
+      },
+    });
+    const registryManagedApi = buildUserProvider({
+      id: 'kimi-cn-api',
+      name: 'Kimi CN API',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://api.moonshot.cn/v1',
+          wireProtocol: 'openai-chat',
+          catalogPresetId: 'moonshot-kimi-cn',
+          models: [{ id: 'unregistered-kimi-model', name: 'Unregistered' }],
+        },
+      },
+    });
+    registryManagedApi.models.pi![0] = {
+      ...registryManagedApi.models.pi![0]!,
+      cost: { input: 9, output: 18 },
+    };
+
+    const pricing = getReferenceModelPricing({
+      at: '2026-11-21',
+      providers: [cnPlan, globalPlan, registryManagedApi],
+    });
+    expect(getModelPriceQuote(pricing, cnPlan.id, 'glm-5.3', 'claude-code')).toMatchObject({
+      currency: 'CNY',
+      source: 'subscription-reference',
+    });
+    expect(getModelPriceQuote(pricing, cnPlan.id, 'glm-5.3[1m]', 'claude-code')).toMatchObject({
+      currency: 'CNY',
+      source: 'subscription-reference',
+    });
+    expect(getModelPriceQuote(pricing, cnPlan.id, 'glm-4.7', 'claude-code')).toBeUndefined();
+    expect(getModelPriceQuote(pricing, globalPlan.id, 'glm-5.3', 'claude-code')).toMatchObject({
+      currency: 'USD',
+      source: 'subscription-reference',
+    });
+    expect(getModelPriceQuote(pricing, registryManagedApi.id, 'unregistered-kimi-model', 'pi')).toBeUndefined();
+    expect(
+      readModelPriceOverrideView(
+        { providerId: registryManagedApi.id, agent: 'pi', modelId: 'unregistered-kimi-model' },
+        BUNDLED_CATALOG.modelRegistry,
+        registryManagedApi,
+      ).reference,
+    ).toBeNull();
+  });
 });

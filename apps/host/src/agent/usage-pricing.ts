@@ -39,6 +39,7 @@ export function createHostUsagePricing(options: {
     hydrateAccountCurrency: (...args) => currency.hydrateAccountCurrency(...args),
     noteActiveAccount: (...args) => currency.noteActiveAccount(...args),
     rememberAccountCurrency: (...args) => currency.rememberAccountCurrency(...args),
+    onLedgerCurrencyChanged: undefined,
   }));
   return {
     ...pricing,

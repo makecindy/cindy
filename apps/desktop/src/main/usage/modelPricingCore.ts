@@ -49,12 +49,13 @@ export interface ModelPricingPorts {
   hydrateAccountCurrency(userId?: string): Promise<MoneyCurrency | null>;
   noteActiveAccount(userId: string | null | undefined): void;
   rememberAccountCurrency(userId: string | null | undefined, currency: MoneyCurrency | null): void;
+  onLedgerCurrencyChanged?: () => void;
 }
 
 export function createModelPricing(ports: ModelPricingPorts) {
 const {
   app, BrowserWindow, getClientEndpoint, resolveOwnerScopedSecretStorageKey,
-  hydrateAccountCurrency, noteActiveAccount, rememberAccountCurrency,
+  hydrateAccountCurrency, noteActiveAccount, rememberAccountCurrency, onLedgerCurrencyChanged,
 } = ports;
 
 let cache: ModelPricingCatalog | null = null;
@@ -303,8 +304,12 @@ async function hydrateFromDisk(scope: string): Promise<ModelPricingCatalog | nul
         (raw.currencyConflict === undefined && raw.accountCurrency === null) ||
         new Set(Object.values(pricing.xd ?? {}).filter((quote) => !quote.currencyInferred)
           .map((quote) => quote.currency)).size > 1 ? scope : null;
+      const previousLedgerCurrency = activeLedgerCurrencySnapshot ?? currentLedgerCurrency();
       setActiveLedgerCurrency(raw.accountCurrency);
       activeLedgerCurrencySnapshot = currentLedgerCurrency();
+      if (previousLedgerCurrency !== activeLedgerCurrencySnapshot) {
+        onLedgerCurrencyChanged?.();
+      }
       rememberAccountCurrency(getCurrentDbClientUserId(), raw.accountCurrency);
       log.debug(`hydrated model pricing cache: ${Object.keys(pricing.xd ?? {}).length} XD quotes`);
       return pricing;
@@ -349,6 +354,7 @@ function replaceGatewayModelPricing(
   gatewayAccountCurrencyScope = scope;
   gatewayCurrencyConflictScope = new Set(models.map((model) => model.currency)
     .filter((currency) => currency === 'USD' || currency === 'CNY')).size > 1 ? scope : null;
+  const previousEffectiveCurrency = currentLedgerCurrency();
   setActiveLedgerCurrency(gatewayAccountCurrency);
   const previousLedgerCurrency = activeLedgerCurrencySnapshot;
   activeLedgerCurrencySnapshot = currentLedgerCurrency();
@@ -357,6 +363,9 @@ function replaceGatewayModelPricing(
       `ledger currency changed: ${previousLedgerCurrency} -> ${activeLedgerCurrencySnapshot}` +
         `${gatewayAccountCurrency ? '' : ' (gateway declared none; using last known)'}`,
     );
+  }
+  if (previousEffectiveCurrency !== activeLedgerCurrencySnapshot) {
+    onLedgerCurrencyChanged?.();
   }
   const persist = options?.persist !== false;
   if (persist) {

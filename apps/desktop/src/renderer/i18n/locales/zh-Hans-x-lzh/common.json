@@ -4787,6 +4787,7 @@
           "menu": "修 API 估价",
           "title": "{{model}} API 估价",
           "description": "仅用以估君自有 API 或订阅通道之耗用，不易供方之实际帐单。",
+          "subscriptionEstimateHint": "订阅 · 依官方 API 价估量",
           "currency": "币种",
           "input": "入",
           "output": "出",

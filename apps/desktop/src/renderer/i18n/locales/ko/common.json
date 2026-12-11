@@ -4787,6 +4787,7 @@
           "menu": "API 가격 추정치 편집",
           "title": "{{model}} API 가격 추정치",
           "description": "내 API 또는 구독 경로의 사용량을 추정할 때만 사용되며 제공자의 실제 청구 금액은 변경하지 않습니다.",
+          "subscriptionEstimateHint": "구독 · 공식 API 가격 기준 추정",
           "currency": "통화",
           "input": "입력",
           "output": "출력",

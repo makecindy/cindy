@@ -4787,6 +4787,7 @@
           "menu": "API 料金見積もりを編集",
           "title": "{{model}} の API 料金見積もり",
           "description": "自分の API またはサブスクリプション経路の使用量見積もりにのみ使われ、プロバイダーの実際の請求は変わりません。",
+          "subscriptionEstimateHint": "サブスクリプション・公式 API 価格から概算",
           "currency": "通貨",
           "input": "入力",
           "output": "出力",
