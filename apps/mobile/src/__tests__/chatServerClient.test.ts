@@ -907,6 +907,29 @@ describe('direct Chat Server client', () => {
     await expect(client.send(id(1), input)).rejects.toThrow('QUOTE_UNAVAILABLE');
     expect(request.mock.calls.some(([, method]) => method === 'POST')).toBe(false);
   });
+  it.each([
+    ['@Beta', [id(13)], [id(13)]],
+    ['@Beta @Gamma', [id(13), id(14)], [id(13), id(14)]],
+    ['@Owner', [id(11)], [id(11)]],
+    ['Please continue', [], [id(12)]],
+  ])('uses the intended recipients for a main-timeline quote with %s', async (text, picked, expected) => {
+    const original = { ...message(20), authorId: id(12), author: { kind: 'bot', name: 'Alpha' } };
+    const owner = { ...snapshot().members[0], id: id(11), ownerActorId: id(11), name: 'Owner' };
+    const members = [owner, ...['Alpha', 'Beta', 'Gamma'].map((name, index) => ({
+      ...owner, id: id(12 + index), name, kind: 'bot',
+    }))];
+    const request = vi.fn().mockImplementation(async (path: string, method?: string) => {
+      if (method === 'POST') return { id: id(21) };
+      return path.endsWith('/members') ? members : original;
+    });
+    await createChatServerClient(request).send(id(1), {
+      text, clientId: 'main-timeline-quote', mentions: { all: false, botIds: picked }, quote: { messageId: id(20) },
+    });
+    const bodies = request.mock.calls.filter(([, method]) => method === 'POST').map(([, , body]) => body);
+    expect(bodies).toEqual([expect.objectContaining({ mentions: expected, content: [
+      expect.objectContaining({ type: 'card', data: expect.objectContaining({ messageId: id(20) }) }), { type: 'text', text },
+    ] })]);
+  });
   it('retries a lost quoted-send response with the identical posted content', async () => {
     const original = message(20);
     let lost = true;

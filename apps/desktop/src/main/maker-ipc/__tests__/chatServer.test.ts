@@ -1535,6 +1535,62 @@ describe('Chat Server result delivery and refresh', () => {
       expect(body).not.toHaveProperty('replyToId');
     });
 
+    const betaId = '20000000-0000-4000-8000-000000000002';
+    const gammaId = '20000000-0000-4000-8000-000000000003';
+    it.each([
+      ['single mention', 'standard', true, '@Beta', [betaId], [betaId]],
+      ['multiple mentions', 'standard', true, '@Beta @Gamma', [betaId, gammaId], [betaId, gammaId]],
+      ['only a quote', 'standard', true, 'Please continue', [], [botId]],
+      ['plain topic reply', 'topic', false, 'Please continue', [], []],
+      ['directed topic reply', 'topic', false, '@Beta', [betaId], [betaId]],
+      ['plain standard-group thread reply', 'standard', false, 'Please continue', [], [botId]],
+    ] as const)('dispatches %s only to the intended local companions', async (_scenario, chatMode, quote, text, picked, recipients) => {
+      const bots = [{ id: botId, name: 'Bot', externalId: 'local-bot' },
+        { id: betaId, name: 'Beta', externalId: 'local-beta' }, { id: gammaId, name: 'Gamma', externalId: 'local-gamma' }];
+      const members = [...bots.map(bot => ({ ...botMember, ...bot, accessRevision: 1 })),
+        { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: selfId }];
+      const original = quoted({ content: [{ type: 'text', text: 'Original' }] });
+      const roomState = { ...room(roomId), chat_mode: chatMode, response_mode: 'all' };
+      const postedId = execution.source_message_id;
+      const executions = new Map<string, typeof execution>();
+      let posted: unknown;
+      let nextClaim = 0;
+      fixture.requests = [];
+      fixture.profiles = bots.map(bot => ({ id: bot.externalId, displayName: bot.name, status: 'active' }));
+      deps.ensureLane = vi.fn(async ({ botId: localId }) => ({ ok: true as const, sessionId: localId }));
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/actors' && method === 'GET') return { body: bots.map(bot => ({ ...bot, kind: 'bot' })) };
+        if (route === '/executions/claim') {
+          const actor = fixture.requests.filter(request => request.url.endsWith('/executions/claim'))[nextClaim++]?.actor;
+          const next = actor ? executions.get(actor) : undefined;
+          if (actor) executions.delete(actor);
+          return { body: { execution: next ?? null } };
+        }
+        if (route.endsWith('/members')) return { body: members };
+        if (route.endsWith('/snapshot')) return { body: { room: roomState, members, messages: [], cursor: '7' } };
+        if (route.endsWith(`/messages/${quotedId}`)) return { body: original };
+        if (route.endsWith(`/messages/${postedId}`)) return { body: posted };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          posted = { id: postedId, seq: '8', authorId: selfId, author: { kind: 'human', name: 'Me' },
+            origin: 'user', deleted: false, threadRootId: body.threadRootId ?? null, content: body.content,
+            mentions: body.mentions, createdAt: '2026-10-03T00:00:01Z' };
+          for (const actor of body.mentions) executions.set(actor, { ...execution,
+            id: bots.find(bot => bot.id === actor)!.id, bot_id: actor, context_seq: '8', access_mode: 'owner' });
+          return { body: { id: postedId } };
+        }
+        return response(route);
+      });
+      const input = { groupId: roomId, text, clientId: 'isolated-reply', mentions: { all: false, botIds: [...picked] } };
+      const result = quote ? await service.sendMessage({ ...input, quote: { messageId: quotedId } })
+        : await service.chatServer!.reply({ ...input, rootId: quotedId });
+      expect(result).toMatchObject({ ok: true, messageId: postedId });
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect.soft(posts().map(([, , body]) => [body.mentions, body.threadRootId])).toEqual([[recipients, quote ? undefined : quotedId]]);
+      const expectedLanes = recipients.map(actor => bots.find(bot => bot.id === actor)!.externalId).sort();
+      expect.soft(vi.mocked(deps.dispatch).mock.calls.map(([call]) => call.targetSessionId).sort()).toEqual(expectedLanes);
+      expect(executions.size).toBe(0);
+    });
+
     it.each([
       ['quote', false, 'all'], ['thread', false, 'all'], ['quote', true, 'all'], ['thread', true, 'all'],
       ['quote', false, 'mentioned'], ['thread', false, 'mentioned'],
