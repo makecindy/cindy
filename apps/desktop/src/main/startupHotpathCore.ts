@@ -134,22 +134,36 @@ export interface CleanupLegacyDevShortcutDeps {
   onWarn?: (message: string) => void;
 }
 
-function buildLegacyDevShortcutPowerShellScript(startMenuDir: string): string {
+export function buildLegacyDevShortcutPowerShellScript(startMenuDir: string): string {
   const psRoot = startMenuDir.replace(/'/g, "''");
   return (
+    `$ErrorActionPreference = 'Stop'; ` +
+    `$hadError = $false; ` +
     `$sh = New-Object -ComObject WScript.Shell; ` +
     `$root = '${psRoot}'; ` +
-    `if (Test-Path $root) { ` +
-    `Get-ChildItem -Path $root -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { ` +
+    `if (Test-Path -LiteralPath $root) { ` +
+    `$scanErrors = @(); ` +
+    `Get-ChildItem -LiteralPath $root -Recurse -Filter *.lnk -ErrorAction SilentlyContinue -ErrorVariable scanErrors | ForEach-Object { ` +
+    `$item = $_; ` +
     `try { ` +
-    `$lnk = $sh.CreateShortcut($_.FullName); ` +
+    `$lnk = $sh.CreateShortcut($item.FullName); ` +
     `if ($lnk.TargetPath -match '(?i)node_modules\\\\electron\\\\dist\\\\electron\\.exe$' -and -not $lnk.Arguments) { ` +
-    `Remove-Item -LiteralPath $_.FullName -Force; ` +
-    `Write-Output ('removed: ' + $_.FullName) ` +
+    `Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop; ` +
+    `Write-Output ('removed: ' + $item.FullName) ` +
     `} ` +
-    `} catch {} ` +
+    `} catch { ` +
+    `$hadError = $true; ` +
+    `[Console]::Error.WriteLine(('failed: ' + $item.FullName + ': ' + $_.Exception.Message)) ` +
     `} ` +
-    `}`
+    `}; ` +
+    `if ($scanErrors.Count -gt 0) { ` +
+    `$hadError = $true; ` +
+    `foreach ($scanErr in $scanErrors) { ` +
+    `[Console]::Error.WriteLine(('scan error: ' + $scanErr.Exception.Message)) ` +
+    `} ` +
+    `} ` +
+    `}; ` +
+    `if ($hadError) { exit 1 }`
   );
 }
 
@@ -162,9 +176,10 @@ function defaultRunPowerShellScan(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', script],
       { timeout: 8_000, windowsHide: true },
-      (err, stdout) => {
+      (err, stdout, stderr) => {
         if (err) {
-          resolve({ ok: false, stdout: stdout ?? '', errorMessage: err.message });
+          const detail = stderr?.trim() || err.message;
+          resolve({ ok: false, stdout: stdout ?? '', errorMessage: detail });
           return;
         }
         resolve({ ok: true, stdout: stdout ?? '' });
@@ -219,12 +234,13 @@ export async function cleanupLegacyDevShortcutOnce(
     const script = buildLegacyDevShortcutPowerShellScript(startMenuDir);
     const result = await runPowerShellScan(startMenuDir, script);
     scanOk = result.ok;
-    if (!result.ok) {
-      deps.onWarn?.(`[AUMID] dev shortcut scan failed: ${result.errorMessage ?? 'unknown error'}`);
-    } else if (result.stdout.trim()) {
+    if (result.stdout.trim()) {
       for (const line of result.stdout.trim().split(/\r?\n/)) {
         deps.onInfo?.(`[AUMID] ${line}`);
       }
+    }
+    if (!result.ok) {
+      deps.onWarn?.(`[AUMID] dev shortcut scan failed: ${result.errorMessage ?? 'unknown error'}`);
     }
   }
 

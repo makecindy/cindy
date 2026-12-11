@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LEGACY_DEV_SHORTCUT_CLEANUP_MARKER,
+  buildLegacyDevShortcutPowerShellScript,
   cleanupLegacyDevShortcutOnce,
   createAppDisplayVersionCache,
 } from '../startupHotpathCore.js';
@@ -303,5 +304,55 @@ describe('cleanupLegacyDevShortcutOnce', () => {
       removedKnown: false,
     });
     expect(warns.some((line) => line.includes('EACCES'))).toBe(true);
+  });
+
+  it('builds a PowerShell scan script that surfaces enumeration, shortcut read, and removal errors', () => {
+    const script = buildLegacyDevShortcutPowerShellScript(
+      "C:\\Users\\O'Brien\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs",
+    );
+
+    expect(script).toContain("O''Brien");
+    expect(script).toContain("$ErrorActionPreference = 'Stop'");
+    expect(script).toContain('$hadError = $false');
+    expect(script).toContain('-LiteralPath $root -Recurse -Filter *.lnk -ErrorAction SilentlyContinue -ErrorVariable scanErrors');
+    expect(script).toContain('Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop');
+    expect(script).not.toContain('catch {}');
+    expect(script).toContain('$hadError = $true');
+    expect(script).toContain('if ($scanErrors.Count -gt 0)');
+    expect(script).toContain('if ($hadError) { exit 1 }');
+  });
+
+  it('logs partial removals and withholds the marker when PowerShell scan fails midway', async () => {
+    const root = createTempDir();
+    const appData = path.join(root, 'appdata');
+    const userDataDir = path.join(root, 'userdata');
+    const startMenuDir = path.join(appData, 'Microsoft\\Windows\\Start Menu\\Programs');
+    fs.mkdirSync(startMenuDir, { recursive: true });
+
+    const infos: string[] = [];
+    const warns: string[] = [];
+    const result = await cleanupLegacyDevShortcutOnce({
+      platform: 'win32',
+      appData,
+      userDataDir,
+      isPackaged: true,
+      runPowerShellScan: async () => ({
+        ok: false,
+        stdout: 'removed: C:\\StartMenu\\dev1.lnk\n',
+        errorMessage: 'failed: C:\\StartMenu\\dev2.lnk: access denied',
+      }),
+      onInfo: (msg) => infos.push(msg),
+      onWarn: (msg) => warns.push(msg),
+    });
+
+    expect(result).toEqual({
+      status: 'cleaned',
+      markerWritten: false,
+      scanned: true,
+      removedKnown: false,
+    });
+    expect(fs.existsSync(path.join(userDataDir, LEGACY_DEV_SHORTCUT_CLEANUP_MARKER))).toBe(false);
+    expect(infos).toEqual(['[AUMID] removed: C:\\StartMenu\\dev1.lnk']);
+    expect(warns.some((line) => line.includes('access denied'))).toBe(true);
   });
 });

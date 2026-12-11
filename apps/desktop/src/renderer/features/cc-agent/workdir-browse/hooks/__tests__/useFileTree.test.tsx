@@ -1819,4 +1819,138 @@ describe('useFileTree restore batching', () => {
       vi.useRealTimers();
     }
   });
+
+  it('drops queued restore batch entries when root removes a seeded directory before flush', async () => {
+    vi.useFakeTimers();
+    try {
+      const staleDir: DirEntry = { name: 'stale', relPath: 'stale', type: 'directory', size: 0, mtimeMs: 1 };
+      const keepDir: DirEntry = { name: 'keep', relPath: 'keep', type: 'directory', size: 0, mtimeMs: 1 };
+      const staleFile: DirEntry = { name: 'old.ts', relPath: 'stale/old.ts', type: 'file', size: 5, mtimeMs: 1 };
+      const pendingRevealRoot = deferred<readonly DirEntry[]>();
+      const pendingRevealStale = deferred<readonly DirEntry[]>();
+
+      mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
+        if (!args.showIgnoredDirs) {
+          if ((args.relPath ?? '') === '') return Promise.resolve([staleDir, keepDir]);
+          if (args.relPath === 'stale') return Promise.resolve([staleFile]);
+          return Promise.resolve([]);
+        }
+        if ((args.relPath ?? '') === '') return pendingRevealRoot.promise;
+        if (args.relPath === 'stale') return pendingRevealStale.promise;
+        return Promise.resolve([]);
+      });
+
+      const view = renderHook(
+        ({ reveal }: { reveal: boolean }) =>
+          useFileTree({ workdir: '/restore-batch-drop-removed', showIgnoredDirs: reveal }),
+        { initialProps: { reveal: false } },
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      expect(view.result.current.initialLoading).toBe(false);
+
+      await act(async () => {
+        view.result.current.toggleFolder('stale');
+        await Promise.resolve();
+      });
+      expect(view.result.current.entries.get('stale')).toEqual([staleFile]);
+
+      await act(async () => {
+        view.rerender({ reveal: true });
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingRevealStale.resolve([
+          { name: 'fresh-before-delete.ts', relPath: 'stale/fresh-before-delete.ts', type: 'file', size: 9, mtimeMs: 2 },
+        ]);
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingRevealRoot.resolve([keepDir]);
+        await Promise.resolve();
+      });
+
+      expect(view.result.current.entries.has('stale')).toBe(false);
+      expect(view.result.current.expanded.has('stale')).toBe(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(view.result.current.entries.has('stale')).toBe(false);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards queued restore batch entries and reloads when root retargets a symlink directory', async () => {
+    vi.useFakeTimers();
+    try {
+      const aliasV1: DirEntry = {
+        name: 'alias',
+        relPath: 'alias',
+        type: 'directory',
+        size: 0,
+        mtimeMs: 1,
+        symlinkTarget: 'v1',
+      };
+      const aliasV2: DirEntry = { ...aliasV1, symlinkTarget: 'v2', mtimeMs: 2 };
+      const v1File: DirEntry = { name: 'v1.ts', relPath: 'alias/v1.ts', type: 'file', size: 1, mtimeMs: 1 };
+      const v2File: DirEntry = { name: 'v2.ts', relPath: 'alias/v2.ts', type: 'file', size: 2, mtimeMs: 2 };
+      const pendingRevealRoot = deferred<readonly DirEntry[]>();
+      const pendingFirstRevealAlias = deferred<readonly DirEntry[]>();
+      let revealAliasCalls = 0;
+
+      mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
+        if (!args.showIgnoredDirs) {
+          return Promise.resolve((args.relPath ?? '') === '' ? [aliasV1] : [v1File]);
+        }
+        if ((args.relPath ?? '') === '') return pendingRevealRoot.promise;
+        revealAliasCalls += 1;
+        return revealAliasCalls === 1 ? pendingFirstRevealAlias.promise : Promise.resolve([v2File]);
+      });
+
+      const view = renderHook(
+        ({ reveal }: { reveal: boolean }) =>
+          useFileTree({ workdir: '/restore-batch-retarget', showIgnoredDirs: reveal }),
+        { initialProps: { reveal: false } },
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      await act(async () => {
+        view.result.current.toggleFolder('alias');
+        await Promise.resolve();
+      });
+      expect(view.result.current.entries.get('alias')).toEqual([v1File]);
+
+      await act(async () => {
+        view.rerender({ reveal: true });
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingFirstRevealAlias.resolve([
+          { name: 'stale-v1.ts', relPath: 'alias/stale-v1.ts', type: 'file', size: 3, mtimeMs: 2 },
+        ]);
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingRevealRoot.resolve([aliasV2]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(revealAliasCalls).toBe(2);
+      expect(view.result.current.entries.get('alias')).toEqual([v2File]);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

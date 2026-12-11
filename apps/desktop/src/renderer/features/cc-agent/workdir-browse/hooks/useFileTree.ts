@@ -119,9 +119,14 @@ const EMPTY_TREE: FileTreeStore['snapshot'] = {
   loadError: null,
 };
 
+interface QueuedRestoreUpdate {
+  list: readonly DirEntry[];
+  token: number;
+}
+
 interface PendingRestoreBatch {
-  updates: Map<string, readonly DirEntry[]>;
-  missing: Set<string>;
+  updates: Map<string, QueuedRestoreUpdate>;
+  missing: Map<string, number>;
   loadingDone: Set<string>;
   timer: ReturnType<typeof setTimeout> | null;
   rafId: number | null;
@@ -323,7 +328,7 @@ function getOrCreateStore(opts: FileTreeStoreOptions): FileTreeStore {
     restoreQueue: null,
     pendingRestoreBatch: {
       updates: new Map(),
-      missing: new Set(),
+      missing: new Map(),
       loadingDone: new Set(),
       timer: null,
       rafId: null,
@@ -337,15 +342,53 @@ function getOrCreateStore(opts: FileTreeStoreOptions): FileTreeStore {
 
 function dropMissingDirectories(store: FileTreeStore, entries: Map<string, readonly DirEntry[]>, missing: ReadonlySet<string>): void {
   if (!missing.size) return;
-  for (const path of new Set([...entries.keys(), ...store.inFlight.keys()])) {
+  const batch = store.pendingRestoreBatch;
+  for (const path of new Set([
+    ...entries.keys(),
+    ...store.inFlight.keys(),
+    ...batch.updates.keys(),
+    ...batch.missing.keys(),
+  ])) {
     let ancestor = path;
     while (ancestor && !missing.has(ancestor)) ancestor = parentPath(ancestor);
     if (!ancestor) continue;
     entries.delete(path);
+    batch.updates.delete(path);
+    batch.missing.delete(path);
     store.tokens.set(path, (store.tokens.get(path) ?? 0) + 1);
     const request = store.inFlight.get(path);
     if (request) request.trailing = false;
   }
+}
+
+function invalidateRetargetedDirectories(
+  store: FileTreeStore,
+  entries: Map<string, readonly DirEntry[]>,
+  retargeted: readonly DirEntry[],
+  displayed?: ReadonlySet<string>,
+): string[] {
+  if (retargeted.length === 0) return [];
+  const batch = store.pendingRestoreBatch;
+  const reload: string[] = [];
+  for (const key of new Set([
+    ...entries.keys(),
+    ...store.inFlight.keys(),
+    ...batch.updates.keys(),
+    ...batch.missing.keys(),
+  ])) {
+    if (retargeted.some((entry) => key === entry.relPath || key.startsWith(`${entry.relPath}/`))) {
+      entries.delete(key);
+      batch.updates.delete(key);
+      batch.missing.delete(key);
+      store.tokens.set(key, (store.tokens.get(key) ?? 0) + 1);
+      if (store.snapshot.expanded.has(key) || displayed?.has(key)) {
+        const active = store.inFlight.get(key);
+        if (active) active.trailing = true;
+        else reload.push(key);
+      }
+    }
+  }
+  return reload;
 }
 
 function cancelRestoreBatchSchedule(batch: PendingRestoreBatch): void {
@@ -430,7 +473,7 @@ function flushRestoreBatch(
   if (!hasUpdates && !initialLoadingChanged) return;
 
   const updates = batch.updates.size > 0 ? [...batch.updates.entries()] : [];
-  const missingPaths = batch.missing.size > 0 ? new Set(batch.missing) : new Set<string>();
+  const missingEntries = batch.missing.size > 0 ? [...batch.missing.entries()] : [];
   const loadingDone = batch.loadingDone.size > 0 ? [...batch.loadingDone] : [];
   batch.updates.clear();
   batch.missing.clear();
@@ -439,13 +482,19 @@ function flushRestoreBatch(
   let nextEntries: Map<string, readonly DirEntry[]> | null = null;
   let entriesChanged = false;
   const retargeted: DirEntry[] = [];
-  const missingFromUpdates = new Set<string>(missingPaths);
+  const missingFromUpdates = new Set<string>();
+  for (const [relPath, token] of missingEntries) {
+    if (store.tokens.get(relPath) === token) {
+      missingFromUpdates.add(relPath);
+    }
+  }
 
-  for (const [relPath, list] of updates) {
+  for (const [relPath, queued] of updates) {
+    if (store.tokens.get(relPath) !== queued.token) continue;
     const prevList = nextEntries ? nextEntries.get(relPath) : store.snapshot.entries.get(relPath);
-    if (prevList && entriesStructurallyEqual(prevList, list)) continue;
+    if (prevList && entriesStructurallyEqual(prevList, queued.list)) continue;
     nextEntries ??= new Map(store.snapshot.entries);
-    if (applyDirectoryEntriesUpdate(nextEntries, relPath, list, retargeted, missingFromUpdates)) {
+    if (applyDirectoryEntriesUpdate(nextEntries, relPath, queued.list, retargeted, missingFromUpdates)) {
       entriesChanged = true;
     }
   }
@@ -459,17 +508,9 @@ function flushRestoreBatch(
     }
   }
 
-  const reload: string[] = [];
-  if (retargeted.length > 0 && nextEntries) {
-    const displayed = displayedDirectoryPaths(store);
-    for (const key of [...nextEntries.keys()]) {
-      if (retargeted.some((entry) => key === entry.relPath || key.startsWith(`${entry.relPath}/`))) {
-        nextEntries.delete(key);
-        store.tokens.set(key, (store.tokens.get(key) ?? 0) + 1);
-        if (store.snapshot.expanded.has(key) || displayed.has(key)) reload.push(key);
-      }
-    }
-  }
+  const reload = retargeted.length > 0 && nextEntries
+    ? invalidateRetargetedDirectories(store, nextEntries, retargeted, displayedDirectoryPaths(store))
+    : [];
 
   let nextLoading: Set<string> | null = null;
   for (const relPath of loadingDone) {
@@ -502,11 +543,7 @@ function flushRestoreBatch(
   for (const key of reload) void fetchDir(store, key);
 }
 
-async function fetchDirOnce(
-  store: FileTreeStore,
-  relPath: string,
-  clearLoadingIfIdle: () => boolean,
-): Promise<void> {
+async function fetchDirOnce(store: FileTreeStore, relPath: string): Promise<void> {
   const myToken = (store.tokens.get(relPath) ?? 0) + 1;
   store.tokens.set(relPath, myToken);
 
@@ -523,7 +560,7 @@ async function fetchDirOnce(
     store.borrowedDirs.delete(relPath);
     if (store.restoreQueue !== null && relPath !== ROOT_KEY) {
       store.pendingRestoreBatch.missing.delete(relPath);
-      store.pendingRestoreBatch.updates.set(relPath, list);
+      store.pendingRestoreBatch.updates.set(relPath, { list, token: myToken });
       scheduleRestoreBatchFlush(store);
       return;
     }
@@ -532,15 +569,8 @@ async function fetchDirOnce(
     if (relPath === ROOT_KEY) store.seeded = false;
     const prevList = store.snapshot.entries.get(relPath);
     if (prevList && entriesStructurallyEqual(prevList, list)) {
-      const loadingRemoved = clearLoadingIfIdle() && store.snapshot.loadingPaths.has(relPath);
-      if (loadErrorCleared || loadingRemoved) {
-        const nextLoading = loadingRemoved ? new Set(store.snapshot.loadingPaths) : undefined;
-        nextLoading?.delete(relPath);
-        store.snapshot = {
-          ...store.snapshot,
-          ...(loadErrorCleared ? { loadError: null } : {}),
-          ...(nextLoading ? { loadingPaths: nextLoading } : {}),
-        };
+      if (loadErrorCleared) {
+        store.snapshot = { ...store.snapshot, loadError: null };
         emit(store);
       }
       if (relPath === ROOT_KEY) {
@@ -557,23 +587,12 @@ async function fetchDirOnce(
     dropMissingDirectories(store, nextEntries, missing);
     const retargeted = (prevList ?? []).filter(old => old.symlinkTarget !== directoriesAndLinks.get(old.relPath)?.symlinkTarget);
     const displayed = retargeted.length ? displayedDirectoryPaths(store) : undefined;
-    const reload: string[] = [];
-    for (const key of nextEntries.keys()) {
-      if (retargeted.some(entry => key === entry.relPath || key.startsWith(`${entry.relPath}/`))) {
-        nextEntries.delete(key);
-        store.tokens.set(key, (store.tokens.get(key) ?? 0) + 1);
-        if (store.snapshot.expanded.has(key) || displayed?.has(key)) reload.push(key);
-      }
-    }
+    const reload = invalidateRetargetedDirectories(store, nextEntries, retargeted, displayed);
     nextEntries.set(relPath, list);
-    const loadingRemoved = clearLoadingIfIdle() && store.snapshot.loadingPaths.has(relPath);
-    const nextLoading = loadingRemoved ? new Set(store.snapshot.loadingPaths) : undefined;
-    nextLoading?.delete(relPath);
     store.snapshot = {
       ...store.snapshot,
       ...(loadErrorCleared ? { loadError: null } : {}),
       entries: nextEntries,
-      ...(nextLoading ? { loadingPaths: nextLoading } : {}),
     };
     emit(store);
     for (const entry of retargeted) {
@@ -594,33 +613,22 @@ async function fetchDirOnce(
         store.pendingRestoreBatch.updates.clear();
         store.pendingRestoreBatch.missing.clear();
       }
-      const loadingRemoved = clearLoadingIfIdle() && store.snapshot.loadingPaths.has(relPath);
-      const nextLoading = loadingRemoved ? new Set(store.snapshot.loadingPaths) : undefined;
-      nextLoading?.delete(relPath);
       store.snapshot = {
         ...store.snapshot,
         entries: seededEntries ? new Map() : store.snapshot.entries,
         loadError: isDeviceTooOldError(err) ? 'device-too-old' : 'load-failed',
-        ...(nextLoading ? { loadingPaths: nextLoading } : {}),
       };
       emit(store);
     } else if (/\b(?:ENOENT|ENOTDIR|NOT_FOUND)\b/.test(String((err as { code?: unknown })?.code) + ' ' + String(err))) {
       if (store.restoreQueue !== null) {
         store.pendingRestoreBatch.updates.delete(relPath);
-        store.pendingRestoreBatch.missing.add(relPath);
+        store.pendingRestoreBatch.missing.set(relPath, myToken);
         scheduleRestoreBatchFlush(store);
         return;
       }
       const entries = new Map(store.snapshot.entries);
       dropMissingDirectories(store, entries, new Set([relPath]));
-      const loadingRemoved = clearLoadingIfIdle() && store.snapshot.loadingPaths.has(relPath);
-      const nextLoading = loadingRemoved ? new Set(store.snapshot.loadingPaths) : undefined;
-      nextLoading?.delete(relPath);
-      store.snapshot = {
-        ...store.snapshot,
-        entries,
-        ...(nextLoading ? { loadingPaths: nextLoading } : {}),
-      };
+      store.snapshot = { ...store.snapshot, entries };
       emit(store);
     }
   }
@@ -665,7 +673,7 @@ function fetchDir(store: FileTreeStore, relPath: string): Promise<void> {
   refresh.promise = (async () => {
     do {
       refresh.trailing = false;
-      await fetchDirOnce(store, relPath, () => !refresh.trailing);
+      await fetchDirOnce(store, relPath);
     } while (refresh.trailing);
   })().finally(() => {
     if (store.inFlight.get(relPath) === refresh) {
