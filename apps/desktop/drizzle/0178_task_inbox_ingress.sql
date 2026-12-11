@@ -43,14 +43,56 @@ BEGIN
   DELETE FROM session_goals WHERE session_id = NEW.id;
   UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
     WHERE target_session_id = NEW.id AND phase = 'claimed';
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+    WHERE source GLOB 'im:*' AND phase = 'pending' AND CASE
+      WHEN json_valid(payload) THEN CASE
+        WHEN json_valid(json_extract(payload, '$[0].value')) THEN json_extract(json_extract(payload, '$[0].value'), '$.sessionId') = NEW.id
+        ELSE 0 END
+      ELSE 0 END;
   DELETE FROM agent_input_queue_snapshots WHERE session_id = NEW.id;
   UPDATE sessions SET title = '', summary = NULL, list_preview = NULL, list_preview_role = NULL,
     list_message_count = 0, codex_plan_json = NULL, sdk_session_id = NULL WHERE id = NEW.id;
 END;
 --> statement-breakpoint
+CREATE TRIGGER task_inbox_purge_pending_on_session_delete BEFORE DELETE ON sessions
+BEGIN
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+    WHERE target_session_id = OLD.id AND phase = 'claimed';
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+    WHERE source GLOB 'im:*' AND phase = 'pending' AND CASE
+      WHEN json_valid(payload) THEN CASE
+        WHEN json_valid(json_extract(payload, '$[0].value')) THEN json_extract(json_extract(payload, '$[0].value'), '$.sessionId') = OLD.id
+        ELSE 0 END
+      ELSE 0 END;
+END;
+--> statement-breakpoint
 CREATE TRIGGER `agent_input_queue_snapshots_reject_deleted_task` BEFORE INSERT ON `agent_input_queue_snapshots`
 WHEN (SELECT status FROM sessions WHERE id = NEW.session_id) = 'deleted'
 BEGIN SELECT RAISE(ABORT, 'Cannot write history to a deleted task'); END;
+--> statement-breakpoint
+CREATE TRIGGER task_inbox_pending_target_insert AFTER INSERT ON agent_input_queue_snapshots
+WHEN NEW.source GLOB 'im:*' AND NEW.phase = 'pending' AND CASE
+  WHEN json_valid(NEW.payload) THEN CASE
+    WHEN json_valid(json_extract(NEW.payload, '$[0].value')) THEN
+      json_type(json_extract(NEW.payload, '$[0].value'), '$.sessionId') = 'text'
+      AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), '$.sessionId') AND status IS NOT 'deleted')
+    ELSE 0 END
+  ELSE 0 END
+BEGIN
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]' WHERE rowid = NEW.rowid;
+END;
+--> statement-breakpoint
+CREATE TRIGGER task_inbox_pending_target_update AFTER UPDATE OF payload, phase ON agent_input_queue_snapshots
+WHEN NEW.source GLOB 'im:*' AND NEW.phase = 'pending' AND CASE
+  WHEN json_valid(NEW.payload) THEN CASE
+    WHEN json_valid(json_extract(NEW.payload, '$[0].value')) THEN
+      json_type(json_extract(NEW.payload, '$[0].value'), '$.sessionId') = 'text'
+      AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = json_extract(json_extract(NEW.payload, '$[0].value'), '$.sessionId') AND status IS NOT 'deleted')
+    ELSE 0 END
+  ELSE 0 END
+BEGIN
+  UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]' WHERE rowid = NEW.rowid;
+END;
 --> statement-breakpoint
 CREATE TRIGGER `task_inbox_snapshot_admit_insert` AFTER INSERT ON `agent_input_queue_snapshots`
 WHEN NEW.session_id IS NOT NULL AND EXISTS (

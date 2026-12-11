@@ -340,13 +340,14 @@ describe('persistent task inbox ingress', () => {
       await vi.waitFor(() => expect(process).toHaveBeenCalledTimes(1));
       expect(await inbox.admit({ ...first, messageId: 'second' })).toBe(true);
       expect(await inbox.admit({ ...first, messageId: 'other', scopeKey: 'feishu-topic:root:thread:chat', replyThread: { rootMessageId: 'root', threadId: 'thread', parentMessageId: 'parent' } })).toBe(true);
+      await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'other']))).toMatchObject({ phase: 'settled' }));
       expect(await inbox.cancelPending(first)).toBe(2);
       release();
       await vi.waitFor(async () => expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'first']))).toMatchObject({ phase: 'settled' }));
       inbox.close(); db.close(); db = connect(file);
       process.mockClear(); inbox = create();
       await inbox.restore();
-      expect(process.mock.calls.map(([event]) => event.messageId)).toEqual(['other']);
+      expect(process).not.toHaveBeenCalled();
     } finally { release(); inbox.close(); db.close(); rmSync(folder, { force: true, recursive: true }); }
   });
 
@@ -381,6 +382,26 @@ describe('persistent task inbox ingress', () => {
       db.close();
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+
+  it.each(['soft', 'hard'])('clears pending IM content bound to a %s deleted task and rejects late content', async mode => {
+    const db = connect(':memory:', true);
+    try {
+      db.sqlite.exec("INSERT INTO sessions(id,status) VALUES ('task','active'),('other','active')");
+      db.sqlite.exec('CREATE TABLE deleted_chat_vector_rows(rowid INTEGER); CREATE TABLE embedding_jobs(source TEXT, source_id TEXT); CREATE TABLE auto_review_projections(session_id TEXT, lead_id TEXT); CREATE TABLE mcp_app_view_states(session_id TEXT); CREATE TABLE subagent_runs(session_id TEXT); CREATE TABLE session_goals(session_id TEXT)');
+      for (const column of ['title TEXT', 'summary TEXT', 'list_preview TEXT', 'list_preview_role TEXT', 'list_message_count INTEGER', 'codex_plan_json TEXT', 'sdk_session_id TEXT']) db.sqlite.exec(`ALTER TABLE sessions ADD COLUMN ${column}`);
+      const inbox = getTaskInboxIngress();
+      const bound = await inbox.retain('im:discord', 'bound', 'binding', JSON.stringify({ sessionId: 'task', text: 'secret' }));
+      const other = await inbox.retain('im:discord', 'other', 'binding', JSON.stringify({ sessionId: 'other', text: 'keep' }));
+      const unbound = await inbox.retain('im:discord', 'unbound', 'binding', JSON.stringify({ text: 'keep' }));
+      db.sqlite.exec(mode === 'soft' ? "UPDATE sessions SET status = 'deleted' WHERE id = 'task'" : "DELETE FROM sessions WHERE id = 'task'");
+      expect(await inbox.read(bound.source, bound.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+      expect(await inbox.read(other.source, other.messageId)).toEqual(other);
+      expect(await inbox.read(unbound.source, unbound.messageId)).toEqual(unbound);
+      expect(await inbox.retain('im:discord', 'late', 'binding', JSON.stringify({ sessionId: 'task', text: 'late' }))).toMatchObject({ phase: 'settled', payload: '' });
+      await inbox.updatePayload(unbound, JSON.stringify({ sessionId: 'task', text: 'late update' }), () => {});
+      expect(await inbox.read(unbound.source, unbound.messageId)).toMatchObject({ phase: 'settled', payload: '' });
+    } finally { db.close(); }
   });
 
   it.each([false, true])('transfers claimed ingress ownership to an admitted task snapshot (update=%s)', async update => {
@@ -649,6 +670,37 @@ describe('persistent task inbox ingress', () => {
       expect(process).not.toHaveBeenCalled();
       expect(await getTaskInboxIngress().read(source, JSON.stringify(['bot', 'old']))).toMatchObject({ phase: 'settled', payload: '' });
     } finally { ingress.close(); db.close(); }
+  });
+
+  it('starts another IM lane while an earlier lane is still starting', async () => {
+    const db = connect(':memory:', true);
+    const started: string[] = [];
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const inbox = createDurableImInbox({ source: 'im:discord', channel: 'discord',
+      binding: () => ({ contextId: 'bot', ownerId: 'owner', authority: 'binding' }),
+      isInteractionReply: () => false,
+      groupAuthority: () => 'grant',
+      process: async event => {
+        started.push(event.messageId);
+        if (event.messageId === 'first') await blocked;
+        event.delivery!.accept();
+      },
+    });
+    const event = (senderId: string, messageId: string): IMMessageEvent => ({ channelName: 'discord', contextId: 'bot',
+      chatId: senderId, senderId, messageId, text: 'input', attachments: [], unsupported: [] });
+    try {
+      await inbox.admit(event('owner', 'first'));
+      await vi.waitFor(() => expect(started).toEqual(['first']));
+      await inbox.admit(event('owner', 'second'));
+      await inbox.admit(event('owner', 'third'));
+      await inbox.admit({ ...event('g/guild/channel', 'other'), chatId: 'channel', invoked: true,
+        speaker: { id: 'owner', name: 'Owner', isOwner: true } });
+      await vi.waitFor(() => expect(started).toContain('other'));
+      expect(started).not.toContain('second');
+      release();
+      await vi.waitFor(() => expect(started).toEqual(['first', 'other', 'second', 'third']));
+    } finally { release(); inbox.close(); db.close(); }
   });
 
   it('recovers group media and quoted context without blocking unrelated lanes or replaying revoked grants', async () => {

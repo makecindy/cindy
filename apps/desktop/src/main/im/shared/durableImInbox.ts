@@ -129,6 +129,9 @@ export function createDurableImInbox(options: {
   const readInbox = options.inbox ?? getTaskInboxIngress;
   let closed = false, requested = false;
   let running: Promise<void> | undefined;
+  const activeLanes = new Map<string, Promise<void>>();
+  const activeLaneMessages = new Map<string, Set<string>>();
+  const rescanLanes = new Set<string>();
   const activeInputs = new Map<string, () => void>();
   const resume = async () => { await drain().catch(retryDrain); };
   const wake = options.availability?.(resume) ?? new TaskEventInbox<TaskEvent>({
@@ -218,66 +221,102 @@ export function createDurableImInbox(options: {
     return sessionId ?? options.source;
   }
 
-  async function drain(): Promise<void> {
+  async function drain(waitForWork = true): Promise<void> {
     requested = true;
-    if (closed || running) return running;
+    if (closed) return;
+    if (running) {
+      await running;
+      if (!waitForWork) return;
+      await Promise.all(activeLanes.values());
+      if (requested && !closed) await drain();
+      return;
+    }
     const generation = captureImAccountGeneration();
     if (generation === null) { requested = false; return; }
+    const started: Promise<void>[] = [];
     const operation = runInImAccountGeneration(generation, async () => {
       while (requested && !closed) {
         requested = false;
         const binding = options.binding();
         if (!binding) return;
         const inbox = readInbox();
-        const blockedLanes = new Set<string>();
-        const queuedGuests = new Map<string, number>();
-        const positions = new Map<string, number>();
-        for (let row of await inbox.pending(options.source, true)) {
-          current(binding, generation);
+        const groups = new Map<string, InboxIngressRecord[]>();
+        for (const row of await inbox.pending(options.source, true)) {
           const input = decode(row);
-          if (!input || authority(input.event, binding) !== row.authority) {
-            await inbox.settleRecord(row, () => current(binding, generation));
+          const lane = input ? inputLane(input.event) : JSON.stringify(['invalid', row.messageId]);
+          const group = groups.get(lane) ?? [];
+          group.push(row);
+          groups.set(lane, group);
+        }
+        for (const [groupLane, rows] of groups) {
+          const active = activeLanes.get(groupLane);
+          if (active) {
+            if (rows.some(row => !activeLaneMessages.get(groupLane)?.has(row.messageId))) rescanLanes.add(groupLane);
+            started.push(active);
             continue;
           }
-          const lane = inputLane(input.event);
-          const check = () => {
-            current(binding, generation);
-            if (authority(input.event, binding) !== row.authority) throw new Error('IM lane authorization changed');
-          };
-          const guest = input.event.speaker?.isOwner === false;
-          const count = queuedGuests.get(lane) ?? 0;
-          if (row.phase === 'pending' && input.gatePending) {
-            check();
-            if (!await options.applyGate?.(input.event, createHash('sha256').update(JSON.stringify([row.authority, row.messageId])).digest('hex'))) {
-              await inbox.settleRecord(row, check);
-              continue;
+          activeLaneMessages.set(groupLane, new Set(rows.map(row => row.messageId)));
+          const task = runInImAccountGeneration(generation, async () => {
+              const blockedLanes = new Set<string>();
+              const queuedGuests = new Map<string, number>();
+              const positions = new Map<string, number>();
+              for (let row of rows) {
+              const latest = await inbox.read(row.source, row.messageId);
+              if (!latest || latest.phase !== row.phase || latest.payload !== row.payload || latest.authority !== row.authority) continue;
+              row = latest;
+              current(binding, generation);
+              const input = decode(row);
+              if (!input || authority(input.event, binding) !== row.authority) {
+                await inbox.settleRecord(row, () => current(binding, generation));
+                continue;
+              }
+              const lane = inputLane(input.event);
+              const check = () => {
+                current(binding, generation);
+                if (authority(input.event, binding) !== row.authority) throw new Error('IM lane authorization changed');
+              };
+              const guest = input.event.speaker?.isOwner === false;
+              const count = queuedGuests.get(lane) ?? 0;
+              if (row.phase === 'pending' && input.gatePending) {
+                check();
+                if (!await options.applyGate?.(input.event, createHash('sha256').update(JSON.stringify([row.authority, row.messageId])).digest('hex'))) {
+                  await inbox.settleRecord(row, check);
+                  continue;
+                }
+                const payload = JSON.stringify({ ...input, gatePending: false });
+                if (!await inbox.updatePayload(row, payload, check)) continue;
+                row = { ...row, payload };
+                input.gatePending = false;
+              }
+              if (row.phase === 'pending' && guest && count >= (options.guestQueueLimit?.(input.event) ?? Infinity)) {
+                await inbox.settleRecord(row, check);
+                continue;
+              }
+              if (blockedLanes.has(lane)) {
+                if (row.phase === 'pending') {
+                  if (guest) queuedGuests.set(lane, count + 1);
+                  const position = (positions.get(lane) ?? 0) + 1;
+                  positions.set(lane, position);
+                  await notifyQueued(inbox, row, position, check);
+                }
+                continue;
+              }
+              const blocked = await processRow(inbox, row, input, binding, generation);
+              if (blocked) {
+                blockedLanes.add(lane);
+                positions.set(lane, 1);
+                await notifyQueued(inbox, row, 1, check);
+                if (guest) queuedGuests.set(lane, count + 1);
+                wake.defer({ sessionId: blocked, clientId: options.source + ':' + lane, isCurrent: () => !closed && isImAccountGenerationCurrent(generation) });
+              }
             }
-            const payload = JSON.stringify({ ...input, gatePending: false });
-            if (!await inbox.updatePayload(row, payload, check)) continue;
-            row = { ...row, payload };
-            input.gatePending = false;
-          }
-          if (row.phase === 'pending' && guest && count >= (options.guestQueueLimit?.(input.event) ?? Infinity)) {
-            await inbox.settleRecord(row, check);
-            continue;
-          }
-          if (blockedLanes.has(lane)) {
-            if (row.phase === 'pending') {
-              if (guest) queuedGuests.set(lane, count + 1);
-              const position = (positions.get(lane) ?? 0) + 1;
-              positions.set(lane, position);
-              await notifyQueued(inbox, row, position, check);
-            }
-            continue;
-          }
-          const blocked = await processRow(inbox, row, input, binding, generation);
-          if (blocked) {
-            blockedLanes.add(lane);
-            positions.set(lane, 1);
-            await notifyQueued(inbox, row, 1, check);
-            if (guest) queuedGuests.set(lane, count + 1);
-            wake.defer({ sessionId: blocked, clientId: options.source + ':' + lane, isCurrent: () => !closed && isImAccountGenerationCurrent(generation) });
-          }
+          }).catch(retryDrain).finally(() => {
+            activeLanes.delete(groupLane);
+            activeLaneMessages.delete(groupLane);
+            if (rescanLanes.delete(groupLane) && !closed) requestDrain();
+          });
+          activeLanes.set(groupLane, task);
+          started.push(task);
         }
       }
     });
@@ -287,6 +326,7 @@ export function createDurableImInbox(options: {
       if (running === operation) running = undefined;
       if (requested && !closed) requestDrain();
     }
+    if (waitForWork) await Promise.all(started);
   }
   function retryDrain(): void {
     log.warn('durable IM inbox drain deferred');
@@ -294,7 +334,7 @@ export function createDurableImInbox(options: {
     if (closed || generation === null) return;
     wake.defer({ sessionId: options.source, clientId: options.source, isCurrent: () => !closed && isImAccountGenerationCurrent(generation) });
   }
-  function requestDrain(): void { void drain().catch(retryDrain); }
+  function requestDrain(): void { void drain(false).catch(retryDrain); }
 
   return {
     async admit(event: IMMessageEvent): Promise<boolean> {
