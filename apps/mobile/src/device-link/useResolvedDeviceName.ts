@@ -76,7 +76,7 @@ export function useResolvedDeviceName(options: {
     [resourceCacheRevision, userId],
   );
 
-  const knownDevices = useMemo(
+  const preferredDevices = useMemo(
     () => mergeDeviceNameSources(
       directorySnapshot?.devices,
       discovery?.stale ? null : discovery?.devices,
@@ -85,7 +85,6 @@ export function useResolvedDeviceName(options: {
       cachedIdentityDevices,
       sessionDeviceName && deviceId ? [{ deviceId, name: sessionDeviceName }] : null,
       routeDeviceName && deviceId ? [{ deviceId, name: routeDeviceName }] : null,
-      discovery?.stale ? discovery.devices : null,
     ),
     [
       cachedIdentityDevices,
@@ -98,14 +97,18 @@ export function useResolvedDeviceName(options: {
       sessionDeviceName,
     ],
   );
+  const knownDevices = useMemo(
+    () => discovery?.stale ? mergeDeviceNameSources(preferredDevices, discovery.devices) : preferredDevices,
+    [discovery, preferredDevices],
+  );
 
   const knownDeviceName = knownMobileDeviceName(deviceId, undefined, knownDevices);
-  const hasKnownName = Boolean(knownDeviceName);
+  const hasPreferredName = preferredDevices.some((device) => device.deviceId === deviceId && !!device.name);
   const hasDirectoryName = Boolean(knownMobileDeviceName(deviceId, undefined, directorySnapshot?.devices));
   const sharedPeer = Boolean(deviceId && isSharedTaskPeer(deviceId));
 
   useEffect(() => {
-    if (!deviceId || sharedPeer || hasKnownName) return;
+    if (!deviceId || sharedPeer || hasPreferredName) return;
     let active = true;
     void loadDeviceIdentityCache().then((cache) => {
       if (!active) return;
@@ -117,7 +120,7 @@ export function useResolvedDeviceName(options: {
       void readRemoteResourceSnapshot(userId).catch(() => undefined);
     }
     return () => { active = false; };
-  }, [accountGeneration, deviceId, hasKnownName, sharedPeer, userId]);
+  }, [accountGeneration, deviceId, hasPreferredName, sharedPeer, userId]);
 
   useEffect(() => {
     if (!deviceId || sharedPeer || hasDirectoryName || !readDeviceList || status !== 'online') return;

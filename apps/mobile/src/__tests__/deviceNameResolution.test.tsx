@@ -9,6 +9,7 @@ import { deviceDisplayName, knownMobileDeviceName, mergeDeviceNameSources } from
 import { getRecentTasks, rememberRecentTask } from '@/session/recentTasks';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { loadDeviceIdentityCache, type DeviceIdentityCache } from '@/device-link/deviceIdentityStore';
 
 const h = vi.hoisted(() => ({
   auth: { user: { id: 'user-1' } as { id: string } | null, accountGeneration: 1 },
@@ -112,9 +113,15 @@ describe('mobile device name resolution and cache hygiene', () => {
     ))).toBe('Saved name');
   });
 
-  it.each([false, true])('reconciles a cached name when the online directory response arrives later (stale: %s)', async stale => {
+  it.each([
+    { stale: false, diskFirst: true },
+    { stale: true, diskFirst: true },
+    { stale: false, diskFirst: false },
+    { stale: true, diskFirst: false },
+  ])('reconciles names in either arrival order (stale: $stale, disk first: $diskFirst)', async ({ stale, diskFirst }) => {
     const deviceId = 'mac-1';
-    h.identityCache.names[deviceId] = 'Cached Mac Studio';
+    const identity = Promise.withResolvers<DeviceIdentityCache>();
+    vi.mocked(loadDeviceIdentityCache).mockReturnValueOnce(identity.promise);
     const discovery = Promise.withResolvers<{ devices: DeviceView[]; stale: boolean }>();
     const readDeviceList = vi.fn(() => discovery.promise);
 
@@ -123,16 +130,28 @@ describe('mobile device name resolution and cache hygiene', () => {
       return createElement('span', null, deviceName);
     }
 
-    await act(async () => root.render(createElement(Probe)));
-    expect(host.textContent).toBe('Cached Mac Studio');
-    expect(readDeviceList).toHaveBeenCalledTimes(1);
-
-    await act(async () => discovery.resolve({
+    const finishIdentity = () => act(async () => identity.resolve({
+      names: { [deviceId]: 'Cached Mac Studio' }, nextOrder: 1, order: { [deviceId]: 0 },
+    }));
+    const finishDiscovery = () => act(async () => discovery.resolve({
       devices: [{ deviceId, name: 'Discovered Mac Studio', online: true, busy: false, remoteControlEnabled: true,
         isSelf: false, lastSeenAt: null, platform: 'darwin', appVersion: '1.0.0' }],
       stale,
     }));
+
+    await act(async () => root.render(createElement(Probe)));
+    expect(host.textContent).toBe('未命名电脑');
+    if (diskFirst) {
+      await finishIdentity();
+      expect(host.textContent).toBe('Cached Mac Studio');
+      await finishDiscovery();
+    } else {
+      await finishDiscovery();
+      expect(host.textContent).toBe('Discovered Mac Studio');
+      await finishIdentity();
+    }
     expect(host.textContent).toBe(stale ? 'Cached Mac Studio' : 'Discovered Mac Studio');
+    expect(loadDeviceIdentityCache).toHaveBeenCalledTimes(1);
     expect(readDeviceList).toHaveBeenCalledTimes(1);
   });
 
