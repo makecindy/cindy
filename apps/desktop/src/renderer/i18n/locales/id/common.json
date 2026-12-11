@@ -19633,6 +19633,7 @@
     },
     "turnChanges": {
       "title": "{{count}} berkas diubah",
+      "recordedTitle": "{{count}} berkas tercatat",
       "partialTitle": "Perubahan berkas pada pesan ini tidak tercatat lengkap",
       "review": "Tinjau",
       "undo": "Batalkan",
