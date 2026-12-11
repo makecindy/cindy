@@ -447,7 +447,7 @@
     "waitingForComputer": "等电脑连上后发送",
     "waitingForPrevious": "等待前一条消息",
     "waitingForNetwork": "等网络恢复后发送",
-    "queued": "排队中",
+    "queued": "已排队",
     "retryImage": "重新上传这张图片",
     "waitingMessage": "等待发送的消息：{{text}}"
   },

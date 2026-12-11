@@ -92,6 +92,7 @@ import {
   reconcileMobileOutboxDrafts,
 } from '@/session/mobileDurableOutbox';
 import { retainOutboxFile, durableOutboxUploadUri, removeOutboxFiles, outboxAttachmentNeedsLocalBytes } from '@/session/durableOutboxFiles';
+import { seedOutboxSessionHandoff } from '@/session/mobileOutboxSessionAdapter';
 import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHostSession, isDurableCreationDraft, isDurableOutboxHandedOff, isDurableOutboxSettled, isPendingHostCreation, isReturningOutboxCreationToEdit, observeDurableOutboxSending, type DurableCreationModelRouteIntent, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
@@ -6257,6 +6258,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           hint: presentation.hint,
         });
       });
+      const authoritativeQueuedClientIds = new Set<string>();
+      for (const item of [...inputProjection.pendingQueue, ...settlingItemsForRender]) {
+        if (remoteSessionStore.hasAuthoritativeQueuedItem(sessionId, item.clientId)) {
+          authoritativeQueuedClientIds.add(item.clientId);
+        }
+      }
       return buildPendingSendItems({
         queue: creationTask?.enteredWithAttachments
           ? inputProjection.pendingQueue.filter(item => item.clientId !== creationTask.firstMessageClientId
@@ -6267,6 +6274,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         outbox: outboxDisplayItems,
         hiddenClientIds: queueHiddenClientIds,
         sendingClientIds: sendingQueueBadgeClientIds,
+        authoritativeQueuedClientIds,
         editingClientId: queueEditing?.clientId ?? null,
         steeringClientIds: new Set(inputProjection.steeringQueueClientIds),
         presentationByClientId,
@@ -7186,6 +7194,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
           try {
+            if (!dispatchBlockedAtSend && currentSession.workingDir
+              && !currentSession.cacheSeeded && !currentSession.pendingLocalCreation) {
+              seedOutboxSessionHandoff({
+                accountKey: ownerAtSend.accountKey,
+                deviceId,
+                sessionId,
+                clientId: record.item.clientId,
+                connectionEpoch,
+                session: currentSession,
+              });
+            }
             await mobileDurableOutbox.add(record);
           } catch (error) {
             finishBackgroundSend?.();

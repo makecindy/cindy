@@ -263,20 +263,32 @@ export function MobileOutboxBridge() {
       knownProjection: (r) => {
         const epoch = connectionEpochFor(r.deviceId);
         const key = outboxSessionKey(r);
-        if (durableTasks.get(key) !== epoch) return undefined;
         let boundary = knownClearBoundaries.get(key);
+        const handedOffBoundary = boundary?.epoch === epoch
+          ? boundary.value
+          : peekOutboxSessionClearBoundary({
+              accountKey: owner.accountKey,
+              deviceId: r.deviceId,
+              sessionId: r.item.sessionId,
+              clientId: r.item.clientId,
+              connectionEpoch: epoch,
+            });
+        const storeProjection = remoteSessionStore.getSessionDeviceId(r.item.sessionId) === r.deviceId
+          ? remoteSessionStore.getInputProjection(r.item.sessionId)
+          : undefined;
+        const durableKnown = durableTasks.get(key) === epoch
+          || (storeProjection?.inputDeliveryVersion === 1
+            && (handedOffBoundary !== undefined || storeProjection.clearBoundaryMs !== undefined));
+        if (!durableKnown) return undefined;
         if (boundary?.epoch !== epoch) {
-          const handedOffBoundary = peekOutboxSessionClearBoundary({
-            accountKey: owner.accountKey,
-            deviceId: r.deviceId,
-            sessionId: r.item.sessionId,
-            clientId: r.item.clientId,
-            connectionEpoch: epoch,
-          });
-          if (handedOffBoundary === undefined) return undefined;
-          boundary = { epoch, value: handedOffBoundary };
+          const resolvedBoundary = handedOffBoundary !== undefined
+            ? handedOffBoundary
+            : storeProjection?.clearBoundaryMs;
+          if (resolvedBoundary === undefined) return undefined;
+          boundary = { epoch, value: resolvedBoundary };
           knownClearBoundaries.set(key, boundary);
         }
+        if (durableTasks.get(key) !== epoch) durableTasks.set(key, epoch);
         return {
           ...EMPTY_INPUT_PROJECTION,
           sessionId: r.item.sessionId,

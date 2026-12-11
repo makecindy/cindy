@@ -445,6 +445,7 @@ export interface BuildPendingSendItemsInput {
   outbox: readonly MobileOutboxDisplayItem[];
   hiddenClientIds: ReadonlySet<string>;
   sendingClientIds: ReadonlySet<string>;
+  authoritativeQueuedClientIds?: ReadonlySet<string>;
   editingClientId: string | null;
   steeringClientIds: ReadonlySet<string>;
   presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }>;
@@ -475,7 +476,9 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const agentText = pendingSendAgentText(item);
     const synthetic = pendingSendSyntheticKind(item, agentText) !== null;
     const replyQuote = item.persistedContent ? queuedMessageReplyQuote({ persistedContent: item.persistedContent }) : undefined;
-    const resolvedPhase = acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase;
+    const authoritativeAccepted = acceptedIds.has(item.clientId)
+      || (phase === 'settling' && input.authoritativeQueuedClientIds?.has(item.clientId) === true);
+    const resolvedPhase = authoritativeAccepted && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase;
     const outboxMatch = outboxByClientId.get(item.clientId);
     const carryAnchor = !unsent && outboxMatch !== undefined
       && (resolvedPhase === 'accepted' || resolvedPhase === 'settling' || Boolean(outboxMatch.historyAnchor));
@@ -601,9 +604,12 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const phase: MobilePendingSendPhase = input.editingClientId === item.clientId
       ? 'editing'
       : input.steeringClientIds.has(item.clientId)
-        || input.sendingClientIds.has(item.clientId)
         ? 'sending'
-        : 'queued';
+        : input.authoritativeQueuedClientIds?.has(item.clientId)
+          ? 'queued'
+          : input.sendingClientIds.has(item.clientId)
+            ? 'sending'
+            : 'queued';
     pushQueued(item, phase, visibleQueueIndex);
   });
   for (const item of input.outbox) pushOutbox(item);
