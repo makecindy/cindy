@@ -317,6 +317,7 @@ describe('NetworkRecoveryAutoResume', () => {
         attempt: 1,
         maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS,
       }),
+      expect.any(Number),
     );
 
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
@@ -326,6 +327,7 @@ describe('NetworkRecoveryAutoResume', () => {
       'session-2',
       t2,
       expect.objectContaining({ reason: NETWORK_RECOVERY_AUTO_RESUME_REASON }),
+      expect.any(Number),
     );
     expect(h.service.waitingCount).toBe(0);
     expect(h.activeTimers()).toHaveLength(0);
@@ -365,7 +367,7 @@ describe('NetworkRecoveryAutoResume', () => {
     h.service.notifyNetworkChanged('system-resume');
     await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     expect(h.deps.continueSession).toHaveBeenCalledTimes(1);
-    expect(h.deps.continueSession).toHaveBeenCalledWith('worker-one', one, expect.objectContaining({ sessionTotal: 0 }));
+    expect(h.deps.continueSession).toHaveBeenCalledWith('worker-one', one, expect.objectContaining({ sessionTotal: 0 }), expect.any(Number));
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
     expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
     expect(h.service.getRecoveryBudget('worker-two')?.onlineAttempts).toBe(0);
@@ -458,14 +460,14 @@ describe('NetworkRecoveryAutoResume', () => {
     remoteOnline = true;
     h.service.notifyRemoteDeviceOnline('peer');
     await h.advanceBy(500);
-    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything());
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything(), expect.any(Number));
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
     expect(h.service.getRecoveryBudget('local')?.onlineAttempts).toBe(0);
 
     asleep = false;
     h.service.notifyNetworkChanged('system-resume');
     await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
-    expect(h.deps.continueSession).toHaveBeenLastCalledWith('local', local, expect.anything());
+    expect(h.deps.continueSession).toHaveBeenLastCalledWith('local', local, expect.anything(), expect.any(Number));
   });
 
   it('uses the execution route to exempt restored remote waits classified as a network error', async () => {
@@ -481,7 +483,7 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(h.service.restore('local', local, budget)).toBe(true);
     expect(h.service.restore('remote', remote, budget)).toBe(true);
     await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
-    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything());
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('remote', remote, expect.anything(), expect.any(Number));
     expect(h.service.getRecoveryBudget('local')?.onlineAttempts).toBe(0);
   });
 
@@ -605,7 +607,7 @@ describe('NetworkRecoveryAutoResume', () => {
     peer = 'new-peer';
     h.service.notifyRemoteDeviceOnline('new-peer');
     await h.advanceBy(500);
-    expect(h.deps.continueSession).toHaveBeenCalledWith('shared', token, expect.objectContaining({ attempt: 1 }));
+    expect(h.deps.continueSession).toHaveBeenCalledWith('shared', token, expect.objectContaining({ attempt: 1 }), expect.any(Number));
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
   });
 
@@ -633,8 +635,8 @@ describe('NetworkRecoveryAutoResume', () => {
     await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
     expect(h.service.waitingCount).toBe(0);
     expect(h.deps.continueSession).toHaveBeenCalledTimes(2);
-    expect(h.deps.continueSession).toHaveBeenNthCalledWith(1, 'first', 1, expect.objectContaining({ attempt: 1 }));
-    expect(h.deps.continueSession).toHaveBeenNthCalledWith(2, 'second', 2, expect.objectContaining({ attempt: 1 }));
+    expect(h.deps.continueSession).toHaveBeenNthCalledWith(1, 'first', 1, expect.objectContaining({ attempt: 1 }), expect.any(Number));
+    expect(h.deps.continueSession).toHaveBeenNthCalledWith(2, 'second', 2, expect.objectContaining({ attempt: 1 }), expect.any(Number));
     expect(probe).toHaveBeenCalledOnce();
   });
 
@@ -659,10 +661,10 @@ describe('NetworkRecoveryAutoResume', () => {
     expect(probe).toHaveBeenCalledExactlyOnceWith(peer);
     expect(h.service.hasWaitingSession('shared')).toBe(true);
     expect(h.service.getRecoveryBudget('shared')?.onlineAttempts).toBe(0);
-    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('ordinary', 2, expect.objectContaining({ attempt: 1 }));
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('ordinary', 2, expect.objectContaining({ attempt: 1 }), expect.any(Number));
     await h.advanceBy(NETWORK_RECOVERY_PROBE_BACKOFF_MS[0]);
     expect(probe.mock.calls).toEqual([[peer], [peer]]);
-    expect(h.deps.continueSession).toHaveBeenLastCalledWith('shared', 1, expect.objectContaining({ attempt: 1 }));
+    expect(h.deps.continueSession).toHaveBeenLastCalledWith('shared', 1, expect.objectContaining({ attempt: 1 }), expect.any(Number));
   });
 
   it('does not reuse a successful probe after the share authorization changes before dispatch', async () => {
@@ -995,7 +997,7 @@ function createStartupNetworkWake(bindings: Record<string, unknown>): NetworkRec
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
   const helperStart = source.indexOf('async function resumeStartupScheduledContinuation(');
   const helperEnd = source.indexOf('async function resumeStartupInterruptedSessionNow(', helperStart);
-  const wakeStart = source.indexOf('  continueSession: async (sessionId, token, info)', source.indexOf('const networkRecoveryAutoResume ='));
+  const wakeStart = source.indexOf('  continueSession: async (sessionId, token, info, connectivityCheckedAt)', source.indexOf('const networkRecoveryAutoResume ='));
   const wakeEnd = source.indexOf('  log: (message, fields)', wakeStart);
   if (helperStart < 0 || helperEnd < 0 || wakeStart < 0 || wakeEnd < 0) throw new Error('Startup network wake wiring not found');
   const routeStart = source.indexOf('function remoteRunRecoveryRoute(');
@@ -1084,14 +1086,14 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     });
     const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
 
-    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
-    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
     expect(take).not.toHaveBeenCalled();
     expect(discardRemoteReadRecovery).not.toHaveBeenCalled();
     expect(continueAfterNetworkRecovery).not.toHaveBeenCalled();
 
     slept = false;
-    await expect(wake(sessionId, token, info)).resolves.toBe(wakeResult);
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe(wakeResult);
     expect(poll).toHaveBeenCalledTimes(2);
     expect(take).toHaveBeenCalledTimes(outcome === 'revoked' ? 0 : 1);
     expect(discardRemoteReadRecovery).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
@@ -1145,9 +1147,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     });
     const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
 
-    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
     expect(effects).toEqual([]);
-    await expect(wake(sessionId, token, info)).resolves.toBe('superseded');
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('superseded');
     expect(effects).toEqual(['messages', 'checkpoint', 'schedule', 'turn', 'take', 'release', 'discard']);
     expect(poll).toHaveBeenCalledTimes(2);
   });
@@ -1214,7 +1216,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       PROVIDER_SHARE_UNAVAILABLE_MESSAGE: unavailable, resolveRemoteAgentTargetWhenReady: refresh,
     });
     const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
-    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('capacity-wait');
     expect(refresh).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { retryDirectory: true });
     expect(take).not.toHaveBeenCalled();
     expect(dispatched).toHaveBeenCalledOnce();
@@ -1222,7 +1224,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     available = true;
     if (placement === 'changed native session') row.sdkSessionId = 'different-native-id';
     const unchanged = placement === 'same route';
-    await expect(wake(sessionId, token, info)).resolves.toBe(unchanged ? 'resumed' : 'no-progress');
+    await expect(wake(sessionId, token, info, Date.now())).resolves.toBe(unchanged ? 'resumed' : 'no-progress');
     if (!unchanged) {
       expect(take).not.toHaveBeenCalled();
       expect(dispatched).toHaveBeenCalledOnce();
@@ -1231,7 +1233,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       expect(dispatched).toHaveBeenLastCalledWith(
         expect.objectContaining({ content: CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT }), { ...run, sessionId },
       );
-      await expect(wake(sessionId, token, info)).resolves.toBe('superseded');
+      await expect(wake(sessionId, token, info, Date.now())).resolves.toBe('superseded');
       expect(dispatched).toHaveBeenCalledTimes(2);
       expect(take).toHaveBeenCalledOnce();
     }
@@ -1569,6 +1571,68 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
     },
   );
 
+  it.each(['ready', 'cancelled'] as const)('holds the ACP queue head through account verification: %s', async outcome => {
+    const sessionId = 'offline-acp';
+    const item = makeQueuedItem('original-input');
+    item.createOpts.agentKind = 'acp';
+    const sent = vi.fn();
+    const coordinator = new AgentInputCoordinator(createCoordinatorDeps({
+      sendToAgent: async (_id, _wire, _create, options) => {
+        await options.persistUserMessage?.onPersisted?.(options.signal);
+        sent();
+        return { kind: 'session-dispatch', source: 'test', dispatched: true };
+      },
+    }));
+    const now = Date.now();
+    const record: SavedNetworkRecoveryWait = {
+      id: 'acp-wait', sessionId, kind: 'queue-head', item, error: 'ETIMEDOUT', reason: 'network',
+      firstFailedAt: now, savedAt: now, expiresAt: now + NETWORK_RECOVERY_MAX_WAIT_MS, onlineAttempts: 0, route: 'local',
+    };
+    const root = mkdtempSync(join(tmpdir(), 'acp-recovery-'));
+    dirs.push(root);
+    const makeStore = () => createNetworkRecoveryStore({
+      filePath: () => join(root, 'waits.json'), scopeKey: () => 'owner',
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const store = makeStore();
+    expect(await store.save(record, () => true)).toBe(true);
+    const [restored] = makeStore().readAll();
+    expect(restored?.item.clientId).toBe(item.clientId);
+    const token = coordinator.restoreNetworkRecovery(sessionId, restored!, coordinator.getGeneration(sessionId))!;
+    expect(coordinator.armNetworkRecoveryWait(sessionId, token, record.expiresAt, 'network')).toBe(true);
+    const saved = new Map([[sessionId, { token, record }]]);
+    const take = vi.spyOn(store, 'take');
+    const probe = Promise.withResolvers<boolean>();
+    const entered = Promise.withResolvers<void>();
+    const check = vi.fn().mockResolvedValueOnce(false).mockImplementationOnce(() => { entered.resolve(); return probe.promise; });
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', agentInputCoordinatorHolder: coordinator, networkRecoverySuspended: false,
+      savedNetworkRecoveryWaits: saved, isSavedNetworkRecoveryWaitValid: async () => true,
+      pendingSchedulerAutoResumeRunBySession: new Map(), networkRecoveryStore: store,
+      isLocalSleepWait: () => true, isLocalSleepExecution, getSelfDeviceId: () => 'local',
+      readSubscriptionRuntimeSession: async () => ({ agentKind: 'acp', providerId: 'acp-plugin:test:harness' }),
+      checkBoundPluginAccountForNetworkRecovery: check,
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 3, sessionTotal: 0 } as const;
+    expect(await wake(sessionId, token, info, now)).toBe('capacity-wait');
+    const retry = wake(sessionId, token, info, now + 1);
+    await entered.promise;
+    expect(saved.get(sessionId)?.record.item.clientId).toBe('original-input');
+    expect(take).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
+    if (outcome === 'cancelled') coordinator.cancelNetworkRecoveryWait(sessionId, token);
+    probe.resolve(true);
+    expect(await retry).toBe(outcome === 'ready' ? 'resumed' : 'superseded');
+    if (outcome === 'ready') {
+      await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
+      expect(take).toHaveBeenCalledOnce();
+      expect(makeStore().readAll()).toEqual([]);
+    } else {
+      expect(sent).not.toHaveBeenCalled();
+      expect(take).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['scheduled', 'ordinary', 'cancelled'] as const)('wakes a startup wait via the scheduler only if it owns the turn: %s', async (mode) => {
     const sessionId = 'startup-task';
     const item = { ...makeQueuedItem('startup-continue'), originalSyntheticTrigger: 'continue' as const };
@@ -1622,10 +1686,10 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       networkRecoveryStore: { take }, resumeInterruptedScheduleRun: claim, log: { warn: vi.fn() },
     });
     const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: NETWORK_RECOVERY_MAX_ONLINE_ATTEMPTS, sessionTotal: 0 } as const;
-    expect(await wake(sessionId, token, info)).toBe('capacity-wait');
+    expect(await wake(sessionId, token, info, Date.now())).toBe('capacity-wait');
     expect(take).not.toHaveBeenCalled();
     schedulerReady = true;
-    expect(await wake(sessionId, token, info)).toBe('resumed');
+    expect(await wake(sessionId, token, info, Date.now())).toBe('resumed');
     expect(claim).toHaveBeenCalledOnce();
     expect(take).toHaveBeenCalledOnce();
     if (mode === 'cancelled') {
