@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   isDeterministicRemoteRefusalError,
   isScopedPeer,
+  isTransientPeerUnreachableError,
   parseSharedTaskPeer,
   sharedTaskHostPeer,
   startSharedTaskListPoller,
@@ -11,6 +12,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
+import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { remoteProjectsStore } from './remoteProjectsStore';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import {
@@ -21,6 +23,7 @@ import {
   leaveHiddenSharedTask,
   noteSharedTaskPeerPresenceDisabled,
   recordSharedTaskPeerRemoteDisabled,
+  recordSharedTaskPeerUnreachable,
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 import { forgetLegacySharedTaskCompletions } from './remoteSessionActivityStore';
@@ -35,8 +38,9 @@ export function notifySharedTaskMembershipChanged(): void {
 export function useSharedTaskTasks(): void {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
+  const waitingForAssignment = useIsSecondaryWindowWaitingForAssignment();
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || waitingForAssignment) return;
     let disposed = false;
     const owner = getDataOwnerGeneration();
     const currentOwner = () => !disposed && isDataOwnerGenerationCurrent(owner);
@@ -94,6 +98,8 @@ export function useSharedTaskTasks(): void {
             if (isDeterministicRemoteRefusalError(error)) {
               linked.delete(peer);
               recordSharedTaskPeerRemoteDisabled(peer);
+            } else if (isTransientPeerUnreachableError(error)) {
+              recordSharedTaskPeerUnreachable(peer);
             }
             remoteProjectsStore.markDeviceDisconnected(peer);
           }
@@ -156,5 +162,5 @@ export function useSharedTaskTasks(): void {
         resetRemoteDataOwnerPushFence(peer);
       }
     };
-  }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated]);
+  }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated, waitingForAssignment]);
 }

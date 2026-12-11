@@ -1,5 +1,6 @@
 import {
   isDeterministicRemoteRefusalError,
+  isTransientPeerUnreachableError,
   RemoteDisabledPeerCooldown,
   sharedTaskHostPeer,
   type SharedTaskListItem,
@@ -76,6 +77,10 @@ export function isSharedTaskPeerRemoteDisabledCoolingDown(peer: string): boolean
 
 export function recordSharedTaskPeerRemoteDisabled(peer: string): void {
   ensureCooldownOwnerScope().recordDisabled(peer);
+}
+
+export function recordSharedTaskPeerUnreachable(peer: string): void {
+  ensureCooldownOwnerScope().recordUnreachable(peer);
 }
 
 export function noteSharedTaskPeerPresenceDisabled(peer: string): void {
@@ -179,8 +184,9 @@ export function filterVisibleSharedTasks<Task extends SharedTaskListItem & { loc
         }
         return session;
       } catch (error) {
-        if (isCurrent() && isDeterministicRemoteRefusalError(error)) {
-          recordSharedTaskPeerRemoteDisabled(peer);
+        if (isCurrent()) {
+          if (isDeterministicRemoteRefusalError(error)) recordSharedTaskPeerRemoteDisabled(peer);
+          else if (isTransientPeerUnreachableError(error)) recordSharedTaskPeerUnreachable(peer);
         }
         throw error;
       }
