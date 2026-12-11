@@ -4078,7 +4078,7 @@ const serverDeps = {
         assertRemote?.();
         const held = inputQueue.profileHoldReason();
         if (held) throw holdError(held);
-        if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('[NOT_FOUND] Host account changed');
+        if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throwIpcError('NOT_FOUND', 'Host account changed');
       });
     };
   })(),

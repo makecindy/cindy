@@ -1386,12 +1386,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       const completion = deps.inboxCompletion;
       if (!completion) throwIpcError('INVALID_PARAMS', 'field not allowed in patch-meta: completeInbox');
-      const assertController = captureControllerAccess(source.controllerDeviceId, true);
+      const assertController = captureControllerAccess(source.controllerDeviceId, true, peer => {
+        if (!current()) throwIpcError('OWNER_CHANGED', 'Host account changed');
+        if (!controllerAllowed(peer)) throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+      });
       const holdGeneration = deps.profileHoldGeneration?.();
-      return completeHostInboxSession(sessionId, {
+      const result = await completeHostInboxSession(sessionId, {
         ...completion,
         assertAccess: () => {
-          assertCurrent();
           assertController();
           if (deps.profileHoldGeneration?.() !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed');
         },
@@ -1400,6 +1402,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         publish: event => deps.publish?.(event),
         schedules: deps.schedules,
       });
+      if (!result.ok && result.errorCode === 'OWNER_CHANGED') {
+        throwIpcError('OWNER_CHANGED', 'Host account changed before inbox completion');
+      }
+      return result;
     }
     for (const key of Object.keys(raw)) {
       if (!REMOTE_EDITABLE_META.has(key)) throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${key}`);

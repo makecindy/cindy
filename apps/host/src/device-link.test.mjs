@@ -1,4 +1,5 @@
 import { holdError, releaseFailure } from './agent/profile-hold.ts';
+import { createHostSessionUpdate } from './agent/session-update.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -660,18 +661,27 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (route === `/conversations/${groupId}/messages?limit=100`) return groupMessages;
     assert.fail(`unexpected group route ${route}`);
   };
+  let beforeInboxPatch = () => {};
+  let afterInboxPatch = () => {};
+  const updateInboxSession = createHostSessionUpdate({
+    isBusyForArchive: () => false,
+    restoreTaskToActive: cannotRun,
+    persistSessionFields: cannotRun,
+    publish(event) { hub.publish(event); afterInboxPatch(); },
+    onPinned: cannotRun,
+    setModel: cannotRun,
+    move: {
+      lookupSessionWorktreeBinding: cannotRun,
+      closeIdleSessionForMove: cannotRun,
+      broadcastRecentWorkdirsChanged: cannotRun,
+    },
+  });
   const hostOptions = { profileDir: profile, worktree: worktreeLifecycle, version: 'test', getWsUrl: () => url,
     inboxCompletion: {
       waitForError: async () => {},
-      async patch(id, patch, assertCommit) {
-        assertCommit();
-        if ('inboxHandled' in patch) {
-          const now = Date.now();
-          sqlite.prepare('UPDATE sessions SET inbox_handled_at = ? WHERE id = ?').run(now, id);
-          return { id, status: 'active', inboxHandledAt: new Date(now).toISOString() };
-        }
-        sqlite.prepare('UPDATE sessions SET status = ? WHERE id = ?').run(patch.status, id);
-        return { id, status: patch.status };
+      patch(id, patch, assertCommit) {
+        beforeInboxPatch();
+        return updateInboxSession(id, patch, undefined, assertCommit);
       },
     },
     readMachineStatus: () => assert.fail('Session status must not query machine status'),
@@ -1794,7 +1804,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(badField.ok, false);
   await t.test('routes inbox completion to the owning Node Host and dismisses persisted alerts', async t => {
     const sessionId = 'inbox-completion-fixture';
-    sqlite.prepare("INSERT INTO sessions (id, title, status, source, pinned_at, created_at, updated_at) VALUES (?, ?, 'active', 'desktop', 1, 1, 1)")
+    sqlite.prepare("INSERT INTO sessions (id, title, status, source, pinned_at, last_activity_at, inbox_handled_at, created_at, updated_at) VALUES (?, ?, 'active', 'desktop', 1, 20, 10, 1, 1)")
       .run(sessionId, 'Inbox task');
     sqlite.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'error', ?, ?)")
       .run('inbox-error', 'inbox-error-client', sessionId, JSON.stringify({ message: 'Fixture failure' }), Date.now());
@@ -1803,20 +1813,53 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       sqlite.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
     });
     const invoke = patch => clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: [sessionId, patch] });
+    const handledAt = () => sqlite.prepare('SELECT inbox_handled_at FROM sessions WHERE id = ?').get(sessionId).inbox_handled_at;
+    const dismissed = () => sqlite.prepare("SELECT json_extract(content, '$.dismissed') AS dismissed FROM messages WHERE id = 'inbox-error'").get().dismissed;
+    const complete = () => invoke({ completeInbox: true });
     assert.equal((await invoke({ completeInbox: true, status: 'archived' })).ok, false);
     held = projectHold;
     try {
-      assert.equal((await invoke({ completeInbox: true })).ok, false);
-      assert.deepEqual(sqlite.prepare('SELECT inbox_handled_at FROM sessions WHERE id = ?').get(sessionId), { inbox_handled_at: null });
+      const reply = await complete();
+      assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+      assert.equal(handledAt(), 10);
     } finally {
       held = null;
     }
-    const reply = await invoke({ completeInbox: true });
+    await t.test('keeps new activity and the alert pending when the snapshot is stale', async () => {
+      beforeInboxPatch = () => sqlite.prepare('UPDATE sessions SET last_activity_at = 30 WHERE id = ?').run(sessionId);
+      try {
+        const reply = await complete();
+        assert.equal(reply.result?.errorCode, 'PRECONDITION_FAILED', JSON.stringify(reply));
+        assert.match(reply.result.message, /Inbox activity changed/);
+        assert.equal(handledAt(), 10);
+        assert.equal(dismissed(), null);
+      } finally { beforeInboxPatch = () => {}; }
+    });
+    await t.test('distinguishes account changes before and after the write', async () => {
+      let endBoundary;
+      beforeInboxPatch = () => { endBoundary = beginAppSessionBoundary(); };
+      try {
+        const reply = await complete();
+        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[OWNER_CHANGED] Host account changed before inbox completion' } });
+        assert.equal(handledAt(), 10);
+        assert.equal(dismissed(), null);
+      } finally { endBoundary?.(); beforeInboxPatch = () => {}; }
+
+      endBoundary = undefined;
+      afterInboxPatch = () => { endBoundary = beginAppSessionBoundary(); };
+      try {
+        const reply = await complete();
+        assert.deepEqual(reply, { ok: false, error: { code: 'IPC_ERROR', message: '[NOT_FOUND] Host account changed' } });
+        assert.ok(handledAt() > 30);
+        assert.equal(dismissed(), null);
+      } finally { endBoundary?.(); afterInboxPatch = () => {}; }
+    });
+    const reply = await complete();
     assert.equal(reply.ok, true, JSON.stringify(reply));
     assert.equal(reply.result.ok, true, JSON.stringify(reply));
     assert.equal(reply.result.changed[0].mode, 'handled');
     assert.equal(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId).status, 'active');
-    assert.equal(sqlite.prepare("SELECT json_extract(content, '$.dismissed') AS dismissed FROM messages WHERE id = 'inbox-error'").get().dismissed, 1);
+    assert.equal(dismissed(), 1);
   });
   const badDiscard = await clients[0].invoke('host', { channel: 'local-db:sessions:patch-meta', args: ['task', { status: 'archived', discardWorktreeChanges: true }] });
   assert.equal(badDiscard.ok, false);

@@ -165,6 +165,9 @@ export function createRemoteSessionsCompleter(deps: RemoteInvokeDeps) {
         );
         assertCurrent();
         if (!reply.ok) {
+          if (reply.error.code === 'IPC_ERROR' && reply.error.message === '[OWNER_CHANGED] Host account changed before inbox completion') {
+            return fail(index, { errorCode: 'OWNER_CHANGED', message: '目标电脑已切换账号，当前项及后续项未执行。' });
+          }
           if (reply.error.message.includes('field not allowed in patch-meta: completeInbox')) {
             return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持完成任务。' });
           }
