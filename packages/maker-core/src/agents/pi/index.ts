@@ -6173,7 +6173,7 @@ export class PiAgent extends BaseAgent {
       aliases: ReturnType<typeof nativeProviderAdapterAliases> = [],
       toolRequest?: { method: string; args: unknown[] },
       mcpSync?: PiExtraSpawnConfig['mcpBridge'],
-    ): Promise<{ ok: boolean; code?: string; toolCatalog?: unknown }> => {
+    ): Promise<{ ok: boolean; code?: string; toolCatalog?: unknown; failedServers?: string[] }> => {
       const commands = await proc.request({ type: 'get_commands' });
       const entries = (commands.data as { commands?: Array<{ name?: unknown; source?: unknown }> } | undefined)?.commands;
       if (!commands.success || !entries?.some((entry) =>
@@ -6196,7 +6196,14 @@ export class PiAgent extends BaseAgent {
         const receipt = await ack;
         if (!receipt.ok) return receipt;
         if (operation === 'tool-catalog') return { ok: true, toolCatalog: receipt.settings };
-        if (operation === 'mcp-sync') return { ok: true };
+        if (operation === 'mcp-sync') {
+          const failedServers = Array.isArray((receipt.settings as { failedServers?: unknown } | undefined)?.failedServers)
+            ? ((receipt.settings as { failedServers: unknown[] }).failedServers).filter(
+                (name): name is string => typeof name === 'string' && name.length > 0,
+              )
+            : [];
+          return { ok: true, failedServers };
+        }
         const settings = parsePiNativeRuntimeSettings(receipt.settings);
         if (!settings) return { ok: false, code: 'INVALID_SETTINGS' };
         liveRuntimeSettings = settings;
@@ -7016,59 +7023,77 @@ export class PiAgent extends BaseAgent {
           try { nextExtra.closeSessionInstance?.(); } catch {}
           try { nextExtra.disposeSessionCtx?.(); } catch {}
         };
-        if (closed || piProcessExited || proc.isClosed) {
-          discardNext();
-          return { status: 'unsupported' };
-        }
-        if (syncOpts?.signal?.aborted) {
-          discardNext();
-          return { status: 'requires-recycle' };
-        }
-        const receipt = await queryNativeRuntime(
-          'mcp-sync',
-          nextEnv,
-          [],
-          undefined,
-          nextBridge ?? { token: '', servers: [] },
-        );
-        if (!receipt.ok || closed || piProcessExited || proc.isClosed) {
-          discardNext();
-          return { status: 'requires-recycle' };
-        }
-        const prevClose = closeSessionInstance;
-        const prevDispose = disposeSessionCtx;
-        closeSessionInstance = nextExtra.closeSessionInstance;
-        disposeSessionCtx = nextExtra.disposeSessionCtx;
-        sessionInstanceClosed = false;
-        mcpBridge = nextBridge;
-        mcpEnv = nextEnv;
-        appliedMcpFingerprints = buildBridgeMcpFingerprints(
-          nextBridge?.servers ?? [],
-          nextBridge?.token ?? '',
-          nextEnv,
-          collectPiProviderFingerprints(nextVendorOptions),
-        );
-        appliedBotMemoryFacade = nextBridge?.botMemoryFacade === true;
-        registeredMcpServerNames.clear();
-        for (const server of nextBridge?.servers ?? []) {
-          if (typeof server.name === 'string' && server.name.length > 0) {
-            registeredMcpServerNames.add(server.name);
+        let committed = false;
+        try {
+          if (closed || piProcessExited || proc.isClosed) {
+            return { status: 'unsupported' };
           }
+          if (syncOpts?.signal?.aborted) {
+            return { status: 'unchanged' };
+          }
+          const receipt = await queryNativeRuntime(
+            'mcp-sync',
+            nextEnv,
+            [],
+            undefined,
+            nextBridge ?? { token: '', servers: [] },
+          );
+          if (!receipt.ok || closed || piProcessExited || proc.isClosed) {
+            return { status: 'requires-recycle' };
+          }
+          const failedNames = new Set(receipt.failedServers ?? []);
+          const nextAppliedFingerprints = buildBridgeMcpFingerprints(
+            nextBridge?.servers ?? [],
+            nextBridge?.token ?? '',
+            nextEnv,
+            collectPiProviderFingerprints(nextVendorOptions),
+          );
+          for (const failedName of failedNames) {
+            nextAppliedFingerprints.delete(failedName);
+          }
+          const prevClose = closeSessionInstance;
+          const prevDispose = disposeSessionCtx;
+          closeSessionInstance = nextExtra.closeSessionInstance;
+          disposeSessionCtx = nextExtra.disposeSessionCtx;
+          committed = true;
+          sessionInstanceClosed = false;
+          mcpBridge = nextBridge;
+          mcpEnv = nextEnv;
+          appliedMcpFingerprints = nextAppliedFingerprints;
+          appliedBotMemoryFacade = nextBridge?.botMemoryFacade === true;
+          registeredMcpServerNames.clear();
+          for (const server of nextBridge?.servers ?? []) {
+            if (typeof server.name === 'string' && server.name.length > 0 && !failedNames.has(server.name)) {
+              registeredMcpServerNames.add(server.name);
+            }
+          }
+          if (Array.isArray(nextVendorOptions.cindyRuntimeMcpServerNames)) {
+            mutableVendorOptions.cindyRuntimeMcpServerNames = nextVendorOptions.cindyRuntimeMcpServerNames.filter(
+              (name): name is string => typeof name === 'string' && !failedNames.has(name),
+            );
+          }
+          if (Array.isArray(nextVendorOptions.__cindyDisabledBuiltinPluginIds)) {
+            mutableVendorOptions.__cindyDisabledBuiltinPluginIds = nextVendorOptions.__cindyDisabledBuiltinPluginIds;
+          }
+          try { prevClose?.(); } catch {}
+          try { prevDispose?.(); } catch {}
+          const effectiveAdded = diff.added.filter((name) => !failedNames.has(name));
+          const effectiveRemoved = diff.removed.filter((name) => !failedNames.has(name));
+          const effectiveUpdated = diff.updated.filter((name) => !failedNames.has(name));
+          if (effectiveAdded.length === 0 && effectiveRemoved.length === 0 && effectiveUpdated.length === 0) {
+            return { status: 'unchanged' };
+          }
+          return {
+            status: 'synced',
+            added: effectiveAdded,
+            removed: effectiveRemoved,
+            updated: effectiveUpdated,
+          };
+        } catch {
+          return { status: 'requires-recycle' };
+        } finally {
+          if (!committed) discardNext();
         }
-        if (Array.isArray(nextVendorOptions.cindyRuntimeMcpServerNames)) {
-          mutableVendorOptions.cindyRuntimeMcpServerNames = nextVendorOptions.cindyRuntimeMcpServerNames;
-        }
-        if (Array.isArray(nextVendorOptions.__cindyDisabledBuiltinPluginIds)) {
-          mutableVendorOptions.__cindyDisabledBuiltinPluginIds = nextVendorOptions.__cindyDisabledBuiltinPluginIds;
-        }
-        try { prevClose?.(); } catch {}
-        try { prevDispose?.(); } catch {}
-        return {
-          status: 'synced',
-          added: diff.added,
-          removed: diff.removed,
-          updated: diff.updated,
-        };
       },
       disabledSkillPaths: disabledSkillSnapshot,
       hasProjectResourceDrift() {

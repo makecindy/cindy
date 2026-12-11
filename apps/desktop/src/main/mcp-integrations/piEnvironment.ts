@@ -67,7 +67,7 @@ function providersChanged(providers: McpProvider[]): boolean {
       || (provider instanceof CustomMcpProvider && provider !== providers[index])));
 }
 const generations = new Set<StartedPiBridge>();
-const activeInstanceTokens = new WeakMap<CodexHttpBridge, Map<string, symbol>>();
+const activeInstanceTokens = new WeakMap<CodexHttpBridge, Map<string, symbol[]>>();
 let environmentShuttingDown = false;
 const PI_BRIDGE_SESSION_KEY = randomBytes(32);
 const REMOTE_MCP_STARTUP_TIMEOUT_MS = 10_000;
@@ -294,25 +294,33 @@ async function getPiExtraSpawnConfig(
   };
   let instanceTokens = activeInstanceTokens.get(bridge);
   if (!instanceTokens) {
-    instanceTokens = new Map<string, symbol>();
+    instanceTokens = new Map<string, symbol[]>();
     activeInstanceTokens.set(bridge, instanceTokens);
   }
   const instanceRegistrationToken = sessionCtx?.sessionInstanceId ? Symbol('pi-instance') : undefined;
   if (sessionCtx?.sessionInstanceId && instanceRegistrationToken) {
-    instanceTokens.set(sessionCtx.sessionInstanceId, instanceRegistrationToken);
+    const existing = instanceTokens.get(sessionCtx.sessionInstanceId);
+    if (existing) existing.push(instanceRegistrationToken);
+    else instanceTokens.set(sessionCtx.sessionInstanceId, [instanceRegistrationToken]);
   }
-  const closeOwnedSessionInstance = (): void => {
+  const releaseInstanceRegistrationToken = (closeIfLast: boolean): void => {
     if (!sessionCtx?.sessionInstanceId || !instanceRegistrationToken) return;
-    if (instanceTokens!.get(sessionCtx.sessionInstanceId) !== instanceRegistrationToken) return;
+    const tokens = instanceTokens!.get(sessionCtx.sessionInstanceId);
+    if (!tokens) return;
+    const index = tokens.lastIndexOf(instanceRegistrationToken);
+    if (index < 0) return;
+    tokens.splice(index, 1);
+    if (tokens.length > 0) return;
     instanceTokens!.delete(sessionCtx.sessionInstanceId);
-    bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+    if (closeIfLast) bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+  };
+  const closeOwnedSessionInstance = (): void => {
+    releaseInstanceRegistrationToken(true);
   };
   try {
     bridge.registerSessionCtx(sessionId, liziCtx);
   } catch (error) {
-    if (sessionCtx?.sessionInstanceId && instanceTokens.get(sessionCtx.sessionInstanceId) === instanceRegistrationToken) {
-      instanceTokens.delete(sessionCtx.sessionInstanceId);
-    }
+    releaseInstanceRegistrationToken(false);
     disposeLease();
     throw error;
   }
@@ -320,9 +328,7 @@ async function getPiExtraSpawnConfig(
   try {
     tokenGeneration = bridge.registerSessionToken(sessionId, sessionToken);
   } catch (error) {
-    if (sessionCtx?.sessionInstanceId && instanceTokens.get(sessionCtx.sessionInstanceId) === instanceRegistrationToken) {
-      instanceTokens.delete(sessionCtx.sessionInstanceId);
-    }
+    releaseInstanceRegistrationToken(false);
     bridge.unregisterSessionCtx(sessionId, liziCtx);
     disposeLease();
     throw error;
@@ -384,9 +390,7 @@ async function getPiExtraSpawnConfig(
     };
   } catch (err) {
     receiptRecorder?.dispose();
-    if (sessionCtx?.sessionInstanceId && instanceTokens.get(sessionCtx.sessionInstanceId) === instanceRegistrationToken) {
-      instanceTokens.delete(sessionCtx.sessionInstanceId);
-    }
+    releaseInstanceRegistrationToken(false);
     bridge.unregisterSessionCtx(sessionId, liziCtx);
     bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
     disposeLease();

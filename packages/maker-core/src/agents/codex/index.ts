@@ -5267,7 +5267,7 @@ assertRouteCurrent();
       }
       return out;
     };
-    const readSessionMcpConfig = (): Record<string, unknown> => {
+    const readSessionMcpConfig = (vendorOptionsOverride?: Record<string, unknown>): Record<string, unknown> => {
       const client = opts[LOCAL_AGENT_CLIENT];
       if (client) return {
         [`mcp_servers.${client.mcpName ?? 'client'}.url`]: client.url,
@@ -5277,7 +5277,7 @@ assertRouteCurrent();
       };
       if (hosted) return readHostedMcpConfig();
       const config = host.getSessionMcpConfig(opts.sessionInstanceId, {
-        vendorOptions: vo,
+        vendorOptions: vendorOptionsOverride ?? vo,
         workingDir: opts.workingDir,
       });
       if (opts.remoteHostId && opts.botRuntimeProfile?.mcpPolicy
@@ -5603,6 +5603,7 @@ assertRouteCurrent();
     const registerCodexMcpContext = (
       threadId: string,
       mcpCallerKind: 'root' | 'descendant',
+      contextOpts?: { refreshDisabledPolicy?: boolean },
     ): void => {
       if (!textOnlyPolicyCleanups.has(threadId) && !opts.remoteHostId && host.isCodexProxyActive()
         && this.deps.registerCodexTextOnlyPolicy) {
@@ -5622,6 +5623,7 @@ assertRouteCurrent();
           ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
           ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
           vendorOptions: vo,
+          ...(contextOpts?.refreshDisabledPolicy ? { refreshDisabledPolicy: true } : {}),
         });
         log.debug('codex MCP thread context registered', {
           threadId: prefixId(threadId),
@@ -5661,9 +5663,9 @@ assertRouteCurrent();
       }
     };
     const descendantMcpThreadIds = new Set<string>();
-    const registerRootCodexMcpContext = (): void => {
+    const registerRootCodexMcpContext = (contextOpts?: { refreshDisabledPolicy?: boolean }): void => {
       descendantMcpThreadIds.delete(threadId);
-      registerCodexMcpContext(threadId, 'root');
+      registerCodexMcpContext(threadId, 'root', contextOpts);
       registeredRootCodexThreadId = threadId;
     };
     const registerDescendantCodexMcpContext = (descendantThreadId: string): void => {
@@ -6725,6 +6727,18 @@ assertRouteCurrent();
       );
     };
     const startupHostMcpProvidersFingerprint = computeCodexHostProvidersFingerprint();
+    const normalizeDisabledPluginIds = (value: unknown): string[] | null => (
+      Array.isArray(value)
+        ? [...new Set(value.filter((id): id is string => typeof id === 'string' && id.length > 0))].sort()
+        : null
+    );
+    let appliedDisabledBuiltinPluginIds: string[] | null =
+      normalizeDisabledPluginIds(vo.__cindyDisabledBuiltinPluginIds)
+      ?? (!isolatedBotProfile(opts.botRuntimeProfile)
+        && !Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
+        && typeof this.deps.resolveDisabledBuiltinPluginIds === 'function'
+        ? normalizeDisabledPluginIds(this.deps.resolveDisabledBuiltinPluginIds(opts.workingDir))
+        : null);
     let appliedSessionMcpFingerprints = new Map<string, string>();
     const logStartupContextFootprint = (config: ThreadStartParams['config']) => {
       appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(config ?? {});
@@ -13748,37 +13762,75 @@ assertRouteCurrent();
         if (computeCodexHostProvidersFingerprint() !== startupHostMcpProvidersFingerprint) {
           return { status: 'requires-recycle' };
         }
-        const restoreDisabledPolicy = !isolatedBotProfile(opts.botRuntimeProfile)
+        const canRefreshBuiltinPlugins = !isolatedBotProfile(opts.botRuntimeProfile)
           && !Array.isArray(vo.__cindyAllowedBuiltinPluginIds)
-          && Object.prototype.hasOwnProperty.call(vo, '__cindyDisabledBuiltinPluginIds')
-          ? vo.__cindyDisabledBuiltinPluginIds
-          : undefined;
-        if (restoreDisabledPolicy !== undefined) {
-          delete vo.__cindyDisabledBuiltinPluginIds;
-        }
-        const nextConfig = currentThreadWorkspaceConfig().config ?? {};
+          && typeof this.deps.resolveDisabledBuiltinPluginIds === 'function';
+        const nextDisabledBuiltinPluginIds = canRefreshBuiltinPlugins
+          ? normalizeDisabledPluginIds(this.deps.resolveDisabledBuiltinPluginIds!(opts.workingDir)) ?? []
+          : null;
+        const prevDisabledSet = new Set(appliedDisabledBuiltinPluginIds ?? []);
+        const nextDisabledSet = new Set(nextDisabledBuiltinPluginIds ?? []);
+        const newlyEnabledPluginIds = nextDisabledBuiltinPluginIds !== null
+          ? [...prevDisabledSet].filter((id) => !nextDisabledSet.has(id)).sort()
+          : [];
+        const newlyDisabledPluginIds = nextDisabledBuiltinPluginIds !== null
+          ? [...nextDisabledSet].filter((id) => !prevDisabledSet.has(id)).sort()
+          : [];
+        const disabledPolicyChanged = nextDisabledBuiltinPluginIds !== null
+          && (newlyEnabledPluginIds.length > 0 || newlyDisabledPluginIds.length > 0);
+        const probeVendorOptions = disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null
+          ? { ...vo, __cindyDisabledBuiltinPluginIds: nextDisabledBuiltinPluginIds }
+          : vo;
+        const nextConfig = {
+          ...(hardReadOnly ? {} : readSessionMcpConfig(probeVendorOptions)),
+          ...capabilityRoutingConfig,
+          ...customProviderThreadConfig,
+        };
         const nextFingerprints = extractCodexSessionMcpFingerprints(nextConfig);
         const diff = diffMcpFingerprints(appliedSessionMcpFingerprints, nextFingerprints);
-        if (!diff.changed) {
-          if (restoreDisabledPolicy !== undefined) {
-            vo.__cindyDisabledBuiltinPluginIds = restoreDisabledPolicy;
-          }
+        if (!diff.changed && !disabledPolicyChanged) {
           return { status: 'unchanged' };
+        }
+        const applyBridgeDisabledPolicy = (): void => {
+          if (!disabledPolicyChanged || nextDisabledBuiltinPluginIds === null) return;
+          vo.__cindyDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+          appliedDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
+          registerRootCodexMcpContext({ refreshDisabledPolicy: true });
+          for (const descendantThreadId of descendantMcpThreadIds) {
+            registerCodexMcpContext(descendantThreadId, 'descendant', { refreshDisabledPolicy: true });
+          }
+        };
+        if (!diff.changed) {
+          applyBridgeDisabledPolicy();
+          return {
+            status: 'synced',
+            added: newlyEnabledPluginIds,
+            removed: newlyDisabledPluginIds,
+            updated: [],
+          };
         }
         if (manualCompact || !threadMayHaveRollout) {
           return { status: 'requires-recycle' };
+        }
+        const hadPrevDisabledPolicy = Object.prototype.hasOwnProperty.call(vo, '__cindyDisabledBuiltinPluginIds');
+        const prevDisabledPolicy = vo.__cindyDisabledBuiltinPluginIds;
+        if (disabledPolicyChanged && nextDisabledBuiltinPluginIds !== null) {
+          vo.__cindyDisabledBuiltinPluginIds = nextDisabledBuiltinPluginIds;
         }
         try {
           const refresh = ensureContextLimitForNextTurn(syncOpts?.signal, true, false);
           if (refresh) await refresh;
         } catch {
+          if (hadPrevDisabledPolicy) vo.__cindyDisabledBuiltinPluginIds = prevDisabledPolicy;
+          else delete vo.__cindyDisabledBuiltinPluginIds;
           return { status: 'requires-recycle' };
         }
         appliedSessionMcpFingerprints = nextFingerprints;
+        applyBridgeDisabledPolicy();
         return {
           status: 'synced',
-          added: diff.added,
-          removed: diff.removed,
+          added: [...new Set([...diff.added, ...newlyEnabledPluginIds])],
+          removed: [...new Set([...diff.removed, ...newlyDisabledPluginIds])],
           updated: diff.updated,
         };
       },

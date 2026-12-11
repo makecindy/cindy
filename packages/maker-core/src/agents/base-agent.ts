@@ -99,6 +99,7 @@ export interface CodexMcpThreadContextArgs {
   memoryEnabled?: boolean;
   remoteHostId?: string;
   vendorOptions: Record<string, unknown>;
+  refreshDisabledPolicy?: boolean;
 }
 
 export interface McpToolApprovalContext {
@@ -836,6 +837,7 @@ export interface AgentDeps {
   ) => Promise<T>;
   registerCodexTextOnlyPolicy?: (threadId: string, disabled: () => boolean) => () => void;
   registerCodexMcpThreadContext?: (args: CodexMcpThreadContextArgs) => void;
+  resolveDisabledBuiltinPluginIds?: (workingDir: string) => string[];
   prepareCodexMcpToolCancellation?: (
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'threadId'> & { sessionInstanceId: string },
   ) => () => void;

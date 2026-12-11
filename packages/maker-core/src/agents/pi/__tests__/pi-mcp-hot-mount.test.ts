@@ -14,7 +14,8 @@ const captured = vi.hoisted(() => ({
   responses: [] as Array<Record<string, unknown>>,
   onEvent: undefined as undefined | ((event: Record<string, unknown>) => void),
   mcpSyncPayloads: [] as Array<{ mcpSync: unknown; env: unknown }>,
-  mcpSyncAckMode: 'ok' as 'ok' | 'unsupported',
+  mcpSyncAckMode: 'ok' as 'ok' | 'unsupported' | 'throw' | 'partial-fail',
+  mcpSyncFailedServers: [] as string[],
 }));
 
 vi.mock('../transport.js', () => ({
@@ -81,6 +82,9 @@ vi.mock('../rpc-client.js', () => {
           && typeof command.message === 'string'
           && command.message.startsWith('/cindy-native-provider-refresh ')
         ) {
+          if (captured.mcpSyncAckMode === 'throw') {
+            throw new Error('rpc transport timeout');
+          }
           const nonce = command.message.split(' ')[1];
           captured.onEvent?.({
             type: 'extension_ui_request',
@@ -101,7 +105,16 @@ vi.mock('../rpc-client.js', () => {
               placeholder: JSON.stringify(
                 captured.mcpSyncAckMode === 'unsupported'
                   ? { nonce, ok: false, code: 'UNSUPPORTED_CAPABILITY' }
-                  : { nonce, ok: true, runtimeSettings: { synced: true } },
+                  : {
+                      nonce,
+                      ok: true,
+                      runtimeSettings: {
+                        synced: true,
+                        ...(captured.mcpSyncAckMode === 'partial-fail'
+                          ? { failedServers: captured.mcpSyncFailedServers }
+                          : { failedServers: [] }),
+                      },
+                    },
               ),
             });
           } else {
@@ -160,6 +173,7 @@ beforeEach(() => {
   captured.onEvent = undefined;
   captured.mcpSyncPayloads = [];
   captured.mcpSyncAckMode = 'ok';
+  captured.mcpSyncFailedServers = [];
 });
 
 afterEach(async () => {
@@ -248,6 +262,74 @@ describe('PiAgent MCP hot-mount', () => {
       await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'requires-recycle' });
       expect(closedInstances).toContain(6);
       expect(disposed).toContain(6);
+
+      captured.mcpSyncAckMode = 'throw';
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'requires-recycle' });
+      expect(closedInstances).toContain(8);
+      expect(disposed).toContain(8);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
+  });
+
+  it('retries failed servers reported by mcp-sync on the next hot-mount sync', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-mcp-hot-retry-'));
+    tempDirs.push(root);
+    const agentHome = path.join(root, 'pi-home');
+    const workingDir = path.join(root, 'repo');
+    await fs.mkdir(agentHome, { recursive: true });
+    await fs.mkdir(workingDir, { recursive: true });
+
+    let slackEnabled = false;
+    let tokenSeq = 0;
+    const preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']> = async () => {
+      const id = ++tokenSeq;
+      return {
+        mcpBridge: {
+          token: `tok-${id}`,
+          servers: [
+            { name: 'cindy_helper', url: `http://127.0.0.1:${51000 + id}/mcp/cindy_helper?sessionId=pi-retry` },
+            ...(slackEnabled
+              ? [{ name: 'cindy_slack', url: `http://127.0.0.1:${51000 + id}/mcp/cindy_slack?sessionId=pi-retry` }]
+              : []),
+          ],
+        },
+        mcpEnv: {},
+      };
+    };
+
+    const agent = new PiAgent({
+      auth: createAuth(),
+      runtimeConfig: {},
+      resolvePiAgentHome: () => agentHome,
+      binaryPath: process.execPath,
+      logger: createNoopLogger(),
+      preparePiExtraSpawnConfig,
+    });
+    const handle = await agent.startSession({
+      sessionId: 'pi-retry',
+      sessionInstanceId: 'inst-retry',
+      workingDir,
+      model: 'claude-sonnet-4-6',
+    });
+
+    try {
+      slackEnabled = true;
+      captured.mcpSyncAckMode = 'partial-fail';
+      captured.mcpSyncFailedServers = ['cindy_slack'];
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+      expect(captured.mcpSyncPayloads).toHaveLength(1);
+
+      captured.mcpSyncAckMode = 'ok';
+      captured.mcpSyncFailedServers = [];
+      await expect(handle.syncMcpServers!()).resolves.toEqual({
+        status: 'synced',
+        added: ['cindy_slack'],
+        removed: [],
+        updated: [],
+      });
+      expect(captured.mcpSyncPayloads).toHaveLength(2);
     } finally {
       await handle.close();
       await agent.dispose();

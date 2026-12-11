@@ -1684,6 +1684,8 @@ export function getMaker(): Maker {
       withCodexMcpDiscoveryContext: (ctx, run) =>
         withCodexMcpDiscoveryContext({ ...ctx, agentKind: 'codex' }, run),
       registerCodexTextOnlyPolicy,
+      resolveDisabledBuiltinPluginIds: (workingDir) =>
+        getPluginRegistry().getDisabledRuntimePluginIds(workingDir),
       registerCodexMcpThreadContext: ({
         threadId,
         sessionId,
@@ -1694,6 +1696,7 @@ export function getMaker(): Maker {
         memoryScopeKey,
         remoteHostId,
         vendorOptions,
+        refreshDisabledPolicy,
       }) => {
         const disabledPluginIds =
           readDisabledBuiltinPluginIds(vendorOptions) ??
@@ -1712,7 +1715,7 @@ export function getMaker(): Maker {
             ...vendorOptions,
             [CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY]: disabledPluginIds,
           },
-        });
+        }, refreshDisabledPolicy ? { refreshDisabledPolicy: true } : undefined);
       },
       unregisterCodexMcpThreadContext,
       closeCodexMcpSessionInstance,

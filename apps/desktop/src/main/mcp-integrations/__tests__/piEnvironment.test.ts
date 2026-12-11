@@ -1803,4 +1803,41 @@ describe('piEnvironment per-session identity', () => {
     expect(closeSessionInstance).toHaveBeenCalledWith('inst-shared');
     await env.shutdownPiEnvironment();
   });
+
+  it('restores the active bridge token, context, and transports when a candidate registration is discarded', async () => {
+    const first = await getPiExtraSpawnConfig([makeProvider('cindy_orca')], noopLogger(), {
+      sessionId: 'hot-rollback-sess',
+      sessionInstanceId: 'inst-rollback',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    const firstServer = first!.mcpBridge!.servers[0]!;
+    const firstHeaders = {
+      authorization: `Bearer ${first!.mcpBridge!.token}`,
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    };
+    const initResp = await fetch(firstServer.url, { method: 'POST', headers: firstHeaders, body: INIT_BODY(101) });
+    expect(initResp.status).toBe(200);
+    await initResp.text();
+
+    const candidate = await getPiExtraSpawnConfig([makeProvider('cindy_orca')], noopLogger(), {
+      sessionId: 'hot-rollback-sess',
+      sessionInstanceId: 'inst-rollback',
+      workingDir: '/repo',
+      vendorOptions: {},
+    });
+    candidate!.closeSessionInstance?.();
+    candidate!.disposeSessionCtx?.();
+
+    const afterRollback = await fetch(firstServer.url, { method: 'POST', headers: firstHeaders, body: INIT_BODY(102) });
+    expect(afterRollback.status).toBe(200);
+    await afterRollback.text();
+
+    first!.closeSessionInstance?.();
+    first!.disposeSessionCtx?.();
+    const afterFinalClose = await fetch(firstServer.url, { method: 'POST', headers: firstHeaders, body: INIT_BODY(103) });
+    expect(afterFinalClose.status).toBe(401);
+    await afterFinalClose.text();
+  });
 });

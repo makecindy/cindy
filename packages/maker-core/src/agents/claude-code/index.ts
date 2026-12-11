@@ -6741,20 +6741,46 @@ export class ClaudeCodeAgent extends BaseAgent {
         for (const [name, entry] of nextEntries) {
           nextServers[name] = entry.config;
         }
-        await currentQ.setMcpServers({ ...nextServers });
+        const syncResult = await currentQ.setMcpServers({ ...nextServers });
         if (closed || currentQ !== q) return { status: 'unchanged' };
+        const errorEntries = syncResult?.errors && typeof syncResult.errors === 'object'
+          ? Object.entries(syncResult.errors).filter(
+              ([, message]) => typeof message === 'string' && message.length > 0,
+            )
+          : [];
+        const failedNames = new Set(errorEntries.map(([name]) => name));
+        if (failedNames.size > 0) {
+          log.warn('Claude Code MCP hot-mount reported per-server errors; leaving failed servers unapplied for retry', {
+            errors: Object.fromEntries(errorEntries),
+          });
+        }
+        const appliedNextEntries = new Map(nextEntries);
+        for (const failedName of failedNames) {
+          if (nextEntries.has(failedName)) {
+            appliedNextEntries.delete(failedName);
+          } else {
+            const retained = appliedHostMcpServers.get(failedName);
+            if (retained) appliedNextEntries.set(failedName, retained);
+          }
+        }
         duplicateMcpChoices = nextDuplicateChoices;
         const previousHostNames = hostMcpServerNames;
-        appliedHostMcpServers = nextEntries;
-        hostMcpServerNames = new Set(nextEntries.keys());
+        appliedHostMcpServers = appliedNextEntries;
+        hostMcpServerNames = new Set(appliedNextEntries.keys());
         const retainedNonHostNames = [...registeredMcpServerNames].filter((name) => !previousHostNames.has(name));
         registeredMcpServerNames = new Set([...retainedNonHostNames, ...hostMcpServerNames]);
         await refreshSdkMcpProvenance(currentQ);
+        const effectiveAdded = diff.added.filter((name) => !failedNames.has(name));
+        const effectiveRemoved = diff.removed.filter((name) => !failedNames.has(name));
+        const effectiveUpdated = diff.updated.filter((name) => !failedNames.has(name));
+        if (effectiveAdded.length === 0 && effectiveRemoved.length === 0 && effectiveUpdated.length === 0) {
+          return { status: 'unchanged' };
+        }
         return {
           status: 'synced',
-          added: diff.added,
-          removed: diff.removed,
-          updated: diff.updated,
+          added: effectiveAdded,
+          removed: effectiveRemoved,
+          updated: effectiveUpdated,
         };
       },
 

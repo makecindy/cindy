@@ -5139,8 +5139,8 @@ export default async function cindyBridge(piApi: any) {
             code = 'UNSUPPORTED_CAPABILITY';
           } else {
             mutationStarted = true;
-            await syncMcpGateway(mcpSync, mcpSyncEnv);
-            runtimeSettings = { synced: true };
+            const syncOutcome = await syncMcpGateway(mcpSync, mcpSyncEnv);
+            runtimeSettings = { synced: true, failedServers: syncOutcome.failedServers };
           }
         } else if (!inspect && !snapshot) {
           code = 'INVALID_PAYLOAD';
@@ -5206,7 +5206,7 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
-  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<void>) | null = null;
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
   const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
@@ -5896,6 +5896,7 @@ export default async function cindyBridge(piApi: any) {
   // The gateway and its reconnectors use the configured server name as identity.
   // Claim it before the first await so the first descriptor owns both connections.
   const mcpServerFingerprints = new Map<string, string>();
+  const mcpTrackedServerNames = new Set<string>();
   const mcpRemoteSecretEnvNames = new Set<string>();
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_')) mcpRemoteSecretEnvNames.add(key);
@@ -5916,18 +5917,22 @@ export default async function cindyBridge(piApi: any) {
       ]))
       .digest('hex');
   };
-  const connectAndAttachServer = async (server: McpServerRef, bridgeToken: string): Promise<void> => {
+  const connectAndAttachServer = async (server: McpServerRef, bridgeToken: string): Promise<boolean> => {
+    mcpTrackedServerNames.add(server.name);
     mcpGateway.setServerDisplayName(server.name, server.displayName);
     mcpGateway.registerReconnect(server.name, () => connectServer(server, bridgeToken));
     try {
       const connected = await connectServer(server, bridgeToken);
       mcpGateway.add(server.name, connected.client, connected.tools, connected.displayName);
+      mcpServerFingerprints.set(server.name, serverDescriptorFingerprint(server, bridgeToken));
       console.error('[cindy-bridge] connected ' + server.name + ' (' + connected.tools.length + ' tools)');
+      return true;
     } catch (err) {
+      mcpServerFingerprints.delete(server.name);
       mcpGateway.markUnavailable(server.name, safeMcpFailure(err));
       console.error('[cindy-bridge] connect ' + server.name + ' failed: ' + safeMcpFailure(err));
+      return false;
     }
-    mcpServerFingerprints.set(server.name, serverDescriptorFingerprint(server, bridgeToken));
   };
   const claimedNames = new Set<string>();
   await Promise.all(servers.map(async (server) => {
@@ -5962,16 +5967,20 @@ export default async function cindyBridge(piApi: any) {
           nextNames.add(server.name);
           deduped.push(server);
         }
-        for (const existingName of [...mcpServerFingerprints.keys()]) {
+        for (const existingName of [...mcpTrackedServerNames]) {
           if (nextNames.has(existingName)) continue;
           mcpGateway.remove(existingName);
           mcpServerFingerprints.delete(existingName);
+          mcpTrackedServerNames.delete(existingName);
         }
+        const failedServers: string[] = [];
         await Promise.all(deduped.map(async (server) => {
           const fp = serverDescriptorFingerprint(server, nextToken);
           if (mcpServerFingerprints.get(server.name) === fp) return;
-          await connectAndAttachServer(server, nextToken);
+          const ok = await connectAndAttachServer(server, nextToken);
+          if (!ok) failedServers.push(server.name);
         }));
+        return { failedServers };
       };
       console.error('[cindy-bridge] MCP gateway ready (' + mcpGateway.size + ' tools; companion facade=' + (cfg.botMemoryFacade === true) + ')');
     } catch (err) {

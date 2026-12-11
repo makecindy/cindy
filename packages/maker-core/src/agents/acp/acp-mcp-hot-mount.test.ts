@@ -215,4 +215,51 @@ describe('ACP session MCP hot-mount', () => {
     expect(session.hasAcceptedMcpServer('cindy_slack')).toBe(false);
     await session.close();
   });
+
+  it('returns unchanged without recycling when a live resolve matches the already mounted MCP set', async () => {
+    const fake = createFakeAcpAgent({ mcpHotReload: true, resume: true });
+    const commit = vi.fn();
+    const discard = vi.fn();
+    const session = await openAcpSession({
+      transport: fake.transport,
+      cwd: '/repo',
+      clientInfo: { name: 'cindy-test', version: '1.0.0' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async (previewOnly) => ({
+        servers: previewOnly ? [helperServer, slackServer] : [helperServer],
+        commit,
+        discard,
+      }),
+    });
+
+    await expect(session.syncMcpServers()).resolves.toEqual({ status: 'unchanged' });
+    expect(commit).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledTimes(2);
+    expect(fake.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(0);
+    await session.close();
+  });
+
+  it('discards the candidate registration and returns unsupported when native hot-reload fails on a non-resumable harness', async () => {
+    const fake = createFakeAcpAgent({ mcpHotReload: true, resume: false, loadSession: false, failSetMcpServers: true });
+    const commit = vi.fn();
+    const discard = vi.fn();
+    const session = await openAcpSession({
+      transport: fake.transport,
+      cwd: '/repo',
+      clientInfo: { name: 'cindy-test', version: '1.0.0' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async () => ({
+        servers: [helperServer, slackServer],
+        commit,
+        discard,
+      }),
+    });
+
+    await expect(session.syncMcpServers()).resolves.toEqual({ status: 'unsupported' });
+    expect(commit).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledTimes(2);
+    expect(session.hasAcceptedMcpServer('cindy_helper')).toBe(true);
+    expect(session.hasAcceptedMcpServer('cindy_slack')).toBe(false);
+    await session.close();
+  });
 });

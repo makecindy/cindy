@@ -241,4 +241,92 @@ describe('CodexAgent MCP hot-mount', () => {
       await agent.dispose();
     }
   });
+
+  it('refreshes builtin plugin disables on the bridge without dropping the session snapshot on sync or recycle', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-mcp-hot-plugin-'));
+    tempDirs.push(root);
+    const codexHome = path.join(root, 'codex-home');
+    const workingDir = path.join(root, 'repo');
+    await fs.mkdir(codexHome, { recursive: true });
+    await fs.mkdir(workingDir, { recursive: true });
+
+    let disabledPlugins = ['docs'];
+    let slackBound = false;
+    const registeredContexts: Array<{ disabled?: unknown; refreshDisabledPolicy?: boolean }> = [];
+    const seenSessionConfigDisabled: Array<unknown> = [];
+
+    const agent = new CodexAgent({
+      binaryPath: process.execPath,
+      logger: createNoopLogger(),
+      runtimeConfig: {},
+      auth: createAuth(codexHome),
+      resolveDisabledBuiltinPluginIds: () => [...disabledPlugins],
+      registerCodexMcpThreadContext: (args) => {
+        registeredContexts.push({
+          disabled: Array.isArray(args.vendorOptions.__cindyDisabledBuiltinPluginIds)
+            ? [...args.vendorOptions.__cindyDisabledBuiltinPluginIds]
+            : args.vendorOptions.__cindyDisabledBuiltinPluginIds,
+          refreshDisabledPolicy: args.refreshDisabledPolicy,
+        });
+      },
+      prepareCodexExtraSpawnConfig: async () => ({
+        extraArgs: [],
+        extraEnv: {},
+        buildSessionMcpConfig: (_instanceId, session) => {
+          seenSessionConfigDisabled.push(session?.vendorOptions?.__cindyDisabledBuiltinPluginIds);
+          return {
+            'mcp_servers.cindy_helper.url': 'http://127.0.0.1:9000/mcp/cindy_helper',
+            'mcp_servers.cindy_docs.url': 'http://127.0.0.1:9000/mcp/cindy_docs',
+            'mcp_servers.cindy_slack.url': 'http://127.0.0.1:9000/mcp/cindy_slack',
+            ...(!slackBound ? { 'mcp_servers.cindy_slack.enabled': false } : {}),
+          };
+        },
+      }),
+    });
+
+    const handle = await agent.startSession({
+      sessionId: 'codex-plugin-1',
+      sessionInstanceId: 'codex-plugin-inst-1',
+      workingDir,
+      model: 'gpt-5.4',
+      vendorOptions: { __cindyDisabledBuiltinPluginIds: ['docs'] },
+    });
+
+    try {
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+
+      slackBound = true;
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'requires-recycle' });
+      slackBound = false;
+      await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+      expect(seenSessionConfigDisabled.at(-1)).toEqual(['docs']);
+
+      disabledPlugins = [];
+      await expect(handle.syncMcpServers!()).resolves.toEqual({
+        status: 'synced',
+        added: ['docs'],
+        removed: [],
+        updated: [],
+      });
+      expect(registeredContexts.at(-1)).toEqual({
+        disabled: [],
+        refreshDisabledPolicy: true,
+      });
+
+      disabledPlugins = ['docs', 'ssh'];
+      await expect(handle.syncMcpServers!()).resolves.toEqual({
+        status: 'synced',
+        added: [],
+        removed: ['docs', 'ssh'],
+        updated: [],
+      });
+      expect(registeredContexts.at(-1)).toEqual({
+        disabled: ['docs', 'ssh'],
+        refreshDisabledPolicy: true,
+      });
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
+  });
 });

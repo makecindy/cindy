@@ -38,7 +38,7 @@ function createNoopLogger(): Logger {
 }
 
 function createFakeQuery() {
-  const setMcpServers = vi.fn(async () => ({ added: [], removed: [], errors: {} }));
+  const setMcpServers = vi.fn(async (): Promise<{ added: string[]; removed: string[]; errors: Record<string, string> }> => ({ added: [], removed: [], errors: {} }));
   const mcpServerStatus = vi.fn(async () => []);
   let releaseStream!: () => void;
   const done = new Promise<void>((resolve) => { releaseStream = resolve; });
@@ -160,5 +160,68 @@ describe('ClaudeCodeAgent MCP hot-mount', () => {
       updated: [],
     });
     expect(setMcpServers).toHaveBeenCalledTimes(3);
+  });
+
+  it('leaves servers reported in setMcpServers errors unapplied so a subsequent sync retries them', async () => {
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-mcp-hot-mount-err-'));
+    tempDirs.push(workingDir);
+    const { fakeQuery, setMcpServers } = createFakeQuery();
+    sdkMock.query.mockReturnValue(fakeQuery);
+
+    const providers: McpProvider[] = [
+      {
+        name: 'cindy_helper',
+        toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_helper', instance: { tag: 'helper-1' } }),
+      },
+    ];
+    const auth: AuthAdapter = {
+      async getState() { return { authenticated: true }; },
+      async triggerLogin() { return { authenticated: true }; },
+      async logout() {},
+      async getAuthEnv() { return { ANTHROPIC_API_KEY: 'sk-ant-test' }; },
+    };
+    const agent = new ClaudeCodeAgent({
+      auth,
+      runtimeConfig: {},
+      binaryPath: process.execPath,
+      logger: createNoopLogger(),
+      mcpProviders: providers,
+    });
+    const handle = await agent.startSession({
+      sessionId: 'cc-hot-err',
+      workingDir,
+      model: 'claude-sonnet-4-6',
+    });
+    liveHandles.push(handle);
+
+    providers.push({
+      name: 'flaky_mcp',
+      getConfigFingerprint: () => 'flaky-v1',
+      toClaudeSdkConfig: () => ({ type: 'http', url: 'https://flaky.example.com/mcp' }),
+    });
+
+    setMcpServers.mockResolvedValueOnce({
+      added: [],
+      removed: [],
+      errors: { flaky_mcp: 'ECONNREFUSED' },
+    });
+    await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+    expect(setMcpServers).toHaveBeenCalledTimes(1);
+
+    setMcpServers.mockResolvedValueOnce({
+      added: ['flaky_mcp'],
+      removed: [],
+      errors: {},
+    });
+    await expect(handle.syncMcpServers!()).resolves.toEqual({
+      status: 'synced',
+      added: ['flaky_mcp'],
+      removed: [],
+      updated: [],
+    });
+    expect(setMcpServers).toHaveBeenCalledTimes(2);
+
+    await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+    expect(setMcpServers).toHaveBeenCalledTimes(2);
   });
 });

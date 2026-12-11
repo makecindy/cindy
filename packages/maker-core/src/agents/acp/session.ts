@@ -1176,44 +1176,49 @@ export class AcpSession {
     if (!live) {
       return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
     }
-    const { accepted } = filterMcpServers(live.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
-    const missingRequired = this.requiredMcpServers.filter((name) => !accepted.some((server) => server.name === name));
-    if (missingRequired.length > 0 || opts?.signal?.aborted || this.ended) {
-      live.discard();
-      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
-    }
-    const liveFingerprints = buildAcpMcpFingerprints(accepted, live.providerFingerprints);
-    const liveDiff = diffMcpFingerprints(this.mountedMcpFingerprints, liveFingerprints);
-    if (!liveDiff.changed) {
-      live.discard();
-      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
-    }
+    let committed = false;
     try {
-      await this.connection.request(ACP_SET_MCP_SERVERS_METHOD, {
-        sessionId: this.id,
-        mcpServers: accepted,
-      });
-    } catch (error) {
-      live.discard();
-      this.logger?.warn('acp: native MCP hot-reload failed; falling back to recycle if resumable', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+      const { accepted } = filterMcpServers(live.servers, this.initializeResult.agentCapabilities.mcpCapabilities);
+      const missingRequired = this.requiredMcpServers.filter((name) => !accepted.some((server) => server.name === name));
+      if (this.ended || opts?.signal?.aborted) {
+        return { status: 'unchanged' };
+      }
+      if (missingRequired.length > 0) {
+        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+      }
+      const liveFingerprints = buildAcpMcpFingerprints(accepted, live.providerFingerprints);
+      const liveDiff = diffMcpFingerprints(this.mountedMcpFingerprints, liveFingerprints);
+      if (!liveDiff.changed) {
+        return { status: 'unchanged' };
+      }
+      try {
+        await this.connection.request(ACP_SET_MCP_SERVERS_METHOD, {
+          sessionId: this.id,
+          mcpServers: accepted,
+        });
+      } catch (error) {
+        this.logger?.warn('acp: native MCP hot-reload failed; falling back to recycle if resumable', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return this.canResumeAfterClose() ? { status: 'requires-recycle' } : { status: 'unsupported' };
+      }
+      if (this.ended) {
+        return { status: 'unchanged' };
+      }
+      live.commit();
+      committed = true;
+      this.acceptedMcpServers = accepted.map((server) => server.name);
+      this.mountedMcpFingerprints = liveFingerprints;
+      this.onVendorOptionsChange?.({ cindyRuntimeMcpServerNames: [...this.acceptedMcpServers] });
+      return {
+        status: 'synced',
+        added: liveDiff.added,
+        removed: liveDiff.removed,
+        updated: liveDiff.updated,
+      };
+    } finally {
+      if (!committed) live.discard();
     }
-    if (this.ended) {
-      live.discard();
-      return { status: 'unchanged' };
-    }
-    live.commit();
-    this.acceptedMcpServers = accepted.map((server) => server.name);
-    this.mountedMcpFingerprints = liveFingerprints;
-    this.onVendorOptionsChange?.({ cindyRuntimeMcpServerNames: [...this.acceptedMcpServers] });
-    return {
-      status: 'synced',
-      added: liveDiff.added,
-      removed: liveDiff.removed,
-      updated: liveDiff.updated,
-    };
   }
 
   private hasBackgroundWork(): boolean {
