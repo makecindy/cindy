@@ -108,6 +108,7 @@ function recordRemoteCandidate(
 }
 import {
   desktopEncoderLimits,
+  desktopScaleResolutionDownBy,
   desktopVideoFramerate,
   desktopVideoProfile,
   withDesktopBitrateHints,
@@ -411,11 +412,11 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
             parameters.degradationPreference = degradation;
             const trackSettings =
               typeof track.getSettings === 'function' ? track.getSettings() : undefined;
-            const maxEdge = Math.max(trackSettings?.width ?? 0, trackSettings?.height ?? 0);
-            const targetScale =
-              activeProfile.captureMaxEdge > 0 && maxEdge > activeProfile.captureMaxEdge
-                ? maxEdge / activeProfile.captureMaxEdge
-                : undefined;
+            const targetScale = desktopScaleResolutionDownBy(
+              trackSettings?.width ?? 0,
+              trackSettings?.height ?? 0,
+              activeProfile.captureMaxEdge,
+            );
             for (const encoding of parameters.encodings) {
               changed ||=
                 encoding.maxBitrate !== limits.maxBitrate ||

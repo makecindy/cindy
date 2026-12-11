@@ -135,4 +135,39 @@ export function desktopFrameChange(previous: Uint8ClampedArray, next: Uint8Clamp
   return changed / (next.length / 4);
 }
 
+export function desktopScaleResolutionDownBy(
+  width: number,
+  height: number,
+  maxEdge: number,
+): number | undefined {
+  if (maxEdge <= 0 || width <= 0 || height <= 0) return undefined;
+  const longEdge = Math.max(width, height);
+  const shortEdge = Math.min(width, height);
+  if (longEdge <= maxEdge) return undefined;
+  const ceiling = Math.min(maxEdge, longEdge) & ~1;
+  if (ceiling < 2) return longEdge / maxEdge;
+  const minCandidate = Math.max(2, ceiling - 128);
+  let exact8: number | undefined;
+  let round8: number | undefined;
+  let exact2: number | undefined;
+  let round2: number | undefined;
+  for (let targetLong = ceiling; targetLong >= minCandidate; targetLong -= 2) {
+    const scaledShort = (shortEdge * targetLong) / longEdge;
+    const roundedShort = Math.round(scaledShort);
+    const flooredShort = Math.floor(scaledShort + 1e-6);
+    if (roundedShort < 2 || roundedShort % 2 !== 0) continue;
+    const scale = longEdge / targetLong;
+    if (targetLong % 8 === 0 && roundedShort % 8 === 0) {
+      if (flooredShort === roundedShort) {
+        exact8 ??= scale;
+        break;
+      }
+      round8 ??= scale;
+    }
+    if (flooredShort === roundedShort) exact2 ??= scale;
+    else round2 ??= scale;
+  }
+  return exact8 ?? round8 ?? exact2 ?? round2 ?? longEdge / ceiling;
+}
+
 export const DESKTOP_MOTION = { changedShare: 0.02, stillAfterMs: 1_000 } as const;

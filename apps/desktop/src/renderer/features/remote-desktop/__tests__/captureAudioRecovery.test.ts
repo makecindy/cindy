@@ -356,6 +356,21 @@ it.each([
   },
 );
 
+it('aligns non-16:9 Retina display scaling to even encoder dimensions', async () => {
+  const h = setup();
+  (h.video.video as unknown as { getSettings: () => { width: number; height: number } }).getSettings =
+    () => ({ width: 2940, height: 1912 });
+  h.offer(false, false, false, 'auto', 60);
+  await flush();
+  const lastCall = h.peers[0].video.setParameters.mock.calls.at(-1)?.[0] as {
+    encodings: Array<{ scaleResolutionDownBy?: number }>;
+  };
+  const scale = lastCall.encodings[0].scaleResolutionDownBy!;
+  expect(scale).toBeGreaterThan(1);
+  expect(Math.round(2940 / scale) % 2).toBe(0);
+  expect(Math.round(1912 / scale) % 2).toBe(0);
+});
+
 it('keeps full resolution while the screen is still only for tiers that ask for it', async () => {
   const h = setup();
   h.offer(false, true, false, 'auto');
