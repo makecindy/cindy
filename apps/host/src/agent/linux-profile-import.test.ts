@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { existsSync, promises as fs, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { admitHostProfile } from './handover-admission.js';
+import { prepareMigrationRuntimeManifest } from '../../../desktop/src/main/localDb/migrationRunner.js';
+import { importLinuxProfileOnce } from './linux-profile-import.js';
+
+test('a private import publishes only the source snapshot and retains foreign target data', { skip: process.platform !== 'linux' }, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'writer-admission-import-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = join(root, 'legacy');
+  const target = join(root, 'CindyHost', 'global');
+  await fs.mkdir(source);
+  await fs.mkdir(target, { recursive: true });
+  await fs.mkdir(join(source, '.dev-instances'));
+  await fs.writeFile(join(source, '.dev-instances', '42.json'), 'stale');
+  await fs.mkdir(join(source, 'plugins'));
+  await fs.writeFile(join(source, 'plugins', 'installed'), 'approved');
+  await fs.writeFile(join(source, 'test.db'), 'fixture');
+  await fs.writeFile(join(target, 'keep'), 'existing user data');
+  const run = () => importLinuxProfileOnce(source, target, () => {});
+  await assert.rejects(run(), { code: 'HANDOVER_UNVERIFIED' });
+  assert.equal(await fs.readFile(join(target, 'keep'), 'utf8'), 'existing user data');
+  await fs.unlink(join(target, 'keep'));
+  await fs.symlink(root, join(source, 'escape'));
+  await assert.rejects(run(), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(target), []);
+  await fs.unlink(join(source, 'escape'));
+  let published = false;
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {
+    if (published) throw Error('handover held');
+    published = existsSync(join(target, 'plugins'));
+  }), /handover held/);
+  await run();
+  await fs.writeFile(join(source, 'test.db'), 'separate generation');
+  await run();
+  assert.equal(await fs.readFile(join(target, 'test.db'), 'utf8'), 'fixture');
+  assert.equal(await fs.readFile(join(target, 'plugins', 'installed'), 'utf8'), 'approved');
+  assert.equal(await fs.readFile(join(source, '.dev-instances', '42.json'), 'utf8'), 'stale');
+  await assert.rejects(fs.stat(join(target, '.dev-instances')), { code: 'ENOENT' });
+});
+
+for (const change of ['staged bytes', 'published bytes', 'missing child', 'extra child', 'extra account database']) {
+  test('interrupted import preserves both locations and rejects ' + change, { skip: process.platform !== 'linux' }, async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'writer-admission-recovery-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = join(root, 'legacy');
+    const target = join(root, 'target');
+    await fs.mkdir(target);
+    for (const group of ['a', 'b']) {
+      await fs.mkdir(join(source, group), { recursive: true });
+      await fs.writeFile(join(source, group, 'settings'), 'original');
+    }
+    await assert.rejects(importLinuxProfileOnce(source, target, () => {
+      if (existsSync(join(target, 'a'))) throw Error('interrupted');
+    }), /interrupted/);
+    const stage = join(root, JSON.parse(await fs.readFile(join(target, '.host-profile-import'), 'utf8')).stage);
+    const staged = join(stage, 'b', 'settings');
+    const published = join(target, 'a', 'settings');
+    if (change === 'staged bytes') await fs.writeFile(staged, 'modified');
+    if (change === 'published bytes') await fs.writeFile(published, 'modified');
+    if (change === 'missing child') await fs.unlink(published);
+    if (change === 'extra child') await fs.writeFile(join(stage, 'b', 'other'), 'extra');
+    if (change === 'extra account database') await fs.writeFile(join(target, 'cindy-foreign.db'), 'keep');
+    await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+    assert.equal(existsSync(join(target, 'b')), false);
+    assert.equal(await fs.readFile(staged, 'utf8'), change === 'staged bytes' ? 'modified' : 'original');
+    if (change === 'extra account database') assert.equal(await fs.readFile(join(target, 'cindy-foreign.db'), 'utf8'), 'keep');
+  });
+}
+
+test('an external hard link in the source is refused before publication', { skip: process.platform !== 'linux' }, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'writer-admission-links-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = join(root, 'legacy');
+  const target = join(root, 'target');
+  await fs.mkdir(source);
+  await fs.mkdir(target);
+  const external = join(root, 'other-profile');
+  await fs.writeFile(external, 'private');
+  await fs.link(external, join(source, 'settings.json'));
+  await assert.rejects(importLinuxProfileOnce(source, target, () => {}), { code: 'HANDOVER_UNVERIFIED' });
+  assert.deepEqual(await fs.readdir(target), []);
+  assert.equal(await fs.readFile(external, 'utf8'), 'private');
+});
+
+for (const interruption of ['second retirement check', 'before sidecar rename', 'after sidecar rename']) {
+  test('explicit Host retry after ' + interruption + ' admits only its own sidecar', { skip: process.platform !== 'linux' }, async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'writer-admission-fence-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const oldRoot = process.env.CINDY_HOST_APP_DATA_DIR;
+    process.env.CINDY_HOST_APP_DATA_DIR = root;
+    t.after(() => {
+      if (oldRoot === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+      else process.env.CINDY_HOST_APP_DATA_DIR = oldRoot;
+    });
+    const source = join(root, 'legacy');
+    const target = join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+    const drizzle = join(root, 'drizzle');
+    for (const path of [source, target, drizzle]) await fs.mkdir(path, { recursive: true });
+    await fs.writeFile(join(drizzle, '0000_test.sql'), 'SELECT 1');
+    const name = 'cindy-owner.db';
+    const database = new DatabaseSync(join(source, name));
+    database.exec('CREATE TABLE data(value)');
+    database.close();
+    const hasOriginal = interruption === 'second retirement check';
+    if (hasOriginal) prepareMigrationRuntimeManifest(join(source, name), drizzle, -1);
+    const sidecar = join(target, name + '.migration-runtime.json');
+    let stopped = false;
+    let checks = 0;
+    const attempt = () => admitHostProfile(target, drizzle, {
+      target, importSource: source,
+      assertCurrent() {},
+      prepareProfile: () => importLinuxProfileOnce(source, target, () => {
+        const marker = join(target, '.host-profile-import');
+        if (stopped || hasOriginal || !existsSync(marker) || !JSON.parse(readFileSync(marker, 'utf8')).pendingFence) return;
+        if (existsSync(sidecar) === (interruption === 'after sidecar rename')) {
+          stopped = true;
+          throw Error('interrupted during publication');
+        }
+      }),
+      async verifyRetirement(profile) {
+        if (++checks === 2 && hasOriginal) {
+          stopped = true;
+          throw Error('interrupted after fence');
+        }
+        return { profile, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
+      },
+    });
+    await assert.rejects(attempt(), { code: 'HANDOVER_UNVERIFIED' });
+    assert.equal(stopped, true);
+    const ledger = () => {
+      const db = new DatabaseSync(join(target, 'writer-admission.sqlite'), { readOnly: true });
+      try { return db.prepare('SELECT state FROM handover').get()?.state; } finally { db.close(); }
+    };
+    assert.equal(ledger(), 'pending');
+    if (interruption !== 'before sidecar rename') {
+      const bytes = await fs.readFile(sidecar);
+      assert.equal(JSON.parse(bytes.toString()).version, 2);
+      await fs.rename(sidecar, join(root, 'saved'));
+      await fs.writeFile(sidecar, bytes);
+      await assert.rejects(attempt(), { code: 'HANDOVER_UNVERIFIED' });
+      assert.equal(ledger(), 'pending');
+      await fs.rename(join(root, 'saved'), sidecar);
+      await fs.appendFile(sidecar, ' ');
+      await assert.rejects(attempt(), { code: 'HANDOVER_UNVERIFIED' });
+      await fs.writeFile(sidecar, bytes);
+    } else assert.equal(existsSync(sidecar), false);
+    const result = await attempt();
+    try { result.admission!.assertCurrent(); } finally { result.release(); }
+    assert.equal(ledger(), 'host');
+    assert.equal(JSON.parse(await fs.readFile(sidecar, 'utf8')).version, 2);
+    assert.equal(existsSync(join(source, name + '.migration-runtime.json')), hasOriginal);
+  });
+}
+
+for (const interrupted of ['Host', 'Desktop']) {
+  test('WAL recovery after ' + interrupted + ' SIGKILL preserves committed messages', { skip: process.platform !== 'linux' }, async t => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'writer-admission-wal-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = join(root, 'legacy');
+    const target = join(root, 'CindyHost', 'global');
+    const drizzle = join(root, 'drizzle');
+    const dbName = 'cindy-owner.db';
+    const dbPath = join(target, dbName);
+    const oldEnv = { root: process.env.CINDY_HOST_APP_DATA_DIR, region: process.env.CINDY_HOST_REGION };
+    process.env.CINDY_HOST_APP_DATA_DIR = root;
+    process.env.CINDY_HOST_REGION = 'global';
+    t.after(() => {
+      for (const [key, value] of [['CINDY_HOST_APP_DATA_DIR', oldEnv.root], ['CINDY_HOST_REGION', oldEnv.region]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+    for (const dir of [source, target, drizzle]) await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(join(drizzle, '0000_test.sql'), 'SELECT 1');
+    const db = new DatabaseSync(join(source, dbName));
+    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE messages(text); INSERT INTO messages VALUES ('original')");
+    db.close();
+    const helper = fileURLToPath(new URL('../test-support/import-wal-process.ts', import.meta.url));
+    const loaderArgs = process.execArgv.flatMap((value, i, args) => value === '--import' ? [value, args[i + 1]] : []);
+    await assert.rejects(promisify(execFile)(process.execPath, [...loaderArgs, helper, root, interrupted.toLowerCase()],
+      { timeout: 20_000 }), { signal: 'SIGKILL' });
+    let stop = interrupted === 'Desktop';
+    let checks = 0;
+    const attempt = () => admitHostProfile(target, drizzle, {
+      target, importSource: source, assertCurrent() {},
+      prepareProfile: () => importLinuxProfileOnce(source, target, () => {}),
+      async verifyRetirement(profile) {
+        if (++checks === 2 && stop) throw Error('interrupted after checkpoint');
+        return { profile, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused' };
+      },
+    });
+    if (stop) {
+      assert.ok((await fs.stat(join(source, dbName + '-wal'))).size > 0);
+      await assert.rejects(attempt(), { code: 'HANDOVER_UNVERIFIED' });
+      assert.equal(checks, 2);
+      stop = false;
+    } else {
+      assert.ok((await fs.stat(dbPath + '-shm')).size > 0);
+      assert.equal((await fs.stat(dbPath + '-wal')).size, 0);
+      await fs.writeFile(dbPath + '-wal', 'unknown');
+      await assert.rejects(attempt(), { code: 'HANDOVER_UNVERIFIED' });
+      assert.equal(await fs.readFile(dbPath + '-wal', 'utf8'), 'unknown');
+      await fs.truncate(dbPath + '-wal', 0);
+    }
+    await fs.rename(dbPath, join(root, 'saved'));
+    await fs.copyFile(join(root, 'saved'), dbPath);
+    await assert.rejects(attempt(), { code: 'HANDOVER_UNVERIFIED' });
+    await fs.rename(join(root, 'saved'), dbPath);
+    const bytes = await fs.readFile(dbPath);
+    await fs.appendFile(dbPath, 'changed');
+    await assert.rejects(attempt(), { code: 'HANDOVER_UNVERIFIED' });
+    await fs.writeFile(dbPath, bytes);
+    const occupancy = await attempt();
+    try { occupancy.admission!.assertCurrent(); } finally { occupancy.release(); }
+    const read = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.deepEqual(read.prepare('SELECT text FROM messages ORDER BY rowid').all().map(row => row.text),
+        interrupted === 'Host' ? ['original'] : ['original', 'committed in WAL']);
+      if (interrupted === 'Desktop') assert.equal(read.prepare('SELECT length(data) AS size FROM attachments').get()?.size, 65536);
+    } finally { read.close(); }
+    const receipt = JSON.parse(await fs.readFile(join(target, '.host-profile-import'), 'utf8'));
+    assert.equal(receipt.entries.some((entry: { name: string }) => /-(wal|shm)$/.test(entry.name)), false);
+    if (interrupted === 'Desktop') assert.ok((await fs.stat(join(source, dbName + '-wal'))).size > 0);
+  });
+}

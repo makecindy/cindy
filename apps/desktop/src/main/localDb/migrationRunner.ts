@@ -210,6 +210,7 @@ export function prepareMigrationRuntimeManifest(
   drizzleDir: string,
   databaseVersion: number,
   hostWriter = false,
+  publish = writeMigrationRuntimeManifestFile,
 ): { bootstrappedLegacyBaseline: boolean } {
   if (!Number.isSafeInteger(databaseVersion) || databaseVersion < -1) {
     throw new Error(`invalid database schema_version for runtime manifest: ${databaseVersion}`);
@@ -254,7 +255,7 @@ export function prepareMigrationRuntimeManifest(
     migrations: expected.migrations,
   };
   if (!existing || JSON.stringify(existing) !== JSON.stringify(next)) {
-    writeMigrationRuntimeManifestFile(dbFilePath, next);
+    publish(dbFilePath, next);
   }
   return { bootstrappedLegacyBaseline: existing === null };
 }

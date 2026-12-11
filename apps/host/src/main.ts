@@ -3282,6 +3282,7 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext({
+  admission: profileOccupancy.admission,
   memberOrca: () => orca,
   groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,

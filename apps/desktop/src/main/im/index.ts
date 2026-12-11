@@ -688,8 +688,9 @@ const connectionLifecycle = createSerializedConnectionLifecycle({
   },
   stopConnection: async (reason) => {
     try {
-      await stopBotImConnections();
-      await (isHostClientMode() ? clientModeIm : im).dispose();
+      const requireClosed = reason === 'profile-handover';
+      await stopBotImConnections(requireClosed);
+      await (isHostClientMode() ? clientModeIm : im).dispose(requireClosed);
     } finally {
       bindingStore.resetRuntime();
       await resetTelegramGroupContextCursors({ clearPersisted: reason === 'account-deletion' });
