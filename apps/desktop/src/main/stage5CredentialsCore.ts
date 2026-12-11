@@ -43,10 +43,19 @@ function identity(file: string) {
   return [stat.dev, stat.ino, stat.ctimeNs, stat.size].join(':');
 }
 
+function directoryIdentity(stat: fs.BigIntStats) {
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+}
+
 function directoryId(dir: string) {
   const stat = inode(dir);
   if (!stat?.isDirectory() || fs.realpathSync(dir) !== dir) throw new Error('Invalid credential directory');
-  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
+  return directoryIdentity(stat);
+}
+
+function matchesPinnedDirectory(fd: number, directory: string | null) {
+  const stat = fs.fstatSync(fd, { bigint: true });
+  return stat.isDirectory() && stat.ino !== 0n && stat.nlink > 0n && directoryIdentity(stat) === directory;
 }
 
 function replace(file: string, bytes: Buffer | null) {
@@ -61,7 +70,7 @@ function replace(file: string, bytes: Buffer | null) {
 
 export function createCredentialFiles(ports: CredentialFilePorts) {
   const writers = new Map<string, { users: number; version?: symbol }>();
-  let directoryInitialization: { id: string } | undefined;
+  const directoryInitializations = new Map<string, { users: number; fd?: number }>();
   async function change(lease: CredentialLease, key: string, value: string | null) {
     const check = () => checkCredentialLease(lease);
     check();
@@ -85,24 +94,33 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
     const token = Symbol();
     const state = writers.get(file) ?? { users: 0, version: undefined };
     const originalVersion = state.version;
-    const originalDirectory = inode(dir) ? directoryId(dir) : null;
-    const originalInitialization = directoryInitialization;
+    const currentDirectory = () => inode(dir) ? directoryId(dir) : null;
+    const originalDirectory = currentDirectory();
     const originalFile = identity(file);
+    const initialization = originalDirectory === null ? directoryInitializations.get(dir) ?? { users: 0 } : undefined;
+    if (initialization) {
+      initialization.users++;
+      directoryInitializations.set(dir, initialization);
+    }
+    function directoryMatches(expected: string | null) {
+      return currentDirectory() === expected &&
+        (initialization?.fd === undefined || matchesPinnedDirectory(initialization.fd, expected));
+    }
     state.users++;
     writers.set(file, state);
     try {
       if (!(await ports.prepare(key, assertRoot)).ok) return { success: false, error: 'codex_restart_failed' };
       const write = await ports.withWriter(file, () => {
         assertRoot();
-        let directory = inode(dir) ? directoryId(dir) : null;
-        const initializedByPeer = originalDirectory === null && directoryInitialization !== originalInitialization &&
-          directory === directoryInitialization?.id;
-        if (state.version !== originalVersion || (directory !== originalDirectory && !initializedByPeer) ||
+        let directory = currentDirectory();
+        const sameDirectory = initialization?.fd === undefined ? directory === originalDirectory :
+          matchesPinnedDirectory(initialization.fd, directory);
+        if (state.version !== originalVersion || !sameDirectory ||
           identity(file) !== originalFile) throw new Error('Credential target changed');
-        if (directory === null && bytes !== null) {
+        if (initialization && directory === null && bytes !== null) {
           fs.mkdirSync(dir, { mode: 0o700 });
+          initialization.fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
           directory = directoryId(dir);
-          directoryInitialization = { id: directory };
         }
         const before = identity(file);
         let previous: Buffer | null = null;
@@ -112,7 +130,7 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
         }
         const previousXd = value !== null && key === 'api_key' ? ports.readPreviousXd() : null;
         assertRoot();
-        if ((inode(dir) ? directoryId(dir) : null) !== directory || before !== identity(file))
+        if (!directoryMatches(directory) || before !== identity(file))
           throw new Error('Credential target changed');
         replace(file, bytes);
         state.version = token;
@@ -121,13 +139,13 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       const assertPublication = () => {
         assertRoot();
         if (state.version !== token || identity(file) !== write.current ||
-          (inode(dir) ? directoryId(dir) : null) !== write.directory) throw new Error('Credential publication changed');
+          !directoryMatches(write.directory)) throw new Error('Credential publication changed');
       };
       assertPublication();
       const finalized = await ports.finalize(key, assertPublication).catch(() => ({ ok: false }));
       return await ports.withWriter(file, () => {
         assertRoot();
-        if (state.version !== token || (inode(dir) ? directoryId(dir) : null) !== write.directory ||
+        if (state.version !== token || !directoryMatches(write.directory) ||
           identity(file) !== write.current) return { success: false, error: 'superseded' };
         if (!finalized.ok) {
           replace(file, write.previous);
@@ -141,6 +159,10 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       return { success: false, error: operation + '_failed' };
     } finally {
       if (--state.users === 0) writers.delete(file);
+      if (initialization && --initialization.users === 0) {
+        directoryInitializations.delete(dir);
+        if (initialization.fd !== undefined) fs.closeSync(initialization.fd);
+      }
     }
   }
   return {

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChildProcess, spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -60,7 +61,7 @@ it.each(['restore', 'superseded', 'owner', 'success'])('secret finalize %s only 
   expect(await files.store(first, 'api_key', 'test')).toBe(false);
 });
 
-it.each(['peer', 'external'])('first-use credential stores only adopt a directory initialized by a peer: %s', async source => {
+it.each(['peer', 'external', 'retired-peer'])('first-use credential stores only adopt a live directory initialized by a peer: %s', async source => {
   const root = await profile();
   const entered = latch(), release = latch();
   const files = createCredentialFiles({ root, storageKey: key => key, encrypt: value => Buffer.from(value),
@@ -71,12 +72,18 @@ it.each(['peer', 'external'])('first-use credential stores only adopt a director
   const pending = files.store(lease(), 'mcp_token_a', 'fixture-a');
   await entered.pending;
   const dir = path.join(root, 'safe-storage');
-  if (source === 'peer') {
+  if (source !== 'external') {
     expect(await files.store(lease(), 'mcp_token_b', 'fixture-b')).toBe(true);
     expect(await readFile(path.join(dir, 'mcp_token_b.enc'), 'utf8')).toBe(Buffer.from('fixture-b').toString('base64'));
   } else await mkdir(dir);
-  release.open();
-  expect(await pending).toBe(source === 'peer');
+  const retiredDirectory = source === 'retired-peer' ? fs.lstatSync(dir, { bigint: true }) : undefined;
+  const pinnedStat = retiredDirectory && vi.spyOn(fs, 'fstatSync').mockReturnValueOnce(Object.assign(retiredDirectory, { nlink: 0n }));
+  try {
+    release.open();
+    expect(await pending).toBe(source === 'peer');
+  } finally {
+    pinnedStat?.mockRestore();
+  }
   const file = path.join(dir, 'mcp_token_a.enc');
   if (source === 'peer') expect(await readFile(file, 'utf8')).toBe(Buffer.from('fixture-a').toString('base64'));
   else await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
