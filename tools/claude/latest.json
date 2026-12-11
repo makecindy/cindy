@@ -158,6 +158,11 @@
       "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/win32-x64/claude.exe",
       "sha256": "80d2f1b12bd1934b9f288bed736e910388289075671e373a6dbfd6ae5aa1c806",
       "size": 304335008
+    },
+    "win32-arm64": {
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.341/win32-arm64/claude.exe",
+      "sha256": "fad1da97428251f82178f2c684615870aa73702582d8a809cfddddb1c12d520a",
+      "size": 325273760
     }
   }
 }

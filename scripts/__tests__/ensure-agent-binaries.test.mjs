@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 
 import {
@@ -20,6 +21,12 @@ import {
   updateScriptForKind,
 } from '../ensure-agent-binaries.mjs';
 import { verifyDirDistManifest, writeDirDistManifest } from '../../tools/shared/dir-dist-manifest.mjs';
+import { PLATFORMS as CLAUDE_PLATFORMS } from '../../tools/claude/update.mjs';
+import { PLATFORMS as CODEX_CLI_PLATFORMS } from '../../tools/codex/update.mjs';
+import {
+  extractZip as extractRipgrepZip,
+  PLATFORMS as RIPGREP_PLATFORMS,
+} from '../../tools/ripgrep/update.mjs';
 
 test('Codex launcher preserves the manifest, updates managed files and leaves upstream files alone', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex launcher space-'));
@@ -65,6 +72,7 @@ test('Windows Codex targets never get a POSIX launcher, including cross-platform
   fs.writeFileSync(path.join(root, 'codex-package.json'), '{}');
   writeDirDistManifest(root);
   ensureCodexPackageLauncher(root, 'win32-x64');
+  ensureCodexPackageLauncher(root, 'win32-arm64');
   assert.deepEqual(fs.readdirSync(path.join(root, 'codex-path')), []);
   assert.equal(verifyDirDistManifest(root), true);
 });
@@ -137,15 +145,122 @@ function tmpFile(name, contents) {
 
 test('binFileFor: win32 gets .exe, other platforms get bare name', () => {
   assert.equal(binFileFor('claude', 'win32-x64'), 'claude.exe');
+  assert.equal(binFileFor('claude', 'win32-arm64'), 'claude.exe');
   assert.equal(binFileFor('rg', 'win32-x64'), 'rg.exe');
+  assert.equal(binFileFor('rg', 'win32-arm64'), 'rg.exe');
   assert.equal(binFileFor('claude', 'darwin-arm64'), 'claude');
   assert.equal(binFileFor('codex', 'linux-x64'), 'codex');
 });
 
 test('Codex dev runtime resolves the complete package entrypoint and updater', () => {
   assert.equal(binaryRelativePathFor('codex', 'win32-x64'), path.join('bin', 'codex.exe'));
+  assert.equal(binaryRelativePathFor('codex', 'win32-arm64'), path.join('bin', 'codex.exe'));
   assert.equal(binaryRelativePathFor('codex', 'darwin-arm64'), path.join('bin', 'codex'));
   assert.equal(updateScriptForKind('codex'), 'codex-package');
+});
+
+test('pinned Claude, Ripgrep, and standalone Codex manifests cover every desktop architecture including win32-arm64', () => {
+  const expectedPlatforms = [
+    'darwin-arm64',
+    'darwin-x64',
+    'linux-arm64',
+    'linux-x64',
+    'win32-arm64',
+    'win32-x64',
+  ];
+
+  const claudePin = JSON.parse(fs.readFileSync(new URL('../../tools/claude/latest.json', import.meta.url), 'utf8'));
+  const ripgrepPin = JSON.parse(fs.readFileSync(new URL('../../tools/ripgrep/latest.json', import.meta.url), 'utf8'));
+  const codexPin = JSON.parse(fs.readFileSync(new URL('../../tools/codex/latest.json', import.meta.url), 'utf8'));
+
+  for (const [name, platforms, pin] of [
+    ['claude', CLAUDE_PLATFORMS, claudePin],
+    ['ripgrep', RIPGREP_PLATFORMS, ripgrepPin],
+    ['codex', CODEX_CLI_PLATFORMS, codexPin],
+  ]) {
+    assert.deepEqual(
+      platforms.map((entry) => entry.key).sort(),
+      expectedPlatforms,
+      `${name} updater platforms must match expected desktop architectures`,
+    );
+    assert.deepEqual(
+      Object.keys(pin.runtimeAssets).sort(),
+      expectedPlatforms,
+      `${name} latest.json runtimeAssets must match expected desktop architectures`,
+    );
+    for (const key of expectedPlatforms) {
+      const asset = pin.runtimeAssets[key];
+      assert.match(asset.sha256, /^[0-9a-f]{64}$/, `${name} ${key} sha256 must be 64-char lowercase hex`);
+      assert.equal(typeof asset.size === 'number' && asset.size > 0, true, `${name} ${key} size must be positive`);
+      assert.match(asset.url, /^https:\/\//, `${name} ${key} url must be https`);
+    }
+  }
+
+  assert.equal(
+    claudePin.runtimeAssets['win32-arm64'].url,
+    `https://downloads.claude.ai/claude-code-releases/${claudePin.version}/win32-arm64/claude.exe`,
+  );
+  assert.equal(
+    ripgrepPin.runtimeAssets['win32-arm64'].url,
+    `https://github.com/BurntSushi/ripgrep/releases/download/${ripgrepPin.version}/ripgrep-${ripgrepPin.version}-aarch64-pc-windows-msvc.zip`,
+  );
+  assert.equal(
+    codexPin.runtimeAssets['win32-arm64'].url,
+    `https://github.com/openai/codex/releases/download/${codexPin.tag_name}/codex-aarch64-pc-windows-msvc.exe.tar.gz`,
+  );
+});
+
+function buildStoredZip(entryName, payload) {
+  const nameBuf = Buffer.from(entryName, 'utf8');
+  const dataBuf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const crc = zlib.crc32(dataBuf) >>> 0;
+
+  const localHeader = Buffer.alloc(30);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt32LE(crc, 14);
+  localHeader.writeUInt32LE(dataBuf.length, 18);
+  localHeader.writeUInt32LE(dataBuf.length, 22);
+  localHeader.writeUInt16LE(nameBuf.length, 26);
+
+  const localRecord = Buffer.concat([localHeader, nameBuf, dataBuf]);
+  const centralHeader = Buffer.alloc(46);
+  centralHeader.writeUInt32LE(0x02014b50, 0);
+  centralHeader.writeUInt16LE(20, 4);
+  centralHeader.writeUInt16LE(20, 6);
+  centralHeader.writeUInt32LE(crc, 16);
+  centralHeader.writeUInt32LE(dataBuf.length, 20);
+  centralHeader.writeUInt32LE(dataBuf.length, 24);
+  centralHeader.writeUInt16LE(nameBuf.length, 28);
+  const centralRecord = Buffer.concat([centralHeader, nameBuf]);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralRecord.length, 12);
+  eocd.writeUInt32LE(localRecord.length, 16);
+
+  return Buffer.concat([localRecord, centralRecord, eocd]);
+}
+
+test('ripgrep extractZip extracts nested Windows zip archives cleanly', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripgrep zip test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const archivePath = path.join(root, 'ripgrep-15.2.0-aarch64-pc-windows-msvc.zip');
+  const extractDir = path.join(root, 'extract');
+  fs.mkdirSync(extractDir, { recursive: true });
+  const payload = Buffer.from('ripgrep-arm64-fixture');
+  fs.writeFileSync(
+    archivePath,
+    buildStoredZip('ripgrep-15.2.0-aarch64-pc-windows-msvc/rg.exe', payload),
+  );
+
+  await extractRipgrepZip(archivePath, extractDir);
+  assert.deepEqual(
+    fs.readFileSync(path.join(extractDir, 'ripgrep-15.2.0-aarch64-pc-windows-msvc', 'rg.exe')),
+    payload,
+  );
 });
 
 test('readInstalledVersion: trims content, null on missing/empty', () => {

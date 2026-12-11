@@ -30,26 +30,36 @@ const PINNED = {
   },
 };
 
+const PLATFORM_KEY_ALIASES = {
+  'win32-arm64': 'win32-x64',
+};
+
 function log(msg) {
   console.log(`[android-platform-tools] ${msg}`);
 }
 
+export function resolvePlatformToolsKey(platformKey) {
+  if (typeof platformKey !== 'string' || !platformKey) return null;
+  const canonical = PLATFORM_KEY_ALIASES[platformKey] ?? platformKey;
+  return Object.hasOwn(PINNED, canonical) ? canonical : null;
+}
+
 export function isSupportedPlatformKey(platformKey) {
-  return Object.hasOwn(PINNED, platformKey);
+  return resolvePlatformToolsKey(platformKey) !== null;
 }
 
 export function expectedHashesFor(platformKey) {
-  const spec = PINNED[platformKey];
-  return spec ? { ...spec.files } : null;
+  const canonical = resolvePlatformToolsKey(platformKey);
+  return canonical ? { ...PINNED[canonical].files } : null;
 }
 
-export function currentPlatformKey() {
-  if (process.platform === 'win32' && process.arch === 'x64') return 'win32-x64';
-  return null;
+export function currentPlatformKey(platform = process.platform, arch = process.arch) {
+  return resolvePlatformToolsKey(`${platform}-${arch}`);
 }
 
 export function readPinnedVersion(platformKey, binRoot = BIN_ROOT) {
-  const propsPath = path.join(binRoot, platformKey, 'source.properties');
+  const canonical = resolvePlatformToolsKey(platformKey) ?? platformKey;
+  const propsPath = path.join(binRoot, canonical, 'source.properties');
   if (!fs.existsSync(propsPath)) {
     throw new Error(
       `missing ${path.relative(REPO_ROOT, propsPath)} — 无法确定 pin 版本。` +
@@ -64,9 +74,9 @@ export function readPinnedVersion(platformKey, binRoot = BIN_ROOT) {
 }
 
 export function downloadUrlFor(platformKey, version) {
-  const spec = PINNED[platformKey];
-  if (!spec) throw new Error(`unsupported platform key: ${platformKey}`);
-  return `https://dl.google.com/android/repository/platform-tools_r${version}-${spec.zipOs}.zip`;
+  const canonical = resolvePlatformToolsKey(platformKey);
+  if (!canonical) throw new Error(`unsupported platform key: ${platformKey}`);
+  return `https://dl.google.com/android/repository/platform-tools_r${version}-${PINNED[canonical].zipOs}.zip`;
 }
 
 export function resolveOssBaseUrl() {
@@ -77,17 +87,18 @@ export function resolveOssBaseUrl() {
 }
 
 export function ossZipUrlFor(platformKey, version, baseUrl) {
-  const spec = PINNED[platformKey];
-  if (!spec) throw new Error(`unsupported platform key: ${platformKey}`);
+  const canonical = resolvePlatformToolsKey(platformKey);
+  if (!canonical) throw new Error(`unsupported platform key: ${platformKey}`);
   if (!baseUrl) throw new Error('OSS base url unavailable');
-  return `${baseUrl}/android-platform-tools/${version}/platform-tools_r${version}-${spec.zipOs}.zip`;
+  return `${baseUrl}/android-platform-tools/${version}/platform-tools_r${version}-${PINNED[canonical].zipOs}.zip`;
 }
 
 export function verifyInstalled(platformKey, binRoot = BIN_ROOT) {
-  const spec = PINNED[platformKey];
-  if (!spec) return { ok: false, reason: `unsupported platform key: ${platformKey}` };
+  const canonical = resolvePlatformToolsKey(platformKey);
+  if (!canonical) return { ok: false, reason: `unsupported platform key: ${platformKey}` };
+  const spec = PINNED[canonical];
   try {
-    const declaredVersion = readPinnedVersion(platformKey, binRoot);
+    const declaredVersion = readPinnedVersion(canonical, binRoot);
     if (declaredVersion !== spec.version) {
       return {
         ok: false,
@@ -98,7 +109,7 @@ export function verifyInstalled(platformKey, binRoot = BIN_ROOT) {
     return { ok: false, reason: 'cannot read source.properties for version check' };
   }
   for (const [name, expected] of Object.entries(spec.files)) {
-    const filePath = path.join(binRoot, platformKey, name);
+    const filePath = path.join(binRoot, canonical, name);
     if (!fs.existsSync(filePath)) return { ok: false, reason: `${name} missing` };
     const actual = sha256File(filePath);
     if (actual !== expected) {
@@ -109,7 +120,8 @@ export function verifyInstalled(platformKey, binRoot = BIN_ROOT) {
 }
 
 async function extractVerifiedFiles(zipBuffer, platformKey, destDir) {
-  const spec = PINNED[platformKey];
+  const canonical = resolvePlatformToolsKey(platformKey);
+  const spec = PINNED[canonical];
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(zipBuffer);
   const staged = new Map();
@@ -121,7 +133,7 @@ async function extractVerifiedFiles(zipBuffer, platformKey, destDir) {
     assertSha256({
       actualHex: sha256Hex(content),
       expected,
-      label: `${name} (platform-tools ${platformKey})`,
+      label: `${name} (platform-tools ${canonical})`,
     });
     staged.set(name, content);
   }
@@ -136,37 +148,41 @@ async function extractVerifiedFiles(zipBuffer, platformKey, destDir) {
 /**
  * 确保指定平台的 platform-tools 二进制就位。
  *
- * @returns {Promise<{ status: 'skipped'|'installed', version: string, files?: string[], source?: string }>}
+ * @returns {Promise<{ status: 'skipped'|'installed', version: string, resolvedPlatformKey: string, files?: string[], source?: string }>}
  */
 export async function ensureAndroidPlatformTools({
   platformKey = currentPlatformKey(),
   force = false,
   binRoot = BIN_ROOT,
 } = {}) {
-  if (!platformKey || !isSupportedPlatformKey(platformKey)) {
+  const canonical = resolvePlatformToolsKey(platformKey);
+  if (!canonical) {
     throw new Error(
       `unsupported platform key: ${platformKey ?? '(none)'} — ` +
-        `仅 ${Object.keys(PINNED).join(', ')} 需要预置,其他平台由运行时按需下载。`,
+        `仅 ${[...Object.keys(PINNED), ...Object.keys(PLATFORM_KEY_ALIASES)].join(', ')} 需要预置,其他平台由运行时按需下载。`,
     );
   }
+  if (canonical !== platformKey) {
+    log(`${platformKey}: aligned to shared Windows asset ${canonical}`);
+  }
 
-  const version = readPinnedVersion(platformKey, binRoot);
-  const spec = PINNED[platformKey];
+  const version = readPinnedVersion(canonical, binRoot);
+  const spec = PINNED[canonical];
   if (version !== spec.version) {
     throw new Error(
       `版本不一致:source.properties 声明 ${version},但 PINNED 哈希对应 ${spec.version}。` +
         `升级时需同步更新 source.properties 与脚本中的 sha256(先手工放新版文件,再用 --print-hashes 现算)。`,
     );
   }
-  const destDir = path.join(binRoot, platformKey);
+  const destDir = path.join(binRoot, canonical);
 
   if (!force) {
-    const installed = verifyInstalled(platformKey, binRoot);
+    const installed = verifyInstalled(canonical, binRoot);
     if (installed.ok) {
-      log(`${platformKey}: already present @ ${version} (sha256 verified), skip`);
-      return { status: 'skipped', version };
+      log(`${canonical}: already present @ ${version} (sha256 verified), skip`);
+      return { status: 'skipped', version, resolvedPlatformKey: canonical };
     }
-    log(`${platformKey}: need fetch @ ${version} — ${installed.reason}`);
+    log(`${canonical}: need fetch @ ${version} — ${installed.reason}`);
   }
 
   const localZip = process.env.CINDY_ANDROID_PLATFORM_TOOLS_ZIP?.trim();
@@ -174,10 +190,10 @@ export async function ensureAndroidPlatformTools({
     if (!fs.existsSync(localZip)) {
       throw new Error(`CINDY_ANDROID_PLATFORM_TOOLS_ZIP 指向的文件不存在:${localZip}`);
     }
-    log(`${platformKey}: 使用本地 zip ${localZip}`);
-    const files = await extractVerifiedFiles(fs.readFileSync(localZip), platformKey, destDir);
-    log(`${platformKey}: installed @ ${version} from local zip (${files.join(', ')})`);
-    return { status: 'installed', version, files };
+    log(`${canonical}: 使用本地 zip ${localZip}`);
+    const files = await extractVerifiedFiles(fs.readFileSync(localZip), canonical, destDir);
+    log(`${canonical}: installed @ ${version} from local zip (${files.join(', ')})`);
+    return { status: 'installed', version, resolvedPlatformKey: canonical, files };
   }
 
   const preferOss = /^(1|true|yes)$/i.test(
@@ -196,15 +212,15 @@ export async function ensureAndroidPlatformTools({
       try {
         url =
           source === 'upstream'
-            ? downloadUrlFor(platformKey, version)
-            : ossZipUrlFor(platformKey, version, resolveOssBaseUrl());
+            ? downloadUrlFor(canonical, version)
+            : ossZipUrlFor(canonical, version, resolveOssBaseUrl());
       } catch (err) {
         attempts.push(`${source}: ${err.message}`);
         continue;
       }
       try {
-        log(`${platformKey}: downloading from ${source} — ${url}`);
-        const progress = createDownloadProgressLogger(`platform-tools ${platformKey} ${source}`);
+        log(`${canonical}: downloading from ${source} — ${url}`);
+        const progress = createDownloadProgressLogger(`platform-tools ${canonical} ${source}`);
         try {
           await downloadToFileWithTimeout(
             url,
@@ -223,20 +239,20 @@ export async function ensureAndroidPlatformTools({
         } finally {
           progress.finish();
         }
-        const files = await extractVerifiedFiles(fs.readFileSync(tmpZip), platformKey, destDir);
-        log(`${platformKey}: installed @ ${version} from ${source} (${files.join(', ')})`);
-        return { status: 'installed', version, files, source };
+        const files = await extractVerifiedFiles(fs.readFileSync(tmpZip), canonical, destDir);
+        log(`${canonical}: installed @ ${version} from ${source} (${files.join(', ')})`);
+        return { status: 'installed', version, resolvedPlatformKey: canonical, files, source };
       } catch (err) {
         attempts.push(`${source} (${url}): ${err.message}`);
         try { fs.rmSync(tmpZip, { force: true }); } catch { }
       }
     }
     throw new Error(
-      `无法就位 Android platform-tools ${platformKey}@${version}:所有来源均失败\n` +
+      `无法就位 Android platform-tools ${canonical}@${version}:所有来源均失败\n` +
         attempts.map((a) => `  - ${a}`).join('\n') + '\n' +
         `  出路 1: 设 CINDY_ANDROID_PLATFORM_TOOLS_ZIP=<本地 zip 路径> 后重试;\n` +
-        `  出路 2: 手工把 ${Object.keys(PINNED[platformKey].files).join(' / ')} 放进 ` +
-        `apps/android-platform-tools-bin/${platformKey}/(sha256 需匹配)。`,
+        `  出路 2: 手工把 ${Object.keys(spec.files).join(' / ')} 放进 ` +
+        `apps/android-platform-tools-bin/${canonical}/(sha256 需匹配)。`,
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -257,7 +273,7 @@ function parseArgs(argv) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const args = parseArgs(process.argv.slice(2));
   if (args.printHashes) {
-    const key = args.platformKey ?? 'win32-x64';
+    const key = resolvePlatformToolsKey(args.platformKey) ?? 'win32-x64';
     for (const name of Object.keys(PINNED[key]?.files ?? {})) {
       const p = path.join(BIN_ROOT, key, name);
       console.log(`${fs.existsSync(p) ? sha256File(p) : '(missing)'}  ${name}`);
