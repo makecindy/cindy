@@ -705,6 +705,8 @@
       "taskCost": "Coût de la tâche",
       "actualCost": "Coût réel",
       "estimatedValue": "Valeur estimée",
+      "partialEstimate": "Utilisation partiellement estimée",
+      "estimateUnavailable": "Estimation indisponible",
       "tokenUnit": "jetons",
       "totalTokens": "Total des jetons",
       "seeDetails": "Voir le détail",
@@ -809,6 +811,7 @@
     "upstreamStatusErrorWithProvider": "Le service {{provider}} a renvoyé une erreur (HTTP {{status}}). La réponse n’a pas pu aboutir.",
     "modelAccessDenied": "Votre compte actuel chez le fournisseur de modèles n’a pas accès à ce modèle. Changez de modèle ou vérifiez les droits d’accès.",
     "modelAccessDeniedWithProvider": "Votre compte {{provider}} n’a pas accès à ce modèle. Changez de modèle ou vérifiez vos droits d’accès.",
+    "requestBudgetExceeded": "Cette requête dépasse le budget disponible. Raccourcissez la requête ou choisissez un modèle avec un budget plus élevé, puis réessayez.",
     "providerQuotaExhausted": "Quota ou solde insuffisant sur votre compte de fournisseur de modèles. Vérifiez votre compte.",
     "providerQuotaExhaustedWithProvider": "Votre compte {{provider}} n’a plus assez de quota ou de solde. Vérifiez l’état de votre compte.",
     "usageLimitReachedWithProvider": "Votre compte {{provider}} a atteint sa limite d’utilisation"

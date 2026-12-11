@@ -4038,6 +4038,7 @@
         "imported": "Bereits importiert",
         "sourceError": "Verlauf von {{name}} konnte nicht gelesen werden"
       },
+      "directoryUnconfirmed": "Ordnerstatus noch unbestätigt",
       "missingDir": "Ordner fehlt",
       "groupTasks_one": "{{count}} Aufgabe",
       "groupTasks_other": "{{count}} Aufgaben",
@@ -14952,6 +14953,7 @@
         "description": "Wenn dieser Freund bei einer Anmeldung, einem Passwort oder einem Code ankommt, den er nicht selbst eingeben kann, kann er dich bitten, die Eingabe auf einem deiner Geräte zu übernehmen. Deine Eingaben werden niemals mit ihm geteilt."
       },
       "intro": "Wähle, welche Skills, Tools und MCP-Server dieser Freund nutzen kann. Änderungen gelten ab der nächsten Nachricht.",
+      "projectIntro": "Dieser Freund übernimmt die Skills lokaler Plugins aus seinem Projekt.",
       "alwaysOn": "Immer an",
       "core": {
         "group": "Kern-Skill",
@@ -18585,6 +18587,7 @@
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",
       "piRetryHistoryUnavailable": "Deine Nachricht wurde nicht gesendet. Pi konnte den Verlauf, der zum Senden nötig ist, nicht lesen. Du kannst es erneut versuchen oder in einer neuen Aufgabe fortfahren.",
+      "requestBudgetExceeded": "Diese Anfrage überschreitet das verfügbare Budget.",
       "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
       "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
       "messageNotSent": "Deine Nachricht wurde nicht gesendet.",
