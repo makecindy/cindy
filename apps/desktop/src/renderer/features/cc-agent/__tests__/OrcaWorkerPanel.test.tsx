@@ -183,6 +183,16 @@ describe('OrcaWorkerPanel New Maker shortcut', () => {
     expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
   });
 
+  it('does not open a visible panel for a different Lead', async () => {
+    mocks.refreshCreationState.mockResolvedValue({ status: 'applied', workers: [], hardLimit: 2 });
+    render(<OrcaWorkerPanel leadSessionId="lead-1" viewVisible />);
+
+    await expect(requestNewWorkerFromShortcut('lead-2')).resolves.toBe(false);
+    expect(mocks.refreshCreationState).not.toHaveBeenCalled();
+    await expect(requestNewWorkerFromShortcut('lead-1')).resolves.toBe(true);
+    expect(mocks.setCreateOpen).toHaveBeenCalledWith(true);
+  });
+
   it('consumes the shortcut without opening when the refreshed team is at the hard limit', async () => {
     mocks.hardLimit = 1;
     mocks.refreshCreationState.mockResolvedValue({

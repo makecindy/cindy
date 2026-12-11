@@ -23997,9 +23997,11 @@
       "label": "协同方式",
       "single": "单个",
       "team": "团队",
-      "newHint": "新功能：一次编排多个成员，分到多台电脑"
+      "newHint": "新功能：一次编排多个成员，分到多台电脑",
+      "creatingHint": "正在创建成员，建好后可以切换"
     },
     "newTaskTeam": {
+      "plannerTitle": "新建任务 · 团队编排",
       "lead": "Lead",
       "writeToLead": "写给 Lead 的话",
       "createTogether": "发送第一句话时，任务和团队一起创建",
@@ -24008,11 +24010,15 @@
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已配置成员：{{names}}",
       "sendAndEnable": "发送并开启协同",
-      "firstMessageSent": "第一句话已发给 Lead"
+      "firstMessageSent": "第一句话已发给 Lead。"
     },
     "teamProgress": {
-      "title": "团队创建进度",
-      "summary": "已创建 {{created}} 位，共 {{total}} 位",
+      "title": "创建进度",
+      "summary": "{{created}} / {{total}} 已就绪",
+      "headingCreating": "正在创建 {{created}} / {{total}}",
+      "creatingTeam": "正在创建",
+      "batching": "同一台电脑最多两个一批，不同电脑可以同时建。",
+      "backgroundHint": "关掉也会在后台继续，建好后对话里会有汇总",
       "initialInstructionNotSent": "首条任务未派发",
       "initialInstructionUnconfirmed": "首条任务是否派发尚未确认",
       "rosterCandidate": "名单中有同名成员：{{name}}",
@@ -24022,14 +24028,15 @@
       "edit": "编辑团队",
       "background": "在后台继续",
       "done": "完成",
+      "checkingTeam": "核实中…",
       "softLimitExceeded": "团队人数已超过建议上限。",
       "rosterUnavailable": "暂时无法核对名单。",
       "noCandidates": "名单中未找到同名成员。",
       "status": {
         "pending": "排队中",
         "creating": "创建中",
-        "created": "已建好",
-        "not-created": "未建成",
+        "created": "已就绪",
+        "not-created": "没建成",
         "uncertain": "待核实",
         "not-started": "未开始"
       },

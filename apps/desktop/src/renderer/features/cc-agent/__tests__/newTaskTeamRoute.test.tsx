@@ -23,6 +23,8 @@ import { getDefaultVoiceInputSettings } from '../../../../shared/voiceInputData'
 import { CCAgentSessionView } from '../CCAgentSessionView';
 import { getRecoverableDeferredUiAssignment, setDeferredUiAssignmentOwner } from '../deferredUiAssignment';
 import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
+import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
+import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory } from '../workerTeamDraftMemory';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 
 const deviceId = 'fixture-team-host';
@@ -112,10 +114,12 @@ const newTaskRoutes: Array<{
   remoteClockSkew?: boolean;
   desktopCommand?: boolean;
   legacyHost?: boolean;
+  sendWithoutConfirmingTeam?: boolean;
 }> = [
   { route: 'remote', retry: false, workerSnapshotDelay: 255 },
   { route: 'remote', retry: true, workerSnapshotDelay: 276 },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0 },
+  { route: 'ordinary', retry: false, workerSnapshotDelay: 0, sendWithoutConfirmingTeam: true },
   { route: 'goal', retry: false, workerSnapshotDelay: 0 },
   { route: 'ordinary', retry: true, workerSnapshotDelay: 0 },
   { route: 'goal', retry: true, workerSnapshotDelay: 300 },
@@ -140,7 +144,7 @@ const newTaskRoutes: Array<{
   { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true, legacyHost: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, clock skew: $remoteClockSkew, desktop command: $desktopCommand, legacy Host: $legacyHost, unconfirmed team: $sendWithoutConfirmingTeam)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, remoteClockSkew, desktopCommand, legacyHost, sendWithoutConfirmingTeam }) => {
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
   const localSlash = route === 'local-slash';
@@ -448,6 +452,33 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       await setInitialTask(initialTasksByRole[role]);
     }
   }
+  if (sendWithoutConfirmingTeam) {
+    await setInitialTask('An instruction for the unsent team');
+    await user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    expect(screen.queryByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) })).toBeNull();
+    expect(editor.textContent).toBe(leadText);
+    await user.click(await screen.findByRole('button', { name: i18n.t('extraDirs.menuAria') }));
+    await user.click(await screen.findByRole('menuitemcheckbox', { name: i18n.t('newChat.collaboration.modeLabel') }));
+    const teamMode = await screen.findByRole('radio', { name: i18n.t('orca.teamMode.team'), checked: true });
+    expect(teamMode).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: i18n.t('orca.teamView.addMember') })).toBeNull();
+    await user.click(within(screen.getByTestId('worker-team-canvas')).getByRole('button', {
+      name: i18n.t('orca.createWorker.templates.developer.name'),
+    }));
+    expect((await screen.findByRole('textbox', { name: i18n.t('orca.createWorker.initialTaskLabel') }) as HTMLTextAreaElement).value)
+      .toBe('An instruction for the unsent team');
+    await user.click(screen.getByRole('button', { name: i18n.t('orca.teamView.close') }));
+    expect(screen.queryByRole('button', { name: i18n.t('orca.newTaskTeam.teamCount', { count: total }) })).toBeNull();
+    const scope = newTaskWorkerTeamDraftScope(getDataOwnerGeneration(), NEW_MAKER_DRAFT_KEY)!;
+    expect(readWorkerTeamDraftMemory(scope).draft?.members).toHaveLength(total);
+    await user.click(screen.getByRole('button', { name: i18n.t('newChat.sendButton.send') }));
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`));
+    expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:session:enable-orca')).toBe(false);
+    await act(async () => inputReply.resolve());
+    await waitFor(() => expect(leadWrites).toEqual([leadText]));
+    await waitFor(() => expect(readWorkerTeamDraftMemory(scope)).toEqual({}));
+    return;
+  }
   const save = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
   await waitFor(() => expect(save.disabled).toBe(false));
   await user.click(save);
@@ -464,8 +495,9 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await user.click(await screen.findByRole('button', { name: i18n.t('orca.newTaskTeam.sendAndEnable') }));
   }
 
-  const progress = await screen.findByRole('dialog', { name: i18n.t('orca.teamProgress.title') });
-  await within(progress).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
+  const panel = await screen.findByRole('complementary', { name: i18n.t('orca.teamProgress.title') });
+  const progress = panel.closest<HTMLElement>('[role=dialog]')!;
+  await within(panel).findByText(i18n.t('orca.teamProgress.status.creating'), { exact: true });
   expect(router.state.location.pathname).toBe(`/cc-agent/${session.id}`);
   const recoverableKind = goal ? 'goal' : 'message';
   if (editSource) {
@@ -719,7 +751,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   }
   if (retry) {
     await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.done') }));
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: i18n.t('orca.teamProgress.title') })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: i18n.t('orca.teamProgress.title') })).toBeNull());
   }
   if (!reloadAssignments) await act(async () => inputReply.resolve());
   if (!retry && !reloadAssignments) await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));

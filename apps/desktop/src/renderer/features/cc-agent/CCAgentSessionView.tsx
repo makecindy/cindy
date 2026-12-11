@@ -34,8 +34,8 @@ import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 import {
   Profiler,
   useCallback,
-  useId,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -198,6 +198,8 @@ import { sessionsStore } from '@/lib/sessionsStore';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
+import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { requestNewWorkerFromShortcut } from './lib/newWorkerShortcut';
 import { leadModelDefaultFromSession } from '@/state/workerCreationPrefs';
 import { createWorkerLabel } from './workerLabel';
 import { setModelWithWindowConfirmation } from './lib/modelWindowConfirmation';
@@ -7789,7 +7791,17 @@ function CCAgentSessionContent({
         viewId={teamProgressViewId}
         viewVisible={viewVisible}
         eligible={teamEnableEligible}
-        leadName={botChatIdentity?.name || session?.title || leadPaneLabel}
+        leadName={botChatIdentity?.name || leadPaneLabel}
+        taskTitle={session?.title && !isDefaultDraftSessionTitle(session.title) ? session.title : undefined}
+        onSwitchToSingle={(activeLeadId) => {
+          if (!activeLeadId) {
+            if (teamEnableEligible) setCreateWorkerOpen(true);
+            return;
+          }
+          void revealOrcaWorkersTab(activeLeadId).then(route => {
+            if (route === 'attached') return requestNewWorkerFromShortcut(activeLeadId);
+          }).catch(error => log.warn('Could not open the single Worker form', error));
+        }}
         enableFirst={enableTeamFirst}
         onFirstCreated={onTeamFirstCreated}
         companionDraftKey={botChatIdentity ? composerDraftKey ?? undefined : undefined}

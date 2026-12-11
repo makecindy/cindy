@@ -24410,15 +24410,17 @@
       "label": "Modo de colaboración",
       "single": "Individual",
       "team": "Equipo",
-      "newHint": "Nuevo: organiza varios miembros en distintos equipos"
+      "newHint": "Nuevo: organiza varios miembros en distintos equipos",
+      "creatingHint": "Se están creando miembros. Podrás cambiar de modo cuando termine."
     },
     "newTaskTeam": {
+      "plannerTitle": "Nueva tarea · Configuración del equipo",
       "lead": "Lead",
       "writeToLead": "Escribir al Lead",
       "createTogether": "Al enviar el primer mensaje, se crean la tarea y el equipo",
       "members": "Miembros del equipo: {{names}}",
       "sendAndEnable": "Enviar e iniciar la colaboración",
-      "firstMessageSent": "Primer mensaje enviado al Lead",
+      "firstMessageSent": "El primer mensaje se envió a Lead.",
       "recheckTeam": "Revisa la configuración del equipo antes de enviar desde el nuevo ordenador.",
       "recheckMember": "Comprueba la configuración de este miembro para el nuevo ordenador.",
       "teamCount_one": "Equipo · {{count}} miembro",
@@ -24426,8 +24428,12 @@
       "teamCount_other": "Equipo · {{count}} miembros"
     },
     "teamProgress": {
-      "title": "Progreso de creación del equipo",
-      "summary": "{{created}} de {{total}} miembros creados",
+      "title": "Progreso de creación",
+      "summary": "{{created}} / {{total}} listos",
+      "headingCreating": "Creando {{created}} / {{total}}",
+      "creatingTeam": "Creando",
+      "batching": "Se crean hasta dos miembros a la vez en cada equipo. Los equipos pueden trabajar en paralelo.",
+      "backgroundHint": "La creación sigue en segundo plano al cerrar. Verás un resumen en la conversación.",
       "initialInstructionNotSent": "No se envió la tarea inicial",
       "initialInstructionUnconfirmed": "No se pudo confirmar el envío de la tarea inicial",
       "rosterCandidate": "Mismo nombre en la lista: {{name}}",
@@ -24437,6 +24443,7 @@
       "edit": "Editar equipo",
       "background": "Continuar en segundo plano",
       "done": "Listo",
+      "checkingTeam": "Comprobando el equipo…",
       "softLimitExceeded": "El equipo supera el tamaño recomendado.",
       "rosterUnavailable": "No se pudo confirmar la lista de miembros.",
       "noCandidates": "No se encontraron miembros con nombres coincidentes.",

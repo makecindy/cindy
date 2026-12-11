@@ -23997,9 +23997,11 @@
       "label": "コラボレーションモード",
       "single": "単独",
       "team": "チーム",
-      "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます"
+      "newHint": "新機能：複数のメンバーを複数のコンピューターに配置できます",
+      "creatingHint": "メンバーの作成が終わると切り替えられます"
     },
     "newTaskTeam": {
+      "plannerTitle": "新規タスク · チーム編成",
       "lead": "Lead",
       "writeToLead": "Lead にメッセージを書く",
       "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
@@ -24008,11 +24010,15 @@
       "teamCount_other": "チーム · {{count}} 人",
       "members": "チームメンバー：{{names}}",
       "sendAndEnable": "送信してコラボレーションを開始",
-      "firstMessageSent": "最初のメッセージを Lead に送信しました"
+      "firstMessageSent": "最初のメッセージを Lead に送信しました。"
     },
     "teamProgress": {
-      "title": "チーム作成の進行状況",
-      "summary": "{{total}} 人中 {{created}} 人を作成しました",
+      "title": "作成の進捗",
+      "summary": "{{created}} / {{total}} 準備完了",
+      "headingCreating": "作成中 {{created}} / {{total}}",
+      "creatingTeam": "作成中",
+      "batching": "同じコンピューターでは一度に最大2人、異なるコンピューターでは並行して作成できます。",
+      "backgroundHint": "閉じてもバックグラウンドで続行し、完了すると会話に概要が表示されます",
       "initialInstructionNotSent": "最初のタスクは送信されませんでした",
       "initialInstructionUnconfirmed": "最初のタスクが送信されたか確認できません",
       "rosterCandidate": "メンバー一覧に同名のメンバーがいます：{{name}}",
@@ -24022,6 +24028,7 @@
       "edit": "チームを編集",
       "background": "バックグラウンドで続行",
       "done": "完了",
+      "checkingTeam": "チームを確認中…",
       "softLimitExceeded": "チームの人数が推奨上限を超えています。",
       "rosterUnavailable": "メンバー一覧を確認できませんでした。",
       "noCandidates": "同名のメンバーは見つかりませんでした。",

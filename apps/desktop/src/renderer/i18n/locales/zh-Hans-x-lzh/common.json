@@ -23997,9 +23997,11 @@
       "label": "协同之式",
       "single": "单人",
       "team": "团队",
-      "newHint": "新用：一举布众员于数机"
+      "newHint": "新用：一举布众员于数机",
+      "creatingHint": "正建成员，既成可切换"
     },
     "newTaskTeam": {
+      "plannerTitle": "新立差事 · 团队编排",
       "lead": "Lead",
       "writeToLead": "致 Lead",
       "createTogether": "首言既发，差事与团队同建",
@@ -24008,11 +24010,15 @@
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已备成员：{{names}}",
       "sendAndEnable": "发言并启协同",
-      "firstMessageSent": "首言已达 Lead"
+      "firstMessageSent": "首言已呈 Lead。"
     },
     "teamProgress": {
-      "title": "组队之进",
-      "summary": "共 {{total}} 员，已置 {{created}} 员",
+      "title": "创建进度",
+      "summary": "{{created}} / {{total}} 已就绪",
+      "headingCreating": "正建 {{created}} / {{total}}",
+      "creatingTeam": "正建",
+      "batching": "一机至多并建二员，诸机可同建。",
+      "backgroundHint": "关闭后仍于后台续建，既成则于对话示其要",
       "initialInstructionNotSent": "首务未发",
       "initialInstructionUnconfirmed": "首务是否已发待核",
       "rosterCandidate": "名册中有同名者：{{name}}",
@@ -24022,6 +24028,7 @@
       "edit": "修团队",
       "background": "退居后台续办",
       "done": "毕",
+      "checkingTeam": "方核实…",
       "softLimitExceeded": "员额已逾所荐。",
       "rosterUnavailable": "暂不能核名册。",
       "noCandidates": "名册无同名者。",

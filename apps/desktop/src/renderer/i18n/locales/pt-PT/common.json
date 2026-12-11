@@ -24410,15 +24410,17 @@
       "label": "Modo de colaboração",
       "single": "Individual",
       "team": "Equipa",
-      "newHint": "Novo: organize vários membros em computadores diferentes"
+      "newHint": "Novo: organize vários membros em computadores diferentes",
+      "creatingHint": "A criar membros. Podes mudar de modo quando terminar."
     },
     "newTaskTeam": {
+      "plannerTitle": "Nova tarefa · Configuração da equipa",
       "lead": "Lead",
       "writeToLead": "Escrever ao Lead",
       "createTogether": "O envio da primeira mensagem cria a tarefa e a equipa",
       "members": "Membros da equipa: {{names}}",
       "sendAndEnable": "Enviar e iniciar colaboração",
-      "firstMessageSent": "Primeira mensagem enviada ao Lead",
+      "firstMessageSent": "A primeira mensagem foi enviada ao Lead.",
       "recheckTeam": "Reveja as definições da equipa antes de enviar pelo novo computador.",
       "recheckMember": "Verifique as definições deste membro no novo computador.",
       "teamCount_one": "Equipa · {{count}} membro",
@@ -24426,8 +24428,12 @@
       "teamCount_other": "Equipa · {{count}} membros"
     },
     "teamProgress": {
-      "title": "Progresso da criação da equipa",
-      "summary": "{{created}} de {{total}} membros criados",
+      "title": "Progresso da criação",
+      "summary": "{{created}} / {{total}} prontos",
+      "headingCreating": "A criar {{created}} / {{total}}",
+      "creatingTeam": "A criar",
+      "batching": "Até dois membros por computador de cada vez. Os computadores podem trabalhar em paralelo.",
+      "backgroundHint": "A criação continua em segundo plano ao fechar. Será apresentado um resumo na conversa.",
       "initialInstructionNotSent": "A tarefa inicial não foi enviada",
       "initialInstructionUnconfirmed": "Não foi possível confirmar o envio da tarefa inicial",
       "rosterCandidate": "Mesmo nome na lista: {{name}}",
@@ -24437,6 +24443,7 @@
       "edit": "Editar equipa",
       "background": "Continuar em segundo plano",
       "done": "Concluir",
+      "checkingTeam": "A verificar a equipa…",
       "softLimitExceeded": "A equipa excede o tamanho recomendado.",
       "rosterUnavailable": "Não foi possível confirmar a lista de membros.",
       "noCandidates": "Não foram encontrados membros com o mesmo nome.",

@@ -23997,9 +23997,11 @@
       "label": "협업 모드",
       "single": "개별",
       "team": "팀",
-      "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치"
+      "newHint": "새 기능: 여러 멤버를 여러 컴퓨터에 배치",
+      "creatingHint": "멤버를 만드는 중입니다. 완료되면 전환할 수 있습니다."
     },
     "newTaskTeam": {
+      "plannerTitle": "새 작업 · 팀 구성",
       "lead": "Lead",
       "writeToLead": "Lead에게 메시지 쓰기",
       "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
@@ -24008,11 +24010,15 @@
       "teamCount_other": "팀 · {{count}}명",
       "members": "팀 멤버: {{names}}",
       "sendAndEnable": "보내고 협업 시작",
-      "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다"
+      "firstMessageSent": "첫 메시지를 Lead에게 보냈습니다."
     },
     "teamProgress": {
-      "title": "팀 생성 진행 상황",
-      "summary": "{{total}}명 중 {{created}}명 생성됨",
+      "title": "생성 진행 상황",
+      "summary": "{{created}} / {{total}} 준비됨",
+      "headingCreating": "생성 중 {{created}} / {{total}}",
+      "creatingTeam": "생성 중",
+      "batching": "컴퓨터 한 대마다 최대 두 명씩 만들며, 여러 컴퓨터에서 동시에 진행할 수 있습니다.",
+      "backgroundHint": "닫아도 백그라운드에서 계속됩니다. 완료되면 대화에 요약이 표시됩니다.",
       "initialInstructionNotSent": "첫 작업을 보내지 못했습니다",
       "initialInstructionUnconfirmed": "첫 작업을 보냈는지 확인할 수 없습니다",
       "rosterCandidate": "목록에서 같은 이름을 찾았습니다: {{name}}",
@@ -24022,6 +24028,7 @@
       "edit": "팀 편집",
       "background": "백그라운드에서 계속",
       "done": "완료",
+      "checkingTeam": "팀 확인 중…",
       "softLimitExceeded": "팀 인원이 권장 한도를 초과했습니다.",
       "rosterUnavailable": "멤버 목록을 확인할 수 없습니다.",
       "noCandidates": "같은 이름의 멤버를 찾지 못했습니다.",

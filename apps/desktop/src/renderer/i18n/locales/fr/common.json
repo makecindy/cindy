@@ -24410,15 +24410,17 @@
       "label": "Mode de collaboration",
       "single": "Individuel",
       "team": "Équipe",
-      "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs"
+      "newHint": "Nouveau : répartissez plusieurs membres sur différents ordinateurs",
+      "creatingHint": "Création des membres en cours. Vous pourrez changer de mode ensuite."
     },
     "newTaskTeam": {
+      "plannerTitle": "Nouvelle tâche · Configuration de l’équipe",
       "lead": "Lead",
       "writeToLead": "Écrire au Lead",
       "createTogether": "Le premier message crée la tâche et son équipe",
       "members": "Membres de l’équipe : {{names}}",
       "sendAndEnable": "Envoyer et lancer la collaboration",
-      "firstMessageSent": "Premier message envoyé au Lead",
+      "firstMessageSent": "Le premier message a été envoyé à Lead.",
       "recheckTeam": "Vérifiez les réglages de l’équipe avant l’envoi sur le nouvel ordinateur.",
       "recheckMember": "Vérifiez les réglages de ce membre pour le nouvel ordinateur.",
       "teamCount_one": "Équipe · {{count}} membre",
@@ -24426,8 +24428,12 @@
       "teamCount_other": "Équipe · {{count}} membres"
     },
     "teamProgress": {
-      "title": "Progression de la création de l’équipe",
-      "summary": "{{created}} membres créés sur {{total}}",
+      "title": "Progression de la création",
+      "summary": "{{created}} / {{total}} prêts",
+      "headingCreating": "Création en cours {{created}} / {{total}}",
+      "creatingTeam": "Création en cours",
+      "batching": "Jusqu’à deux membres à la fois par ordinateur. Les ordinateurs peuvent travailler en parallèle.",
+      "backgroundHint": "La création continue en arrière-plan après la fermeture. Un récapitulatif apparaîtra dans la conversation.",
       "initialInstructionNotSent": "La première tâche n’a pas été envoyée",
       "initialInstructionUnconfirmed": "L’envoi de la première tâche n’a pas pu être confirmé",
       "rosterCandidate": "Même nom dans la liste : {{name}}",
@@ -24437,6 +24443,7 @@
       "edit": "Modifier l’équipe",
       "background": "Continuer en arrière-plan",
       "done": "Terminé",
+      "checkingTeam": "Vérification de l’équipe…",
       "softLimitExceeded": "L’équipe dépasse la taille recommandée.",
       "rosterUnavailable": "La liste des membres n’a pas pu être confirmée.",
       "noCandidates": "Aucun membre portant le même nom n’a été trouvé.",

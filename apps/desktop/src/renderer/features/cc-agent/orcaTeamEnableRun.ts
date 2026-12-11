@@ -4,7 +4,7 @@ import { makerChatStore } from '@/lib/makerChatStore';
 import { createOrcaMemberCreationQueue, type OrcaMemberCreationQueueInput, type OrcaQueuedMember } from './orcaMemberCreationQueue';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import type { CreateWorkerForm } from './workerFormDraft';
-import type { WorkerTeamDraft } from './workerTeamDraft';
+import type { WorkerTeamCanvas, WorkerTeamDraft } from './workerTeamDraft';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
 export interface TeamEnableMember extends OrcaQueuedMember {
@@ -29,6 +29,8 @@ interface TeamEnableRun {
   readonly members: readonly TeamEnableMember[];
   readonly queue: ReturnType<typeof createOrcaMemberCreationQueue>;
   readonly draft: WorkerTeamDraft;
+  readonly canvas?: WorkerTeamCanvas;
+  readonly leadTitle?: string;
 }
 
 type TeamChatCard = { leadSessionId: string; clientId: string; createdAt: string };
@@ -136,9 +138,11 @@ export const orcaTeamEnableRuns = {
     result: CreatedMember,
     form: CreateWorkerForm,
     foreground: boolean,
-  ) => void, { viewId, createsCompanionLead = false, onLeadInputSent, onLeadInputRejected, onAppendedCreated }: {
+  ) => void, { viewId, createsCompanionLead = false, canvas, leadTitle, onLeadInputSent, onLeadInputRejected, onAppendedCreated }: {
     viewId?: string;
     createsCompanionLead?: boolean;
+    canvas?: WorkerTeamCanvas;
+    leadTitle?: string;
     onLeadInputSent?: () => void;
     onLeadInputRejected?: () => void;
     onAppendedCreated?: (result: CreatedMember, form: CreateWorkerForm) => void;
@@ -154,7 +158,7 @@ export const orcaTeamEnableRuns = {
     const owner = getDataOwnerGeneration();
     const deviceId = createsCompanionLead ? undefined : (input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId));
     const queue = createOrcaMemberCreationQueue(input);
-    const run = { id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, members: input.members, queue, draft };
+    const run = { id: crypto.randomUUID(), sourceSessionId: input.leadSessionId, members: input.members, queue, draft, canvas, leadTitle };
     let observed = queue.getSnapshot();
     let notifiedFirstCreated = false;
     const earlyCompanionTeamEnds = new Set<string>();

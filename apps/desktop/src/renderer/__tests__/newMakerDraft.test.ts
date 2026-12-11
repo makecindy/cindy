@@ -74,7 +74,7 @@ async function openSecondWindow() {
 }
 
 describe('newMakerDraft store', () => {
-  it('keeps the team on its own account after an older client rewrites the legacy draft', async () => {
+  it.each([false, true])('keeps a team with canvas=%s on its own account after a legacy draft rewrite', async (includeCanvas) => {
     const store = await loadModule();
     const owner = 'team/draft owner';
     store.setNewMakerDraftOwner(owner);
@@ -83,6 +83,11 @@ describe('newMakerDraft store', () => {
     const team = {
       version: 1 as const,
       draft: { members: [{ id: 'member', values }], pinnedDevices: [], customRoles: [] },
+      ...(includeCanvas ? { canvas: {
+        lead: { name: 'Verify delivery', agent: 'codex' as const },
+        devices: [],
+        members: { member: { name: 'Review 2', model: 'GPT-5.5', followsCompanionModel: false } },
+      } } : {}),
       members: [{ id: 'member', form: {
         role: 'reviewer', agent: 'codex' as const, model: values.model, providerId: null,
         initialTask: values.initialTask, followsWorkerPermissionDefault: true as const,

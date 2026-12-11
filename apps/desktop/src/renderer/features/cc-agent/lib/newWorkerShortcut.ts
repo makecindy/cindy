@@ -1,4 +1,4 @@
-export type NewWorkerShortcutHandler = () => boolean | Promise<boolean>;
+export type NewWorkerShortcutHandler = (leadSessionId?: string) => boolean | Promise<boolean>;
 
 const handlers = new Set<NewWorkerShortcutHandler>();
 
@@ -7,9 +7,9 @@ export function subscribeNewWorkerShortcut(handler: NewWorkerShortcutHandler): (
   return () => handlers.delete(handler);
 }
 
-export async function requestNewWorkerFromShortcut(): Promise<boolean> {
+export async function requestNewWorkerFromShortcut(leadSessionId?: string): Promise<boolean> {
   for (const handler of [...handlers]) {
-    if (await handler()) return true;
+    if (await handler(leadSessionId)) return true;
   }
   return false;
 }

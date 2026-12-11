@@ -23997,9 +23997,11 @@
       "label": "協同方式",
       "single": "單個",
       "team": "團隊",
-      "newHint": "新功能：一次編排多位成員，分到多台電腦"
+      "newHint": "新功能：一次編排多位成員，分到多台電腦",
+      "creatingHint": "正在建立成員，建好後可以切換"
     },
     "newTaskTeam": {
+      "plannerTitle": "新增任務 · 團隊編排",
       "lead": "Lead",
       "writeToLead": "寫給 Lead 的話",
       "createTogether": "傳送第一句話時，任務和團隊一起建立",
@@ -24008,11 +24010,15 @@
       "teamCount_other": "團隊 · {{count}} 人",
       "members": "已設定成員：{{names}}",
       "sendAndEnable": "傳送並開啟協同",
-      "firstMessageSent": "第一句話已傳給 Lead"
+      "firstMessageSent": "第一句話已傳給 Lead。"
     },
     "teamProgress": {
-      "title": "團隊建立進度",
-      "summary": "已建立 {{created}} 位，共 {{total}} 位",
+      "title": "建立進度",
+      "summary": "{{created}} / {{total}} 已就緒",
+      "headingCreating": "正在建立 {{created}} / {{total}}",
+      "creatingTeam": "正在建立",
+      "batching": "同一台電腦最多兩個一批，不同電腦可以同時建立。",
+      "backgroundHint": "關閉後仍會在背景繼續，建好後對話中會有摘要",
       "initialInstructionNotSent": "首項任務尚未派發",
       "initialInstructionUnconfirmed": "首項任務是否派發尚未確認",
       "rosterCandidate": "名單中有同名成員：{{name}}",
@@ -24022,13 +24028,14 @@
       "edit": "編輯團隊",
       "background": "在背景繼續",
       "done": "完成",
+      "checkingTeam": "核實中…",
       "softLimitExceeded": "團隊人數已超過建議上限。",
       "rosterUnavailable": "暫時無法核對名單。",
       "noCandidates": "名單中未找到同名成員。",
       "status": {
         "pending": "排隊中",
         "creating": "建立中",
-        "created": "已建立",
+        "created": "已就緒",
         "not-created": "未建立",
         "uncertain": "待核實",
         "not-started": "未開始"
