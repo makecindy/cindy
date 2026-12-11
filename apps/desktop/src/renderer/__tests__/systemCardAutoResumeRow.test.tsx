@@ -34,6 +34,7 @@ vi.mock('@/components/chat/MarkdownRenderer', () => ({
 }));
 
 import { SystemCard } from '@/components/chat/SystemCard';
+import { foldAutoResumedErrors } from '@/lib/autoResumePresentation';
 
 afterEach(() => {
   cleanup();
@@ -273,6 +274,29 @@ describe('SystemCard 自动续跑行按中断原因写', () => {
     render(<SystemCard cardType="auto-resume" data={recovered(data)} />);
     const row = screen.getByRole('button');
     expect(row.textContent).toBe(labelWithAttempt(key));
+  });
+
+  it.each([
+    { cardType: 'auto-resume-pending', role: 'assistant', reason: 'upstream-stream-interrupted',
+      label: 'chat.systemCard.autoResumePending.labelWithProgress({"attempt":1,"total":3})' },
+    { cardType: 'auto-resume', role: 'user', reason: undefined,
+      label: 'chat.systemCard.autoResume.labelNeutral' },
+  ] as const)('$cardType 并入的报错只在展开后可见', ({ cardType, role, reason, label }) => {
+    const error = 'The request failed during streaming.';
+    const [continuation] = foldAutoResumedErrors([
+      { clientId: 'error', role: 'error', content: error, isStreaming: false, errorReason: reason },
+      { clientId: 'resume', role, content: '', isStreaming: false, systemCardType: cardType,
+        systemCardData: { attempt: 1, maxAttempts: 3 } },
+    ]);
+    const onDiagnoseError = vi.fn();
+    render(<SystemCard cardType={cardType} data={continuation?.systemCardData} onDiagnoseError={onDiagnoseError} />);
+
+    const row = screen.getByRole('button', { expanded: false });
+    expect(row.textContent).toBe(label);
+    fireEvent.click(row);
+    expect(screen.getByText(error)).toBeTruthy();
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(onDiagnoseError).toHaveBeenCalledWith({ message: label, details: error, reason });
   });
 
   it('展开后给出脱敏的原始报错和诊断入口，诊断带上中断原因', () => {

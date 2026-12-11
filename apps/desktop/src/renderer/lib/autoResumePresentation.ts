@@ -24,6 +24,7 @@ export interface AutoResumeCardInfo {
   groupSwitchPending?: AutoResumeGroupSwitch;
   providerRestarting?: true;
   error?: string;
+  hasFoldedError?: true;
   interruptionReason?: string;
   attempt?: number;
   maxAttempts?: number;
@@ -63,6 +64,7 @@ export function readAutoResumeInfo(data?: Record<string, unknown>): AutoResumeCa
       : {}),
     ...(data?.providerRestarting === true ? { providerRestarting: true as const } : {}),
     ...(typeof data?.error === 'string' && data.error.length > 0 ? { error: data.error } : {}),
+    ...(data?.hasFoldedError === true ? { hasFoldedError: true as const } : {}),
     ...(typeof data?.interruptionReason === 'string' && data.interruptionReason.length > 0
       ? { interruptionReason: data.interruptionReason.slice(0, 128) }
       : {}),
@@ -186,6 +188,7 @@ function withFoldedError(row: ChatMessage, error: ChatMessage | undefined): Chat
     ...row,
     systemCardData: {
       ...data,
+      hasFoldedError: true,
       ...(!hasError && error.content ? { error: error.content } : {}),
       ...(error.errorReason ? { interruptionReason: error.errorReason } : {}),
     },

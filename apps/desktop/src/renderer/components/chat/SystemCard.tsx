@@ -1031,7 +1031,7 @@ function AutoResumeActionRow({
     ? undefined
     : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')
-    : summarizeInterruption(shownError);
+    : info.hasFoldedError ? undefined : summarizeInterruption(shownError);
   const canExpand = Boolean(shownError) || showAttemptDetail || showSessionTotal;
   return (
     <div className="flex flex-col">
