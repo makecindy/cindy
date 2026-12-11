@@ -8216,4 +8216,44 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     remoteSessionStore.unpinLegacyHistorySession('bot-main-1', 'retired-mac-id');
     expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1')?.deviceId).toBe('canonical-mac');
   });
+
+  it('preserves a relinked directory device ID during partial roster refresh instead of rewriting back to a stale deviceList entry', () => {
+    setMobileAuthOwner('account-partial-roster');
+    const owner = getMobileAuthOwner();
+    const collectionOwner = `${owner.accountId}:${owner.generation}`;
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'retired-mac-id', name: 'Studio Mac' },
+      { deviceId: 'other-pc-id', name: 'Other PC' },
+    ]);
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+    ], false);
+    readRemoteCollectionCache(collectionOwner, 'teammates');
+    writeRemoteCollectionCache(collectionOwner, 'teammates', [
+      {
+        key: 'new-online-mac:bot-1',
+        host: { deviceId: 'new-online-mac', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-1',
+          display: { title: 'Design Bot', timestamp: 2_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-new' } }],
+        },
+      },
+    ]);
+
+    expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-new', 'bot-1', collectionOwner)).toEqual({
+      deviceId: 'new-online-mac',
+      deviceName: 'Studio Mac',
+      botId: 'bot-1',
+      sessionId: 'bot-main-new',
+    });
+
+    remoteSessionStore.setDeviceDirectory([
+      { deviceId: 'new-online-mac', name: 'Studio Mac', online: true },
+    ], true);
+    expect(remoteSessionStore.resolveCanonicalDeviceId('retired-mac-id', 'Studio Mac')).toBe('new-online-mac');
+    expect(remoteSessionStore.resolveCanonicalDeviceId('new-online-mac', 'Studio Mac')).toBe('new-online-mac');
+  });
 });

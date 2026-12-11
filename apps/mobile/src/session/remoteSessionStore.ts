@@ -1814,6 +1814,32 @@ const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
 let deviceList: readonly { deviceId: string; name: string }[] | null = null;
 let deviceDirectory: RemoteDeviceDirectorySnapshot | null = null;
 const pinnedLegacyHistorySessions = new Map<string, string>();
+
+function companionDeviceIdentity(): {
+  devices: readonly { deviceId: string; name: string }[];
+  directoryDevices: readonly RemoteDeviceDirectoryEntry[];
+  identity: ReturnType<typeof buildDeviceIdentity> | null;
+} {
+  const directoryDevices = deviceDirectory?.devices ?? [];
+  const mergedDevices = deviceDirectory?.authoritative
+    ? directoryDevices
+    : directoryDevices.length > 0
+      ? [
+          ...directoryDevices,
+          ...(deviceList ?? []).filter(
+            (device) => !directoryDevices.some((entry) => entry.deviceId === device.deviceId),
+          ),
+        ]
+      : (deviceList ?? []);
+  const rawIdentities = [
+    ...[...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })),
+    ...(deviceDirectory?.authoritative && deviceList ? deviceList : []),
+  ];
+  const identity = mergedDevices.length
+    ? buildDeviceIdentity(mergedDevices, rawIdentities)
+    : null;
+  return { devices: mergedDevices, directoryDevices, identity };
+}
 let conversationSearchDeviceModels: readonly {
   canOpen: boolean;
   deviceId: string;
@@ -3942,14 +3968,12 @@ export const remoteSessionStore = {
   resolveCanonicalDeviceId(deviceId: string | null | undefined, deviceName?: string | null): string | null {
     const raw = deviceId?.trim() ?? '';
     if (!raw) return null;
-    const directoryDevices = deviceDirectory?.devices ?? [];
-    const identityDevices = deviceList ?? directoryDevices;
-    if (!identityDevices.length) return raw;
-    const identity = buildDeviceIdentity(
-      identityDevices,
-      [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })),
-    );
-    const resolvedName = deviceName?.trim() || shards.get(raw)?.deviceName || null;
+    const { directoryDevices, identity } = companionDeviceIdentity();
+    if (!identity) return raw;
+    const resolvedName = deviceName?.trim()
+      || directoryDevices.find((device) => device.deviceId === raw)?.name
+      || shards.get(raw)?.deviceName
+      || null;
     return resolveCanonicalDeviceId(raw, resolvedName, identity) ?? raw;
   },
 
@@ -3959,14 +3983,14 @@ export const remoteSessionStore = {
     collectionOwner?: string,
   ): ResolvedCompanionHomeTarget | null {
     if (!routeBotId && sessionId && pinnedLegacyHistorySessions.has(sessionId)) return null;
-    const directoryDevices = deviceDirectory?.devices ?? [];
-    const identityDevices = deviceList ?? directoryDevices;
-    const identity = identityDevices.length
-      ? buildDeviceIdentity(identityDevices, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
-      : null;
+    const { devices: identityDevices, directoryDevices, identity } = companionDeviceIdentity();
     const onlineLookup = (id: string) => {
       const canonical = identity
-        ? resolveCanonicalDeviceId(id, shards.get(id)?.deviceName, identity) ?? id
+        ? resolveCanonicalDeviceId(
+            id,
+            directoryDevices.find((device) => device.deviceId === id)?.name ?? shards.get(id)?.deviceName,
+            identity,
+          ) ?? id
         : id;
       const matched = directoryDevices.find((device) => device.deviceId === canonical)
         ?? directoryDevices.find((device) => device.deviceId === id);
@@ -3976,7 +4000,9 @@ export const remoteSessionStore = {
     if (!resolved || !identity) return resolved;
     const canonicalDeviceId = resolveCanonicalDeviceId(
       resolved.deviceId,
-      resolved.deviceName ?? shards.get(resolved.deviceId)?.deviceName,
+      resolved.deviceName
+        ?? directoryDevices.find((device) => device.deviceId === resolved.deviceId)?.name
+        ?? shards.get(resolved.deviceId)?.deviceName,
       identity,
     );
     if (!canonicalDeviceId || canonicalDeviceId === resolved.deviceId) return resolved;
