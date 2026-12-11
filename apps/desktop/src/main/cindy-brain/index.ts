@@ -4,7 +4,7 @@ import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
 import { confirmInWindow } from '../mainConfirmation.js';
-import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
+import { readArchiveStatusForTask } from './taskArchiveStatusCore.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
 import { resolveDefaultInstallSubject } from '../plugin-market/defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner, readConfirmedGhostUninstall } from './confirmedGhostUninstall.js';
@@ -165,7 +165,6 @@ import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginO
 import { createCompanionWatchHub, handlePluginCompanionRequest, type CompanionWatchHub, type PluginCompanionAdapter } from './pluginCompanionSlot.js';
 import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, hasPluginHostToolGroupApproval, pluginCapabilityApproval, PluginTaskApprovalGate, type PluginTaskCapability } from './taskCapability.js';
 import {
-  readTaskArchiveButton,
   registerGhostCardRemoteProvider,
   persistGhostCardWithRemoteChange,
   findGhostForRemotePluginIdentity,
@@ -9508,21 +9507,13 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
 
 async function readTaskArchiveStatus(sessionId: string): Promise<TaskArchiveSnapshot> {
   const scope = captureDataOwnerBroadcastScope();
-  const current = () => isDataOwnerBroadcastScopeCurrent(scope);
-  if (getDeviceLinkInvokeContext()?.sharedTask || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
-  const rows = await listTaskArchiveCards(sessionId);
-  const keys = new Set<string>();
-  for (const { html } of rows) {
-    const button = readTaskArchiveButton(html);
-    if (button?.auto && !readGhostCardSupersededBy(html)) keys.add(button.key);
-  }
-  if (!current() || bindingStore.findByTarget(sessionId)) return { status: 'disabled' };
-  if (!keys.size) return { status: 'disabled', optedOut: true };
-  const humanRevision = await readTaskArchiveHumanRevision(sessionId);
-  const git = await loadGitContextIpc();
-  if (humanRevision === undefined || !current()) return { status: 'disabled' };
-  const snapshot = await git.readOptedInTaskArchiveStatus(sessionId, keys);
-  return current() && !bindingStore.findByTarget(sessionId) && snapshot.status !== 'disabled' ? { ...snapshot, humanRevision } : { status: 'disabled' };
+  return readArchiveStatusForTask(sessionId, {
+    eligible: () => isDataOwnerBroadcastScopeCurrent(scope) && !getDeviceLinkInvokeContext()?.sharedTask &&
+      !bindingStore.findByTarget(sessionId),
+    cards: listTaskArchiveCards,
+    revision: readTaskArchiveHumanRevision,
+    status: async (id, keys) => (await loadGitContextIpc()).readOptedInTaskArchiveStatus(id, keys),
+  });
 }
 
 const loadGitContextIpc = () => import('../git-context/ipc.js');

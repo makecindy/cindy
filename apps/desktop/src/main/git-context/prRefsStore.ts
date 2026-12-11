@@ -496,8 +496,16 @@ export async function listGithubPrSessions(input: unknown, sourceDevice: string,
 }
 
 export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
-  const db = dbClient.drizzle;
-  const rows = await db
+  return (await taskPrRefsQuery(sessionId, dbClient)).map(rowToSessionPrRef);
+}
+
+export function readTaskPrRefSnapshot(sessionId: string, dbClient: DbClient): SessionPrRef[] {
+  // The standalone Host owns a synchronous SQLite handle at the HTTP reply boundary.
+  return taskPrRefsQuery(sessionId, dbClient).all().map(rowToSessionPrRef);
+}
+
+function taskPrRefsQuery(sessionId: string, dbClient: DbClient) {
+  return dbClient.drizzle
     .select(prRefColumns())
     .from(sessionPrRefs)
     .where(
@@ -512,7 +520,6 @@ export async function listPrRefs(sessionId: string, dbClient: DbClient = getDbCl
       desc(manualPrPriority()),
       desc(sessionPrRefs.lastSeenAt),
     );
-  return rows.map(rowToSessionPrRef);
 }
 
 function rowToSessionPrRef(r: typeof sessionPrRefs.$inferSelect): SessionPrRef {

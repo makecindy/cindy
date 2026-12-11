@@ -522,6 +522,7 @@ export function registerPluginMarketIpc(options: PluginMarketIpcOptions = {}): v
   });
   ipcMain.handle('plugin-market:cached-server-icon', (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
+    if (hostAttached) return unsupportedOnAttachedHost('plugin-market:cached-server-icon');
     const body = requireObject(payload);
     const sha256 = requireString(body.sha256, 'sha256');
     const variant = body.variant === 'thumb' || body.variant === 'full' ? body.variant : null;

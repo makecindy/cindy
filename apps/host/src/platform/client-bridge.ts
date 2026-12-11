@@ -9,7 +9,7 @@ import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { id: string; pid: number; protocol: number; imTaskDefaults?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { id: string; pid: number; protocol: number; imTaskDefaults?: boolean; pluginTransferStatus?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -50,6 +50,19 @@ export function createPlatformClientBridge(options: {
       if (!current || current.id !== peer || current.socket.readyState !== WebSocket.OPEN || !status.attached || status.paused)
         throw Error('PLATFORM_WINDOW_UNAVAILABLE');
       return gate.call(request, { signal });
+    },
+    async readPluginTransfer(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
+      signal: AbortSignal, register: (check: () => boolean) => void) {
+      options.assertCurrent();
+      const selected = current;
+      const available = () => !!selected && current === selected && selected.pluginTransferStatus === true &&
+        selected.socket.readyState === WebSocket.OPEN && gate.status().attached && !gate.status().paused;
+      if (!available()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
+      register(available);
+      const result = await gate.call({ method, transferId, ownerId: options.ownerId }, { signal });
+      options.assertCurrent(); signal.throwIfAborted();
+      if (!available()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
+      return result;
     },
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();
