@@ -5,18 +5,8 @@ import { BrowserWindow, dialog, type IpcMainInvokeEvent } from 'electron';
 import { t } from '../i18n.desktop.js';
 import { confirmThreeInWindow } from '../mainConfirmation.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import type { LoadedReviewEvidence } from './reviewEvidence.js';
 
-export function shouldSelectReviewWorkspace(
-  evidence: Pick<LoadedReviewEvidence, 'workspace' | 'branch' | 'artifacts' | 'focusPath'>,
-  deviceLinkInvoke: boolean,
-): boolean {
-  const workspace = evidence.workspace;
-  return !deviceLinkInvoke && !!workspace &&
-    (!workspace.disabledReason || workspace.disabledReason === 'non-git') &&
-    !workspace.dirty && !evidence.branch &&
-    evidence.artifacts.length === 0 && !evidence.focusPath;
-}
+export { shouldSelectReviewWorkspace } from './reviewPreparationCore.js';
 
 export async function selectReviewWorkspace(
   event: IpcMainInvokeEvent,

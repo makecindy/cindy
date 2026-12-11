@@ -67,7 +67,7 @@ function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is {
     (identity.ino > 0 || (allowZeroInode && identity.ino === 0));
 }
 
-function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
+export function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Partial<LibraryBindingRecord>;
   return typeof record.root === 'string' && path.isAbsolute(record.root) &&
@@ -97,10 +97,10 @@ async function readLibraryMeta(root: string, noFollowFlag?: number | null): Prom
   return meta as Record<string, unknown>;
 }
 
-export async function assertLibraryMetaOwner(root: string, ownerId: string): Promise<void> {
+export async function assertLibraryMetaOwner(root: string, ownerId: string, priorOwner?: string): Promise<void> {
   if (!isLibraryOwnerId(ownerId)) throw new Error('library owner id is invalid');
   const meta = await readLibraryMeta(root);
-  if (meta && meta.ghostId !== ownerId) throw new Error('library meta belongs to a different plugin');
+  if (meta && meta.ghostId !== ownerId && meta.ghostId !== priorOwner) throw new Error('library meta belongs to a different plugin');
 }
 
 async function writeLibraryMetadata(

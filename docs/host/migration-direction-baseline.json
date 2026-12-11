@@ -1,0 +1,31 @@
+{
+  "_说明": "pnpm check:host-migration-direction 的配置。allowanceLines：每个 PR 允许 Host 待迁通道实现在桌面专属文件里净增的行数。exemptions：确需留在桌面的文件，写明 file、check（a-impl / sqlite / profile / *）和 reason。adoptable：绿灯通道，只读且数据已能由 Host 读到，可以整条迁到 Host。pending：已知卡在写权交接上的通道，先只抽 *Core.ts，满足 conditions 后再迁。不在表里的待迁通道一律按黄灯处理。",
+  "allowanceLines": 20,
+  "exemptions": [
+    {
+      "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
+      "check": "sqlite",
+      "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
+    }
+  ],
+  "adoptable": [
+    {
+      "channel": "ghosts:task-archive-status",
+      "access": "read",
+      "entry": "apps/desktop/src/main/cindy-brain/index.ts",
+      "conditions": "只读当前账号的任务绑定与 PR 状态；读远端结果后、返回前重查绑定与 owner；不改绑定、不写观察记录，归档仍走原来的通道。"
+    },
+    {
+      "channel": "plugin-contributions:status",
+      "access": "read",
+      "entry": "apps/desktop/src/main/plugin-contributions/registerIpc.ts",
+      "conditions": "只向持有该传输的原执行者查询并核对 owner；不重试、不取消、不清理待提交记录；原执行者不提供查询时返回不可用，不能用本进程的空状态代替。"
+    }
+  ],
+  "pending": [
+    {
+      "channel": "plugin-contributions:prepare",
+      "conditions": "Host 必须从不会触发插件管理器恢复写入的安装快照读取插件信息；与仍在运行的旧桌面准备流程并存时不产生第二个写入方；preparedId、批准记录与制品要绑定到实际执行发布的一方，并补上未完成安装记录下零恢复写、新旧两端并存和 preparedId 交接的验收用例。"
+    }
+  ]
+}

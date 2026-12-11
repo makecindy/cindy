@@ -70,10 +70,12 @@ import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   ensurePrRefsBackfill,
   listAllPrRefs,
+  listRemoteListablePrRefs,
   listGithubPrSessions,
   listPrRefs,
   managePrRefs,
   setPrRefsChangedListener,
+  type SessionPrRef,
 } from './prRefsStore.js';
 import {
   createPrStatusBroadcastGate,
@@ -608,7 +610,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_LIST_ALL, async () => {
     if (getCurrentDbClientUserId() === null) return null;
     void ensurePrRefsBackfill();
-    return listAllPrRefs();
+    return isDeviceLinkInvoke() ? listRemoteListablePrRefs() : listAllPrRefs();
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_MANAGE, async (event, payload: unknown) => {
@@ -744,6 +746,21 @@ export async function readSessionPrStatuses(
   const refs = (await listPrRefs(sessionId)).slice(0, limit);
   if (refs.length === 0) return [];
   return prStatusService.getStatuses(refs);
+}
+
+export async function readCachedSessionPrStatuses(
+  sessionId: string,
+  limit = 2,
+): Promise<Array<{ ref: SessionPrRef; status?: PrStatusResult }>> {
+  const refs = (await listPrRefs(sessionId)).slice(0, limit);
+  if (refs.length === 0) return [];
+  if (!prStatusService) return refs.map((ref) => ({ ref }));
+  const entries = await prStatusService.getCachedOrWarmStatuses(refs);
+  return refs.map((ref, index) => {
+    const entry = entries[index];
+    void entry?.warmed?.catch(() => undefined);
+    return entry?.status ? { ref, status: entry.status } : { ref };
+  });
 }
 
 export async function readSessionPrStatus(

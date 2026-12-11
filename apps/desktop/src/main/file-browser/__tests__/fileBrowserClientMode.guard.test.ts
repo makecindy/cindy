@@ -1,4 +1,4 @@
-import { mkdtemp, readFile as fsReadFile, rm, writeFile as fsWriteFile } from 'node:fs/promises';
+import { mkdtemp, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -97,6 +97,8 @@ vi.mock('../../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
 }));
 
+import { registerChatDisplayCacheIpc } from '../../maker-ipc/chatDisplayCacheIpc.js';
+import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { installUnsupportedMakerFallbacks } from '../../host-delegation.js';
 import { FILE_BROWSER_INVOKE, registerFileBrowserTreeIpc } from '../index.js';
 
@@ -134,7 +136,9 @@ function runClientBranch(consoleError = vi.fn()): boolean {
     hostClientMode: true,
     ipcMain: fake.ipcMain,
     console: { error: consoleError },
+    registerAtContextListIpc: vi.fn(),
     registerClientDesktopCommands: vi.fn(),
+    registerChatDisplayCacheIpc,
     registerComputerUseIpc: vi.fn(),
     registerFileBrowserTreeIpc,
     isAppSessionBoundaryPending: () => false,
@@ -205,7 +209,7 @@ describe('file browser in host client mode', () => {
     expect(outcomes).toEqual(Object.fromEntries(TREE_CHANNELS.map((channel) => [channel, 'served'])));
     await rm(path.join(workdir, 'probe-dir'), { recursive: true, force: true });
     expect(consoleError).not.toHaveBeenCalled();
-    expect([...fake.registered].sort()).toEqual([...TREE_CHANNELS].sort());
+    expect([...fake.registered].sort()).toEqual([...TREE_CHANNELS, MAKER_INVOKE.CHAT_DISPLAY_CACHE].sort());
 
     const listed = await invoke(FILE_BROWSER_INVOKE.LIST_DIR, { workdir, relPath: '', hideMetaFiles: true });
     expect(listed).toEqual([expect.objectContaining({ name: 'a.txt', type: 'file', size: 5 })]);
@@ -225,6 +229,26 @@ describe('file browser in host client mode', () => {
     await expect(invoke(FILE_BROWSER_INVOKE.STOP_WATCH, { workdir })).resolves.toEqual({ ok: true });
     expect(spies.watcherStart).toHaveBeenCalledTimes(2);
     expect(spies.watcherStop).toHaveBeenCalledWith(fake.window.id, workdir);
+    expect(spies.assertTrusted).toHaveBeenCalled();
+    expect(sshRoutingCalls()).toBe(0);
+  });
+
+  it('returns the physical directory for an explicit local root identity request', async () => {
+    runClientBranch();
+    installUnsupportedMakerFallbacks({ ipcMain: fake.ipcMain });
+    const alias = path.join(workdir, 'workspace-alias');
+    await symlink(workdir, alias, 'junction');
+    await expect(invoke(FILE_BROWSER_INVOKE.STAT, {
+      workdir: alias, relPath: '', canonicalDirectory: true,
+    })).resolves.toMatchObject({
+      type: 'directory', relPath: '', resolvedPath: await realpath(workdir),
+    });
+    await expect(invoke(FILE_BROWSER_INVOKE.STAT, {
+      workdir: alias, relPath: '',
+    })).rejects.toThrow('cannot stat workdir root');
+    await expect(invoke(FILE_BROWSER_INVOKE.STAT, {
+      workdir: alias, relPath: 'a.txt', canonicalDirectory: true,
+    })).resolves.toEqual(expect.objectContaining({ relPath: 'a.txt', type: 'file' }));
     expect(spies.assertTrusted).toHaveBeenCalled();
     expect(sshRoutingCalls()).toBe(0);
   });
@@ -263,6 +287,7 @@ describe('file browser in host client mode', () => {
 
     await expect(invoke(FILE_BROWSER_INVOKE.WRITE_FILE, { workdir, relPath: 'a.txt', content: 'evil' }))
       .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(invoke(MAKER_INVOKE.CHAT_DISPLAY_CACHE, {})).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     await expect(invoke(FILE_BROWSER_INVOKE.DELETE_ENTRY, { workdir, relPath: 'a.txt' }))
       .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
     expect(await fsReadFile(path.join(workdir, 'a.txt'), 'utf8')).toBe('hello');

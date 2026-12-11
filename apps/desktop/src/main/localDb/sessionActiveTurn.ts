@@ -1,11 +1,13 @@
 import type { AgentEvent } from '@cindy/maker-core';
+import { sessionErrorAttentionCutoffMs } from '@cindy/maker-shared/session-activity';
 import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 
+import { drizzleForWrite } from './client/drizzleProxy.js';
 import type { DbClient } from './client/DbClient.js';
-import { getDbClient, onCurrentDbClientInstalled } from './client/current';
+import { getCurrentDbClientSnapshot, getDbClient, onCurrentDbClientInstalled } from './client/current';
 import { listCindyMakePendingFailureSessionIds } from './cindyMakeAttention';
-import { undismissedSidebarError } from './sessionTerminal.js';
+import { sidebarErrorOccurredAfter, undismissedSidebarError } from './sessionTerminal.js';
 import {
   getSessionInterruptionBootAt,
   setSessionInterruptionBootAtForTests,
@@ -163,11 +165,11 @@ export function markSessionTurnStarted(sessionId: string): void {
   void queueSessionTurnStarted(sessionId, false);
 }
 
-export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void): Promise<void> {
-  return queueSessionTurnStarted(sessionId, true, assertAdmission);
+export function markSessionTurnStartedDurable(sessionId: string, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false, failOnWriterLock = false): Promise<void> {
+  return queueSessionTurnStarted(sessionId, true, assertAdmission, markerWritten, deferUntilDispatch, failOnWriterLock);
 }
 
-function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void): Promise<void> {
+function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmission?: () => void, markerWritten?: (startedAt: number) => void, deferUntilDispatch = false, failOnWriterLock = false): Promise<void> {
   if (_quitFrozen) return durable ? Promise.reject(new Error('Turn markers are frozen')) : Promise.resolve();
   const startedAt = Date.now();
   const db = captureMarkerDb();
@@ -180,11 +182,20 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
         return;
       }
       const update = db.update(sessions)
-        .set({ activeTurnStartedAt: startedAt })
+        .set({ activeTurnStartedAt: deferUntilDispatch ? null : startedAt })
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        update.run();
+        if (failOnWriterLock) {
+          const previous = db.get<{ timeout: number }>(sql`PRAGMA busy_timeout`).timeout;
+          try {
+            db.run(sql`PRAGMA busy_timeout = 0`);
+            update.run();
+          } finally {
+            db.run(sql.raw('PRAGMA busy_timeout = ' + previous));
+          }
+        } else update.run();
+        markerWritten?.(startedAt);
       } else {
         await update;
       }
@@ -369,6 +380,22 @@ export function markSessionTurnEnded(sessionId: string, endedAtOverride?: number
   );
 }
 
+export async function markSessionTurnEndedDurable(sessionId: string, endedAt: number, assertUndispatchedCurrent?: () => void): Promise<boolean> {
+  const suppressed = () => _quitFrozen || (!assertUndispatchedCurrent && _endedWriteSuppressions > 0);
+  if (suppressed()) return false;
+  const owner = getCurrentDbClientSnapshot();
+  if (!owner) throw new Error('DbClient not ready');
+  const assertCurrent = () => {
+    if (getCurrentDbClientSnapshot() !== owner) throw new Error('Turn marker owner changed');
+    if (suppressed()) throw new Error('Turn markers are frozen');
+    assertUndispatchedCurrent?.();
+  };
+  assertCurrent();
+  const observedAt = captureSessionTurnEnd(sessionId, Math.min(endedAt, Date.now()));
+  await enqueueEndedWrite(sessionId, observedAt, captureTurnEndedPersistedContext(), owner.client.drizzle, true, assertCurrent);
+  return true;
+}
+
 export function markGoalTurnEndedDurable(
   sessionId: string, endedAt: number, assertAdmission: () => void,
 ): Promise<void> {
@@ -386,13 +413,15 @@ export function markSessionTurnEndedAfterBarrier(
   if (isEndedWriteSuppressed()) return;
   const observedAt = Date.now();
   const endedAt = captureSessionTurnEnd(sessionId, observedAt);
+  const turn = _notificationTurns.get(sessionId);
   const notifyContext = captureTurnEndedPersistedContext();
   if (endSilentContinuation(sessionId, event, observedAt, barrier, notifyContext)) return;
   const db = captureMarkerDb();
-  void barrier.then(
-    () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
-    () => enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true),
-  );
+  const enqueue = () => {
+    if (_notificationTurns.get(sessionId) !== turn) return;
+    void enqueueEndedWrite(sessionId, endedAt, notifyContext, db, true);
+  };
+  void barrier.then(enqueue, enqueue);
 }
 
 export async function ackSessionTurnEndedDurable(
@@ -408,35 +437,37 @@ export async function ackSessionTurnEndedDurable(
 export async function ackSessionTurnEndedIfUnchanged(
   sessionId: string,
   expectedStartedAt: number,
+  scope?: { client: DbClient; assertCommit(): void; publish(sessionId: string, patch: PersistedTurnTiming): void },
 ): Promise<boolean> {
   if (_quitFrozen) return false;
   const endedAt = Date.now();
   const notifyContext = captureTurnEndedPersistedContext();
-  const db = captureMarkerDb();
+  const db = scope ? drizzleForWrite(scope.client, scope.assertCommit) : captureMarkerDb();
   let landed = false;
   await chainWrite(sessionId, async () => {
     try {
-      if (!db) return;
-      await db
-        .update(sessions)
+      if (!db || (scope && _quitFrozen)) return;
+      const update = db.update(sessions)
         .set({ lastTurnEndedAt: sql`MAX(COALESCE(${sessions.lastTurnEndedAt}, 0), ${endedAt})` })
-        .where(and(eq(sessions.id, sessionId), eq(sessions.activeTurnStartedAt, expectedStartedAt)));
-      const [row] = await db
-        .select(turnTimingFields)
-        .from(sessions)
-        .where(eq(sessions.id, sessionId));
+        .where(and(eq(sessions.id, sessionId), eq(sessions.activeTurnStartedAt, expectedStartedAt),
+          scope ? sql`COALESCE(${sessions.lastTurnEndedAt}, 0) < ${expectedStartedAt}` : undefined))
+        .returning(turnTimingFields);
+      scope?.assertCommit();
+      const [row] = await update.all();
       landed =
         row?.activeTurnStartedAt === expectedStartedAt &&
         row.lastTurnEndedAt != null &&
         row.lastTurnEndedAt >= expectedStartedAt;
-      if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
+      if (landed && scope) scope.publish(sessionId, row);
+      else if (landed) notifyTurnEndedPersisted(sessionId, row, notifyContext);
     } catch (err) {
+      if (scope) throw err;
       log.warn('ackSessionTurnEndedIfUnchanged failed', {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  });
+  }, !!scope);
   return landed;
 }
 
@@ -461,7 +492,7 @@ function enqueueEndedWrite(
         .where(eq(sessions.id, sessionId));
       if (assertAdmission) {
         assertAdmission();
-        if (update.run().changes !== 1) throw new Error('Goal turn marker is missing');
+        if (update.run().changes !== 1) throw new Error('Turn marker is missing');
       } else {
         await update;
       }
@@ -493,9 +524,9 @@ export interface InterruptedBotTaskLink {
 }
 
 export async function listInterruptedPendingRows(
-  options: { includeBotTasks?: boolean; sessionId?: string } = {},
+  options: { includeBotTasks?: boolean; sessionId?: string; ids?: string[]; client?: DbClient } = {},
 ): Promise<{ sessionId: string; startedAt: number; botTask?: InterruptedBotTaskLink }[]> {
-  const db = getDbClient().drizzle;
+  const db = (options.client ?? getDbClient()).drizzle;
   const listedSource = inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES);
   const visibleBotRole = inArray(botSessionLinks.role, [
     'canonical',
@@ -518,6 +549,7 @@ export async function listInterruptedPendingRows(
     .where(
       and(
         options.sessionId === undefined ? undefined : eq(sessions.id, options.sessionId),
+        options.ids ? inArray(sessions.id, options.ids) : undefined,
         eq(sessions.status, 'active'),
         isNull(sessions.hiddenAt),
         options.includeBotTasks
@@ -548,12 +580,8 @@ export async function listInterruptedPendingSessionIds(): Promise<string[]> {
   return rows.map((r) => r.sessionId);
 }
 
-export async function listErrorTailPendingRows(): Promise<
-  { sessionId: string; clientId: string }[]
-> {
-  const db = getDbClient().drizzle;
-  const rows = await db
-    .select({ sessionId: messages.sessionId, clientId: messages.clientId })
+function pendingErrorTailIds(db: DbClient['drizzle'], ids?: string[], occurrenceCutoff?: number) {
+  return db.select({ rowid: sql<number>`"messages".rowid`.as('rowid') })
     .from(sessions)
     .innerJoin(messages, sql`${sql.raw('"messages"."rowid"')} = (
       SELECT tail.rowid FROM messages tail
@@ -568,17 +596,48 @@ export async function listErrorTailPendingRows(): Promise<
         eq(sessions.status, 'active'),
         inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
         isNull(sessions.hiddenAt),
+        ids ? inArray(sessions.id, ids) : undefined,
         eq(messages.role, 'error'),
-        undismissedSidebarError(),
+        sql`CASE WHEN ${messages.role} = 'error' THEN (${undismissedSidebarError()})
+          ${occurrenceCutoff === undefined ? sql.empty() : sql`AND (${sidebarErrorOccurredAfter(occurrenceCutoff)})`}
+          ELSE 0 END`,
       ),
     );
-  return rows;
 }
 
-export async function listErrorTailPendingSessionIds(): Promise<string[]> {
+export async function listErrorTailPendingRows(nowMs: number = Date.now()) {
+  const db = getDbClient().drizzle;
+  return db.select({ sessionId: messages.sessionId, clientId: messages.clientId }).from(messages)
+    .where(inArray(sql<number>`"messages".rowid`, pendingErrorTailIds(db, undefined, sessionErrorAttentionCutoffMs(nowMs)))).all();
+}
+
+export async function scanPendingErrors(client: DbClient, ids: string[]) {
+  const db = client.drizzle;
+  return db.select({ sessionId: messages.sessionId, clientId: messages.clientId, id: messages.id,
+    rowid: sql<number>`"messages".rowid`, createdAt: messages.createdAt }).from(messages)
+    .where(inArray(sql<number>`"messages".rowid`, pendingErrorTailIds(db, ids))).all();
+}
+
+export async function dismissObservedError(client: DbClient, observed: Awaited<ReturnType<typeof scanPendingErrors>>[number],
+  assertCommit: () => void) {
+  const db = drizzleForWrite(client, assertCommit);
+  const raw = messages.content;
+  const legacy = sql`json_object('message', ${raw}, 'dismissed', json('true'))`;
+  const update = db.update(messages).set({ content: sql`CASE WHEN json_valid(${raw}) THEN
+    CASE WHEN json_type(${raw}) = 'object' THEN json_set(${raw}, '$.dismissed', json('true'))
+    ELSE ${legacy} END ELSE ${legacy} END` })
+    .where(and(eq(messages.id, observed.id), eq(messages.sessionId, observed.sessionId),
+      eq(messages.clientId, observed.clientId), eq(messages.createdAt, observed.createdAt),
+      sql`rowid = ${observed.rowid}`, inArray(sql<number>`rowid`, pendingErrorTailIds(db, [observed.sessionId])))).returning();
+  assertCommit();
+  const [row] = await update.all();
+  return row;
+}
+
+export async function listErrorTailPendingSessionIds(nowMs: number = Date.now()): Promise<string[]> {
   const [rows, makeFailures] = await Promise.all([
-    listErrorTailPendingRows(),
-    listCindyMakePendingFailureSessionIds(),
+    listErrorTailPendingRows(nowMs),
+    listCindyMakePendingFailureSessionIds(nowMs),
   ]);
   return [...new Set([...rows.map((r) => r.sessionId), ...makeFailures])];
 }

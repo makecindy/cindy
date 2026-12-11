@@ -66,6 +66,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { aroundClientId, updateContent as updateMessageContent } from '@/lib/messageService';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
+import { toast } from '@/lib/toast';
 
 const SESSION_ID = 'ask-user-done-race';
 const getPendingInteractions = vi.fn<() => Promise<unknown[]>>(async () => []);
@@ -845,6 +846,298 @@ describe('ask_user 与 done 的时序', () => {
     makerChatStore.purgeSession(SESSION_ID);
     expect(syncSpy).toHaveBeenCalled();
     expect(syncSpy.mock.calls.at(-1)?.[0]).not.toContain(blobUrlB);
+  });
+
+  it('sends dismissed resolveInteraction when closing a still-pending async question with a started draft', async () => {
+    emitAskUserRequest('async-started-close', [{ id: 'q1', question: 'Fix now?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-started-close',
+      currentIndex: 0,
+      answers: {},
+      started: true,
+      customInput: 'typing then cancelled',
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).protectedAskUser?.pending.requestId).toBe('async-started-close');
+
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockClear();
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-started-close', {});
+
+    await vi.waitFor(() => {
+      expect(window.electronAPI.maker.resolveInteraction).toHaveBeenCalledWith(
+        'async-started-close',
+        { kind: 'ask_user_question', answers: {}, dismissed: true },
+      );
+    });
+    await vi.waitFor(() => {
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).protectedAskUser).toBeUndefined();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUserQueue).toEqual([]);
+    expect(pendingAskStatuses()).toEqual(['expired']);
+    expect(makerChatStore.getRunningSnapshot().get(SESSION_ID)?.hasPendingAskUser).toBeFalsy();
+  });
+
+  it('reconciles a started async dismiss: clears when host confirms absent and keeps card when host still holds it', async () => {
+    emitAskUserRequest('async-raced-close', [{ id: 'q1', question: 'Already withdrawn?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-raced-close',
+      currentIndex: 0,
+      answers: {},
+      started: true,
+      customInput: 'draft',
+    });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(window.electronAPI.maker.getPendingInteractions).mockResolvedValueOnce([]);
+    vi.mocked(toast.warning).mockClear();
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-raced-close', {});
+
+    await vi.waitFor(() => {
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).protectedAskUser).toBeUndefined();
+    expect(toast.warning).not.toHaveBeenCalled();
+
+    const stillPendingReq = {
+      kind: 'ask_user_question' as const,
+      requestId: 'async-still-paused',
+      delivery: 'async' as const,
+      questions: [{ id: 'q2', question: 'Paused?' }],
+    };
+    emitAskUserRequest(stillPendingReq.requestId, stillPendingReq.questions, 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: stillPendingReq.requestId,
+      currentIndex: 0,
+      answers: {},
+      started: true,
+      customInput: 'draft',
+    });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(window.electronAPI.maker.getPendingInteractions).mockResolvedValueOnce([
+      { request: stillPendingReq, persistId: 'persist-async-still-paused' },
+    ] as never);
+    vi.mocked(toast.warning).mockClear();
+
+    makerChatStore.answerUserQuestion(SESSION_ID, stillPendingReq.requestId, {});
+
+    await vi.waitFor(() => {
+      expect(toast.warning).toHaveBeenCalled();
+    });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe(stillPendingReq.requestId);
+    expect(makerChatStore.getSnapshot(SESSION_ID).protectedAskUser?.pending.requestId).toBe(stillPendingReq.requestId);
+  });
+
+  it('preserves skippedKeys when answering a started async question and notifies light subscribers on queue changes', async () => {
+    const lightNotifications = vi.fn();
+    const unsub = makerChatStore.subscribeLight(SESSION_ID, lightNotifications);
+    try {
+      emitAskUserRequest('async-skip-1', [{ id: 'q1', question: 'Q1?' }, { id: 'q2', question: 'Q2?' }], 'async');
+      lightNotifications.mockClear();
+      emitAskUserRequest('async-skip-2', [{ id: 'q3', question: 'Q3?' }], 'async');
+      expect(lightNotifications).toHaveBeenCalled();
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUserQueue).toHaveLength(2);
+
+      makerChatStore.setAskUserDraft(SESSION_ID, {
+        requestId: 'async-skip-1',
+        currentIndex: 0,
+        answers: { q1: 'A' },
+        started: true,
+      });
+      vi.mocked(window.electronAPI.maker.resolveInteraction).mockClear();
+      makerChatStore.answerUserQuestion(SESSION_ID, 'async-skip-1', { q1: 'A', q2: '' }, { skippedKeys: ['q2'] });
+
+      await vi.waitFor(() => {
+        expect(window.electronAPI.maker.resolveInteraction).toHaveBeenCalledWith(
+          'async-skip-1',
+          expect.objectContaining({
+            kind: 'ask_user_question',
+            answers: { q1: 'A', q2: '' },
+            skippedKeys: ['q2'],
+          }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(
+          makerChatStore.getSnapshot(SESSION_ID).messages.find((m) => m.askUserRequestId === 'async-skip-1'),
+        ).toMatchObject({
+          askUserStatus: 'answered',
+          askUserAnswers: { q1: 'A', q2: '' },
+          askUserSkippedKeys: ['q2'],
+        });
+      });
+    } finally {
+      unsub();
+    }
+  });
+
+  it('clears protected async questions during concurrent closeAll dismissals even when reconcile epochs interleave', async () => {
+    emitAskUserRequest('async-closeall-1', [{ id: 'q1', question: 'Q1?' }], 'async');
+    emitAskUserRequest('async-closeall-2', [{ id: 'q2', question: 'Q2?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-closeall-1',
+      currentIndex: 0,
+      answers: {},
+      started: true,
+      customInput: 'draft',
+    });
+
+    let resolveSecond!: (value: { accepted: boolean }) => void;
+    let resolveFirstReconcile!: (value: unknown[]) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction)
+      .mockResolvedValueOnce({ accepted: false })
+      .mockImplementationOnce(() => new Promise<{ accepted: boolean }>((resolve) => {
+        resolveSecond = resolve;
+      }));
+    vi.mocked(window.electronAPI.maker.getPendingInteractions)
+      .mockImplementationOnce(() => new Promise<never[]>((resolve) => {
+        resolveFirstReconcile = resolve as (value: unknown[]) => void;
+      }))
+      .mockResolvedValueOnce([]);
+    vi.mocked(toast.warning).mockClear();
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-closeall-1', {}, { dismissed: true });
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-closeall-2', {}, { dismissed: true });
+
+    await vi.waitFor(() => {
+      expect(resolveFirstReconcile).toBeTypeOf('function');
+    });
+    resolveSecond({ accepted: true });
+    await vi.waitFor(() => {
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUserQueue?.map((q) => q.requestId)).toEqual(['async-closeall-1']);
+    });
+    resolveFirstReconcile([]);
+
+    await vi.waitFor(() => {
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).protectedAskUser).toBeUndefined();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUserQueue).toEqual([]);
+    expect(toast.warning).not.toHaveBeenCalled();
+
+    emitAskUserRequest('async-both-absent-1', [{ id: 'q3', question: 'Q3?' }], 'async');
+    emitAskUserRequest('async-both-absent-2', [{ id: 'q4', question: 'Q4?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-both-absent-1',
+      currentIndex: 0,
+      answers: {},
+      started: true,
+      customInput: 'draft',
+    });
+
+    let resolveRecA!: (value: unknown[]) => void;
+    let resolveRecB!: (value: unknown[]) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction)
+      .mockResolvedValueOnce({ accepted: false })
+      .mockResolvedValueOnce({ accepted: false });
+    vi.mocked(window.electronAPI.maker.getPendingInteractions)
+      .mockImplementationOnce(() => new Promise<never[]>((resolve) => {
+        resolveRecA = resolve as (value: unknown[]) => void;
+      }))
+      .mockImplementationOnce(() => new Promise<never[]>((resolve) => {
+        resolveRecB = resolve as (value: unknown[]) => void;
+      }));
+    vi.mocked(toast.warning).mockClear();
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-both-absent-1', {}, { dismissed: true });
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-both-absent-2', {}, { dismissed: true });
+
+    await vi.waitFor(() => {
+      expect(resolveRecA).toBeTypeOf('function');
+      expect(resolveRecB).toBeTypeOf('function');
+    });
+    resolveRecA([]);
+    resolveRecB([]);
+
+    await vi.waitFor(() => {
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).protectedAskUser).toBeUndefined();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUserQueue).toEqual([]);
+    expect(toast.warning).not.toHaveBeenCalled();
+
+    emitAskUserRequest('async-invalid-reconcile', [{ id: 'q5', question: 'Q5?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-invalid-reconcile',
+      currentIndex: 0,
+      answers: {},
+      started: true,
+      customInput: 'draft',
+    });
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValueOnce({ accepted: false });
+    vi.mocked(window.electronAPI.maker.getPendingInteractions).mockResolvedValueOnce(null as never);
+    vi.mocked(toast.warning).mockClear();
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-invalid-reconcile', {}, { dismissed: true });
+
+    await vi.waitFor(() => {
+      expect(toast.warning).toHaveBeenCalled();
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).protectedAskUser?.pending.requestId).toBe('async-invalid-reconcile');
+  });
+
+  it('dedupes concurrent dismiss and submit operations on the same started async question', async () => {
+    emitAskUserRequest('async-race-close-submit', [{ id: 'q1', question: 'Q1?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-close-submit',
+      currentIndex: 0,
+      answers: { q1: 'Yes' },
+      started: true,
+    });
+
+    let resolveDismiss!: (value: { accepted: boolean }) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockClear();
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockImplementationOnce(
+      () => new Promise<{ accepted: boolean }>((resolve) => {
+        resolveDismiss = resolve;
+      }),
+    );
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-race-close-submit', {}, { dismissed: true });
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-race-close-submit', { q1: 'Yes' });
+
+    expect(window.electronAPI.maker.resolveInteraction).toHaveBeenCalledTimes(1);
+    expect(window.electronAPI.maker.resolveInteraction).toHaveBeenCalledWith(
+      'async-race-close-submit',
+      { kind: 'ask_user_question', answers: {}, dismissed: true },
+    );
+
+    resolveDismiss({ accepted: true });
+    await vi.waitFor(() => {
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
+    });
+
+    emitAskUserRequest('async-race-submit-close', [{ id: 'q2', question: 'Q2?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-race-submit-close',
+      currentIndex: 0,
+      answers: { q2: 'Proceed' },
+      started: true,
+    });
+
+    let resolveSubmit!: (value: { accepted: boolean }) => void;
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockClear();
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockImplementationOnce(
+      () => new Promise<{ accepted: boolean }>((resolve) => {
+        resolveSubmit = resolve;
+      }),
+    );
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-race-submit-close', { q2: 'Proceed' });
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-race-submit-close', {}, { dismissed: true });
+
+    expect(window.electronAPI.maker.resolveInteraction).toHaveBeenCalledTimes(1);
+    expect(window.electronAPI.maker.resolveInteraction).toHaveBeenCalledWith(
+      'async-race-submit-close',
+      { kind: 'ask_user_question', answers: { q2: 'Proceed' } },
+    );
+
+    resolveSubmit({ accepted: true });
+    await vi.waitFor(() => {
+      expect(
+        makerChatStore.getSnapshot(SESSION_ID).messages.find((m) => m.askUserRequestId === 'async-race-submit-close'),
+      ).toMatchObject({ askUserStatus: 'answered', askUserAnswers: { q2: 'Proceed' } });
+    });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser).toBeNull();
   });
 
 });

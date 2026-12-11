@@ -8,17 +8,20 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { eq } from 'drizzle-orm';
 import { BOT_RESOURCES_IPC, findHostIpcEntry, HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botDelegations, botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { botProfileDir, migrateLegacyBotProfileFolder, writeBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
 import { provisionDecoupledWorkspace } from '../../../desktop/src/main/workspace-migration/service.js';
+import { setBotLinkedProject } from '../../../desktop/src/main/maker-ipc/botLinkedProjectStoreCore.js';
 import { teammateWorkspaceDir } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
 import { iterateBotSkillRuntimeSummaries } from '../../../desktop/src/main/maker-ipc/botSkillRuntimeSource.js';
 import { deleteBotSkillForBot } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
@@ -120,7 +123,7 @@ async function fixture(t: TestContext) {
 
   const invoke = <T>(action: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel(action))!, args) as Promise<T>;
   const request = (action: string, ...args: unknown[]) => {
-    const entry = findHostIpcEntry(channel(action))!;
+    const entry = findHostIpcEntry(action.startsWith('maker:') ? action : channel(action))!;
     return fetch(baseUrl + hostIpcPath(entry.channel), { method: 'POST', headers: {
       authorization: `Bearer ${token}`, origin: baseUrl, 'content-type': 'application/json',
       [HOST_INSTANCE_HEADER]: instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
@@ -146,7 +149,7 @@ async function fixture(t: TestContext) {
       identitySource: 'Existing identity', createdAt: 1, capabilitiesJson: JSON.stringify({ projectMode }) }).run();
   }
   return {
-    root, profile, refreshes, addBot, invoke, request, fingerprint,
+    root, profile, refreshes, addBot, invoke, request, fingerprint, proxy, client,
     onRefresh(callback: (id: string) => void) { onRefresh = callback; },
     migrate: () => migrateAssembledBotResources(assembly),
     async reopen(nextOwnerId = dbOwnerId) {
@@ -161,6 +164,9 @@ async function fixture(t: TestContext) {
       setCurrentDbClient(client, dbOwnerId);
     },
     hold(value: boolean) { if (value) generation++; held = value; },
+    async setBotStatus(id: string, status: typeof botProfiles.$inferSelect.status) {
+      await client.drizzle.update(botProfiles).set({ status }).where(eq(botProfiles.id, id)).run();
+    },
     replaceDb() { setCurrentDbClient(client, ownerId); },
     switchOwner() { configureHostOwner({ userDataDir: profile, ownerId: 'fixture-companion-b' }); },
     lateReply(pause: () => Promise<void>) { pauseReply = pause; },
@@ -1174,4 +1180,147 @@ test('finalizeReply discards a previous owner or DB result at the HTTP write bou
     assert.equal((await reply.json()).error.code, 'owner_scope_changed');
   }
   assert.deepEqual(h.refreshes, []);
+});
+
+function legacyMigrationLock(profile: string, botId: string) {
+  const directory = path.join(profile, '.cindy-bot-skills-locks');
+  return { directory, file: path.join(directory, createHash('sha256').update(JSON.stringify([ownerId, botId])).digest('hex') + '.lock') };
+}
+
+test('a Host skill write behind a Desktop migration lock publishes nothing and succeeds once the lock is released', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const source = await writeShelfSkill(path.join(h.root, 'bot-skills', bot), 'legacy-local', 'Existing skill');
+  const home = botProfileDir(h.root, bot);
+  const target = path.join(home, 'skills', 'legacy-local', 'SKILL.md');
+  const lock = legacyMigrationLock(h.profile, bot);
+  await fsp.mkdir(lock.directory, { recursive: true, mode: 0o700 });
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  let holding!: () => void;
+  const held = new Promise<void>(resolve => { holding = resolve; });
+  const desktop = withSecurityBoundaryLock(lock.file, { label: 'fixture-desktop-skill-migration' }, async status => {
+    assert.equal(status.held, true);
+    holding();
+    await released;
+  });
+  await held;
+  try {
+    await assert.rejects(h.invoke('skills:save', bot, seedSkill), { code: 'PRECONDITION_FAILED', message: /being migrated/ });
+    assert.equal(fs.existsSync(target), false);
+    assert.equal(fs.existsSync(path.join(home, 'skills', seedSkill.slug)), false);
+    assert.match(await fsp.readFile(source, 'utf8'), /Existing skill/);
+    assert.deepEqual(h.refreshes, []);
+  } finally {
+    release();
+    await desktop;
+  }
+  await h.invoke('skills:save', bot, seedSkill);
+  assert.match(await fsp.readFile(target, 'utf8'), /Existing skill/);
+  assert.deepEqual((await h.invoke<BotSkillSummary[]>('skills:list', bot)).map(skill => skill.slug).sort(), ['legacy-local', seedSkill.slug].sort());
+});
+
+test('a buddy deleted while the Host takes the migration lock refuses the skill write as not found', { timeout: 60_000 }, async t => {
+  const h = await fixture(t);
+  await h.addBot(bot);
+  const source = await writeShelfSkill(path.join(h.root, 'bot-skills', bot), 'legacy-local', 'Existing skill');
+  const home = botProfileDir(h.root, bot);
+  const lock = legacyMigrationLock(h.profile, bot);
+  const mkdir = fsp.mkdir;
+  let deleted = false;
+  const deleteDuringLock = t.mock.method(fsp, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
+    if (args[0] === lock.directory && !deleted) {
+      deleted = true;
+      await h.setBotStatus(bot, 'deleting');
+    }
+    return mkdir(...args);
+  });
+  try { await assert.rejects(h.invoke('skills:save', bot, seedSkill), { code: 'NOT_FOUND' }); }
+  finally { deleteDuringLock.mock.restore(); }
+  assert.ok(deleted);
+  assert.equal(fs.existsSync(path.join(home, 'skills', 'legacy-local')), false);
+  assert.equal(fs.existsSync(path.join(home, 'skills', seedSkill.slug)), false);
+  assert.match(await fsp.readFile(source, 'utf8'), /Existing skill/);
+  assert.deepEqual(h.refreshes, []);
+});
+
+test('local project and delegation lists use the admitted account without repairing its records', async t => {
+  const f = await fixture(t);
+  await f.addBot(bot);
+  await setBotLinkedProject(f.root, bot, { path: f.profile }, true, () => {});
+  await f.client.drizzle.insert(botDelegations).values({ id: 'job', requestingBotId: bot, objective: 'Read history', createdAt: 1, updatedAt: 2 }).run();
+  const baseline = f.fingerprint();
+  const projects = await f.invoke<Array<{ path: string; linked: boolean }>>('projects:list', bot);
+  assert.deepEqual(projects.map(row => [row.path, row.linked]), [[f.profile, true]]);
+  const history = (id: string) => f.proxy.invoke(findHostIpcEntry('maker:bot-delegations:list')!, [id]);
+  const result = await history(bot + '-session') as { delegations: Array<{ id: string; objective: string }> };
+  assert.deepEqual(result.delegations.map(row => [row.id, row.objective]), [['job', 'Read history']]);
+  assert.equal((await history('unknown') as { ok: boolean }).ok, false);
+  assert.deepEqual(f.fingerprint(), baseline);
+  for (const [action, id] of [['projects:list', bot], ['maker:bot-delegations:list', bot + '-session']] as const) {
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    f.lateReply(() => { entered.resolve(); return release.promise; });
+    const response = f.request(action, id);
+    await entered.promise;
+    f.replaceDb();
+    release.resolve();
+    const stale = await response;
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).error.code, 'owner_scope_changed');
+  }
+  await f.client.drizzle.update(botProfiles).set({ hiddenAt: 1 }).where(eq(botProfiles.id, bot)).run();
+  await assert.rejects(f.invoke('projects:list', bot), /NOT_FOUND|Buddy not found/);
+  await f.reopen('another-fixture-owner');
+  assert.equal((await history(bot + '-session') as { ok: boolean }).ok, false);
+});
+
+for (const kind of ['file', 'directory'] as const) {
+  test(`project list refuses a redirected ${kind} while preserving the missing-file result`, async t => {
+    const f = await fixture(t);
+    await f.addBot(bot);
+    assert.deepEqual(await f.invoke('projects:list', bot), []);
+    const directory = botProfileDir(f.root, bot);
+    const other = botProfileDir(ownerScopedPath(f.profile, 'fixture-companion-b'), bot);
+    await fsp.mkdir(other, { recursive: true });
+    await fsp.writeFile(path.join(other, 'workbench.json'), '{"directories":[]}');
+    if (kind === 'directory') {
+      await fsp.mkdir(path.dirname(directory), { recursive: true });
+      await fsp.symlink(other, directory, 'junction');
+    } else {
+      await fsp.mkdir(directory, { recursive: true });
+      try {
+        await fsp.symlink(path.join(other, 'workbench.json'), path.join(directory, 'workbench.json'), 'file');
+      } catch (error) {
+        if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        t.skip('Windows requires file symlink privileges');
+        return;
+      }
+    }
+    await assert.rejects(f.invoke('projects:list', bot), { code: 'PRECONDITION_FAILED' });
+  });
+}
+
+test('project list retains the original buddy directory handle while the workbench is opened', async t => {
+  const f = await fixture(t);
+  await f.addBot(bot);
+  const home = botProfileDir(f.root, bot);
+  const file = path.join(home, 'workbench.json');
+  await fsp.mkdir(home, { recursive: true });
+  await fsp.writeFile(file, '{"directories":[]}');
+  const replacement = await fsp.mkdtemp(path.join(path.dirname(home), 'replacement-'));
+  await fsp.writeFile(path.join(replacement, 'workbench.json'), '{"directories":[]}');
+  const open = fsp.open;
+  let swapped = false;
+  const swap = t.mock.method(fsp, 'open', async (...args: Parameters<typeof open>) => {
+    if (args[0] === file && !swapped) {
+      swapped = true;
+      await fsp.rename(home, home + '-original');
+      await fsp.rename(replacement, home);
+    }
+    return open(...args);
+  });
+  try {
+    await assert.rejects(f.invoke('projects:list', bot), { code: 'PRECONDITION_FAILED' });
+    assert.equal(swapped, true);
+  } finally { swap.mock.restore(); }
 });

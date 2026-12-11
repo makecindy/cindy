@@ -1,7 +1,12 @@
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { DeviceLinkError } from '@cindy/device-link';
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
+  describeOutboxEnqueueRefusal,
   formatRemoteError,
   isAutoRecoveringRemoteError,
   OutboxCreationError,
@@ -36,8 +41,8 @@ import {
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSession } from "../session/types";
 import { remoteSessionStore } from "../session/remoteSessionStore";
 import { appendOptimisticUserMessage, confirmedHistoryUserClientIds, projectOptimisticUserMessages, repliedHistoryUserClientIds, type OptimisticUserMessage } from '../session/optimisticUserMessages';
-import { EMPTY_INPUT_PROJECTION } from '../session/inputProjection';
-import { hasActiveOutboxHandoff } from '../session/sessionOutbox';
+import { buildQueuedMessageForEngine, EMPTY_INPUT_PROJECTION } from '../session/inputProjection';
+import { hasActiveOutboxHandoff, outboxItemAttachments } from '../session/sessionOutbox';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -229,7 +234,7 @@ it('hands a retained input to the host timeline without retrying delivery or che
   expect(store.getSnapshot()).toEqual([]);
 });
 
-it.each(['missing', 'existing', 'archived', 'deleted'] as const)('resumes an interrupted dialogue after restart: %s', async state => {
+it.each(['missing', 'confirmed-missing', 'existing', 'archived', 'deleted'] as const)('resumes an interrupted dialogue after restart: %s', async state => {
   const { store, storage, deps } = await setup();
   const record = message();
   record.creation = {
@@ -243,12 +248,15 @@ it.each(['missing', 'existing', 'archived', 'deleted'] as const)('resumes an int
   const onHostSessionReady = vi.fn();
   await createDurableOutboxDelivery({
     ...deps, store: cold, createMissingDialogue, onHostSessionReady,
+    confirmMissingCreationSession: async (entry, error) =>
+      entry.item.sessionId === record.item.sessionId && error instanceof Error && error.message === 'session not found',
     session: async () => {
+      if (state === 'confirmed-missing') throw new Error('session not found');
       if (state === 'missing') throw Object.assign(new Error('Session absent'), { code: 'NOT_FOUND' });
       return { id: record.item.sessionId, status: state === 'existing' ? 'active' : state };
     },
   }).run();
-  expect(createMissingDialogue).toHaveBeenCalledTimes(state === 'missing' ? 1 : 0);
+  expect(createMissingDialogue).toHaveBeenCalledTimes(state === 'missing' || state === 'confirmed-missing' ? 1 : 0);
   expect(onHostSessionReady).toHaveBeenCalledTimes(state === 'existing' || state === 'archived' ? 1 : 0);
   if (state === 'deleted') {
     expect(deps.enqueue).not.toHaveBeenCalled();
@@ -397,6 +405,64 @@ it.each([
   expect(deps.enqueue).not.toHaveBeenCalled();
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
   expect(store.getSnapshot()[0].historyConfirmation).toBe('unconfirmed');
+});
+
+it.each([false, true])('retains the maintenance-refused draft on disk and sends its edits only on manual retry (pasted=%s)', async pasted => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'maintenance-mobile-'));
+  const file = (key: string) => path.join(dir, encodeURIComponent(key));
+  const storage = {
+    ...disk(),
+    getAllKeys: async () => (await fs.readdir(dir)).map(decodeURIComponent),
+    getItem: async key => {
+      try { return await fs.readFile(file(key), 'utf8'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    },
+    setItem: (key, value) => fs.writeFile(file(key), value),
+    removeItem: key => fs.rm(file(key), { force: true }),
+  } satisfies OutboxStorage & { data: Map<string, string> };
+  try {
+    const { store, deps } = await setup(storage);
+    const original = message();
+    original.item.text = Array.from({ length: 24 }, (_, i) => `line-${i}`).join('\n');
+    if (pasted) original.item.pastedTextRanges = [{ start: 0, end: original.item.text.length, display: '24 lines' }];
+    const expected = original.item.text.replace('line-12', 'line-X2');
+    const attachment = { id: 'photo', name: 'photo.png', path: 'uploaded/photo', ext: 'png', size: 12,
+      mimeType: 'image/png', category: 'image' as const };
+    original.item.attachmentSlots = [attachment];
+    original.uploads = [{ slot: 0, fileName: 'slot-0.png', name: 'photo.png', kind: 'image', size: 12 }];
+    await store.add(original);
+    const refusal = new Error('[PRECONDITION_FAILED] MAINTENANCE_RETRY: retry later');
+    deps.enqueue.mockRejectedValueOnce(refusal);
+    const runner = createDurableOutboxDelivery({ ...deps, describe: formatRemoteError,
+      isEnqueueRefusal: error => !!describeOutboxEnqueueRefusal(error) });
+    await runner.run();
+    const reopened = await setup(storage);
+    await reopened.runner.run();
+    expect(reopened.deps.enqueue).not.toHaveBeenCalled();
+    const [draft] = reopened.store.getSnapshot();
+    expect(isMaintenanceDraft(draft)).toBe(true);
+    expect(isMaintenanceDraft({ ...draft, historyConfirmation: 'unconfirmed' })).toBe(false);
+    expect(maintenanceDraftText(draft)).toBe(original.item.text);
+    const updated = editedMaintenanceDraft(draft, expected, () => undefined);
+    expect(updated).toHaveProperty('prepared', undefined);
+    expect(updated).toHaveProperty('template', undefined);
+    await reopened.store.update(draft, updated);
+    const afterSave = await setup(storage);
+    const [saved] = afterSave.store.getSnapshot();
+    expect(saved).toMatchObject({ state: 'failed', item: { clientId: 'id-1', text: expected },
+      uploads: original.uploads });
+    expect(saved.item.attachmentSlots).toEqual([attachment]);
+    afterSave.deps.prepare.mockImplementation(async record => buildQueuedMessageForEngine(
+      { listAgentSkills: vi.fn() }, { id: record.item.sessionId, workingDir: '/project' } as RemoteSession,
+      record.item.text, new Date(record.createdAt), record.item.clientId, { attachments: outboxItemAttachments(record.item) },
+    ));
+    await afterSave.runner.run();
+    expect(afterSave.deps.enqueue).not.toHaveBeenCalled();
+    await afterSave.store.update(saved, { state: 'queued', error: undefined });
+    await afterSave.runner.run();
+    expect(afterSave.deps.enqueue.mock.calls[0]?.[0].prepared?.files).toEqual([attachment]);
+    expect(afterSave.deps.enqueue.mock.calls.map(([r]) => [r.item.clientId, r.prepared?.text])).toEqual([['id-1', expected]]);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
 it('stops at a known refusal and does not dispatch the next message', async () => {
@@ -2001,6 +2067,34 @@ it('persists companion identity across restart and refuses a changed resource be
   expect(validateResource).toHaveBeenCalledTimes(1); expect(deps.enqueue).not.toHaveBeenCalled();
   expect(restarted.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, resourceRef });
   expect(restarted.getSnapshot()[0].item.clientId).toBe('id-1');
+});
+
+it.each([true, false])('revalidates a tapped companion message in the background before enqueue (valid=%s)', async (valid) => {
+  const { store, deps } = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  const record = { ...message(), resourceRef };
+  const release = vi.fn();
+  const validateResource = vi.fn(async () => {
+    if (!valid) throw new Error('ACCESS_REVOKED');
+  });
+  const end = beginOutboxBackgroundSend(record, () => release, async () => ({ budgetMs: 8_000, end() {} }));
+  try {
+    await store.add(record);
+    const runner = createDurableOutboxDelivery({
+      ...deps, canRun: hasOutboxBackgroundSend, validateResource, retryable: () => false,
+    });
+    await runner.run();
+    expect(validateResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: expect.objectContaining({ clientId: 'id-1' }) }), resourceRef);
+    if (valid) {
+      await runner.run();
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      expect(validateResource.mock.invocationCallOrder[0]).toBeLessThan(deps.enqueue.mock.invocationCallOrder[0]);
+    } else {
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+    }
+  } finally { end(); }
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('does not drop the resource gate when its persisted identity is corrupt', async () => {

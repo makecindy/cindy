@@ -8,6 +8,7 @@ import {
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   isAutoReviewConfirmUndeliveredNotice,
@@ -394,7 +395,7 @@ export function createTurnRetryNotices(
     ].join('\n');
   }
 
-  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions): string | null {
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
       const details = parseOutputLimitDetails((data as { outputLimit?: unknown }).outputLimit);
       const usage = details
@@ -413,7 +414,8 @@ export function createTurnRetryNotices(
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'silent-stop-exhausted') {
       return imText('imBot.text.shared.outputLimit.silentStopExhausted');
     }
-    const { message, errorStatus, codexErrorInfo } = terminalErrorRecord(data);
+    const { message, errorStatus, codexErrorInfo, reason } = terminalErrorRecord(data);
+    if (reason === REQUEST_BUDGET_EXCEEDED_REASON) return imText('chat.errorBanner.requestBudgetExceeded');
     if (data && typeof data === 'object' && 'reason' in data
       && data.reason === 'provider-rejected-before-dispatch' && message === 'acp-image-prompt-too-large') {
       return imText('chat.errorBanner.acpImagePromptTooLarge');
@@ -431,8 +433,12 @@ export function createTurnRetryNotices(
         && (data.reason === 'UPSTREAM_OVERLOADED' || data.reason === 'acp-overloaded')
         ? imText('imBot.text.shared.retry.overloadFailed')
         : null) ??
-      message
+      null
     );
+  }
+
+  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+    return terminalErrorNotice(data, options) ?? terminalErrorRecord(data).message;
   }
 
   return {
@@ -445,6 +451,7 @@ export function createTurnRetryNotices(
     subscriptionAccountErrorNotice,
     quotaFailureNotice,
     remoteAgentFailureNotice,
+    terminalErrorNotice,
     terminalErrorText,
   };
 }

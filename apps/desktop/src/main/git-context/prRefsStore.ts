@@ -51,8 +51,21 @@ function shownCardId(content: unknown): string | null {
   }
 }
 
+const LEGACY_PR_PRIORITY_THRESHOLD = 1000000000000;
+
 function manualPrPriority() {
-  return sql<number>`case when ${sessionPrRefs.priority} >= 1000000000000 then 0 else ${sessionPrRefs.priority} end`;
+  return sql<number>`case when ${sessionPrRefs.priority} >= ${LEGACY_PR_PRIORITY_THRESHOLD} then 0 else ${sessionPrRefs.priority} end`;
+}
+
+function newUnpinnedPrPriority(sessionId: string) {
+  return sql<number>`(select coalesce(max(${sessionPrRefs.priority}) + 1, 0)
+    from ${sessionPrRefs}
+    where ${sessionPrRefs.sessionId} = ${sessionId}
+      and ${sessionPrRefs.pinned} = 0
+      and ${sessionPrRefs.removedAt} is null
+      and ${sessionPrRefs.associationSource} = 'explicit'
+      and ${sessionPrRefs.priority} > 0
+      and ${sessionPrRefs.priority} < ${LEGACY_PR_PRIORITY_THRESHOLD})`;
 }
 
 function prRefColumns() {
@@ -172,6 +185,7 @@ async function upsertPrRefsWithinWrite(
         lastSeenAt: ts,
         associationSource: 'explicit',
         associationOrigin: origin,
+        priority: newUnpinnedPrPriority(sessionId),
       })
       .onConflictDoUpdate({
         target: [
@@ -418,6 +432,30 @@ export async function listAllPrRefs(dbClient: DbClient = getDbClient()): Promise
   return rows.map(rowToSessionPrRef);
 }
 
+export async function listRemoteListablePrRefs(dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
+  const drafts = listProvisionalSessionIds();
+  const rows = await dbClient.drizzle
+    .select(prRefColumns())
+    .from(sessionPrRefs)
+    .innerJoin(sessions, eq(sessions.id, sessionPrRefs.sessionId))
+    .where(and(
+      isNull(sessionPrRefs.removedAt),
+      eq(sessionPrRefs.associationSource, 'explicit'),
+      ordinaryTaskListFilter(),
+      ne(sessions.status, 'deleted'),
+      sql.raw(remoteVisibleSessionSql('sessions')),
+      drafts.length ? sql`${sessions.id} not in (select value from json_each(${JSON.stringify(drafts)}))` : undefined,
+    ))
+    .orderBy(
+      desc(sql<number>`case when ${sessions.status} = 'active' then 1 else 0 end`),
+      desc(sessionPrRefs.pinned),
+      desc(manualPrPriority()),
+      desc(sessionPrRefs.lastSeenAt),
+    )
+    .limit(2000);
+  return rows.map(rowToSessionPrRef);
+}
+
 export async function listGithubPrSessions(input: unknown, sourceDevice: string, remote: boolean) {
   const args = parseGithubReadArgs(input);
   const pr = parseGithubPr(args.pr);
@@ -611,7 +649,7 @@ async function managePrRefsWithinWrite(
           manuallyAdded: true,
           associationSource: 'explicit',
           associationOrigin: origin,
-          priority: 0,
+          priority: newUnpinnedPrPriority(sessionId),
         }));
     }
   } else if (action.action === 'reorder') {

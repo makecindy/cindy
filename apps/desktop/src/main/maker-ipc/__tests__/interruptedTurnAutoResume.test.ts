@@ -181,6 +181,36 @@ describe('isInterruptedTurnError', () => {
     ).toBe(true);
   });
 
+  it('accepts verified upstream-server-error from Codex SSE failure while keeping deterministic rejections blocked', () => {
+    const data = classifyCodexError(
+      {
+        message: 'stream disconnected before completion: The response stream failed before completion.',
+        codexErrorInfo: 'other',
+      },
+      undefined,
+      true,
+    ).data;
+    expect(data).toMatchObject({
+      reason: 'upstream-server-error',
+      message: 'The upstream model service returned a server error.',
+    });
+    expect(isInterruptedTurnError(data)).toBe(true);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+    expect(classifyTurnOverload(data)).toBe(false);
+    for (const blocked of [
+      { reason: 'upstream-server-error', codexErrorInfo: 'cyberPolicy' },
+      { reason: 'upstream-server-error', sdkError: 'content_filter' },
+      { reason: 'upstream-server-error', usageLimit: true },
+      { reason: 'upstream-server-error', errorStatus: 400 },
+      { reason: 'upstream-server-error', sdkError: 'invalid_request' },
+      { reason: 'upstream-server-error', codexErrorInfo: 'contextWindowExceeded' },
+      { reason: 'upstream-server-error', toolLoop: { kind: 'rotation', count: 5 } },
+      { reason: 'upstream-server-error', outputLimit: { kind: 'max_tokens' } },
+    ]) {
+      expect(isInterruptedTurnError(blocked as never)).toBe(false);
+    }
+  });
+
   it('accepts the classified Codex reconnect-stalled reason', () => {
     expect(
       isInterruptedTurnError({

@@ -18,6 +18,7 @@ import { lightColors, darkColors } from "@/theme/tokens";
 
 const native = vi.hoisted(() => ({
   os: "ios",
+  snapshot: vi.fn<(source: string, image: { uri: string; width: number; height: number } | null) => void>(),
   density: 1,
   nextId: 0,
   svgLoads: new Map<number, () => void>(),
@@ -27,7 +28,13 @@ const native = vi.hoisted(() => ({
   queryCache: vi.fn(),
   capture: vi.fn(),
 }));
-vi.mock("@/theme", () => ({ typeScale: { body: 15 } }));
+vi.mock("@/session/mermaidWebView", () => ({
+  MermaidDiagramWebView: ({ onSnapshot }: { onSnapshot: typeof native.snapshot }) => {
+    native.snapshot.mockImplementation(onSnapshot);
+    return null;
+  },
+}));
+vi.mock("@/theme", () => ({ monoFont: "monospace", typeScale: { body: 15 } }));
 vi.mock("react-native", async () => {
   const { createElement, useLayoutEffect } = await import("react");
   const uri = (source: string | { uri: string }) =>
@@ -124,12 +131,13 @@ let ConversationShareSvg: typeof import("@/session/ConversationShareSvg").Conver
 const require = createRequire(import.meta.url);
 const oldJpg = require.extensions[".jpg"];
 const oldPng = require.extensions[".png"];
+const oldWebp = require.extensions[".webp"];
 const nodeModule = Module as unknown as {
   _resolveFilename(request: string, ...args: unknown[]): string;
 };
 const resolveFilename = nodeModule._resolveFilename;
 beforeAll(async () => {
-  require.extensions[".jpg"] = require.extensions[".png"] = (module, file) => {
+  require.extensions[".jpg"] = require.extensions[".png"] = require.extensions[".webp"] = (module, file) => {
     module.exports = file;
   };
   nodeModule._resolveFilename = function (request, ...args) {
@@ -150,6 +158,8 @@ afterAll(() => {
   else delete require.extensions[".jpg"];
   if (oldPng) require.extensions[".png"] = oldPng;
   else delete require.extensions[".png"];
+  if (oldWebp) require.extensions[".webp"] = oldWebp;
+  else delete require.extensions[".webp"];
 });
 
 const good = "data:image/png;base64,Z29vZA==";
@@ -246,6 +256,25 @@ async function start() {
 }
 
 describe("SVG export lifecycle", () => {
+  it("waits for the selected diagram to decode and reuses it for repeated blocks", async () => {
+    native.os = "android";
+    const source = "graph LR\nA-->B";
+    const block = ["```mermaid", source, "```"].join("\n");
+    await act(async () => render(390, false, [
+      { clientId: "graph", kind: "assistant", body: [block, block].join("\n\n") },
+    ]));
+    const { result } = await start();
+    await act(async () => { for (const load of native.imageLoads.values()) load(); });
+    expect(native.barrier).toBeUndefined();
+    await act(async () => native.snapshot(source, { uri: good, width: 210, height: 70 }));
+    expect(native.barrier).toBeUndefined();
+    await act(async () => native.imageLoads.get(good)!());
+    expect(svgNodes(good)).toHaveLength(2);
+    expect(host.textContent).not.toContain("A-->B");
+    await act(async () => native.barrier!());
+    await expect(result).resolves.toBe("png");
+  });
+
   it("keeps a tall Android conversation below the physical bitmap limit", async () => {
     native.os = "android";
     native.density = 3;

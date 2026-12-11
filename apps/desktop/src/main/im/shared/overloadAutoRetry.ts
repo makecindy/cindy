@@ -3,11 +3,17 @@ import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { extractNonSecretErrorSignals, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
-import { isBillingDepletionError, isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
+import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON,
+  ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS,
+  autoResumeReasonForSignals,
   interruptedTurnResumeDelayMs,
   isContinuationOnlyAutoResumeReason,
+  isInterruptedTurnError,
   type InterruptedTurnErrorSignals,
 } from '../../maker-ipc/interruptedTurnAutoResume.js';
 import {
@@ -244,6 +250,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
+    const providerId = readStringField(record, 'providerId');
     const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
@@ -256,6 +263,7 @@ export function extractChannelTurnErrorSignals(
       ...(usageLimit ? { usageLimit: true } : {}),
       ...(usageResetAt !== undefined ? { usageResetAt } : {}),
       ...(codexErrorInfo ? { codexErrorInfo } : {}),
+      ...(providerId ? { providerId } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
       message,
     };
@@ -288,6 +296,7 @@ export function extractChannelTurnErrorSignals(
       ?? extracted.errorStatus
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
+    const providerId = readStringField(record, 'providerId');
     const usageLimit = record.usageLimit === true || extracted.usageLimit === true || isClaudeUsageLimitMessage(message ?? '');
     const usageResetAt = readNumberField(record, 'usageResetAt');
     const pendingToolCount = readNumberField(record, 'pendingToolCount');
@@ -306,6 +315,7 @@ export function extractChannelTurnErrorSignals(
       ...(usageLimit ? { usageLimit: true } : {}),
       ...(usageResetAt !== undefined ? { usageResetAt } : {}),
       ...(codexErrorInfo ? { codexErrorInfo } : {}),
+      ...(providerId ? { providerId } : {}),
       ...(toolLoop ? { toolLoop } : {}),
       ...(outputLimit ? { outputLimit } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
@@ -336,9 +346,10 @@ function isNonFallbackControlError(err: unknown): boolean {
 export function isChannelFallbackCandidateError(
   errorData: unknown,
   errorReason?: string | null,
+  fallbackProviderId?: string | null,
 ): boolean {
   if (isNonFallbackControlError(errorData)) return false;
-  const signals = extractChannelTurnErrorSignals(errorData, errorReason);
+  const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return false;
   if (isChannelOverloadError(errorData, errorReason)) return true;
   return modelGroupFailureScope(signals) !== null || isBotCandidateUnavailable(signals);
@@ -387,6 +398,10 @@ export function isPreDispatchFallbackCandidateError(
   return scope !== null && scope !== 'transient';
 }
 
+function isChannelAccountLimit(signals: InterruptedTurnErrorSignals): boolean {
+  return isProviderSpendLimitError(signals) || (classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals));
+}
+
 export function isPreDispatchAccountSwitchError(
   errorData: unknown,
   errorReason?: string | null,
@@ -399,7 +414,58 @@ export function isPreDispatchAccountSwitchError(
   }
   const code = parseAgentErrorCode(message)?.code;
   if (code && PRE_DISPATCH_ACCOUNT_SWITCH_CODES.has(code)) return true;
-  return (classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals)) || isBillingDepletionError(signals);
+  return isChannelAccountLimit(signals);
+}
+
+function acpTransientRebuildMaxAttempts(signals: InterruptedTurnErrorSignals): number | undefined {
+  const resumeReason = autoResumeReasonForSignals(signals);
+  if (
+    resumeReason !== ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON &&
+    resumeReason !== ACP_TRANSIENT_INVALID_ARGUMENT_AUTO_RESUME_REASON
+  ) {
+    return undefined;
+  }
+  if (
+    signals.toolLoop ||
+    signals.outputLimit ||
+    !isInterruptedTurnError({ ...signals, hasRecoverableSessionContext: true })
+  ) {
+    return undefined;
+  }
+  return resumeReason === ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON
+    ? ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS
+    : ACP_TRANSIENT_INVALID_ARGUMENT_MAX_CONSECUTIVE_ATTEMPTS;
+}
+
+function signalsWithProviderFallback(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): InterruptedTurnErrorSignals {
+  const extracted = extractChannelTurnErrorSignals(errorData, errorReason);
+  if (extracted.providerId === undefined && fallbackProviderId !== undefined) {
+    return { ...extracted, providerId: fallbackProviderId };
+  }
+  return extracted;
+}
+
+export function requiresAcpTransientRuntimeRebuild(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  return acpTransientRebuildMaxAttempts(
+    signalsWithProviderFallback(errorData, errorReason, fallbackProviderId),
+  ) !== undefined;
+}
+
+export function isAcpTransientRetryableChannelError(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  return isOverloadAutoRetryEnabled() &&
+    requiresAcpTransientRuntimeRebuild(errorData, errorReason, fallbackProviderId);
 }
 
 export type ChannelFallbackRecoveryDecision =
@@ -432,6 +498,8 @@ export function decideChannelFallbackRecovery(input: {
   maxSameSourceAttempts?: number;
   maxTotalAttempts?: number;
   hasOutput: boolean;
+  hasRecoverableSessionContext?: boolean;
+  providerId?: string | null;
   hadInTurnOverloadRetry: boolean;
   canSwitchAccount: boolean;
   modelGroupAutoSwitch?: boolean;
@@ -443,10 +511,11 @@ export function decideChannelFallbackRecovery(input: {
   if (input.fromStartupFailure && !isPreDispatchFallbackCandidateError(input.errorData, input.errorReason)) {
     return { action: 'stop' };
   }
-  const signals = extractChannelTurnErrorSignals(input.errorData, input.errorReason);
+  const signals = signalsWithProviderFallback(input.errorData, input.errorReason, input.providerId);
   if (signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)) return { action: 'stop' };
+  const resumeReason = autoResumeReasonForSignals(signals);
   const forceContinuation =
-    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(signals.reason));
+    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
 
   if (!input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);
@@ -525,7 +594,7 @@ export function decideChannelFallbackRecovery(input: {
     input.canSwitchAccount === true &&
     !groupExhausted &&
     modelGroupFailureScope(signals) !== null &&
-    ((classifyTurnUsageLimit(signals) && !classifyTurnOverload(signals)) || isBillingDepletionError(signals))
+    isChannelAccountLimit(signals)
   ) {
     const maxSameSource = input.maxSameSourceAttempts ?? CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS;
     if (input.sameSourceAttempt < maxSameSource) {
@@ -537,6 +606,27 @@ export function decideChannelFallbackRecovery(input: {
         delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
         forceContinuation,
         requireAccountSwitch: true,
+      };
+    }
+  }
+
+  const acpRebuildMaxAttempts = acpTransientRebuildMaxAttempts(signals);
+  const hasRecoverableContext = input.hasOutput || input.hasRecoverableSessionContext === true;
+  if (
+    !input.fromStartupFailure &&
+    acpRebuildMaxAttempts !== undefined &&
+    hasRecoverableContext &&
+    isOverloadAutoRetryEnabled()
+  ) {
+    const maxSameSource = input.maxSameSourceAttempts ?? acpRebuildMaxAttempts;
+    if (input.sameSourceAttempt < maxSameSource) {
+      const attempt = input.sameSourceAttempt + 1;
+      return {
+        action: 'retry-same-source',
+        attempt,
+        maxAttempts: maxSameSource,
+        delayMs: interruptedTurnResumeDelayMs(attempt, input.random),
+        forceContinuation: true,
       };
     }
   }

@@ -101,7 +101,7 @@ async function hostRuntime(t, { profile, owner, manager, credentials }, user = n
     log,
     chromium,
     appContext: () => ({ ok: false, error: 'unavailable' }), getSession: () => undefined,
-    requestFileConfirmation: async () => false, publish() {},
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false, publish() {},
     assets: { nodeWorker: path.join(profile, 'unused-node-worker.cjs'), libraryWorker: path.join(profile, 'unused-library-worker.mjs'),
       bridgeSource: '', executablePath: null, close: async () => {} } });
   t.after(() => runtime.close());
@@ -144,6 +144,7 @@ test('startup retries an interrupted explicit uninstall without deleting library
   const part = await install(env.manager, profile, { id: 'uninstall-fixture', namespace: 'test' });
   const ghost = env.manager.findInstalledInstance(part);
   assert.ok(ghost?.enabled);
+  const approval = ghostInstallApprovalToken(ghost.approval);
   const relativeId = installedGhostPhysicalRelId(ghost);
   const state = root('ghost-install-state');
   const receipts = new GhostInstallReceiptStore(() => state);
@@ -180,7 +181,7 @@ test('startup retries an interrupted explicit uninstall without deleting library
   await manager.retryInterruptedMutationsAfterDbReady();
   assert.equal(manager.findInstalledInstance(part)?.approval.state, 'invalid');
   assert.deepEqual(receipts.readPendingMutationSync(relativeId), {
-    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part, approval },
   });
   assert.equal(await fs.readFile(kvFile, 'utf8'), '{"fixture":true}');
   await fs.unlink(kvFile);
@@ -189,7 +190,7 @@ test('startup retries an interrupted explicit uninstall without deleting library
   await manager.retryInterruptedMutationsAfterDbReady();
   await assert.rejects(fs.stat(ghost.dir), { code: 'ENOENT' });
   assert.deepEqual(receipts.readPendingMutationSync(relativeId), {
-    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part, approval },
   });
   await fs.rmdir(kvFile);
   await fs.writeFile(kvFile, '{"fixture":true}');
@@ -288,7 +289,7 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
   assert.deepEqual(await upgraded.manager.uninstall(id, { cleanupPrivateState: true }), { ok: true });
   await assert.rejects(fs.stat(dir), { code: 'ENOENT' });
   assert.deepEqual(receipts.readPendingMutationSync(id), {
-    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id },
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id, approval: 'approved:' + revision },
   });
   await fs.rmdir(legacyKv);
   await fs.writeFile(legacyKv, '{"fixture":true}');
@@ -314,7 +315,7 @@ test('an approved legacy plugin and its Skill survive the Host upgrade and resta
   await fs.mkdir(legacyKv, { recursive: true });
   assert.deepEqual(await restarted.manager.uninstall(id, { cleanupPrivateState: true }), { ok: true });
   assert.deepEqual(receipts.readPendingMutationSync(id), {
-    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id },
+    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: id, approval: ghostInstallApprovalToken(replacement.approval) },
   });
   await fs.rmdir(legacyKv);
   await fs.writeFile(legacyKv, '{"fixture":true}');

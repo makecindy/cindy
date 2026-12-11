@@ -1,3 +1,4 @@
+import { projectKeyComparisonKey, type ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import type { Session } from '@/lib/ccAgent.types';
 import { withProjectSessions } from './projectGrouping';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
@@ -235,6 +236,7 @@ export interface BuildMainListEntriesInput {
   sortBy: FilterSortBy;
   projectOrder?: FilterProjectOrder;
   manualProjectOrder: readonly string[];
+  projectKeyScope?: ProjectKeyComparisonScope;
   priorityContext?: MainListPriorityContext;
   notifications?: ReadonlySet<string>;
   scheduleSessionIndex?: ReadonlyMap<string, AutomationScheduleSessionInfo>;
@@ -309,7 +311,7 @@ export function partitionAutomationSessions({
   const regularProjects = projects.flatMap((project) => {
     const sessions = regular(project.sessions);
     if (sessions.length === project.sessions.length) return [project];
-    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+    return sessions.length || project.isPersistentLocal || project.isPersistentRemote ? [{ ...project, sessions }] : [];
   });
   return {
     projects: regularProjects,
@@ -345,7 +347,7 @@ export function partitionImSessions({
   const regularProjects = projects.flatMap((project) => {
     const sessions = regular(project.sessions, groupByProject);
     if (sessions.length === project.sessions.length) return [project];
-    return sessions.length || project.isPersistentLocal ? [{ ...project, sessions }] : [];
+    return sessions.length || project.isPersistentLocal || project.isPersistentRemote ? [{ ...project, sessions }] : [];
   });
   return {
     projects: regularProjects,
@@ -403,6 +405,7 @@ export function buildMainListEntries({
   sortBy,
   projectOrder = 'activity',
   manualProjectOrder,
+  projectKeyScope = '',
   priorityContext = EMPTY_PRIORITY_CONTEXT,
   notifications = EMPTY_SESSION_ID_SET,
   scheduleSessionIndex,
@@ -511,7 +514,7 @@ export function buildMainListEntries({
         });
       }
     }
-    return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, ctx);
+    return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
   }
 
   for (const project of projects) {
@@ -539,7 +542,7 @@ export function buildMainListEntries({
     ...buildFlatSessionEntries(unclassified, sortBy, ctx, notifications, scheduleSessionIndex),
   );
 
-  return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, ctx);
+  return sortMainListEntries(entries, sortBy, projectOrder, manualProjectOrder, projectKeyScope, ctx);
 }
 
 function compareEntriesBySortBy(
@@ -567,6 +570,7 @@ function sortMainListEntries(
   sortBy: FilterSortBy,
   projectOrder: FilterProjectOrder,
   manualProjectOrder: readonly string[],
+  projectKeyScope: ProjectKeyComparisonScope,
   ctx: MainListPriorityContext,
 ): MainListEntry[] {
   const makeGroups = entries.filter((entry) => entry.kind === 'cindy-make-group');
@@ -577,17 +581,18 @@ function sortMainListEntries(
         (entry): entry is Extract<MainListEntry, { kind: 'project' }> => entry.kind === 'project',
       )
       .map((entry) => entry.project.projectKey);
-    const normalized = normalizeManualProjectOrder(manualProjectOrder, projectKeys);
-    const rank = new Map(normalized.map((key, index) => [key, index]));
+    const identity = (key: string) => projectKeyComparisonKey(key, projectKeyScope) ?? key;
+    const normalized = normalizeManualProjectOrder(manualProjectOrder, projectKeys, projectKeyScope);
+    const rank = new Map(normalized.map((key, index) => [identity(key), index]));
     const sorted = entries.slice().sort((a, b) => {
       const aProject = a.kind === 'project';
       const bProject = b.kind === 'project';
       if (aProject !== bProject) return aProject ? -1 : 1;
       if (aProject && bProject) {
         return (
-          (rank.get((a as Extract<MainListEntry, { kind: 'project' }>).project.projectKey) ??
+          (rank.get(identity((a as Extract<MainListEntry, { kind: 'project' }>).project.projectKey)) ??
             Number.MAX_SAFE_INTEGER) -
-          (rank.get((b as Extract<MainListEntry, { kind: 'project' }>).project.projectKey) ??
+          (rank.get(identity((b as Extract<MainListEntry, { kind: 'project' }>).project.projectKey)) ??
             Number.MAX_SAFE_INTEGER)
         );
       }
@@ -646,6 +651,7 @@ export function splitEntriesByDevice(
     sortBy?: FilterSortBy;
     projectOrder?: FilterProjectOrder;
     manualProjectOrder?: readonly string[];
+    projectKeyScope?: ProjectKeyComparisonScope;
     priorityContext?: MainListPriorityContext;
   } = {},
 ): MainListDeviceSection[] {
@@ -716,6 +722,7 @@ function sortSectionEntries(
     sortBy?: FilterSortBy;
     projectOrder?: FilterProjectOrder;
     manualProjectOrder?: readonly string[];
+    projectKeyScope?: ProjectKeyComparisonScope;
     priorityContext?: MainListPriorityContext;
   },
 ): MainListEntry[] {
@@ -725,6 +732,7 @@ function sortSectionEntries(
     options.sortBy,
     options.projectOrder ?? 'activity',
     options.manualProjectOrder ?? [],
+    options.projectKeyScope ?? '',
     options.priorityContext ?? EMPTY_PRIORITY_CONTEXT,
   );
 }

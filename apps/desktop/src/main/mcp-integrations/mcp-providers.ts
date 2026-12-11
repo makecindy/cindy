@@ -1,3 +1,4 @@
+import { orcaTeamRosterNotes } from '../localDb/orcaTeamStore.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -75,8 +76,10 @@ import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor
 import { createProject } from './createProject.js';
 import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
+import { createHibernateTaskWorktreeHost } from './hibernateTaskWorktree.js';
 import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { WorktreeManager } from '../worktree/index.js';
+import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { sessionImportCallbacks } from '../session-import/agentTools.js';
@@ -118,6 +121,12 @@ import {
   type CindyGhostsHostDeps,
 } from './ghost.desktop.js';
 import { createGroupHistoryMcpServer } from './groupHistoryMcpServer.js';
+import {
+  createImOutboundMcpServer,
+  evaluateImOutboundCallerPolicy,
+  ImOutboundError,
+} from './imOutboundMcpServer.js';
+import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
 import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
@@ -131,12 +140,14 @@ import { directDeliveryFile, prepareDirectDelivery } from '../im/imessage/direct
 import { getBotFeishuTransport, getBotIMessageDirectTarget, getBotIMessageLaneTarget } from '../im/shared/botImConnectionRuntime';
 import { createFeishuTransportResolver } from './feishuTransportRouting';
 import { readChannelToolScope, readFeishuReplyFileScope } from '../im/shared/channelToolScope';
+import { readGroupHistoryAccess } from '../im/shared/groupHistoryAccess.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
 import { slackShareJournal } from '../hook-control/slackShareReceipt.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { getSlackToolBridge } from '../hook-control/slackToolBridge.js';
+import { getImOutboundBridge } from '../hook-control/imOutboundBridge.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth } from '../logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../diagnostics/hostDiagnosticsCore.js';
 import { createAgentAppUpdateCallbacks } from '../agent-app-update/index.js';
@@ -182,6 +193,8 @@ import { captureBotCreatedTaskResponsibility } from '../maker-ipc/botTaskCreatio
 import { runBotProjectsTool } from '../maker-ipc/botLinkedProjects.js';
 import { createTaskDigestReader } from './taskDigest.js';
 import { createDesktopTaskDigestDeps } from './taskDigestHost.js';
+import { createDispatchedTasksReader } from './dispatchedTasksHost.js';
+import { createCanonicalSessionActivityBatchReader } from '../maker-ipc/sessionActivityProjection.js';
 import { createTaskToolCallAuthorizer } from '../maker-ipc/taskToolCallAuthorizer.js';
 import { isTaskBusyForArchive } from '../task-management/service.js';
 import { createHistoryToolCallbacks } from './historyToolCallbacks.js';
@@ -221,6 +234,8 @@ import { BUILTIN_LIZI_MCP_IDS } from '../maker-host/plugins/builtin-plugins.js';
 import {
   type ChatHistoryReaderDeps,
 } from './remoteChatHistory.js';
+import { selectVisiblePluginSessionStatusIds } from '../localDb/sessionVisibility.js';
+import { SESSION_STATUS_PROJECTION } from '../../shared/pluginObserve.js';
 import { botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { createSchedulerRemoteDeps } from './schedulerDevices.js';
 import { withScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
@@ -238,6 +253,8 @@ import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
 import { botLearningTracker } from '../maker-ipc/botLearningTracker.js';
 import { assertSharedGuestMemoryAllowed } from '../maker-host/sharedGuestMemoryGuard.js';
+import { guardSharedTaskDispatch, runAgentDispatchAsOwner } from './sharedTaskDispatchGuard.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getLearnController } from '../learn-host/index.js';
 import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
 import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
@@ -300,6 +317,8 @@ const feishuTransportFor = createFeishuTransportResolver({
   getCompanionTransport: getBotFeishuTransport,
   personalIm: feishuIm,
 });
+
+const loadGitContextIpc = () => import('../git-context/ipc.js');
 
 export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMcpProvider[] {
   setSessionPathAuthorizer((request) =>
@@ -425,7 +444,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     targetSessionId: movedTo.deviceId === getDeviceId() ? movedTo.sessionId : `${movedTo.deviceId}::${movedTo.sessionId}`,
     ...(movedTo.deviceName ? { deviceName: movedTo.deviceName } : {}),
   });
-  type MovedDeliveryRequest = { message: string; dispatcherSessionId?: string; silent?: boolean };
+  type MovedDeliveryRequest = { message: string; delivery?: 'queue' | 'steer'; dispatcherSessionId?: string; silent?: boolean };
   const deliverLocallyAfterMove = async (
     targetSessionId: string,
     request: MovedDeliveryRequest,
@@ -434,12 +453,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     if (!svc) return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'orca collab service not initialized' };
     try {
       const local = await svc.sendToSession({ targetSessionId, message: request.message,
+        ...(request.delivery === 'steer' ? { delivery: 'steer' as const } : {}),
         dispatcherSessionId: request.dispatcherSessionId, ...(request.silent === true ? { silent: true } : {}) }, true);
       if (!local.ok) return local;
       if (local.wakeKind === 'created' || local.wakeKind === 'provisioning')
         return { ok: false as const, errorCode: 'DELIVERY_UNKNOWN' as const, message: 'Unexpected creation receipt for an existing task.' };
-      return { ok: true as const, agentKind: local.agentKind, wakeKind: local.wakeKind, targetTitle: local.targetTitle,
-        targetLastUserSendAt: local.targetLastUserSendAt };
+      return {
+        ok: true as const,
+        agentKind: local.agentKind,
+        wakeKind: local.wakeKind,
+        targetTitle: local.targetTitle,
+        targetLastUserSendAt: local.targetLastUserSendAt,
+        ...(local.queuedMessageId ? { queuedMessageId: local.queuedMessageId } : {}),
+        ...(local.steerFallbackReason ? { steerFallbackReason: local.steerFallbackReason } : {}),
+      };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (isIpcError(err) && err.code === 'PRECONDITION_FAILED') {
@@ -460,6 +487,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         : remoteSessionHandoff
           ? await remoteSessionHandoff({ deviceId: target.deviceId, sessionId: target.sessionId }, {
               message: request.message,
+              ...(request.delivery === 'steer' ? { delivery: 'steer' as const } : {}),
               sender: () => remoteHandoffSender(request.dispatcherSessionId),
               ...(request.silent === true ? { silent: true } : {}),
             })
@@ -473,6 +501,39 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }
     }
   };
+  const reportGroupTaskResumed = async (
+    dispatcherSessionId: string | undefined,
+    target: { deviceId: string | null; sessionId: string },
+    title: string,
+    silent: boolean | undefined,
+  ) => {
+    if (!dispatcherSessionId || target.sessionId === dispatcherSessionId) return;
+    const source = readGroupToolSource(dispatcherSessionId);
+    if (!source) return;
+    const local = target.deviceId === null || target.deviceId === getDeviceId();
+    try {
+      const owner = getCurrentDbClientSnapshot();
+      if (!owner) return;
+      let ordinary = false;
+      if (local) {
+        const rows = await selectVisiblePluginSessionStatusIds(owner.client.drizzle, [target.sessionId]);
+        ordinary = rows.length > 0;
+      } else if (target.deviceId && deps.historyRemote) {
+        const assertAccess = deps.historyRemote.captureAccess();
+        const response = await deps.invokeRemote(target.deviceId, 'local-db:sessions:get-many',
+          [{ projection: SESSION_STATUS_PROJECTION, ids: [target.sessionId] }], { preSend: assertAccess });
+        assertAccess();
+        const rows = response.ok ? (response.result as { sessions?: unknown })?.sessions : undefined;
+        ordinary = Array.isArray(rows) && rows.some(row => row?.id === target.sessionId);
+      }
+      if (!ordinary || getCurrentDbClientSnapshot() !== owner || readGroupToolSource(dispatcherSessionId) !== source) return;
+      reportGroupTaskCreated(dispatcherSessionId, { taskId: target.sessionId, deviceId: local ? null : target.deviceId,
+        title, resumed: true, ...(silent === true ? { silent: true } : {}) });
+    } catch {
+      return;
+    }
+  };
+
   const remoteSessionControl = deps.historyRemote
     ? createRemoteSessionControl({
         captureRequest: async (id, text, target) => (await import('../maker-ipc/register.js')).captureSessionAgentRequest(id, text, target),
@@ -540,6 +601,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     }
   };
 
+  const readDispatchedTasks = createDispatchedTasksReader({
+    createActivityReader: (persisted) => createCanonicalSessionActivityBatchReader(persisted),
+    readCachedPrs: async (sessionId) => (await loadGitContextIpc()).readCachedSessionPrStatuses(sessionId),
+  });
+
   const readTaskDigest = createTaskDigestReader(createDesktopTaskDigestDeps({
     invokeRemote: deps.invokeRemote,
     ...(deps.historyRemote ? { listDevices: deps.historyRemote.listDevices } : {}),
@@ -562,7 +628,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return getHandoffProvisioningService()?.getSnapshot(sessionId) ?? null;
     },
     readSessionPrStatuses: async (sessionId) =>
-      (await import('../git-context/ipc.js')).readSessionPrStatuses(sessionId),
+      (await loadGitContextIpc()).readSessionPrStatuses(sessionId),
     readRuntimeFacts: async (sessionId) => {
       const [{ getMakerIfReady }, { getSessionLastLiveUsage }] = await Promise.all([
         import('../maker-host/index.js'),
@@ -660,7 +726,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         key: JSON.stringify([activeOwnerScopeKey(), getCurrentDbClientSnapshot()?.clientEpoch, input.key, input.boundary,
           lane?.channel, lane?.botId, lane?.chatId, lane?.inputClientId,
           session?.stablePermissionModeState, session?.stablePlanModeState]),
-        accountScoped: lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId),
+        accountScoped: !isSharedGuestTurnActive(sessionId) && (lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId)),
         current: !isAppSessionBoundaryPending() && !!tryGetDbClient() &&
           !!context.sessionInstanceId && session?.instanceId === context.sessionInstanceId &&
           input.permission?.isCurrent?.() === true,
@@ -874,8 +940,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...opts,
             awaitFullCheckout: true,
           }),
-          resolveFreshSource: resolveFreshSourceBranch,
-          resolveExplicitSource: resolveExplicitSourceRef,
+          ...handoffSourceResolvers,
         },
         discardWorktree: async (sessionId) => {
           await WorktreeManager.removeWorktreeForSession(sessionId);
@@ -1229,7 +1294,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: 'PHONE_UNAVAILABLE', message: 'No current local task. Ask the owner to export logs from Settings → Developer → Debug logs.' };
         return requestPhoneDiagnosticLogs(context.sessionId, purpose);
       },
-      inputHandoff: {
+      inputHandoff: process.platform !== 'darwin' ? undefined : {
         start: async (context, request) => {
           const ready = await admitInputHandoff(context);
           if (!ready.ok) return ready;
@@ -1318,6 +1383,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }),
       moveSession: createMoveSession(isSessionInTurn),
       createTaskWorktree: createTaskWorktreeHost(),
+      hibernateTaskWorktree: createHibernateTaskWorktreeHost(),
       groupChat: createGroupChatToolCallbacks({
         getService: () => tryGetBotGroupChatService()?.agentTools,
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
@@ -1868,21 +1934,25 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
       ...(remoteSessionHandoff
         ? {
-            sendToRemoteSession: async ({ deviceId, sessionId, message, dispatcherSessionId, silent }) => {
+            sendToRemoteSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({ deviceId, sessionId, message, delivery, dispatcherSessionId, silent }) => {
               const first = await remoteSessionHandoff({ deviceId, sessionId }, {
-                message, sender: () => remoteHandoffSender(dispatcherSessionId),
+                message,
+                ...(delivery === 'steer' ? { delivery: 'steer' as const } : {}),
+                sender: () => remoteHandoffSender(dispatcherSessionId),
                 ...(silent === true ? { silent: true } : {}),
               });
               const result = !first.ok && first.errorCode === 'TASK_MOVED' && first.movedTo
-                ? await deliverToMovedTask(first.movedTo, { message, dispatcherSessionId, silent })
+                ? await deliverToMovedTask(first.movedTo, { message, delivery, dispatcherSessionId, silent })
                 : first;
               const { movedTo, ...settled } = 'movedTo' in result ? result : { ...result, movedTo: undefined };
               const outcome = withReplyAccessPrompt(settled, dispatcherSessionId, movedTo?.deviceId ?? deviceId);
               const moved = movedTo ? { movedTo: movedReceipt(movedTo) } : {};
               if (!outcome.ok) return { ...outcome, ...moved };
               if (outcome.wakeKind === 'created') return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.', ...moved };
+              await reportGroupTaskResumed(dispatcherSessionId, movedTo ?? { deviceId, sessionId },
+                outcome.targetTitle || normalizeAutoTitle(message), silent);
               return { ...outcome, wakeKind: outcome.wakeKind, ...moved };
-            },
+            }),
           }
         : {}),
       turnNotification: {
@@ -1894,14 +1964,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return svc.setCurrentTurnNotification({ sessionId, mode });
         },
       },
-      sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
+      sendToSharedTask: runAgentDispatchAsOwner(params => params.context.sessionId,
+        createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent })),
       supportsFileHandoff: true,
-      sendToSession: async ({
+      sendToSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({
         filePaths,
         expiresAtMs,
         device,
         targetSessionId,
         message,
+        delivery,
         dispatcherSessionId,
         title,
         useWorktree,
@@ -1980,7 +2052,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             targetDeviceId: device,
             ...(result.agentDeviceId !== undefined ? { providerDeviceId: result.agentDeviceId } : {}),
           };
-          reportGroupTaskCreated(dispatcherSessionId, { taskId: id, deviceId: device, title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
+          reportGroupTaskCreated(dispatcherSessionId, {
+            taskId: id,
+            deviceId: device,
+            title: result.targetTitle || title?.trim() || normalizeAutoTitle(message),
+            ...(silent === true ? { silent: true } : {}),
+          });
           if (recordCreation) {
             try { await (recordCreation as (sessionId: string) => Promise<void>)(qualifiedId); }
             catch { return { ...accepted, responsibilityRecorded: false }; }
@@ -1995,7 +2072,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
               movedTo: movedReceipt(moved.movedTo) };
-          const delivered = await deliverToMovedTask(moved.movedTo, { message, dispatcherSessionId, silent });
+          const delivered = await deliverToMovedTask(moved.movedTo, { message, delivery, dispatcherSessionId, silent });
           const result = withReplyAccessPrompt(delivered, dispatcherSessionId, delivered.movedTo?.deviceId ?? moved.movedTo.deviceId);
           if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message,
             ...(result.movedTo ? { movedTo: movedReceipt(result.movedTo) } : {}),
@@ -2003,12 +2080,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           const receipt = movedReceipt(result.movedTo);
           if (result.wakeKind === 'created')
             return { ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'Unexpected creation receipt for an existing task.', movedTo: receipt };
+          await reportGroupTaskResumed(dispatcherSessionId, result.movedTo, result.targetTitle || normalizeAutoTitle(message), silent);
           return {
             ok: true,
             targetSessionId: receipt.targetSessionId,
             ...(result.movedTo.deviceId !== getDeviceId() ? { targetDeviceId: result.movedTo.deviceId } : {}),
             agentKind: result.agentKind,
             wakeKind: result.wakeKind,
+            ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}),
+            ...(result.steerFallbackReason ? { steerFallbackReason: result.steerFallbackReason } : {}),
             targetTitle: result.targetTitle,
             targetLastUserSendAt: result.targetLastUserSendAt,
             movedTo: receipt,
@@ -2033,6 +2113,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,
+            ...(targetSessionId && delivery === 'steer' ? { delivery: 'steer' as const } : {}),
             dispatcherSessionId,
             title,
             useWorktree,
@@ -2057,9 +2138,17 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             finishCreation = beginTeammateTaskCreation(childId);
           } : undefined);
           const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
-          if (localCreated && dispatcherSessionId)
-            reportGroupTaskCreated(dispatcherSessionId, { taskId: result.targetSessionId, deviceId: null,
-              title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
+          if (localCreated && dispatcherSessionId) {
+            reportGroupTaskCreated(dispatcherSessionId, {
+              taskId: result.targetSessionId,
+              deviceId: null,
+              title: result.targetTitle || title?.trim() || normalizeAutoTitle(message),
+              ...(silent === true ? { silent: true } : {}),
+            });
+          } else if (result.ok && targetSessionId) {
+            await reportGroupTaskResumed(dispatcherSessionId, { sessionId: result.targetSessionId, deviceId: null },
+              result.targetTitle || normalizeAutoTitle(message), silent);
+          }
           if (localCreated && recordCreation) {
             try { await recordCreation(result.targetSessionId); }
             catch { return { ...result, responsibilityRecorded: false }; }
@@ -2071,7 +2160,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         } finally {
           finishCreation?.();
         }
-      },
+      }),
       botMessaging: {
         sendToUser: async (params) => {
           const svc = tryGetBotDirectMessageService();
@@ -2497,6 +2586,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           try { return await readTaskDigest(args); }
           catch (err) { const msg = err instanceof Error ? err.message : String(err); const errorCode = isDbClientNotReadyError(err) ? 'HOST_NOT_READY' : 'INTERNAL'; return { ok: false, errorCode, message: msg }; }
         },
+        listDispatchedTasks: async (args) => {
+          try {
+            return await withAccountDataAccess(args.callerSessionId, async assertCurrent => {
+              const result = await readDispatchedTasks(args);
+              await assertCurrent();
+              return result;
+            });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            const errorCode = /Account data is unavailable/.test(message) ? 'NOT_AUTHORIZED'
+              : isDbClientNotReadyError(err) || /Account (changed|data caller)/.test(message) ? 'HOST_NOT_READY' : 'INTERNAL';
+            return { ok: false, errorCode, message };
+          }
+        },
       },
       githubIssue: (req) => submitGithubIssueForSession(req),
       mcpSetup: (context, proposal) => requestMcpSetupForSession(
@@ -2508,6 +2611,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       }) } : {}),
     },
     orca: {
+      captureRosterReceipt: id => orcaTeamRosterNotes.captureReceipt(id),
       getWorkerBatchStore: deps.getWorkerBatchStore,
       requiresActiveBatchTurn: () => captureTaskActionGuard() !== undefined,
       authorizeCall: authorizeTaskToolCall,
@@ -2548,6 +2652,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       getWorkspaceInfo: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).getWorkspaceInfo(params)),
       getWorkerStatus: wrap((s, params) => s.getWorkerStatus(params)),
       readWorker: wrap((s, params) => s.readWorker(params)),
+      readReport: wrap(async (s, params) => {
+        try {
+          return await withAccountDataAccess(params.leadSessionId, async (assertCurrent) => {
+            const result = await s.readReport(params);
+            await assertCurrent();
+            return result;
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const errorCode = /Account data is unavailable/.test(message)
+            ? 'PERMISSION_DENIED' as const
+            : isDbClientNotReadyError(err) || /Account (changed|data caller)/.test(message)
+              ? 'HOST_NOT_READY' as const
+              : 'INTERNAL' as const;
+          return { ok: false as const, errorCode, message };
+        }
+      }),
     } as OrcaMcpDeps,
   });
 
@@ -2651,6 +2772,94 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         path: file, toolName: 'cindy_discord.send_file', operation: 'read',
       }, deps.getLiveSessionGrantState)).allowed,
     }) }),
+  });
+
+  const desktopImOutboundAdapter = createDesktopImOutboundAdapter(outboundFetch);
+  gated.push({
+    name: 'cindy_im',
+    capability: {
+      title: 'IM Messaging',
+      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat): list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
+      source: 'builtin',
+    },
+    isEnabled: () => true,
+    toClaudeSdkConfig: (ctx) => ({
+      type: 'sdk',
+      name: 'cindy_im',
+      instance: createImOutboundMcpServer({
+        getSessionContext: () => resolveLiziMcpSessionContext(ctx),
+        adapter: desktopImOutboundAdapter,
+        authorizeCaller: async (context) => {
+          const db = tryGetDbClient();
+          const owner = activeOwnerScopeKey();
+          const sessionId = context.sessionId;
+          if (!db || !sessionId || !context.sessionInstanceId) {
+            throw new ImOutboundError('CALLER_UNAVAILABLE', 'Active task session is unavailable.');
+          }
+          const input = getTaskActionInputState(sessionId);
+          const initialScope = readChannelToolScope(context);
+          const assertCurrent = () => {
+            if (
+              isAppSessionBoundaryPending() ||
+              activeOwnerScopeKey() !== owner ||
+              db !== tryGetDbClient() ||
+              getTaskActionSession(sessionId)?.instanceId !== context.sessionInstanceId ||
+              getTaskActionInputState(sessionId).boundary !== input.boundary ||
+              !isActiveInputAccountScoped(sessionId) ||
+              readChannelToolScope(context) !== initialScope
+            ) {
+              throw new ImOutboundError('CALLER_CHANGED', 'Session or account boundary changed.');
+            }
+          };
+          assertCurrent();
+          const row = await db.queryOne<{
+            source: string;
+            status: string;
+            feishuOpenId: string | null;
+            imUserId: string | null;
+            botId: string | null;
+          }>(
+            `SELECT s.source, s.status, s.feishu_open_id AS feishuOpenId, s.im_user_id AS imUserId, b.bot_id AS botId
+             FROM sessions s
+             LEFT JOIN bot_session_links b ON b.session_id = s.id
+             WHERE s.id = ? LIMIT 1`,
+            [sessionId],
+          );
+          assertCurrent();
+          const decision = evaluateImOutboundCallerPolicy({
+            sessionRow: row ?? null,
+            channelScope: initialScope
+              ? {
+                  companion: initialScope.companion,
+                  chatKind: initialScope.chatKind,
+                  requesterIsOwner: initialScope.requesterIsOwner,
+                }
+              : null,
+            hasGroupHistoryAccess: readGroupHistoryAccess(context)?.access === 'lane',
+            hookExternalKeys: getImOutboundBridge()?.findSessionExternalKeys(sessionId) ?? [],
+          });
+          if (!decision.allowed) {
+            throw new ImOutboundError(decision.code, decision.message);
+          }
+          return { assertCurrent };
+        },
+        authorizeFile: async (context, file) =>
+          (
+            await authorizeDesktopSessionPath(
+              {
+                sessionId: context.sessionId,
+                sessionInstanceId: context.sessionInstanceId,
+                workingDir: context.workingDir ?? '',
+                remoteHostId: context.remoteHostId,
+                path: file,
+                toolName: 'cindy_im.send_file',
+                operation: 'read',
+              },
+              deps.getLiveSessionGrantState,
+            )
+          ).allowed,
+      }),
+    }),
   });
 
   gated.push({

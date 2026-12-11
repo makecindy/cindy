@@ -24,15 +24,32 @@ export function testAssemblyContext(sources = {}) {
       throw new Error('testAssemblyContext: pass the admission the route uses to write through the assembly context');
     },
     profileHoldGeneration: () => 0,
+    groupMessageEditor: () => null,
+    byok: () => null,
     goal: {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },
     },
+    waitForSessionError: () => { throw new Error('No session error store configured for this test'); },
     localDbAdmission: {
       readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isOwnerBoundaryPending: () => false,
       profileHoldGeneration: () => 0,
       assertWritable: () => { throw new Error('testAssemblyContext: localDbAdmission not configured'); },
+    },
+    companionProfile: {
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable() { throw new Error('No companion write admission configured for this test'); },
+      async readEffectiveBotModelChain() { return []; },
+      async resolveTaskModel() { return null; },
+      async ensureExecutionAuthority() {},
+      onProjectAliasesChanged() {},
+      async closeSession() {},
+      async insertMessage() { throw new Error('No companion message writer configured for this test'); },
+      onChanged() {},
+      log: { warn() {} },
     },
     sessionReads: {
       startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },

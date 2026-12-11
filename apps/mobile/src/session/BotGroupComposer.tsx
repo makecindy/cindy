@@ -14,10 +14,10 @@ import type { TextInputInstance } from 'react-native';
 import { Fragment, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
-import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users } from 'lucide-react-native';
+import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { BOT_GROUP_MESSAGE_MAX_CHARS, type BotGroupMemberView, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention } from '@cindy/maker-shared/botGroupChat';
 import {
   ambiguousBotGroupMentionLabels,
   findBotGroupMentionQuery,
@@ -37,7 +37,7 @@ import {
   sortBotGroupMentionCandidates,
   type BotGroupComposerPlanState,
 } from '@cindy/maker-shared/botGroupPresentation';
-import { Text } from '@/components/AppText';
+import { Text, TextInput } from '@/components/AppText';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { iconStroke, motionDuration, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -65,6 +65,7 @@ const PICKER_VISIBLE_ROWS = 5;
 
 export interface BotGroupSendInput {
   text: string;
+  title?: string;
   mentions: BotGroupMention;
   clientId: string;
   division: boolean;
@@ -93,11 +94,12 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
   maskIndicator?: import('react').ReactNode;
+  postingNotice?: import('react').ReactNode;
   onParticipate?(): void;
   members: readonly BotGroupMemberView[];
   assistantEnabled?: boolean;
@@ -114,6 +116,8 @@ export function BotGroupComposer({
   attachmentsSupported: boolean;
   uploadAttachment?: UseMobileLocalAttachmentsOptions['upload'];
   topic?: boolean;
+  topicMode?: boolean;
+  allowAlsoSend?: boolean;
   placeholder?: string;
   quoteMessageId?: string;
   incomingShareDestination?: string;
@@ -124,6 +128,8 @@ export function BotGroupComposer({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [text, setText] = useState('');
+  const [title, setTitle] = useState('');
+  const [topicComposerOpen, setTopicComposerOpen] = useState(false);
   const [caret, setCaret] = useState(0);
   const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [focused, setFocused] = useState(false);
@@ -135,10 +141,25 @@ export function BotGroupComposer({
   const [stopping, setStopping] = useState(false);
   const inputRef = useRef<TextInputInstance>(null);
   const textRef = useRef(text);
+  const titleRef = useRef(title);
   const updateText = (value: string) => {
     textRef.current = value;
     setText(value);
   };
+  const updateTitle = (value: string) => {
+    titleRef.current = value;
+    setTitle(value);
+  };
+  const showTopicTitleControls = topicMode && !topic;
+  useEffect(() => {
+    if (!showTopicTitleControls) {
+      updateTitle('');
+      setTopicComposerOpen(false);
+    }
+  }, [showTopicTitleControls]);
+  useEffect(() => {
+    if (!allowAlsoSend) setAlsoSendToMain(false);
+  }, [allowAlsoSend]);
   const selectionRef = useRef({ start: 0, end: 0 });
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -199,7 +220,7 @@ export function BotGroupComposer({
   const pill = useComposerPillOpen(Platform.OS === 'ios' && online && hasMembers, () => inputRef.current?.focus());
   const { composerDragOpen, handleComposerDragOpenChange, handleComposerDragOpenCommit } =
     useComposerDragOpen(focused, () => inputRef.current?.focus());
-  const cardActive = focused || pill.opening || composerDragOpen || sheetOpen
+  const cardActive = focused || pill.opening || composerDragOpen || sheetOpen || (showTopicTitleControls && topicComposerOpen)
     || (waitingUploads && (tray.pendingUploads.length > 0 || tray.pastePlaceholderCount > 0));
   useComposerCardTransition(cardActive, keyboard, sheetOpen);
   const shell = buildSessionNativeShellLayout({
@@ -237,11 +258,15 @@ export function BotGroupComposer({
     ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending,
     attachmentsSupported,
     appendText: (incoming) => {
+      if (showTopicTitleControls) setTopicComposerOpen(true);
       const next = [textRef.current, incoming].filter(Boolean).join('\n\n');
       applyTextAndCaret({ text: next, caret: next.length });
     },
     attachmentCount: tray.attachments.length,
-    enqueueUploads: tray.enqueueUploads,
+    enqueueUploads: (...args) => {
+      if (showTopicTitleControls) setTopicComposerOpen(true);
+      return tray.enqueueUploads(...args);
+    },
     getPendingUploadCount: tray.getPendingUploadCount,
     onError: tray.setError,
   });
@@ -266,6 +291,7 @@ export function BotGroupComposer({
 
   useImperativeHandle(ref, () => ({
     replyToAuthor(authorId) {
+      if (showTopicTitleControls) setTopicComposerOpen(true);
       if (online && conversationKind !== 'direct') {
         const author = mentionCandidates.find(member => member.botId === authorId);
         const next = botGroupReplyMention(textRef.current, tracked, author);
@@ -280,6 +306,7 @@ export function BotGroupComposer({
       if (!online) return;
       const member = mentionCandidates.find(candidate => candidate.botId === botId);
       if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
+      if (showTopicTitleControls) setTopicComposerOpen(true);
       onParticipate?.();
       const current = textRef.current;
       const draft = current && !/\s$/.test(current) ? `${current} ` : current;
@@ -292,6 +319,9 @@ export function BotGroupComposer({
     if (!canSend || sendingRef.current) return;
     const draft = text;
     const draftText = trimmed;
+    const draftTitle = showTopicTitleControls ? title : '';
+    const draftComposerOpen = showTopicTitleControls && topicComposerOpen;
+    const normalizedTitle = showTopicTitleControls ? normalizeBotGroupTopicTitle(draftTitle) : null;
     const draftTracked = tracked;
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
       members: mentionMembers,
@@ -307,11 +337,15 @@ export function BotGroupComposer({
     setFocused(false);
     Keyboard.dismiss();
     updateText('');
+    updateTitle('');
+    setTopicComposerOpen(false);
     setCaret(0);
     setTracked([]);
     const restoreDraft = () => {
       if (textRef.current) return;
       updateText(draft);
+      if (draftTitle) updateTitle(draftTitle);
+      if (draftComposerOpen) setTopicComposerOpen(true);
       setTracked(draftTracked);
     };
     let release: (() => void) | null = null;
@@ -335,8 +369,8 @@ export function BotGroupComposer({
       const attempt = nextBotGroupSendAttempt(attemptRef.current, draftText, false, randomUUID, attachmentIds, mentions, quoteMessageId);
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
-      await onSend({ text: attempt.text, mentions, clientId: attempt.clientId, division: attempt.division, attachments,
-        ...(topic && alsoSendToMain ? { alsoSendToMain: true as const } : {}) });
+      await onSend({ text: attempt.text, ...(normalizedTitle ? { title: normalizedTitle } : {}), mentions, clientId: attempt.clientId, division: attempt.division, attachments,
+        ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}) });
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
@@ -406,6 +440,29 @@ export function BotGroupComposer({
         fill={actionDisabled ? colors.textSecondary : colors.ctaText} strokeWidth={iconStroke.thin} />
       : <PaperPlaneIcon color={actionDisabled ? colors.textSecondary : colors.ctaText} size={iconSize.lg} />}
   </Pressable>;
+
+  if (postingNotice) return postingNotice;
+  const topicComposerExpanded = !showTopicTitleControls || topicComposerOpen;
+  if (!topicComposerExpanded) {
+    return <View style={styles.wrap} testID="botGroup.composer">
+      <View style={styles.newTopicDock}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('groupChat.composer.newTopic')}
+          disabled={!online || !hasMembers}
+          onPress={() => {
+            setTopicComposerOpen(true);
+            setFocused(true);
+          }}
+          style={({ pressed }) => [styles.newTopicButton, (!online || !hasMembers) && styles.disabled, pressed && mobileInteractionStyles.pressed]}
+          testID="botGroup.composer.newTopic"
+        >
+          <Plus size={iconSize.sm} color={colors.ctaText} strokeWidth={iconStroke.bold} />
+          <Text style={styles.newTopicButtonText}>{t('groupChat.composer.newTopic')}</Text>
+        </Pressable>
+      </View>
+    </View>;
+  }
 
   return <View style={styles.wrap} testID="botGroup.composer">
     {pickerOpen && query ? <View style={styles.picker} accessibilityLabel={t('groupChat.mention.label')} testID="botGroup.mentionPicker">
@@ -486,19 +543,52 @@ export function BotGroupComposer({
       onPasteImagesLoading={(count) => { if (pasteAllowedRef.current) tray.beginPastePlaceholders(count); }}
       onPasteImagesLoadFailed={() => { if (pasteAllowedRef.current) tray.failPastePlaceholders(); }}
       cardActive={cardActive}
-      accessoryAbove={hasAttachments ? <ComposerAttachmentTray attachments={tray.attachments} previews={tray.previews}
-        onPreviewPending={pendingImagePreview.open}
-        pendingUploads={tray.pendingUploads} pastePlaceholderCount={tray.pastePlaceholderCount}
-        onPreview={setPreviewId} onRemove={tray.removeAttachment} onRemovePending={tray.removePendingUpload}
-        onRetryPending={tray.retryPendingUpload} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
+      accessoryAbove={hasAttachments || showTopicTitleControls ? <View style={styles.accessoryStack}>
+        {showTopicTitleControls ? <View style={styles.titleRow} testID="botGroup.composer.titleRow">
+          <TextInput
+            value={title}
+            onChangeText={updateTitle}
+            maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
+            editable={online && hasMembers && !sending}
+            placeholder={t('groupChat.composer.titlePlaceholder')}
+            placeholderTextColor={colors.textPlaceholder}
+            accessibilityLabel={t('groupChat.composer.titlePlaceholder')}
+            returnKeyType="next"
+            blurOnSubmit={false}
+            onSubmitEditing={() => inputRef.current?.focus()}
+            style={styles.titleInput}
+            testID="botGroup.composer.titleInput"
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('groupChat.composer.closeNewTopic')}
+            hitSlop={CONTROL_HIT_SLOP}
+            disabled={sending}
+            onPress={() => {
+              setTopicComposerOpen(false);
+              setFocused(false);
+              Keyboard.dismiss();
+            }}
+            style={({ pressed }) => [styles.titleClose, pressed && mobileInteractionStyles.pressed]}
+            testID="botGroup.composer.titleClear"
+          >
+            <X size={iconSize.sm} color={colors.textSecondary} strokeWidth={iconStroke.regular} />
+          </Pressable>
+        </View> : null}
+        {hasAttachments ? <ComposerAttachmentTray attachments={tray.attachments} previews={tray.previews}
+          onPreviewPending={pendingImagePreview.open}
+          pendingUploads={tray.pendingUploads} pastePlaceholderCount={tray.pastePlaceholderCount}
+          onPreview={setPreviewId} onRemove={tray.removeAttachment} onRemovePending={tray.removePendingUpload}
+          onRetryPending={tray.retryPendingUpload} removeDisabled={sending} testIDPrefix="botGroup" /> : null}
+      </View> : null}
       toolbar={cardActive ? <>
-        <ComposerToolbarLeftGroup>{plus}{topic ? <Pressable accessibilityRole="checkbox"
+        <ComposerToolbarLeftGroup>{plus}{topic && allowAlsoSend ? <Pressable accessibilityRole="checkbox"
           accessibilityState={{ checked: alsoSendToMain, disabled: sending || !online }} disabled={sending || !online}
           onPress={() => { setAlsoSendToMain(value => !value); attemptRef.current = null; }}
           style={styles.topicOption} testID="botGroup.thread.alsoSend">
           {alsoSendToMain ? <CircleCheck size={iconSize.lg} color={colors.textPrimary} /> : <Circle size={iconSize.lg} color={colors.textSecondary} />}
           <Text style={styles.topicOptionText}>{t('groupChat.thread.alsoSend')}</Text>
-        </Pressable> : maskIndicator}</ComposerToolbarLeftGroup>
+        </Pressable> : !topic ? maskIndicator : null}</ComposerToolbarLeftGroup>
         <ComposerToolbarSpacer />
         {trailing}
       </> : undefined}
@@ -541,6 +631,13 @@ export function BotGroupComposer({
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   topicOption: { flexDirection: 'row', flexShrink: 1, minWidth: 0, alignItems: 'center', gap: spacing.sm, minHeight: 44 },
   topicOptionText: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
+  accessoryStack: { gap: spacing.xs },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingBottom: spacing.xs, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  titleInput: { flex: 1, minWidth: 0, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, paddingVertical: spacing.xs },
+  titleClose: { width: 28, height: 28, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
+  newTopicDock: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start' },
+  newTopicButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 40, paddingHorizontal: spacing.lg, borderRadius: radius.control, backgroundColor: colors.cta },
+  newTopicButtonText: { color: colors.ctaText, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.semibold },
   wrap: { gap: spacing.sm, paddingHorizontal: spacing.lg, paddingTop: spacing.xs, paddingBottom: spacing.sm },
   leading: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   control: { width: CONTROL_SIZE, height: CONTROL_SIZE, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',

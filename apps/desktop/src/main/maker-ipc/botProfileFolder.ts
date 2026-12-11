@@ -2,13 +2,18 @@ import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, p
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
+  assertBotHome,
   assertWorkspaceMoveReady,
   provisionDecoupledWorkspace,
+  recoverProvisionedWorkspace,
 } from '../workspace-migration/service.js';
+import { directoryDeviceInode, entry } from '../workspace-migration/tree.js';
 import { readBuddyWorkspaceRootForOwner } from '../buddy-workspace-settings.js';
 import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { BOT_SKILL_SLOTS, botSkillSlot, isBotSkillTouched, logBotSkillMigrationConflict } from './botSkillMigrationState.js';
+import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
+import { BotSkillMigrationAdmissionError, captureBotSkillMigrationAdmission, type BotSkillMigrationAdmission } from './botSkillMigrationAdmission.js';
 
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
@@ -48,20 +53,24 @@ export async function ensureBotWorkspaceDir(
   userDataDir: string,
   botId: string,
   legacyUserDataDir?: string,
+  assertWritable?: () => void,
 ): Promise<string> {
-  await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
-  await assertWorkspaceMoveReady(userDataDir, botId);
+  await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId, assertWritable);
   const workspace = path.join(botProfileDir(userDataDir, botId), 'workspace');
   const existing = await fs.lstat(workspace).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
   if (!existing) {
+    if (await recoverProvisionedWorkspace(userDataDir, botId, assertWritable)) return workspace;
     const customRoot = await readBuddyWorkspaceRootForOwner(userDataDir);
     if (customRoot) {
-      return provisionDecoupledWorkspace(userDataDir, botId, customRoot);
+      return provisionDecoupledWorkspace(userDataDir, botId, customRoot, assertWritable);
     }
+    assertWritable?.();
     await fs.mkdir(workspace, { recursive: true });
+  } else {
+    await assertWorkspaceMoveReady(userDataDir, botId);
   }
   return workspace;
 }
@@ -119,7 +128,7 @@ async function readTextSlot(absPath: string, strict = false): Promise<string> {
   }
 }
 
-async function writeTextAtomic(absPath: string, content: string): Promise<void> {
+async function writeTextAtomic(absPath: string, content: string, assertWritable?: () => void): Promise<void> {
   const bytes = Buffer.byteLength(content, 'utf8');
   if (bytes > BOT_PROFILE_TEXT_MAX_BYTES) {
     throw new BotProfileFolderError(
@@ -127,10 +136,13 @@ async function writeTextAtomic(absPath: string, content: string): Promise<void> 
       `content exceeds ${BOT_PROFILE_TEXT_MAX_BYTES} bytes`,
     );
   }
+  assertWritable?.();
   await fs.mkdir(path.dirname(absPath), { recursive: true });
   const tmp = `${absPath}.tmp-${process.pid}-${(writeSeq += 1)}`;
+  assertWritable?.();
   await fs.writeFile(tmp, content, 'utf8');
   try {
+    assertWritable?.();
     await fs.rename(tmp, absPath);
   } catch (cause) {
     await fs.rm(tmp, { force: true }).catch(() => {});
@@ -138,18 +150,21 @@ async function writeTextAtomic(absPath: string, content: string): Promise<void> 
   }
 }
 
-async function writeTextIfAbsent(absPath: string, content: string): Promise<boolean> {
+async function writeTextIfAbsent(absPath: string, content: string, assertWritable?: () => void): Promise<boolean> {
   if (Buffer.byteLength(content, 'utf8') > BOT_PROFILE_TEXT_MAX_BYTES) {
     throw new BotProfileFolderError(
       'TEXT_TOO_LARGE',
       `content exceeds ${BOT_PROFILE_TEXT_MAX_BYTES} bytes`,
     );
   }
+  assertWritable?.();
   await fs.mkdir(path.dirname(absPath), { recursive: true });
   const tmp = `${absPath}.tmp-${process.pid}-${(writeSeq += 1)}`;
   try {
+    assertWritable?.();
     await fs.writeFile(tmp, content, 'utf8');
     try {
+      assertWritable?.();
       await fs.link(tmp, absPath);
       return true;
     } catch (cause) {
@@ -163,6 +178,7 @@ async function writeTextIfAbsent(absPath: string, content: string): Promise<bool
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
     }
+    assertWritable?.();
     await fs.rename(tmp, absPath);
     return true;
   } finally {
@@ -201,7 +217,7 @@ function withoutVolatileConfig(config: Record<string, unknown>): Record<string, 
   return Object.fromEntries(Object.entries(config).filter(([key]) => !VOLATILE_CONFIG_KEYS.includes(key)));
 }
 
-async function pruneVolatileConfig(absPath: string): Promise<void> {
+async function pruneVolatileConfig(absPath: string, assertWritable?: () => void): Promise<void> {
   let raw: string;
   try {
     raw = await fs.readFile(absPath, 'utf8');
@@ -219,7 +235,7 @@ async function pruneVolatileConfig(absPath: string): Promise<void> {
   if (pruned === parsed) return;
   const current = await fs.readFile(absPath, 'utf8').catch(() => null);
   if (current !== raw) return;
-  await writeTextAtomic(absPath, `${JSON.stringify(pruned, null, 2)}\n`);
+  await writeTextAtomic(absPath, `${JSON.stringify(pruned, null, 2)}\n`, assertWritable);
 }
 
 export async function readBotProfileFolder(
@@ -299,6 +315,18 @@ export interface BotProfileFolderSeed {
   config: Record<string, unknown>;
 }
 
+export async function seedMissingBotProfileFiles(
+  userDataDir: string,
+  botId: string,
+  seed: BotProfileFolderSeed,
+  assertWritable?: () => void,
+): Promise<boolean> {
+  const at = (relative: string) => resolveInside(userDataDir, botId, relative);
+  await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource, assertWritable);
+  await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`, assertWritable);
+  return writeTextIfAbsent(at(SLOT.soul), seed.identitySource, assertWritable);
+}
+
 export interface BotProfileFolderMigration {
   seeded: boolean;
   skillsMoved: boolean;
@@ -309,8 +337,11 @@ export async function migrateBotProfileFolder(
   botId: string,
   seed: BotProfileFolderSeed,
   legacyUserDataDir?: string,
+  assertWritable?: () => void,
 ): Promise<BotProfileFolderMigration> {
-  await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
+  const skillAdmission = legacyUserDataDir && path.resolve(legacyUserDataDir) !== path.resolve(userDataDir)
+    ? captureBotSkillMigrationAdmission(userDataDir) : undefined;
+  await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId, assertWritable);
   const soulPath = resolveInside(userDataDir, botId, SLOT.soul);
   const at = (relative: string) => resolveInside(userDataDir, botId, relative);
   let seeded = false;
@@ -319,20 +350,18 @@ export async function migrateBotProfileFolder(
     await fs.access(soulPath);
   } catch {
     try {
-      await writeTextIfAbsent(at(SLOT.userContext), seed.userContextSource);
-      await writeTextIfAbsent(at(SLOT.config), `${JSON.stringify(withoutVolatileConfig(seed.config), null, 2)}\n`);
-      seeded = await writeTextIfAbsent(soulPath, seed.identitySource);
+      seeded = await seedMissingBotProfileFiles(userDataDir, botId, seed, assertWritable);
     } catch (cause) {
       seedFailure = cause;
     }
   }
   try {
-    await pruneVolatileConfig(at(SLOT.config));
+    await pruneVolatileConfig(at(SLOT.config), assertWritable);
   } catch (cause) {
     seedFailure ??= cause;
   }
 
-  const skillsMoved = await migrateBotSkillsIntoProfileFolder(userDataDir, botId, legacyUserDataDir);
+  const skillsMoved = await migrateBotSkillsIntoProfileFolder(userDataDir, botId, legacyUserDataDir, assertWritable, skillAdmission);
   if (seedFailure !== null) throw seedFailure;
   return { seeded, skillsMoved };
 }
@@ -341,6 +370,7 @@ export async function migrateLegacyBotProfileFolder(
   ownerRoot: string,
   legacyUserDataDir: string | undefined,
   botId: string,
+  assertWritable?: () => void,
 ): Promise<boolean> {
   if (!legacyUserDataDir || path.resolve(ownerRoot) === path.resolve(legacyUserDataDir)) return false;
   const source = botProfileDir(legacyUserDataDir, botId);
@@ -356,33 +386,40 @@ export async function migrateLegacyBotProfileFolder(
   } catch {
     return false;
   }
-  if (await claimLegacyOwner(source, ownerRoot) !== 'current') return false;
+  if (await claimLegacyOwner(source, ownerRoot, assertWritable) !== 'current') return false;
+  assertWritable?.();
   await fs.mkdir(path.dirname(target), { recursive: true });
   const staging = `${target}.migrating-${process.pid}-${(writeSeq += 1)}`;
+  assertWritable?.();
   await fs.rm(staging, { recursive: true, force: true });
   try {
-    await copyRegularTree(source, staging, isLegacySkillSlot);
+    await copyRegularTree(source, staging, isLegacySkillSlot, assertWritable);
     let changed: boolean;
     try {
+      assertWritable?.();
       await fs.rename(staging, target);
       changed = true;
     } catch {
+      assertWritable?.();
       await fs.mkdir(target, { recursive: true });
-      changed = (await mergeMissingTree(staging, target)) > 0;
+      changed = (await mergeMissingTree(staging, target, assertWritable)) > 0;
     }
-    const skillsChanged = await migrateHostBotSkillHome(ownerRoot, legacyUserDataDir, botId, undefined, () => {}, undefined, true);
-    await writeBotHomeMigrationReceipt(receipt);
+    const skillsChanged = await migrateHostBotSkillHome(ownerRoot, legacyUserDataDir, botId, undefined, assertWritable ?? (() => {}), undefined, true);
+    await writeBotHomeMigrationReceipt(receipt, assertWritable);
     return changed || skillsChanged;
   } finally {
     await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-async function copyRegularTree(source: string, target: string, skip?: (relative: string) => boolean): Promise<void> {
+async function copyRegularTree(
+  source: string, target: string, skip?: (relative: string) => boolean, assertWritable?: () => void,
+): Promise<void> {
   const sourceStat = await fs.lstat(source);
   if (!sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
     throw new BotProfileFolderError('INVALID_ARGS', 'legacy Bot Home must be a real directory');
   }
+  assertWritable?.();
   await fs.mkdir(target, { recursive: true });
   for (const entry of await fs.readdir(source, { withFileTypes: true })) {
     if (isLegacyOwnerClaimFile(entry.name) || skip?.(entry.name)) continue;
@@ -390,8 +427,9 @@ async function copyRegularTree(source: string, target: string, skip?: (relative:
     const sourcePath = path.join(source, entry.name);
     const targetPath = path.join(target, entry.name);
     if (entry.isDirectory()) {
-      await copyRegularTree(sourcePath, targetPath, skip && (relative => skip(`${entry.name}/${relative}`)));
+      await copyRegularTree(sourcePath, targetPath, skip && (relative => skip(`${entry.name}/${relative}`)), assertWritable);
     } else if (entry.isFile()) {
+      assertWritable?.();
       await fs.copyFile(sourcePath, targetPath);
     }
   }
@@ -668,10 +706,12 @@ async function importLegacySkillPlugin(source: string, home: string, assertWrita
   } finally { rmSync(stage, { recursive: true, force: true }); }
 }
 
-async function writeBotHomeMigrationReceipt(receipt: string): Promise<void> {
+async function writeBotHomeMigrationReceipt(receipt: string, assertWritable?: () => void): Promise<void> {
   const tmp = `${receipt}.tmp-${process.pid}-${(writeSeq += 1)}`;
+  assertWritable?.();
   await fs.writeFile(tmp, `${JSON.stringify({ schemaVersion: 1, migratedAt: new Date().toISOString() })}\n`, 'utf8');
   try {
+    assertWritable?.();
     await fs.rename(tmp, receipt);
   } catch (cause) {
     await fs.rm(tmp, { force: true }).catch(() => {});
@@ -679,25 +719,31 @@ async function writeBotHomeMigrationReceipt(receipt: string): Promise<void> {
   }
 }
 
-async function mergeMissingTree(staging: string, target: string): Promise<number> {
+async function mergeMissingTree(staging: string, target: string, assertWritable?: () => void): Promise<number> {
   let moved = 0;
   const entries = await fs.readdir(staging, { withFileTypes: true });
   for (const entry of entries) {
     const sourcePath = path.join(staging, entry.name);
     const targetPath = path.join(target, entry.name);
-    try {
-      await fs.rename(sourcePath, targetPath);
+    assertWritable?.();
+    if (entry.isFile()) {
+      try {
+        await fs.copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw error;
+      }
       moved += 1;
       continue;
-    } catch {
     }
     if (!entry.isDirectory()) continue;
     try {
-      if (!(await fs.stat(targetPath)).isDirectory()) continue;
-    } catch {
-      continue;
+      await fs.mkdir(targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
-    moved += await mergeMissingTree(sourcePath, targetPath);
+    if (!(await fs.lstat(targetPath)).isDirectory()) continue;
+    moved += await mergeMissingTree(sourcePath, targetPath, assertWritable);
   }
   return moved;
 }
@@ -706,8 +752,103 @@ export async function migrateBotSkillsIntoProfileFolder(
   userDataDir: string,
   botId: string,
   legacyUserDataDir?: string,
+  assertWritable?: () => void,
+  capturedAdmission?: BotSkillMigrationAdmission,
 ): Promise<boolean> {
-  await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId);
   const profileRoot = path.resolve(legacyUserDataDir ?? userDataDir);
-  return migrateHostBotSkillHome(userDataDir, profileRoot, botId, undefined, () => {});
+  if (profileRoot === path.resolve(userDataDir)) {
+    return migrateHostBotSkillHome(userDataDir, profileRoot, botId, undefined, assertWritable ?? (() => {}));
+  }
+  const admission = capturedAdmission ?? captureBotSkillMigrationAdmission(userDataDir);
+  const admit = () => {
+    assertWritable?.();
+    admission.assertWritable();
+  };
+  await migrateLegacyBotProfileFolder(userDataDir, legacyUserDataDir, botId, admit);
+  return migrateHostBotSkillHomeExclusively({
+    ownerRoot: userDataDir, profileRoot, ownerId: admission.ownerId, botId,
+    assertWritable: admit, verifyBot: () => admission.verifyBot(botId),
+  });
+}
+
+export interface BotSkillMigrationScope {
+  ownerRoot: string;
+  profileRoot: string;
+  ownerId: string;
+  botId: string;
+  projectMode?: boolean;
+  workspace?: string;
+  assertWritable: () => void;
+  verifyBot: () => Promise<void>;
+}
+
+async function hasPendingLegacySkillSource(ownerRoot: string, profileRoot: string, botId: string): Promise<boolean> {
+  const home = botProfileDir(ownerRoot, botId);
+  for (const { directory, receipt, homeSource } of legacySkillSources(ownerRoot, profileRoot, botId)) {
+    if (await fs.lstat(receipt).catch(missingLegacyPath)) continue;
+    if (homeSource && await fs.lstat(path.join(home, '.cindy-home-migration-v1.json')).catch(missingLegacyPath)) continue;
+    if (isRealLegacyDirectory(path.dirname(directory)) && isRealLegacyDirectory(directory)) return true;
+  }
+  return false;
+}
+
+export async function migrateHostBotSkillHomeExclusively(scope: BotSkillMigrationScope): Promise<boolean> {
+  const { ownerRoot, profileRoot, ownerId, botId, assertWritable, verifyBot } = scope;
+  if (!(await hasPendingLegacySkillSource(ownerRoot, profileRoot, botId))) return false;
+  const home = botProfileDir(ownerRoot, botId);
+  if (!(await entry(home))) {
+    assertWritable();
+    await fs.mkdir(home, { recursive: true });
+  }
+  const ownerIdentity = directoryDeviceInode(ownerRoot, true);
+  const homeIdentity = directoryDeviceInode(home);
+  const checkTarget = () => {
+    assertWritable();
+    if (!ownerIdentity || !homeIdentity || directoryDeviceInode(ownerRoot, true) !== ownerIdentity ||
+      directoryDeviceInode(home) !== homeIdentity) {
+      throw new BotSkillMigrationAdmissionError('MIGRATION_TARGET_CHANGED');
+    }
+  };
+  await assertBotHome(ownerRoot, botId);
+  await verifyBot();
+  checkTarget();
+  return withBotSkillsMigrationLock(profileRoot, ownerId, botId, assertWritable, async () => {
+    checkTarget();
+    await assertBotHome(ownerRoot, botId);
+    await verifyBot();
+    checkTarget();
+    return migrateHostBotSkillHome(ownerRoot, profileRoot, botId, scope.projectMode, checkTarget, scope.workspace);
+  });
+}
+
+async function withBotSkillsMigrationLock(
+  cindyUserDataDir: string,
+  ownerId: string,
+  botId: string,
+  assertWritable: () => void,
+  migrate: () => Promise<boolean>,
+): Promise<boolean> {
+  const directory = path.join(cindyUserDataDir, '.cindy-bot-skills-locks');
+  const key = createHash('sha256').update(JSON.stringify([ownerId, botId])).digest('hex');
+  const lock = path.join(directory, `${key}.lock`);
+  assertWritable();
+  try {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    if (!(await entry(directory))?.isDirectory()) throw new Error('invalid lock directory');
+    await fs.access(directory, constants.W_OK | constants.X_OK);
+  } catch (cause) {
+    throw new Error('MIGRATION_LOCK_UNAVAILABLE', { cause });
+  }
+  const acquire = (waitMs?: number) => withSecurityBoundaryLock(lock, {
+    label: 'bot-skills-migration',
+    beforeAttempt: assertWritable,
+    waitMs,
+  }, async status => status.held ? migrate() : status.reason);
+  let result = await acquire(0);
+  if (result === 'busy' && (await entry(lock).catch(() => null))?.isFile()) {
+    result = await acquire();
+    if (result === 'busy' && (await entry(lock).catch(() => null))?.isFile()) throw new Error('MIGRATION_BUSY');
+  }
+  if (typeof result === 'boolean') return result;
+  throw new Error('MIGRATION_LOCK_UNAVAILABLE');
 }
