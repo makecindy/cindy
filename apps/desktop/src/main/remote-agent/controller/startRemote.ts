@@ -1,3 +1,4 @@
+import type { RemoteRunReadPosition } from './readRecovery';
 import { isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
@@ -163,7 +164,7 @@ export interface StartRemoteAgentDeps {
   nativeHistoryBackup?: boolean;
   remoteRunRecovery?: boolean;
   requiredNativeSessionId?: string;
-  onReadInterrupted?(runId: string, cursor: number, nativeId: string): boolean;
+  onReadInterrupted?(runId: string, position: RemoteRunReadPosition, nativeId: string): boolean;
   onRunEnded?(runId: string, nativeId: string): boolean;
   onReadRestored?(runId: string): void;
   recoverSharedReconnect?: boolean;
@@ -886,8 +887,8 @@ async function prepareAndStartRemoteAgentSession(
       }
     };
     const client: RemoteAgentRunClient = new RemoteAgentRunClient(runId, poller, {
-      onReadInterrupted: (cursor) => opened && isCurrent() && controller?.hasActiveTurn() === true
-        && isNativeSessionId(controller.handle.id) && deps.onReadInterrupted?.(runId, cursor, controller.handle.id) === true,
+      onReadInterrupted: (position) => opened && isCurrent() && controller?.hasActiveTurn() === true
+        && isNativeSessionId(controller.handle.id) && deps.onReadInterrupted?.(runId, position, controller.handle.id) === true,
       onReadRestored: () => deps.onReadRestored?.(runId),
       onSend: reporting ? () => { void syncReporting(runId, isCurrent); } : undefined,
       onEvent: (event) => {

@@ -781,10 +781,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       nativeHistoryBackup: !shared && !isProviderSharePeer(target) && !opts[LOCAL_AGENT_CLIENT],
       ...(opts[LOCAL_AGENT_CLIENT] || !sessionId ? {} : {
         remoteRunRecovery: deps.onRemoteRunEnded !== undefined,
-        onReadInterrupted: (runId: string, cursor: number, nativeId: string) => {
+        onReadInterrupted: (runId, position, nativeId) => {
           if (shared && (!shareId || !shareIdentity || runTarget === input.deviceId)) return false;
           return deps.onRemoteReadInterrupted?.(sessionId, {
-            runId, cursor, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
+            ...position, runId, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
           }) === true;
         },
         onRunEnded: (runId: string, nativeId: string) => {

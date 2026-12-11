@@ -2,18 +2,42 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 
 import { parseRemoteAgentPollResult, parseRemoteAgentStreamItem, type ProviderShareReceived } from '@cindy/device-link';
-import { isProductTurnDoneEvent, type TurnContinuationEventLike } from '@cindy/maker-shared/turn-continuation';
-import { LineSplitter } from '../eventLog';
+import type { AgentEvent } from '@cindy/maker-core';
+import { isProductTurnDoneEvent } from '@cindy/maker-shared/turn-continuation';
 import type { RemoteAgentInvoke } from './poller';
 
-export interface RemoteRunReadCheckpoint {
-  runId: string;
+export const MAX_REMOTE_READ_PARTIAL_BYTES = 1024 * 1024;
+
+export interface RemoteRunReadPosition {
   cursor: number;
+  partialLine?: string | null;
+}
+
+export interface RemoteRunReadCheckpoint extends RemoteRunReadPosition {
+  runId: string;
   nativeId: string;
   deviceId: string;
   target: string;
   shareIdentity?: string;
+  readFailed?: true;
+  readOutcome?: TerminalReadOutcome;
+  assistant?: RecoveredAssistant;
 }
+
+interface RecoveredAssistant {
+  clientId: string;
+  nativeId?: string;
+}
+
+export interface RecoveredRemoteEvent {
+  offset: number;
+  event: AgentEvent;
+}
+
+type PersistRemoteReadPage = (
+  position: RemoteRunReadCheckpoint,
+  events: readonly RecoveredRemoteEvent[],
+) => Promise<RemoteRunReadCheckpoint>;
 
 export interface RemoteRunResumePin extends RemoteRunReadCheckpoint {
   sessionId: string;
@@ -40,40 +64,78 @@ export function remoteReadShareIdentity(share: ProviderShareReceived): string {
 export function isRemoteRunReadCheckpoint(value: unknown): value is RemoteRunReadCheckpoint {
   if (!value || typeof value !== 'object') return false;
   const checkpoint = value as Partial<RemoteRunReadCheckpoint>;
-  return typeof checkpoint.runId === 'string' && /^[0-9a-f-]{36}$/.test(checkpoint.runId)
+  const assistant = checkpoint.assistant;
+  return (checkpoint.readOutcome === undefined || ['completed', 'ended', 'invalid'].includes(checkpoint.readOutcome))
+    && (checkpoint.readFailed === undefined || checkpoint.readFailed === true)
+    && (assistant === undefined || (!!assistant && typeof assistant.clientId === 'string'
+      && assistant.clientId.length > 0 && assistant.clientId.length <= 128
+      && (assistant.nativeId === undefined || (typeof assistant.nativeId === 'string' && assistant.nativeId.length <= 512))))
+    && typeof checkpoint.runId === 'string' && /^[0-9a-f-]{36}$/.test(checkpoint.runId)
     && typeof checkpoint.cursor === 'number' && Number.isSafeInteger(checkpoint.cursor) && checkpoint.cursor >= 0
+    && (checkpoint.partialLine === undefined || checkpoint.partialLine === null
+      || (typeof checkpoint.partialLine === 'string'
+        && checkpoint.partialLine.length <= 4 * Math.ceil(MAX_REMOTE_READ_PARTIAL_BYTES / 3)
+        && Buffer.byteLength(checkpoint.partialLine, 'base64') <= MAX_REMOTE_READ_PARTIAL_BYTES))
     && (checkpoint.shareIdentity === undefined || /^[a-f0-9]{64}$/.test(checkpoint.shareIdentity))
     && [checkpoint.deviceId, checkpoint.nativeId, checkpoint.target]
       .every(id => typeof id === 'string' && id.length > 0 && id.length <= 512);
 }
 
+type TerminalReadOutcome = 'completed' | 'ended' | 'invalid';
+
 export function createRemoteRunReader(checkpoint: RemoteRunReadCheckpoint) {
-  let cursor = checkpoint.cursor;
-  let failed = false;
-  const splitter = new LineSplitter(64 * 1024 * 1024);
-  return async (invoke: RemoteAgentInvoke): Promise<'completed' | 'ended' | 'pending' | 'invalid'> => {
+  let position = checkpoint;
+  return async (invoke: RemoteAgentInvoke, persistPage?: PersistRemoteReadPage): Promise<TerminalReadOutcome | 'pending'> => {
+    if (position.readOutcome) return position.readOutcome;
+    if (position.partialLine === null) return 'invalid';
+    const prefix = position.partialLine ? Buffer.from(position.partialLine, 'base64') : Buffer.alloc(0);
+    if (prefix.includes(0x0a) || prefix.length > position.cursor) return 'invalid';
+    const { runId, cursor } = position;
     const result = parseRemoteAgentPollResult(await invoke([{
-      op: 'poll', runs: [{ runId: checkpoint.runId, cursor }], waitMs: 0,
+      op: 'poll', runs: [{ runId, cursor }], waitMs: 0,
     }]));
-    const run = result.runs.find(item => item.runId === checkpoint.runId);
+    const run = result.runs.find(item => item.runId === runId);
     if (!run) return 'pending';
-    if (run.missing) return 'ended';
     const data = Buffer.from(run.data ?? '', 'base64');
-    if ((run.from ?? cursor) !== cursor || cursor + data.length !== run.cursor) return 'invalid';
-    cursor = run.cursor;
-    for (const line of splitter.push(data)) {
-      const item = parseRemoteAgentStreamItem(line);
-      if (item?.t === 'event') {
-        const event = item.event as TurnContinuationEventLike | undefined;
-        if (event?.turnScope === 'background') continue;
-        const outcome = event?.data as { isTerminal?: unknown; status?: unknown } | undefined;
-        if (event?.type === 'error' && outcome?.isTerminal === true) failed = true;
+    if (!run.missing && ((run.from ?? cursor) !== cursor || cursor + data.length !== run.cursor)) return 'invalid';
+    if (!run.missing && !data.length && !run.done) return 'pending';
+
+    const bytes = prefix.length && data.length ? Buffer.concat([prefix, data]) : data;
+    const events: RecoveredRemoteEvent[] = [];
+    let readFailed = position.readFailed;
+    let readOutcome: TerminalReadOutcome | undefined = run.missing ? 'ended' : undefined;
+    let start = 0;
+    while (!readOutcome) {
+      const end = bytes.indexOf(0x0a, start);
+      if (end < 0) break;
+      const offset = cursor - prefix.length + start;
+      const item = parseRemoteAgentStreamItem(bytes.toString('utf8', start, end));
+      start = end + 1;
+      if (item?.t === 'closed') {
+        readOutcome = item.reason === 'controller-gone' ? 'ended' : 'invalid';
+      } else if (item?.t === 'event') {
+        const event = item.event as AgentEvent | undefined;
+        if (!event || event.turnScope === 'background') continue;
+        const outcome = event.data as { isTerminal?: unknown; status?: unknown } | undefined;
+        if (event.type === 'error' && outcome?.isTerminal === true) readFailed = true;
         if (isProductTurnDoneEvent(event)) {
-          return failed || outcome?.status === 'cancelled' || outcome?.status === 'failed' ? 'invalid' : 'completed';
+          readOutcome = readFailed || outcome?.status === 'cancelled' || outcome?.status === 'failed' ? 'invalid' : 'completed';
+        } else {
+          events.push({ offset, event });
         }
       }
-      if (item?.t === 'closed') return item.reason === 'controller-gone' ? 'ended' : 'invalid';
     }
-    return run.done ? 'invalid' : 'pending';
+    const tail = bytes.subarray(start);
+    if (run.done && !readOutcome) readOutcome = 'invalid';
+    if (!readOutcome && tail.length > MAX_REMOTE_READ_PARTIAL_BYTES) readOutcome = 'invalid';
+    const next: RemoteRunReadCheckpoint = {
+      ...position,
+      cursor: run.missing ? cursor : run.cursor,
+      partialLine: !readOutcome && tail.length ? tail.toString('base64') : undefined,
+      readFailed,
+      readOutcome,
+    };
+    position = persistPage && readOutcome !== 'invalid' ? await persistPage(next, events) : next;
+    return readOutcome ?? 'pending';
   };
 }

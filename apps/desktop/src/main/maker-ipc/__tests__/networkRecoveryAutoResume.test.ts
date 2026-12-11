@@ -1,6 +1,6 @@
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { parseProviderSharePeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
-import { readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
+import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity } from '../../remote-agent/controller/readRecovery.js';
 import { EventEmitter } from 'node:events';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1024,6 +1024,125 @@ function loadNetworkRecoverySettingsWiring(bindings: Record<string, unknown>): {
 }
 
 describe('AgentInputCoordinator networkRecoveryWait integration', () => {
+
+  it.each([
+    { outcome: 'completed', streamItem: { t: 'event', event: { type: 'done' } }, wakeResult: 'superseded' },
+    { outcome: 'ended', streamItem: { t: 'closed', reason: 'controller-gone' }, wakeResult: 'resumed' },
+    { outcome: 'revoked', streamItem: { t: 'closed', reason: 'access-revoked' }, wakeResult: 'no-progress' },
+  ])('preserves the remote read outcome ($outcome) when sleep holds recovery mid-read', async ({ outcome, streamItem, wakeResult }) => {
+    const sessionId = 'remote-read-during-sleep';
+    const token = 1;
+    const remoteRead = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'native', deviceId: 'remote-host', target: 'remote-host',
+    };
+    const record = {
+      id: 'wait', remoteRead, startupInterruptedAt: 1, expiresAt: Date.now() + 60_000,
+      item: makeQueuedItem('startup-continue'),
+    };
+    const bytes = Buffer.from(JSON.stringify(streamItem) + '\n');
+    let slept = false;
+    const poll = vi.fn()
+      .mockResolvedValueOnce({ runs: [] })
+      .mockImplementationOnce(async () => {
+        slept = true;
+        return { runs: [{ runId: remoteRead.runId, cursor: bytes.length, data: bytes.toString('base64'), done: true }] };
+      })
+      .mockResolvedValue({ runs: [{
+        runId: remoteRead.runId, cursor: bytes.length, done: true, missing: outcome === 'revoked',
+      }] });
+    const take = vi.fn(async () => true);
+    const discardRemoteReadRecovery = vi.fn();
+    const continueAfterNetworkRecovery = vi.fn(async () => 'resumed');
+    const settleInterruptedRemoteSchedule = vi.fn();
+    const markSessionTurnEndedDurable = vi.fn(async () => true);
+    const persistRemoteReadMessages = vi.fn(async ({ checkpoint }) => checkpoint);
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
+      agentInputCoordinatorHolder: {
+        isNetworkRecoveryWaitCurrent: () => true, discardRemoteReadRecovery, continueAfterNetworkRecovery,
+      },
+      savedNetworkRecoveryWaits: new Map([[sessionId, { token, record }]]),
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      isLocalSleepWait: () => true, isSleepWorkHeld: () => slept,
+      remoteRunReaders: new WeakMap(), createRemoteRunReader,
+      remoteAgentInvoker: () => poll, remoteBackgroundInvoke: vi.fn(),
+      networkRecoveryStore: { take, save: vi.fn(async () => true) }, pendingSchedulerAutoResumeRunBySession: new Map(),
+      getSchedulerIfInitialized: () => ({}), schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
+      resumeInterruptedScheduleRun: async () => null,
+      getSessionRowSnapshot: async () => ({ agentKind: 'cc', agentDeviceId: 'remote-host', sdkSessionId: 'native' }),
+      parseProviderShareAgentDeviceId: () => null,
+      isPluginEngineKind: () => false, dbToMakerAgentKind: () => 'claude-code',
+      persistRemoteReadMessages, markSessionTurnEndedDurable, settleInterruptedRemoteSchedule,
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+
+    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
+    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
+    expect(take).not.toHaveBeenCalled();
+    expect(discardRemoteReadRecovery).not.toHaveBeenCalled();
+    expect(continueAfterNetworkRecovery).not.toHaveBeenCalled();
+
+    slept = false;
+    await expect(wake(sessionId, token, info)).resolves.toBe(wakeResult);
+    expect(poll).toHaveBeenCalledTimes(2);
+    expect(take).toHaveBeenCalledTimes(outcome === 'revoked' ? 0 : 1);
+    expect(discardRemoteReadRecovery).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+    expect(settleInterruptedRemoteSchedule).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+    expect(continueAfterNetworkRecovery).toHaveBeenCalledTimes(outcome === 'ended' ? 1 : 0);
+  });
+
+  it('does not settle or clear a completed remote run until its recovered messages are saved', async () => {
+    const sessionId = 'remote-completion';
+    const token = 1;
+    const remoteRead = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'native', deviceId: 'remote-host', target: 'remote-host',
+    };
+    const record = { id: 'wait', remoteRead, startupInterruptedAt: 1 };
+    const entries = [
+      { t: 'event', event: { type: 'text', data: { text: 'Recovered answer', isFinal: true } } },
+      { t: 'event', event: { type: 'done' } },
+    ];
+    const bytes = Buffer.from(entries.map(entry => JSON.stringify(entry) + '\n').join(''));
+    const poll = vi.fn(async () => ({ runs: [{
+      runId: remoteRead.runId, cursor: bytes.length, data: bytes.toString('base64'), done: true,
+    }] }));
+    const effects: string[] = [];
+    const persistRemoteReadMessages = vi.fn(async ({ checkpoint, events }) => {
+      expect(events).toHaveLength(1);
+      effects.push('messages');
+      return checkpoint;
+    }).mockRejectedValueOnce(new Error('Storage unavailable'));
+    const wake = createStartupNetworkWake({
+      activeOwnerScopeKey: () => 'owner', networkRecoverySuspended: false,
+      agentInputCoordinatorHolder: { isNetworkRecoveryWaitCurrent: () => true,
+        discardRemoteReadRecovery: () => { effects.push('discard'); } },
+      savedNetworkRecoveryWaits: new Map([[sessionId, { token, record }]]),
+      isSavedNetworkRecoveryWaitValid: async () => true,
+      isLocalSleepWait: () => true,
+      remoteRunReaders: new WeakMap(), createRemoteRunReader,
+      remoteAgentInvoker: () => poll, remoteBackgroundInvoke: vi.fn(),
+      getSchedulerIfInitialized: () => ({}), schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {},
+      networkRecoveryStore: {
+        save: async () => { effects.push('checkpoint'); return true; },
+        take: async () => { effects.push('take'); return true; },
+      },
+      getSessionRowSnapshot: async () => ({ agentKind: 'cc', agentDeviceId: 'remote-host', sdkSessionId: 'native' }),
+      parseProviderShareAgentDeviceId: () => null,
+      isPluginEngineKind: () => false, dbToMakerAgentKind: () => 'claude-code',
+      persistRemoteReadMessages,
+      settleInterruptedRemoteSchedule: async () => { effects.push('schedule'); },
+      markSessionTurnEndedDurable: async () => { effects.push('turn'); return true; },
+    });
+    const info = { reason: NETWORK_RECOVERY_AUTO_RESUME_REASON, attempt: 1, maxAttempts: 1, sessionTotal: 0 };
+
+    await expect(wake(sessionId, token, info)).resolves.toBe('capacity-wait');
+    expect(effects).toEqual([]);
+    await expect(wake(sessionId, token, info)).resolves.toBe('superseded');
+    expect(effects).toEqual(['messages', 'checkpoint', 'schedule', 'turn', 'take', 'discard']);
+    expect(poll).toHaveBeenCalledTimes(2);
+  });
 
   it.each(['same route', 'changed member', 'changed executor', 'changed native session'] as const)(
     'waits after a long sleep to resume an ordinary shared Claude Code turn: %s', async placement => {

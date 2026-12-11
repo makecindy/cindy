@@ -1,3 +1,4 @@
+import { persistRemoteReadMessages } from './remoteReadMessageRecovery.js';
 import { createRemoteRunReader, readRemoteRunResume, remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from '../remote-agent/controller/readRecovery';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import {
@@ -1111,6 +1112,7 @@ import {
   getRecoveryContextSnapshot,
   listInterruptedPendingRows,
   markSessionTurnEndedAfterBarrier,
+  markSessionTurnEndedDurable,
 } from '../localDb/sessionActiveTurn.js';
 import {
   assertDesktopSendDispatched,
@@ -3631,16 +3633,44 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
         reader = createRemoteRunReader(saved.record.remoteRead);
         remoteRunReaders.set(saved.record, reader);
       }
-      const outcome = await reader(remoteAgentInvoker(saved.record.remoteRead.target, remoteBackgroundInvoke))
-        .catch(() => 'pending' as const);
-      if (!isCurrent() || !await isSavedNetworkRecoveryWaitValid(saved.record)) return 'superseded';
-      if (outcome === 'pending' || holdForSleep()) return 'capacity-wait';
+      const outcome = await reader(remoteAgentInvoker(saved.record.remoteRead.target, remoteBackgroundInvoke), async (next, events) => {
+        const row = await getSessionRowSnapshot(sessionId);
+        const canPersist = () => !!row && isCurrent() && remoteRunRecoveryRoute(sessionId, row, next) === 'ready';
+        if (!row?.agentKind || !saved.record.startupInterruptedAt || !canPersist()
+          || !await isSavedNetworkRecoveryWaitValid(saved.record)) throw new Error('Remote read recovery was superseded');
+        const remoteRead = await persistRemoteReadMessages({
+          sessionId,
+          startedAt: saved.record.startupInterruptedAt,
+          clearedAt: row.clearedAt ?? null,
+          agentKind: isPluginEngineKind(row.agentKind) ? 'acp' : dbToMakerAgentKind(row.agentKind),
+          isCurrent: canPersist,
+          checkpoint: next,
+          events,
+        });
+        if (!await networkRecoveryStore.save({ ...saved.record, remoteRead }, canPersist)) {
+          throw new Error('Remote read recovery checkpoint was not saved');
+        }
+        saved.record.remoteRead = remoteRead;
+        return remoteRead;
+      }).catch(() => 'pending' as const);
+      if (!isCurrent()) return 'superseded';
+      if (outcome === 'pending') return 'capacity-wait';
+      if (!await isSavedNetworkRecoveryWaitValid(saved.record) || !isCurrent()) return 'superseded';
+      if (holdForSleep()) return 'capacity-wait';
       if (outcome === 'invalid') return 'no-progress';
       if (outcome === 'completed') {
+        try {
+          await settleInterruptedRemoteSchedule(saved.record);
+          const marked = await markSessionTurnEndedDurable(sessionId, Date.now(), () => {
+            if (!isCurrent() || holdForSleep()) throw new Error('Remote read completion was deferred');
+          });
+          if (!marked) return 'capacity-wait';
+        } catch {
+          return 'capacity-wait';
+        }
         if (await networkRecoveryStore.take(sessionId, saved.record.id) && isCurrent()) {
           coordinator.discardRemoteReadRecovery(sessionId, token, true);
-          markTurnEndedAfterPersistDrain(sessionId);
-          await settleInterruptedRemoteSchedule(saved.record);
+          savedNetworkRecoveryWaits.delete(sessionId);
         }
         return 'superseded';
       }

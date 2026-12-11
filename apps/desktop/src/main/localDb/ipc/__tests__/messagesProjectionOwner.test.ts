@@ -73,6 +73,9 @@ import * as schema from '../../schema';
 import { desktopContextRecoveryAbortSignal } from '../../../maker-ipc/contextRecoveryAssembly.desktop';
 import { setTaskChangeListener } from '../../taskEvents';
 import { tx } from '../../worker/opHandlers/tx';
+import { persistRemoteReadMessages } from '../../../maker-ipc/remoteReadMessageRecovery';
+import { createRemoteRunReader, type RemoteRunReadCheckpoint } from '../../../remote-agent/controller/readRecovery';
+import { parseRemoteAgentRequest } from '@cindy/device-link';
 
 function setupDb(): void {
   const sqlite = new Database(':memory:');
@@ -227,5 +230,68 @@ describe('context rebuild marker assembly', () => {
     expect(JSON.parse(args[1].markerContent)).toEqual({ handoff: 'handoff', consumed: false,
       reason: 'native-session-recovery', sourceUserClientId: 'u', sourceAgentKind: 'codex',
       sourceModel: null, sourceProviderId: null, sourceSdkSessionId: 'route-original' });
+  });
+});
+
+describe('durable remote read recovery', () => {
+  beforeEach(setupDb);
+  afterEach(() => h.sqlite?.close());
+
+  it.each([false, true])('replays a failed page and restarted read without duplicates (full replacement: %s)', async fullReplacement => {
+    const checkpoint: RemoteRunReadCheckpoint = {
+      runId: '12345678-1234-4234-8234-123456789012', cursor: 0,
+      nativeId: 'original-native', target: 'remote-host', deviceId: 'remote-host',
+    };
+    const first = [
+      { type: 'tool_use', data: { toolUseId: 'tool-1', toolName: 'mcp__cindy_exec__Bash', input: { command: 'echo ok' } } },
+      { type: 'tool_result_full', data: { toolUseId: 'tool-1', fullText: 'complete tool output' } },
+      { type: 'text', data: { text: 'recovered ' } },
+    ];
+    const second = [
+      { type: 'tool_result', data: { toolUseIds: ['tool-1'], summary: 'short' } },
+      { type: 'text', data: { text: 'final answer' } },
+      ...(fullReplacement ? [{ type: 'text', data: { text: 'Final.', isFinal: true, isFullText: true } }] : []),
+      { type: 'done' },
+    ];
+    const encode = (events: typeof first | typeof second) => Buffer.from(events.map(event => JSON.stringify({ t: 'event', event }) + '\n').join(''));
+    const pages = [encode(first), encode(second)];
+    const poll = vi.fn(async ([raw]: unknown[]) => {
+      const request = parseRemoteAgentRequest(raw);
+      if (request.op !== 'poll') throw new Error('Expected a poll request');
+      const from = request.runs[0].cursor;
+      const data = from === 0 ? pages[0] : pages[1];
+      return { runs: [{
+        runId: checkpoint.runId, from, cursor: from + data.length, data: data.toString('base64'), ...(from !== 0 ? { done: true } : {}),
+      }] };
+    });
+    const { tx: transact } = h.client!;
+    h.client!.tx = vi.fn(async (name, args) => {
+      if (name === 'message.insert' && (args as { role?: string }).role === 'tool_result') {
+        h.client!.tx = transact;
+        throw new Error('message write failed before insert');
+      }
+      return transact(name, args);
+    });
+    let saved = checkpoint;
+    const persistPage: NonNullable<Parameters<ReturnType<typeof createRemoteRunReader>>[1]> = async (next, events) => {
+      saved = await persistRemoteReadMessages({
+        sessionId: 's1', startedAt: 1, clearedAt: null, agentKind: 'claude-code', checkpoint: next, events,
+        isCurrent: () => true,
+      });
+      return saved;
+    };
+    await expect(createRemoteRunReader(saved)(poll, persistPage)).rejects.toThrow('message write failed');
+    expect(saved.cursor).toBe(0);
+    await expect(createRemoteRunReader(saved)(poll, persistPage)).resolves.toBe('pending');
+    const persistedBeforeRestart = JSON.parse(JSON.stringify(saved)) as RemoteRunReadCheckpoint;
+    await expect(createRemoteRunReader(persistedBeforeRestart)(poll, persistPage)).resolves.toBe('completed');
+    await expect(createRemoteRunReader(persistedBeforeRestart)(poll, persistPage)).resolves.toBe('completed');
+
+    const content = h.sqlite!.prepare('SELECT role, content FROM messages ORDER BY rowid').all() as Array<{ role: string; content: string }>;
+    expect(content.map(row => [row.role, row.role === 'tool_use' ? JSON.parse(row.content) : row.content])).toEqual([
+      ['tool_use', { toolUseId: 'tool-1', toolName: 'Bash', input: { command: 'echo ok' } }],
+      ['tool_result', 'complete tool output'],
+      ['assistant', fullReplacement ? 'Final.' : 'recovered final answer'],
+    ]);
   });
 });

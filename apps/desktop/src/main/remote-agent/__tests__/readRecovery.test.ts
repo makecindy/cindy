@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
-import { createRemoteRunReader } from '../controller/readRecovery';
+import { parseRemoteAgentRequest, REMOTE_AGENT_READ_MAX_BYTES } from '@cindy/device-link';
+import { createRemoteRunReader, type RemoteRunReadPosition } from '../controller/readRecovery';
+import { RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentPoller } from '../controller/poller';
+import { EventLog } from '../eventLog';
 
 const runId = '12345678-1234-4234-8234-123456789012';
 const checkpoint = {
@@ -41,6 +45,48 @@ describe('reading the original run after a controller restart', () => {
     expect(syntheticTriggerKind(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT)).toBe('continue');
     expect(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT).toContain('may or may not have completed');
     expect(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT).toContain('Do not repeat steps that already completed');
+  });
+
+  it.each([false, true])('restores a partial event after acknowledged pages (over limit: %s)', async overLimit => {
+    const log = new EventLog(8 * REMOTE_AGENT_READ_MAX_BYTES);
+    const event = { type: 'text', data: { text: 'x'.repeat((overLimit ? 4 : 2) * REMOTE_AGENT_READ_MAX_BYTES) } };
+    log.append({ t: 'event', event });
+    log.append({ t: 'event', event: { type: 'done' } });
+    log.end();
+    let saved: RemoteRunReadPosition | undefined;
+    const poller = new RemoteAgentPoller(vi.fn());
+    const client = new RemoteAgentRunClient(runId, poller, {
+      onReadInterrupted: position => { saved = position; return true; },
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async () => ({ type: 'callback', value: null }),
+    }, () => runId);
+    let cursor = 0;
+    for (let page = 0; page < (overLimit ? 3 : 2); page++) {
+      const read = log.readNow(cursor, REMOTE_AGENT_READ_MAX_BYTES);
+      client.onData(read.data!, read.done === true);
+      cursor = read.cursor;
+    }
+    expect(client.onReadInterrupted(cursor)).toBe(true);
+    expect(log.readNow(0, 1).from).toBeGreaterThan(0);
+    expect(saved?.cursor).toBe(cursor);
+    expect(saved?.partialLine === null).toBe(overLimit);
+
+    const poll = vi.fn(async ([raw]: unknown[]) => {
+      const request = parseRemoteAgentRequest(raw);
+      if (request.op !== 'poll') throw new Error('Expected a poll request');
+      const { data, ...read } = log.readNow(request.runs[0].cursor, REMOTE_AGENT_READ_MAX_BYTES);
+      return { runs: [{ ...read, runId, data: data?.toString('base64') }] };
+    });
+    const read = createRemoteRunReader(JSON.parse(JSON.stringify({ ...checkpoint, ...saved })));
+    if (overLimit) {
+      await expect(read(poll)).resolves.toBe('invalid');
+      expect(poll).not.toHaveBeenCalled();
+    } else {
+      const persist = vi.fn<NonNullable<Parameters<typeof read>[1]>>(async (position) => position);
+      await expect(read(poll, persist)).resolves.toBe('completed');
+      expect(persist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ readOutcome: 'completed' }), [{ offset: 0, event }]);
+    }
+    client.abandon('fixture-complete');
   });
 
   it('leaves a revoked run for manual recovery', async () => {
