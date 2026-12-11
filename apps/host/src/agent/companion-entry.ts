@@ -48,6 +48,7 @@ interface HomeSnapshot {
 
 const HOME_SNAPSHOT_TTL_MS = 60_000;
 const HOME_WRITE_PROOF_MS = 5_000;
+const HOME_SNAPSHOT_MAX_STALE_MS = 5 * 60_000;
 type HomeActors = ReadonlyMap<string, ReturnType<typeof companionSnapshot>['actors'][number]>;
 
 interface ReadScope {
@@ -134,14 +135,18 @@ export function createHostCompanionEntry(ports: {
   let blockedScope: ReadScope | undefined;
   let cached: HomeRead | undefined;
   let liveRead: HomeRead | undefined;
+  let lastSettled: HomeRead | undefined;
   const now = ports.now ?? (() => performance.now());
   const invalidate = () => {
     const old = cached;
     const pending = liveRead;
+    const settled = lastSettled;
     cached = undefined;
     liveRead = undefined;
+    lastSettled = undefined;
     old?.abort.abort();
     if (pending !== old) pending?.abort.abort();
+    if (settled !== old && settled !== pending) settled?.abort.abort();
   };
   let revision = 0;
   const invalidateRegistry = () => { revision += 1; invalidate(); };
@@ -171,7 +176,8 @@ export function createHostCompanionEntry(ports: {
 
   function readHomes(scope: ReadScope & { self: string }, maxAgeMs = HOME_SNAPSHOT_TTL_MS): HomeRead {
     const startedAt = now();
-    if ((cached && !sameScope(cached.scope, scope)) || (liveRead && !sameScope(liveRead.scope, scope))) invalidate();
+    if ((cached && !sameScope(cached.scope, scope)) || (liveRead && !sameScope(liveRead.scope, scope))
+      || (lastSettled && !sameScope(lastSettled.scope, scope))) invalidate();
     if (liveRead) return liveRead;
     if (cached && startedAt < cached.startedAt + maxAgeMs) return cached;
     const abort = new AbortController();
@@ -195,9 +201,12 @@ export function createHostCompanionEntry(ports: {
     }).then(snapshot => {
       assertCurrent(entry);
       entry.expiresAt = startedAt + HOME_SNAPSHOT_TTL_MS;
+      lastSettled = entry;
       return snapshot;
     }).catch(error => {
       if (cached === entry) cached = undefined;
+      if (error instanceof RemoteResourceRegistryError && lastSettled?.revision === entry.revision
+        && sameScope(lastSettled.scope, entry.scope)) lastSettled = undefined;
       throw error;
     }).finally(() => {
       if (liveRead === entry) liveRead = undefined;
@@ -207,11 +216,22 @@ export function createHostCompanionEntry(ports: {
     return entry;
   }
 
-  async function localSources(): Promise<Array<BotRemoteResourceSource & { actorId: string }>> {
+  function readListHomes(scope: ReadScope & { self: string }): HomeRead {
+    const entry = readHomes(scope);
+    const stale = lastSettled;
+    if (entry.expiresAt !== null || !stale || stale === entry || stale.revision !== revision
+      || stale.abort.signal.aborted || !sameScope(stale.scope, scope)
+      || now() >= stale.startedAt + HOME_SNAPSHOT_MAX_STALE_MS) return entry;
+    void entry.result.catch(() => undefined);
+    return stale;
+  }
+
+  async function localSources({ allowStale = false } = {}): Promise<Array<BotRemoteResourceSource & { actorId: string }>> {
     const scope = readScope();
     if (!scope.self) { invalidate(); return []; }
     if (isBlocked(scope)) return [];
-    const entry = readHomes({ ...scope, self: scope.self });
+    const self = { ...scope, self: scope.self };
+    const entry = allowStale ? readListHomes(self) : readHomes(self);
     const { actors: ownActors } = await entry.result;
     assertCurrent(entry);
     if (!ownActors.size) return [];
@@ -290,7 +310,7 @@ export function createHostCompanionEntry(ports: {
       title: TEAMMATES_TITLE, placement: 'home-scope', icon: { name: 'users', fallbackText: '••' } },
     async list(_context, request) {
       const query = request.query?.trim().toLocaleLowerCase() ?? '';
-      const sources = await localSources();
+      const sources = await localSources({ allowStale: true });
       const filtered = query ? sources.filter(source => [source.name, source.description]
         .some(value => value.toLocaleLowerCase().includes(query))) : sources;
       const items = filtered.slice(0, Math.min(request.limit ?? 200, 200))

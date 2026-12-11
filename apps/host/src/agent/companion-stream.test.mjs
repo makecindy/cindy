@@ -556,3 +556,93 @@ test('companion-entry settles readRegistry on invalidate and caller signal even 
   assert.equal((await fresh).actors.get('new-bot')?.id, actor.id);
   staleSnapshot.assertCurrent();
 });
+
+test('companion-entry lists from the last roster while one refresh runs, and waits once the roster is too old or rejected', async t => {
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-entry-'));
+  const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+  configureHostOwner({ userDataDir: profile, ownerId: 'companion-entry-stale-list-fixture' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+  const rows = {
+    profiles: [{ id: 'home-bot', description: 'Fixture buddy', avatar: '🙂', avatarColor: 'blue', status: 'active',
+      hiddenAt: null, pinnedAt: null, updatedAt: 1, currentVersion: 1 }],
+    links: [{ botId: 'home-bot', sessionId: 'home-session' }],
+  };
+  const query = result => {
+    const chain = { from: () => chain, innerJoin: () => chain, where: async () => result };
+    return chain;
+  };
+  setCurrentDbClient({ drizzle: { select: fields => query(fields ? rows.links : rows.profiles) } },
+    'companion-entry-stale-list-fixture');
+  t.after(() => {
+    clearCurrentDbClient();
+    if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile;
+    rmSync(profile, { recursive: true, force: true });
+  });
+  let clock = 0;
+  const routes = [];
+  const identity = deviceId => ({ actor: { id: 'human' }, deviceId, capabilities: { companionHome: true } });
+  let me = () => Promise.resolve(identity('host-1'));
+  const entry = createHostCompanionEntry({
+    selfDeviceId: () => 'host-1',
+    profileHoldGeneration: () => 0,
+    profileHeld: () => false,
+    now: () => clock,
+    request(route) {
+      routes.push(route);
+      return route === '/me' ? me()
+        : Promise.resolve([{ id: 'actor-home', kind: 'bot', externalId: 'home-bot', name: 'Home buddy', homeDeviceId: 'host-1' }]);
+    },
+  });
+  t.after(() => entry.dispose());
+  const list = () => {
+    const read = entry.list({}, {});
+    const state = { settled: false, read };
+    read.then(() => { state.settled = true; }, () => { state.settled = true; });
+    return state;
+  };
+  const listedNow = async read => {
+    await setImmediate();
+    return read.settled;
+  };
+  const roster = async read => (await read.read).items.map(item => item.ref.id);
+
+  assert.deepEqual(await roster(list()), ['home-bot']);
+  assert.deepEqual(routes, ['/me', '/actors']);
+
+  clock = 60_001;
+  const hung = Promise.withResolvers();
+  me = () => hung.promise;
+  const first = list();
+  const second = list();
+  assert.equal(await listedNow(first), true, 'an expired roster is listed without waiting for the identity read');
+  assert.equal(await listedNow(second), true);
+  assert.deepEqual(await roster(first), ['home-bot']);
+  assert.deepEqual(await roster(second), ['home-bot']);
+  assert.deepEqual(routes, ['/me', '/actors', '/me'], 'concurrent stale lists share one background refresh');
+  hung.reject(new Error('network unavailable'));
+  await setImmediate();
+
+  me = () => Promise.reject(new Error('network unavailable'));
+  const afterFailure = list();
+  assert.equal(await listedNow(afterFailure), true);
+  assert.deepEqual(await roster(afterFailure), ['home-bot'], 'a failed background refresh keeps the last good roster');
+  await setImmediate();
+
+  clock = 5 * 60_000;
+  const late = Promise.withResolvers();
+  me = () => late.promise;
+  const tooOld = list();
+  assert.equal(await listedNow(tooOld), false, 'a roster past the stale limit waits for a fresh read');
+  late.resolve(identity('host-1'));
+  assert.deepEqual(await roster(tooOld), ['home-bot']);
+
+  clock += 60_001;
+  me = () => Promise.resolve(identity('other-device'));
+  const beforeRejection = list();
+  assert.equal(await listedNow(beforeRejection), true);
+  assert.deepEqual(await roster(beforeRejection), ['home-bot']);
+  await setImmediate();
+  await assert.rejects(list().read, CompanionDeviceIdentityMismatch,
+    'an identity rejection from the refresh stops serving the previous roster');
+});
