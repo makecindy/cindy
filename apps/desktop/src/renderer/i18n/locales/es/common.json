@@ -18904,7 +18904,9 @@
       "gatewayProxyTokenInvalid": "Las credenciales de Cindy AI ya no son válidas. Haz clic en Reintentar. Si vuelve a ocurrir, cierra sesión y vuelve a iniciarla",
       "gatewayProxyTokenInvalidNoRetry": "Las credenciales de Cindy AI ya no son válidas. Si vuelve a ocurrir, cierra sesión y vuelve a iniciarla",
       "modelAccessDenied": "Tu cuenta actual del proveedor de modelos no tiene acceso a este modelo. Cambia de modelo o verifica los permisos con el proveedor.",
-      "providerSafetyRefusal": "La política de seguridad del proveedor del modelo bloqueó esta respuesta. Ajusta tu solicitud antes de volver a enviarla",
+      "providerSafetyRefusal": "La política de seguridad del proveedor de modelos bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
+      "switchModelAndRetry": "Cambiar de modelo y reintentar",
+      "switchModelAndRetryTitle": "Elegir otro modelo y reintentar este turno",
       "silentStopContinue": "Continuar",
       "silentStopContinueTitle": "Continuar la tarea actual",
       "piTransportClosed": "Se interrumpió la conexión con Pi remoto (se cerró el canal SSH). La tarea remota sigue en ejecución: vuelve a conectarte para continuar.",
@@ -18914,7 +18916,7 @@
       "contextOverflow": "Esta solicitud supera el límite de contexto del modelo. Crea una tarea con tu objetivo y los datos necesarios para continuar. Si el texto o los archivos adjuntos son grandes, envíalos por partes.",
       "attachmentAccessDeniedTitle": "Cindy no puede leer el archivo adjunto original; el mensaje no se envió.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
-      "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud y vuelve a enviarla.",
+      "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
       "overloadRetryingWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
       "overloadRetryingNoCountWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente…",
       "overloadRetryingNoCount": "El servicio del modelo está ocupado. Reintentando automáticamente…",
@@ -20185,8 +20187,8 @@
         "summaryWithProvider": "Cindy envió tu solicitud tal cual, pero la política de seguridad y contenido de {{provider}} bloqueó la salida. No es una moderación de Cindy ni un bloqueo de complementos locales.",
         "cause1": "El mensaje, un archivo adjunto o el contexto previo activaron las reglas de seguridad del proveedor.",
         "cause2": "Un filtro de seguridad detuvo la respuesta del modelo a mitad de generación.",
-        "action1": "Reintentar exactamente igual suele volver a bloquearse; reformula la solicitud o retira la parte conflictiva antes de reenviar.",
-        "action2": "Si el bloqueo proviene del contexto anterior, inicia una tarea nueva o cambia a otro modelo."
+        "action1": "Usa «Cambiar de modelo y reintentar» para continuar con otro modelo (el mismo modelo suele volver a bloquearse) o reformula la solicitud antes de reenviar.",
+        "action2": "Con el cambio automático de Enrutamiento inteligente activado, los bloqueos de seguridad cambian automáticamente a otro modelo conservando el historial previo."
       },
       "overload": {
         "title": "Por qué el servicio está ocupado",
@@ -24501,6 +24503,7 @@
         "name": "Nombre del favorito",
         "limit": "Puedes guardar hasta 50 favoritos. Quita uno para guardar otro.",
         "invalid": "Hay ajustes que requieren atención.",
+        "conflict": "Este equipo guardado se actualizó en otro lugar.",
         "writeFailed": "No se pudieron guardar los cambios en los favoritos.",
         "fix": {
           "executionDevice": "Revisa el equipo donde se ejecuta este miembro.",

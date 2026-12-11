@@ -58,6 +58,8 @@ export function hostRuntimeLayout() {
     shimPath: release ? resource('web', 'shim.js') : path.join(root, 'apps', 'web', 'shim.js'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
+    directoryPinBinary: release ? resource('tools', 'windows-directory-pin', 'directory_pin.node')
+      : path.join(desktop, 'resources/tools/windows-directory-pin/directory_pin.node'),
     atomicRenameBinary: release ? resource('tools', 'windows-atomic-rename', 'cindy-windows-atomic-rename.exe') : null,
     atomicRenameSource: release ? null : path.join(desktop, 'native', 'windows-atomic-rename', 'main.rs'),
     nodeWorker: release ? path.join(root, 'bin', 'node-worker.cjs') : null,

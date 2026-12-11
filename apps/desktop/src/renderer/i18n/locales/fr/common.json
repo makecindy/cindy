@@ -18904,7 +18904,9 @@
       "gatewayProxyTokenInvalid": "Les identifiants Cindy AI ne sont plus valides. Cliquez sur Réessayer. Si le problème se reproduit, déconnectez-vous puis reconnectez-vous",
       "gatewayProxyTokenInvalidNoRetry": "Les identifiants Cindy AI ne sont plus valides. Si le problème se reproduit, déconnectez-vous puis reconnectez-vous",
       "modelAccessDenied": "Votre compte actuel chez le fournisseur de modèles n’a pas accès à ce modèle. Changez de modèle ou vérifiez les droits d’accès.",
-      "providerSafetyRefusal": "La politique de sécurité du fournisseur du modèle a bloqué cette réponse. Modifiez votre demande avant de la renvoyer",
+      "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
+      "switchModelAndRetry": "Changer de modèle et réessayer",
+      "switchModelAndRetryTitle": "Choisir un autre modèle et réessayer ce tour",
       "silentStopContinue": "Continuer",
       "silentStopContinueTitle": "Continuer la tâche en cours",
       "piTransportClosed": "Connexion Pi distante interrompue (canal SSH fermé). La tâche distante est toujours en cours d'exécution : reconnectez-vous pour continuer.",
@@ -18914,7 +18916,7 @@
       "contextOverflow": "Cette requête dépasse la limite de contexte du modèle. Créez une tâche en précisant votre objectif et les informations nécessaires pour continuer. Si votre texte ou vos pièces jointes sont volumineux, envoyez-les en plusieurs parties.",
       "attachmentAccessDeniedTitle": "Cindy ne peut pas lire la pièce jointe source ; le message n'a pas été envoyé.",
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
-      "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande puis réessayez.",
+      "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "overloadRetryingWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
       "overloadRetryingNoCountWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique…",
       "overloadRetryingNoCount": "Le service du modèle est occupé. Nouvelle tentative automatique en cours…",
@@ -20185,8 +20187,8 @@
         "summaryWithProvider": "Cindy a transmis votre demande telle quelle, mais la politique de sécurité et de contenu de {{provider}} a bloqué la sortie. Il ne s’agit ni d’une modération de Cindy ni d’un blocage par une extension locale.",
         "cause1": "Votre message, une pièce jointe ou le contexte précédent a déclenché les règles de sécurité du fournisseur.",
         "cause2": "Un filtre de sécurité a interrompu la réponse du modèle en cours de génération.",
-        "action1": "Réessayer à l’identique entraîne généralement le même blocage ; reformulez ou retirez le passage concerné avant de renvoyer.",
-        "action2": "Si le contexte antérieur est en cause, démarrez une nouvelle tâche ou changez de modèle."
+        "action1": "Utilisez « Changer de modèle et réessayer » pour continuer avec un autre modèle (le même modèle entraîne généralement le même blocage), ou reformulez avant de renvoyer.",
+        "action2": "Avec la bascule automatique de Routage intelligent activée, les blocages de sécurité basculent automatiquement vers un autre modèle tout en conservant l’historique précédent."
       },
       "overload": {
         "title": "Pourquoi le service est saturé",
@@ -24501,6 +24503,7 @@
         "name": "Nom du favori",
         "limit": "Vous pouvez enregistrer jusqu’à 50 favoris. Retirez-en un pour en enregistrer un autre.",
         "invalid": "Certains paramètres sont à vérifier.",
+        "conflict": "Cette équipe enregistrée a été mise à jour ailleurs.",
         "writeFailed": "Impossible d’enregistrer les modifications des favoris.",
         "fix": {
           "executionDevice": "Vérifiez l’ordinateur utilisé pour ce membre.",

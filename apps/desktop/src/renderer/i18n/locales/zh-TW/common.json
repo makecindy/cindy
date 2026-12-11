@@ -18651,7 +18651,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI 憑證已失效。請點「重試」。若仍失敗，請登出後重新登入",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 憑證已失效。若後續仍失敗，請登出後重新登入",
       "modelAccessDenied": "目前模型供應商帳號無權存取此模型。請切換模型，或向供應商確認模型存取權限",
-      "providerSafetyRefusal": "模型供應商的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
+      "providerSafetyRefusal": "模型供應商的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
+      "switchModelAndRetry": "換模型重試",
+      "switchModelAndRetryTitle": "選擇其他模型並重試本輪",
       "silentStopContinue": "繼續",
       "silentStopContinueTitle": "繼續當前任務",
       "piTransportClosed": "遠端 Pi 連線已中斷（SSH 通道關閉）。遠端任務仍在執行，重新連線後可以繼續。",
@@ -18661,7 +18663,7 @@
       "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
-      "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
+      "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetryingNoCountWithProvider": "{{provider}} 暫時繁忙，正在自動重試…",
       "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
@@ -19860,8 +19862,8 @@
         "summaryWithProvider": "Cindy 已原樣傳送你的請求，但 {{provider}} 內建的安全與內容政策阻止了本次輸出。這不是 Cindy 的審核或本機插件攔截。",
         "cause1": "請求內容、附件或前文上下文觸發了供應商的安全審查規則。",
         "cause2": "模型在生成中途觸發輸出安全過濾並中斷了回傳。",
-        "action1": "原樣重試通常會再次被攔，請先調整措辭，或去掉可能觸發審查的片段後再傳送。",
-        "action2": "如果前文上下文已觸發攔截，可新建任務繼續，或切換其他可用模型。"
+        "action1": "點擊「換模型重試」切換其他模型繼續（原模型通常仍會攔截），或調整措辭後再傳送。",
+        "action2": "使用開啟自動切換的智慧路由時，命中安全攔截會自動換到其他模型重試並保留先前正常歷史。"
       },
       "overload": {
         "title": "為什麼提示服務繁忙",
@@ -24086,6 +24088,7 @@
         "name": "收藏名稱",
         "limit": "最多儲存 50 個收藏。先取消一個，再儲存新的。",
         "invalid": "有設定需要修正。",
+        "conflict": "這組常用團隊已在別處更新。",
         "writeFailed": "無法儲存收藏的變更。",
         "fix": {
           "executionDevice": "請檢查這個成員的執行裝置。",

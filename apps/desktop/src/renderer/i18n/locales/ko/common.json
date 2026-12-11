@@ -18652,7 +18652,9 @@
       "gatewayProxyTokenInvalid": "Cindy AI 자격 증명이 더 이상 유효하지 않습니다. 다시 시도를 클릭하세요. 반복되면 로그아웃 후 다시 로그인하세요",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 자격 증명이 더 이상 유효하지 않습니다. 반복되면 로그아웃 후 다시 로그인하세요",
       "modelAccessDenied": "현재 모델 프로바이더 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
-      "providerSafetyRefusal": "모델 제공자의 안전 정책에 의해 이번 응답이 차단되었습니다. 계속하려면 요청 내용을 수정한 뒤 다시 보내세요",
+      "providerSafetyRefusal": "모델 프로바이더의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정하거나 다른 모델로 바꿔 다시 시도하세요.",
+      "switchModelAndRetry": "모델 변경 후 재시도",
+      "switchModelAndRetryTitle": "다른 모델을 선택해 이번 차례를 다시 시도",
       "silentStopContinue": "계속",
       "silentStopContinueTitle": "현재 작업 계속",
       "piTransportClosed": "원격 Pi 연결이 끊어졌습니다(SSH 채널 닫힘). 원격 작업은 계속 실행 중입니다. 다시 연결하면 계속할 수 있습니다.",
@@ -18662,7 +18664,7 @@
       "contextOverflow": "이번 요청이 모델의 컨텍스트 한도를 초과했습니다. 새 작업에 목표와 계속 진행하는 데 필요한 정보를 입력하세요. 입력이나 첨부 파일이 크다면 나누어 보내세요.",
       "attachmentAccessDeniedTitle": "Cindy가 원본 첨부 파일을 읽을 수 없어 메시지가 전송되지 않았습니다.",
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
-      "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
+      "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정하거나 다른 모델로 바꿔 다시 시도하세요.",
       "overloadRetryingWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
       "overloadRetryingNoCountWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중…",
       "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
@@ -19860,8 +19862,8 @@
         "summaryWithProvider": "Cindy는 요청을 그대로 전송했지만 {{provider}}에 내장된 안전·콘텐츠 정책이 이번 출력을 차단했습니다. Cindy의 검열이나 로컬 플러그인 차단이 아닙니다.",
         "cause1": "요청 내용, 첨부 파일 또는 이전 대화 맥락이 프로바이더의 안전 심사 규칙에 걸렸습니다.",
         "cause2": "모델이 생성 도중 출력 안전 필터에 걸려 응답이 중단되었습니다.",
-        "action1": "같은 내용으로 다시 시도하면 다시 차단될 수 있으므로 표현을 조정하거나 문제 부분을 제외하고 다시 보내세요.",
-        "action2": "이전 맥락 때문이라면 새 작업을 시작하거나 다른 모델로 전환해 보세요."
+        "action1": "「모델 변경 후 재시도」로 다른 모델에서 이어서 시도하거나(같은 모델은 다시 차단될 수 있습니다), 표현을 조정해 다시 보내세요.",
+        "action2": "자동 전환이 켜진 스마트 라우팅에서는 안전 차단이 발생하면 이전 대화 기록을 유지한 채 다른 모델로 자동 전환해 재시도합니다."
       },
       "overload": {
         "title": "서비스 혼잡이 표시되는 이유",
@@ -24086,6 +24088,7 @@
         "name": "즐겨찾기 이름",
         "limit": "즐겨찾기는 최대 50개까지 저장할 수 있어요. 새로 저장하려면 하나를 삭제하세요.",
         "invalid": "확인이 필요한 설정이 있어요.",
+        "conflict": "이 저장된 팀이 다른 곳에서 업데이트되었습니다.",
         "writeFailed": "즐겨찾기 변경 사항을 저장하지 못했어요.",
         "fix": {
           "executionDevice": "이 멤버가 실행되는 컴퓨터를 확인하세요.",

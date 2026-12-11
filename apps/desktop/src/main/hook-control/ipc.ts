@@ -30,7 +30,7 @@ import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
-import { getMaker } from '../maker-host/index.js';
+import { getMaker, getMakerIfReady } from '../maker-host/index.js';
 import { invalidatePiEnvironment } from '../mcp-integrations/piEnvironment.desktop.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { WorktreeManager } from '../worktree/index.js';
@@ -775,6 +775,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       onSlackToolProviderEnabledChanged: () => {
         invalidatePiEnvironment();
+        void getMakerIfReady()?.syncLiveSessionsMcp({ reason: 'slack-binding' }).catch((error) => {
+          log.warn('Slack MCP hot-mount sync failed', { error: String(error) });
+        });
       },
       store,
       isAvailable: hookControlAvailable,
