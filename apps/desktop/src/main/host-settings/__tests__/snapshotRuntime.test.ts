@@ -83,9 +83,8 @@ describe('实例快照运行期接线', () => {
     expect(mocks.project).toHaveBeenCalledWith(mocks.read.mock.results[0].value, mocks.publicIds);
     expect(deps.readV2?.()).toEqual({ fields: {}, collections: {} });
     expect(mocks.readV2).toHaveBeenCalledOnce();
-    const init = { method: 'POST', credentials: 'omit' as const };
-    await deps.fetch('https://cis.example.invalid/api', init);
-    expect(mocks.fetch).toHaveBeenCalledWith('https://cis.example.invalid/api', init);
+    await deps.fetch('https://cis.example.invalid/api', { method: 'POST' });
+    expect(mocks.fetch).toHaveBeenCalledWith('https://cis.example.invalid/api', { method: 'POST', credentials: 'omit' });
     stop(); stop();
     expect(mocks.stop).toHaveBeenCalledOnce(); expect(mocks.stopAuth).toHaveBeenCalledOnce();
     expect(mocks.stopSettings).toHaveBeenCalledOnce();

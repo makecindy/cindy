@@ -1,7 +1,6 @@
 import {
   app,
   ipcMain,
-  net,
   shell,
   type BrowserWindow,
   type IpcMainInvokeEvent,
@@ -9,6 +8,7 @@ import {
 } from 'electron';
 import { z } from 'zod';
 import { CindyAuthClient } from '@cindy/auth-client';
+import { cookielessNetFetch } from '../cookielessNetFetch';
 import { getResolvedMainLocale } from '../i18n.desktop';
 import * as auth from '../authManager';
 import { getClientEndpointForRealm } from '../clientEndpointsService';
@@ -92,11 +92,11 @@ export function registerCloudSettingsClientIpc(windowDeps?: {
           deviceId,
           clientType: 'desktop',
           locale: getResolvedMainLocale(),
-          fetch: (url, init) => net.fetch(url, init as RequestInit),
+          fetch: cookielessNetFetch,
         }),
       };
     },
-    http: createCloudClientHttp((url, init) => net.fetch(url as string, init)),
+    http: createCloudClientHttp(cookielessNetFetch),
     keepAlive(refresh) {
       const timer = setInterval(() => {
         void refresh();

@@ -1,4 +1,4 @@
-import { net } from 'electron';
+import { cookielessNetFetch } from '../cookielessNetFetch.js';
 import * as authManager from '../authManager.js';
 import { isAppSessionBoundaryPending, peekCommittedAppSession } from '../appSessionState.js';
 import { getClientEndpointForRealm } from '../clientEndpointsService.js';
@@ -44,7 +44,7 @@ export function startCloudSettingsSnapshotPublisher(): () => void {
       return projectSettingsSnapshot(snapshot, getSettingsPublicIdentifiers());
     },
     readV2: readSettingsSnapshotV2,
-    fetch: (url, init) => net.fetch(url, init),
+    fetch: cookielessNetFetch,
   });
   const stopAuth = authManager.onAuthStateChange(() => publisher.requestPublish());
   const stopSettings = onHostSettingsChanged(() => publisher.requestPublish());

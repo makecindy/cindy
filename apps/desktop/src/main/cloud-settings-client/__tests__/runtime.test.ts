@@ -213,8 +213,9 @@ it('same-owner token renewal keeps the handle and uses the new token', async () 
   mock.token = 'rotated-test-token';
   mock.authChanged!();
   await call('read', { handle, domains: ['memory'] });
-  expect(mock.fetch.mock.calls.at(-1)![1]!.headers).toMatchObject({
-    Authorization: 'Bearer rotated-test-token',
+  expect(mock.fetch.mock.calls.at(-1)![1]).toMatchObject({
+    headers: { Authorization: 'Bearer rotated-test-token' },
+    credentials: 'omit',
   });
 });
 it('renews only an open cloud settings handle and stops after closing it', async () => {

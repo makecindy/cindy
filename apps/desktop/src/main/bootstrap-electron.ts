@@ -3,6 +3,7 @@ import { PLUGIN_RETIREMENT_TIMEOUT_MS } from './cindy-brain/pluginRetirement.js'
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { deliverCloudDirectoryRead, isCloudDirectoryRead } from './cloud-settings-client/directoryDelivery.js';
 import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
+import { cookielessNetFetch } from './cookielessNetFetch.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
@@ -7584,7 +7585,7 @@ const registerIpcHandlers = () => {
     uploadAvatar: async ({ buffer, mimeType }) => {
       const result = await uploadPublicAsset(
         {
-          fetchImpl: (input, init) => net.fetch(input, init),
+          fetchImpl: cookielessNetFetch,
           getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'),
           getToken: () => authManager.getAccessToken(),
           onError: (stage, message) => publicUploadLog.warn('avatar upload failed', stage, message),

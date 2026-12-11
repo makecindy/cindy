@@ -1,6 +1,6 @@
 import { executeCloudManagement, startCloudManagementMaintenance } from './managementRuntime.js';
 import { probeAvailableShells } from '../terminal/shellResolver.js';
-import { net } from 'electron';
+import { cookielessNetFetch } from '../cookielessNetFetch.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { getCloudSettingsSnapshotContext } from './snapshotRuntime.js';
 import { getHostSettings, getHostSettingsOperation, updateHostSettings, type HostSettingsCaller } from './index.js';
@@ -72,7 +72,7 @@ export function startCloudSettingsWebTransport(hostCalls: WebHostCallDeps): () =
   if (getInstanceConfig()?.authProtocol !== 'resource-v1') return () => {};
   webHostCallDeps = hostCalls;
   const transport = createSettingsWebTransport({ getContext: getCloudSettingsSnapshotContext,
-    fetch: (input, init) => net.fetch(input as string, init), execute: executeWebSettingsRequest, managementV1: true,
+    fetch: cookielessNetFetch, execute: executeWebSettingsRequest, managementV1: true,
     hostCalls: { channels: [...SETTINGS_WEB_CHANNELS], desktopV1: true } });
   const stopManagement = startCloudManagementMaintenance();
   transport.start();

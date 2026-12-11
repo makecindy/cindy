@@ -1,6 +1,6 @@
-import { net } from 'electron';
 import * as authManager from './authManager.js';
 import { getClientEndpointForRealm } from './clientEndpointsService.js';
+import { cookielessNetFetch } from './cookielessNetFetch.js';
 import { createLogger } from './logger.js';
 import { serverApiFetch } from './serverApiClient.desktop.js';
 
@@ -323,7 +323,7 @@ export async function withConsoleHandoffDeadline(
   }
 }
 
-async function fetchConsolePublicOrigin(authBaseUrl: string): Promise<string | null> {
+export async function fetchConsolePublicOrigin(authBaseUrl: string): Promise<string | null> {
   const normalizedBase = authBaseUrl.replace(/\/+$/, '');
   const now = Date.now();
   const cached = consoleOriginCache.get(normalizedBase);
@@ -331,7 +331,7 @@ async function fetchConsolePublicOrigin(authBaseUrl: string): Promise<string | n
     return cached.origin;
   }
 
-  const response = await net.fetch(`${normalizedBase}/api/auth/client-config`, {
+  const response = await cookielessNetFetch(`${normalizedBase}/api/auth/client-config`, {
     method: 'GET',
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(CLIENT_CONFIG_TIMEOUT_MS),

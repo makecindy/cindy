@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({ app: { isReady: () => true }, net: { fetch: vi.fn() } }));
+import { net } from 'electron';
 import {
   isTransientGetTransportReset,
   normalizeNetFetchError,
@@ -34,6 +35,20 @@ describe('chatServerTransport', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('retry-after')).toBe('5');
     expect(JSON.parse(res.body.toString('utf8'))).toEqual({ ok: true });
+  });
+
+  it('sends the Bearer chat request through Electron net.fetch without session cookies', async () => {
+    vi.mocked(net.fetch).mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    await performChatHttpRequest({
+      url: new URL('https://chat.cindy.app/v1/me'),
+      method: 'GET',
+      headers: { Authorization: 'Bearer tok' },
+      useNetFetch: true,
+    });
+    expect(net.fetch).toHaveBeenCalledWith(
+      'https://chat.cindy.app/v1/me',
+      expect.objectContaining({ credentials: 'omit', redirect: 'manual', headers: { Authorization: 'Bearer tok' } }),
+    );
   });
 
   it.each([

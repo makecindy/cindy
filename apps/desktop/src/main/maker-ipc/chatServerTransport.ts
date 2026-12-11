@@ -1,6 +1,7 @@
 import { app, net } from 'electron';
 import { request as httpRequest } from 'node:http';
 import * as https from 'node:https';
+import { cookielessNetFetch } from '../cookielessNetFetch.js';
 
 export const CHAT_REQUEST_TIMEOUT_MS = 15_000;
 export const CHAT_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
@@ -181,7 +182,7 @@ function performWithNodeHttp(options: ChatHttpRequestOptions): Promise<ChatTrans
 export function performChatHttpRequest(options: ChatHttpRequestOptions): Promise<ChatTransportResponse> {
   if (options.fetchImpl) return performWithNetFetch(options.fetchImpl, options);
   const useNetFetch = options.useNetFetch ?? shouldUseElectronNetFetch();
-  if (useNetFetch) return performWithNetFetch((url, init) => net.fetch(url, init), options);
+  if (useNetFetch) return performWithNetFetch(cookielessNetFetch, options);
   return performWithNodeHttp(options);
 }
 

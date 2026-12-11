@@ -1,10 +1,11 @@
-import { net, safeStorage } from "electron";
+import { safeStorage } from "electron";
 import {
   CindyAuthClient,
   AuthApiError,
   type AuthRegion,
   type AuthTokenPair,
 } from "@cindy/auth-client";
+import { cookielessNetFetch } from "../cookielessNetFetch.js";
 import { getInstanceConfig, type InstanceAuthProtocol } from "./config.js";
 import { createInstanceStore, readBootstrapFile } from "./store.js";
 import { InstanceSession } from "./session.js";
@@ -34,7 +35,7 @@ export function getInstanceSession(
       region,
       deviceId: config.deviceId,
       clientType: "desktop",
-      fetch: (url, init) => net.fetch(url, { ...init, redirect: "error" }),
+      fetch: (url, init) => cookielessNetFetch(url, { ...init, redirect: "error" }),
     });
     session = new InstanceSession({
       config: {

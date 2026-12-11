@@ -19,7 +19,8 @@ import { isRelevantBotGroupInteraction, isUnreadGroupMentionForSelf, teammateCha
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { createChatOptimisticReadStore, type ChatOptimisticReadSendResult } from '@cindy/maker-shared/optimistic-read-state';
-import { app, net, nativeImage } from 'electron';
+import { app, nativeImage } from 'electron';
+import { cookielessNetFetch } from '../cookielessNetFetch.js';
 import { validateAvatarUpload } from '../profileEdit.js';
 import { uploadPublicAsset } from '../ossPublicUpload.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -1184,7 +1185,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     await publishCompanionActorProfile({
       actor: found, ...saved, assertCurrent, api: request, readAvatar: readMedia,
       async uploadAvatar(media) {
-        const uploaded = await uploadPublicAsset({ fetchImpl: net.fetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
+        const uploaded = await uploadPublicAsset({ fetchImpl: cookielessNetFetch, getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: getAccessToken },
           { scene: 'avatar', contentType: media.mimeType, body: media.buffer });
         if (!uploaded.ok) throw new Error('AVATAR_UPLOAD_FAILED');
         return uploaded.publicUrl;
@@ -3066,7 +3067,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           return decoded.isEmpty() ? null : decoded.getSize();
         });
         if (!current()) throw new Error('OWNER_CHANGED');
-        const uploaded = await uploadPublicAsset({ fetchImpl: (input, init) => net.fetch(input, init),
+        const uploaded = await uploadPublicAsset({ fetchImpl: cookielessNetFetch,
           getBaseUrl: () => getClientEndpoint('ossApiBaseUrl'), getToken: () => current() ? getAccessToken() : null },
         { scene: 'avatar', contentType: image.mimeType, body: image.data });
         if (!current()) throw new Error('OWNER_CHANGED');
