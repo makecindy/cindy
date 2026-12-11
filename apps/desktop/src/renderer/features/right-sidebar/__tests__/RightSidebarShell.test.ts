@@ -583,7 +583,7 @@ describe('RightSidebarShell empty state', () => {
     }, createElement<NonNullable<Parameters<typeof LayoutRoot>[0]>>(LayoutRoot, { rightTabsMaximized: maximized, sidebarExpansionReady: false }));
     const view = render(tree(false));
     try {
-      await waitFor(() => expect(view.container.querySelector('webview')?.getAttribute('src')).toContain('form.html'));
+      await waitFor(() => expect(document.querySelector('[data-pool-tab-id="form"] webview')?.getAttribute('src')).toContain('form.html'));
       const entry = browserWebviewPool.peek('form')!;
       Object.assign(entry.webview, { getWebContentsId: () => 78 });
       entry.webview.dataset.unsaved = 'synthetic draft';
@@ -596,7 +596,7 @@ describe('RightSidebarShell empty state', () => {
         expect(browserWebviewPool.peek('form')).toBe(entry);
         view.rerender(tree(false));
         expect(browserWebviewPool.canAcquire()).toBe(false);
-        expect(view.container.querySelector('webview')).toBe(entry.webview);
+        expect(document.querySelector('[data-pool-tab-id="form"] webview')).toBe(entry.webview);
         expect(entry.webview.dataset.unsaved).toBe('synthetic draft');
       }
       view.rerender(tree(true));
