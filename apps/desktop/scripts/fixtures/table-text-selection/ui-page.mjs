@@ -57,8 +57,10 @@ export default {
     const copyAndPaste = async () => { await page.keyboard.press(`${modifier}+c`); return pasteClipboard(); };
     if (ui.case === 'consecutive-copy') {
       assert.equal(await select('乙丙', '乙丙'), '乙丙');
-      await page.getByRole('button', { name: await ui.t('chat.quote.addToChat'), exact: true }).waitFor();
+      const quoteButton = page.getByRole('button', { name: await ui.t('chat.quote.addToChat'), exact: true });
+      await quoteButton.waitFor();
       await page.keyboard.press(`${modifier}+c`);
+      await quoteButton.waitFor({ state: 'hidden' });
       const second = await select('夏秋', '夏秋');
       await ui.capture('second-selection');
       const pasted = await copyAndPaste();
