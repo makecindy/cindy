@@ -19160,6 +19160,10 @@
         "labelNeutral": "重新连接",
         "labelUsageReset": "用量已重置，已自动继续",
         "labelNetworkRecovered": "网络已恢复，已自动继续",
+        "labelStreamInterrupted": "回复中途中断，已自动继续",
+        "labelNoResponse": "长时间没有回复，已自动继续",
+        "labelServerError": "服务暂时出错，已自动继续",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断原因",
           "attempt": "本次重试 {{attempt}}/{{total}}",

@@ -19160,6 +19160,10 @@
         "labelNeutral": "再接続",
         "labelUsageReset": "使用量が回復したため自動で続行しました",
         "labelNetworkRecovered": "ネットワークが復旧し、自動で続行しました",
+        "labelStreamInterrupted": "応答が途中で中断したため、自動で続行しました",
+        "labelNoResponse": "しばらく応答がなかったため、自動で続行しました",
+        "labelServerError": "サービスで一時的なエラーが発生したため、自動で続行しました",
+        "labelWithAttempt": "{{label}}（{{attempt}}/{{total}}）",
         "detail": {
           "reason": "中断の理由",
           "attempt": "今回の再試行 {{attempt}}/{{total}}",

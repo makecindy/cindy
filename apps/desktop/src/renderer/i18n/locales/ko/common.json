@@ -19160,6 +19160,10 @@
         "labelNeutral": "다시 연결",
         "labelUsageReset": "사용량이 복구되어 자동으로 계속했습니다",
         "labelNetworkRecovered": "네트워크가 복구되어 자동으로 계속했습니다",
+        "labelStreamInterrupted": "응답이 도중에 끊겨 자동으로 계속했습니다",
+        "labelNoResponse": "한동안 응답이 없어 자동으로 계속했습니다",
+        "labelServerError": "서비스에 일시적인 오류가 있어 자동으로 계속했습니다",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "중단 원인",
           "attempt": "이번 재시도 {{attempt}}/{{total}}",

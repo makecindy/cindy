@@ -19428,6 +19428,10 @@
         "labelNeutral": "Reconnexion",
         "labelUsageReset": "Limite d'utilisation réinitialisée, reprise automatique",
         "labelNetworkRecovered": "Réseau rétabli — repris automatiquement",
+        "labelStreamInterrupted": "Réponse interrompue en cours de route — reprise automatique",
+        "labelNoResponse": "Aucune réponse depuis un moment — reprise automatique",
+        "labelServerError": "Erreur temporaire du service — reprise automatique",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Motif de l'interruption",
           "attempt": "Tentative {{attempt}}/{{total}}",

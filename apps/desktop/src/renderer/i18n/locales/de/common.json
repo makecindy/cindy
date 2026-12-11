@@ -19225,6 +19225,10 @@
         "labelNeutral": "Erneut verbinden",
         "labelUsageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
         "labelNetworkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
+        "labelStreamInterrupted": "Antwort mittendrin abgebrochen — automatisch fortgesetzt",
+        "labelNoResponse": "Längere Zeit keine Antwort — automatisch fortgesetzt",
+        "labelServerError": "Vorübergehender Dienstfehler — automatisch fortgesetzt",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Unterbrechungsgrund",
           "attempt": "Versuch {{attempt}}/{{total}}",
