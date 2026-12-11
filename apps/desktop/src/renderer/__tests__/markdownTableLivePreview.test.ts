@@ -1,3 +1,4 @@
+import { EditorState } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -29,6 +30,18 @@ describe('markdown table parsing and serialization', () => {
         '| Beta  | blocked |',
       ].join('\n'),
     );
+  });
+
+  it('saves text entered in a whitespace-only table cell', () => {
+    const source = ['| Name | Status |', '| --- | --- |', '|        |          |'].join('\n');
+    const cell = parseMarkdownTable(source)!.rows[0][1];
+    const state = EditorState.create({ doc: source });
+    const updated = state.update({
+      changes: { from: cell.sourceFrom!, to: cell.sourceTo!, insert: 'done' },
+    });
+
+    expect(parseMarkdownTable(updated.newDoc.toString())!.rows[0].map((cell) => cell.text))
+      .toEqual(['', 'done']);
   });
 
   it('serializes edited padded cells from ragged rows', () => {

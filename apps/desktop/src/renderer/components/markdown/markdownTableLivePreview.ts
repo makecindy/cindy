@@ -426,7 +426,7 @@ function splitMarkdownTableRowWithRanges(
     return {
       text: cell.text,
       contentFrom: lineFrom + cell.from + leading,
-      contentTo: lineFrom + cell.to - trailing,
+      contentTo: lineFrom + Math.max(cell.from + leading, cell.to - trailing),
       rawWidth: cell.to - cell.from,
     };
   });
