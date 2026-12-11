@@ -2011,9 +2011,12 @@ describe('scheduled session bootstrap wiring', () => {
     expect(wiringBlock()).toContain(WIRING_ANCHOR);
   });
 
-  it('forwards the owner assertion into the startup funnel', () => {
+  it('forwards the owner assertion and ordinary desktop personalization opt-in into the startup funnel', () => {
     expect(wiringBlock()).toContain(
-      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess)',
+      'createScheduledSessionBootstrap((options, assertAccess, inheritDesktopPrompt) =>',
+    );
+    expect(wiringBlock()).toContain(
+      'bootstrapSession(options as MakerSessionCreateOpts, assertAccess, false, undefined, inheritDesktopPrompt)',
     );
   });
 
