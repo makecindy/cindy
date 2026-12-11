@@ -244,12 +244,13 @@ export function WorkerTeamView({
     : undefined;
   const currentComputerName = currentComputer && (currentComputer.name.trim() || currentComputer.selfName?.trim())
     ? selfDeviceName(currentComputer) : undefined;
-  const localName = currentComputerName || lead.computer?.name || t('orca.createWorker.thisComputer');
+  const localLabel = t('orca.createWorker.thisComputer');
+  const localName = currentComputerName || lead.computer?.name || localLabel;
   const localPlatform = currentComputer?.platform ?? lead.computer?.platform ?? null;
   const localDescription = lead.computer?.isCurrent === false
     ? t('orca.createWorker.leadComputer')
     : t('orca.teamView.localComputerDescription');
-  const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : t('orca.createWorker.thisComputer');
+  const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : localLabel;
   const leadSubtitle = [lead.modelLabel, leadLocation].filter(Boolean).join(' · ');
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices]);
@@ -474,7 +475,9 @@ export function WorkerTeamView({
   const selectedDeviceName = selectedDevice?.name ?? selectedExecutionId ?? localName;
   const selectedDeviceStatus = selectedExecutionId
     ? t(selectedDevice?.online ? 'orca.createWorker.deviceOnline' : 'settings.remote.deviceUnavailable')
-    : t(lead.computer?.isCurrent === false ? 'orca.createWorker.deviceOnline' : 'orca.createWorker.thisComputer');
+    : lead.computer?.isCurrent === false ? t('orca.createWorker.deviceOnline') : localLabel;
+  const selectedDeviceSubtitle = !selectedExecutionId && lead.computer?.isCurrent !== false && localName === localLabel
+    ? localDescription : `${selectedDeviceName} · ${selectedDeviceStatus}`;
 
   const memberIssue = (card: TeamMemberCard) => card.favoriteIssues.length
     ? card.favoriteIssues.map((field) => t(`orca.teamView.favorites.fix.${field}`)).join(' ')
@@ -808,7 +811,7 @@ export function WorkerTeamView({
                         </span>
                       </div>
                       <p className="mb-4 truncate text-12 text-[var(--text-secondary)]" title={selectedDeviceName}>
-                        {selectedDeviceName} · {selectedDeviceStatus}
+                        {selectedDeviceSubtitle}
                       </p>
                       {selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected)}</p>}
                       {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}

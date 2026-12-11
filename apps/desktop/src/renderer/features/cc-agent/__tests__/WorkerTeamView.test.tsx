@@ -287,6 +287,23 @@ describe('team planner device layout', () => {
     expect(add.getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('uses the device card subtitle for an unnamed local member computer', () => {
+    const onSubmit = vi.fn();
+    const localLabel = 'orca.createWorker.thisComputer';
+    const planner = (name: string) => <Planner onSubmit={onSubmit} limits={limitsWithRoom}
+      leadComputer={{ name, platform: 'darwin', isCurrent: true }} />;
+    const view = render(planner(localLabel));
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const card = within(screen.getByRole('region', { name: localLabel }));
+    fireEvent.click(card.getByRole('button', { name: 'orca.createWorker.templates.developer.name' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    const subtitle = card.getByText('orca.teamView.localComputerDescription');
+    expect(settings.getByText(subtitle.textContent!)).toBeTruthy();
+
+    view.rerender(planner('MacBook Pro'));
+    expect(settings.getByText(`MacBook Pro · ${localLabel}`)).toBeTruthy();
+  });
+
   it('uses the initial automatic add opening even when the first known limit is full', () => {
     const onSubmit = vi.fn();
     const planner = (limits: WorkerTeamLimits | null) => <Planner onSubmit={onSubmit} limits={limits} autoOpenAddMember />;
