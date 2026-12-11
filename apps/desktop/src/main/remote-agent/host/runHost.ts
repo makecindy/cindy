@@ -2750,7 +2750,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       });
       run.switchOfferTrace = new RelaySwitchTrace('host', run.id, reason, deps.relaySwitchLog);
       if (run.relay) run.switchOfferTrace.downstream(run.relay.client.runId);
-      run.switchOfferTrace.record('rejection', decision.action === 'switch' ? 'classified' : 'ignored');
+      run.switchOfferTrace.record('rejection', reason === 'member-unavailable'
+        || (reason === 'other' && decision.action !== 'switch') ? 'ignored' : 'classified');
     }
     const trace = run.switchOfferTrace;
     const logDecision = (outcome: 'issued' | 'not-issued', reason: string, localSwitch?: string): void => {

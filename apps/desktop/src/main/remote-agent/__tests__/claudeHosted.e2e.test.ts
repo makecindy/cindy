@@ -876,10 +876,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(serialized.includes(value)).toBe(false);
       }
     };
-    const assertJoinedSwitch = async () => {
-      await vi.waitFor(() => expect(switchRows).toContainEqual(expect.objectContaining({
+    const assertJoinedSwitch = () => {
+      expect(switchRows).toContainEqual(expect.objectContaining({
         role: 'host', stage: 'terminal', outcome: 'completed',
-      })));
+      }));
       const handoff = switchRows.find(row => row.role === 'visitor' && row.stage === 'handoff' && row.outcome === 'attempted');
       expect(handoff).toBeDefined();
       const hostRows = switchRows.filter(row => row.role === 'host' && row.runRef === handoff!.runRef);
@@ -1377,7 +1377,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         expect(readAccountBinding(`task:${starts.at(-1)?.sessionId}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
         expect(starts.at(-1)?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe(accountDirectory('anthropic', accounts[replacement]));
         expect(oldRequestsWithContinuation()).toBe(0);
-        if (finalHost !== host) await assertJoinedSwitch();
+        if (finalHost !== host) assertJoinedSwitch();
         else assertSafeSwitchLogs();
         const replacementRequests = observations.filter(request => request.nativeId === freshNative);
         expect(replacementRequests[0]?.body).toContain(marker);
@@ -2527,7 +2527,6 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         if (!checkQueuedTails) expect(sends).toBe(liveQuota ? 3 : 2);
         expect(order.filter(event => event === 'token')).toHaveLength(1);
         if (liveQuota) expect(events.filter(event => event.type === 'error')).toHaveLength(0);
-        if (relayQuota && !reviewNew && !stopRecoveryAt) await assertJoinedSwitch();
       } else if (failure === 'cold' || failure === 'cold-auth') {
         await active.close({ reason: 'navigation' });
         if (failure === 'cold-auth') startupAuthDenied.add(originalDir);
@@ -2583,7 +2582,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       expect(readAccountBinding(`native:${freshNative}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
       const replacementTask = relayQuota ? starts.at(-1)?.sessionId : hostTask;
       expect(readAccountBinding(`task:${replacementTask}`, 'anthropic')?.accountId).toBe(accounts[replacement]);
-      if (relayQuota) expect(otherHost?.limitUsage().total).toBe(1);
+      if (relayQuota) {
+        expect(otherHost?.limitUsage().total).toBe(1);
+        if (!reviewNew && !stopRecoveryAt) assertJoinedSwitch();
+      }
       expect(starts.at(-1)?.resumeSessionId).toBeUndefined();
       const originalFiles = fs.readdirSync(originalDir, { recursive: true }).map(String);
       const replacementFiles = fs.readdirSync(accountDirectory('anthropic', accounts[replacement]), { recursive: true }).map(String);
