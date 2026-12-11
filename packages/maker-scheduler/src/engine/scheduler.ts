@@ -1950,7 +1950,7 @@ export class Scheduler extends EventEmitter {
       if (stallAborted) {
         const errorMsg = this.describeStallAbort(runError);
         try {
-          await this.storage.updateRun(runId, {
+          await this.persistFailedRun(runId, {
             status: 'failed',
             finishedAt,
             errorMsg,
@@ -1963,7 +1963,7 @@ export class Scheduler extends EventEmitter {
           }
         }
       } else if (wasAborted) {
-        await this.storage.updateRun(runId, {
+        await this.persistFailedRun(runId, {
           status: 'aborted',
           finishedAt,
           errorMsg: queueInterrupted && !controller.signal.aborted
@@ -1975,7 +1975,7 @@ export class Scheduler extends EventEmitter {
         this.emitFailed(schedule.id, runId, 'aborted', knownSessionId);
       } else if (runError !== undefined) {
         const quietFailure = this.quietFailedRuns.has(runId);
-        await this.storage.updateRun(runId, {
+        await this.persistFailedRun(runId, {
           status: 'failed',
           finishedAt,
           errorMsg: runError,
@@ -2013,6 +2013,14 @@ export class Scheduler extends EventEmitter {
         });
       }
     } catch (err) {
+      if (stallAborted || wasAborted || runError !== undefined) {
+        this.emitFailed(
+          schedule.id, runId,
+          stallAborted ? this.describeStallAbort(runError) : wasAborted ? 'aborted' : runError!,
+          knownSessionId,
+          this.quietFailedRuns.has(runId),
+        );
+      }
       if (!timed) throw err;
       this.logger?.error?.(
         'scheduler: run terminal persistence failed; continuing so the schedule still gets replanned',
@@ -2064,6 +2072,15 @@ export class Scheduler extends EventEmitter {
     }
     if (!timed) await dispatch.releaseUnownedPausedHolder(wasAborted);
     return { runId, ...(silenced ? { silenced: true } : {}) };
+  }
+
+  private async persistFailedRun(runId: string, patch: Partial<ScheduleRun>): Promise<void> {
+    try {
+      await this.storage.updateRun(runId, patch);
+    } catch (error) {
+      this.logger?.warn?.('scheduler: retrying failed run terminal persistence', { runId, error: String(error) });
+      await this.storage.updateRun(runId, patch);
+    }
   }
 
   private async finishSkippedRun(
