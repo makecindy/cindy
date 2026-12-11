@@ -849,7 +849,6 @@ describe('native key validation through the actual page translator', () => {
         { type: 'mousePressed', x: 20, y: 20, button: 'left', clickCount: 1 },
         () => {},
       );
-      // Mid-drag: host focus is NOT restored yet so the active native drag is not interrupted.
       expect(document.activeElement).not.toBe(hostInput);
 
       await dispatchGuestCdpInput(
