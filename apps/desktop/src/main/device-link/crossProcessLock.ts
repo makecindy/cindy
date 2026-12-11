@@ -1,3 +1,4 @@
+import { realpathForContainment } from '../utils/maintenanceDirectory.js';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
@@ -719,7 +720,7 @@ async function readLockRecord(
   const lockDir = path.dirname(lockPath);
   let lockRealDir: string;
   try {
-    lockRealDir = await fsp.realpath(lockDir);
+    lockRealDir = await realpathForContainment(lockDir);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
@@ -1497,7 +1498,7 @@ async function hasValidGateReleaseMarker(gatePath: string, expectedNonce?: strin
   const gateDir = path.dirname(gatePath);
   let gateRealDir: string;
   try {
-    gateRealDir = await fsp.realpath(gateDir);
+    gateRealDir = await realpathForContainment(gateDir);
   } catch {
     return false;
   }

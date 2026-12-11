@@ -121,7 +121,7 @@ export class SessionCreationCleanupPendingError extends Error {
 
 interface SessionCreationObserver {
   assertStartCurrent(): void;
-  onCreated(session: Session): void;
+  onCreated?(session: Session): void;
 }
 
 export interface CreateSessionOptions extends StartSessionOptions {
@@ -131,6 +131,7 @@ export interface CreateSessionOptions extends StartSessionOptions {
   title?: string;
   parentSessionId?: string;
   agentDeviceId?: string;
+  hiddenAt?: number | null;
   id?: string;
 }
 
@@ -927,6 +928,7 @@ export class Maker {
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
           ...(opts.agentDeviceId ? { agentDeviceId: opts.agentDeviceId } : {}),
+          ...(opts.hiddenAt != null ? { hiddenAt: opts.hiddenAt } : {}),
           sdkSessionId: handle.id !== '<pending>' ? handle.id : undefined,
         });
         createdMetadata = true;
@@ -1150,7 +1152,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
-    observer?.onCreated(session);
+    observer?.onCreated?.(session);
     return session;
   }
 
@@ -1660,8 +1662,8 @@ export class Maker {
     return this.requireAgent(agentKind).setMemory(enabled);
   }
 
-  async resetAgentMemory(agentKind: AgentKind): Promise<MemoryResetResult> {
-    return this.requireAgent(agentKind).resetMemory();
+  async resetAgentMemory(agentKind: AgentKind, assertCurrent?: () => void): Promise<MemoryResetResult> {
+    return this.requireAgent(agentKind).resetMemory(assertCurrent);
   }
 
   async getAgentStatus(

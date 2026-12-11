@@ -260,7 +260,11 @@ it('goes on with credits that the local Codex usage shows once every source is o
   };
   const request = { selection: { type: 'route', id: route.id }, dryRun: true } as const;
 
-  setQuota([spent(sources[0], 86_400_000, 32_884.07), spent(sources[1], 3_600_000, 0)]);
+  setQuota([spent(sources[0], 3_600_000, 32_884.07), spent(sources[1], 86_400_000, 0)]);
+  expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[1] }, why: 'soonest' });
+
+  host.route = { ...host.route, candidates: host.route.candidates.map(candidate =>
+    candidate.providerId === sources[0] ? { ...candidate, allowCredits: true } : candidate) };
   expect(await resolver.resolve(request)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'creditsFallback' });
 
   setQuota([spent(sources[0], 86_400_000, 0), spent(sources[1], 3_600_000, 0)]);
@@ -348,15 +352,20 @@ it('marks only local subscription accounts that still have credits, never a merg
     ...route,
     id: 'flat-credits-test',
     parent: { id: 'source-route', name: 'OpenAI' },
-    candidates: host.accounts.map(({ id: accountId }) => ({ agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt-6' })),
+    candidates: host.accounts.map(({ id: accountId }) => ({
+      agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt-6', allowCredits: true,
+    })),
   };
   const facts = await resolver.candidateFacts(host.route);
   expect(facts.map((fact) => fact.credits ?? false)).toEqual([false, true, false]);
 
-  const whole = { ...route, id: 'whole-provider-credits', candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6' }] };
-  expect((await resolver.candidateFacts(whole))[0].credits).toBe(true);
-  host.creditAccounts = new Set(['openai:paid']);
+  const whole: ModelGroupRoute = { ...route, id: 'whole-provider-credits',
+    candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6' }] };
   expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  whole.candidates[0].allowCredits = true;
+  expect((await resolver.candidateFacts(whole))[0].credits).toBeUndefined();
+  host.accounts = [host.accounts[1]];
+  expect((await resolver.candidateFacts(whole))[0].credits).toBe(true);
 });
 
 it('skips cooling flat local accounts and treats credits-only custom-route pools as limited', async () => {

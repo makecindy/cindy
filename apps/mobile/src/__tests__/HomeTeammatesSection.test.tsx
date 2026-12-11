@@ -129,8 +129,9 @@ vi.mock('@/session/TeammateList', () => ({
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({
   owner: 'owner', teammatesCollapsed: h.collapsed, showCollapsedTeammateAvatars: h.showAvatars, lastTeammate: null,
   setTeammatesCollapsed: h.setTeammatesCollapsed, openTeammate: h.openTeammate, openCreatedTeammate: async () => {} }) }));
-import { wallpaperReadingFill } from '@/theme/wallpaper';
+import { wallpaperRaisedFill, wallpaperReadingFill } from '@/theme/wallpaper';
 import { palettes } from '@/theme/tokens';
+import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
 import { HomeTeammatesSection } from '../session/HomeTeammatesSection';
 import { getHomeViewSession } from '../session/homeViewSession';
 import { CONNECTION_NOTICE_DELAY_MS } from '../components/connectionNoticeDelay';
@@ -590,4 +591,56 @@ it('restores a personally hidden group from the home companions section', async 
   expect(h.restoreHiddenGroup).toHaveBeenCalledWith('hidden-group', 3, expect.any(String));
   expect(groups.refresh).toHaveBeenCalledOnce();
   expect(sheet.textContent).toContain('groupChat.hiddenGroups.empty');
+});
+
+it.each(['light', 'dark'] as const)('highlights only the active companion or group cell in the icon strip in %s mode', async mode => {
+  h.mode = mode;
+  const group = { ...item, key: 'host:group', chatUnread: { count: 1, threadCount: 1, mentioned: true, threadMentioned: true },
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team' } } };
+  groups.items = [group];
+  for (const selectedWallpaper of ['none', 'custom'] as const) {
+    h.selected = selectedWallpaper;
+    const expectedActive = selectedWallpaper === 'none'
+      ? palettes[mode].surfaceChip
+      : wallpaperRaisedFill(palettes[mode].surfaceChip, mode, { visibility: 100, blur: 0 });
+    const expectedInactive = selectedWallpaper === 'none'
+      ? null
+      : wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 });
+
+    await act(async () => root.render(
+      el(selection.Provider, { value: h.selected },
+        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', botId: 'bot', sessionId: 'bot-session' } },
+          el(HomeTeammatesSection, {
+            context: { navigation: null, route: null, shared: { roster, groups } } as any,
+            active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',
+            showCollapsedAvatars: h.showAvatars, showFooter: false,
+            runDisclosure: (apply: () => void) => apply(), prepareDisclosure: () => {},
+          }),
+        ),
+      ),
+    ));
+    expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('data-fill')).toBe(expectedActive);
+    const groupCell = () => byId('home.teammatesStrip.group.host.group')!;
+    const groupDot = () => groupCell().querySelector('[data-testid="teammate.status.unread"]')!;
+    expect(groupCell().getAttribute('data-fill')).toBe(expectedInactive);
+    expect(groupDot().getAttribute('data-fill')).toBe(palettes[mode].surface);
+
+    await act(async () => root.render(
+      el(selection.Provider, { value: h.selected },
+        el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'group' } },
+          el(HomeTeammatesSection, {
+            context: { navigation: null, route: null, shared: { roster, groups } } as any,
+            active: true, refreshKey: 0, visible: true, query: '', viewMode: 'icons',
+            showCollapsedAvatars: h.showAvatars, showFooter: false,
+            runDisclosure: (apply: () => void) => apply(), prepareDisclosure: () => {},
+          }),
+        ),
+      ),
+    ));
+    expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('data-fill')).toBe(expectedInactive);
+    expect(groupCell().getAttribute('data-fill')).toBe(expectedActive);
+    expect(groupCell().getAttribute('aria-label')).toContain('groupChat.thread.mentioned');
+    expect(groupDot().getAttribute('data-fill')).toBe(expectedActive);
+    expect(groupDot().firstElementChild?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
+  }
 });
