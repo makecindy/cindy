@@ -13,6 +13,7 @@ import {
   type RecordCapacityTurnInput,
   type SubscriptionCapacityEstimate,
   type SubscriptionCapacityFile,
+  type SubscriptionCapacityPendingCut,
   type SubscriptionCapacityPoolRecord,
 } from '@cindy/maker-shared/subscription-capacity';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
@@ -274,6 +275,11 @@ function didRecordChange(
     prev.active.lastUsedPercent !== next.active.lastUsedPercent ||
     prev.active.resetsAtMs !== next.active.resetsAtMs ||
     prev.active.segmentTurns !== next.active.segmentTurns ||
-    !prev.active.pendingCut !== !next.active.pendingCut
+    pendingCutIdentity(prev.active.pendingCut) !== pendingCutIdentity(next.active.pendingCut)
   );
+}
+
+function pendingCutIdentity(cut: SubscriptionCapacityPendingCut | undefined): string {
+  if (!cut) return '';
+  return [cut.atMs, cut.usedPercent, cut.turnTrackerId ?? '', cut.discard ? 'discard' : 'sample', cut.segmentTurns].join('|');
 }

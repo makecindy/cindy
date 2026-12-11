@@ -529,6 +529,24 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     finishSlow?.();
   });
 
+  it('saves the discard-only reading that replaces a frozen one when the app relaunches mid-turn at an unchanged reading', () => {
+    const fileFor = () => path.join(tmpDir, 'relaunch-discard.json');
+    const store = new SubscriptionCapacityStore(fileFor, 0);
+    const now = Date.UTC(2026, 11, 4, 9);
+    const window = { accountScopeKey: 'anthropic:work', poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: 10_080, resetsAtMs: now + 5 * 86_400_000, percentPrecision: 'integer' as const };
+    store.observeQuota({ ...window, usedPercent: 12, atMs: now, localTurnTrackerId: 'launch-a' });
+    store.recordTurn({ ...window, usd: 100, tokens: 200_000, cacheReadTokens: 0, atMs: now + 100_000, spanStartMs: now + 50_000 });
+    store.observeQuota({ ...window, usedPercent: 22, atMs: now + 200_000, localTurnTrackerId: 'launch-a', localTurnInFlight: true, localTurnsUnbookedSinceMs: now + 150_000 });
+    store.flush();
+    expect(new SubscriptionCapacityStore(fileFor).readPoolRecords('anthropic:work')[0]?.active?.pendingCut).toMatchObject({ turnTrackerId: 'launch-a', usedPercent: 22 });
+
+    store.observeQuota({ ...window, usedPercent: 22, atMs: now + 300_000, localTurnTrackerId: 'launch-b', localTurnInFlight: true, localTurnsUnbookedSinceMs: now + 250_000 });
+    store.flush();
+    const restored = new SubscriptionCapacityStore(fileFor).readPoolRecords('anthropic:work')[0];
+    expect(restored?.samples).toEqual([]);
+    expect(restored?.active?.pendingCut).toMatchObject({ turnTrackerId: 'launch-b', discard: true, atMs: now + 300_000 });
+  });
+
   it('books a Codex turn to an account placed in another provider while the built-in route is off', () => {
     const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'placed-codex.json'), 0);
     const now = Date.UTC(2026, 11, 4, 12);
