@@ -2316,6 +2316,7 @@ export function buildMessageStreamRenderProjection({
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: isEphemeralHistoryRow,
+        placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
@@ -6192,7 +6193,7 @@ export function MessageStream({
         <>
           <div className="relative h-full w-full">
             {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} onAskInSideChat={onAskInSideChat} />
+              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} dismissOnCopy onAskInSideChat={onAskInSideChat} />
             ) : null}
             <div
               ref={scrollRef}

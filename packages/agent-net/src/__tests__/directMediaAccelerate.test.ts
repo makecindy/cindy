@@ -509,6 +509,37 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
     ]);
   });
 
+  it('passes standalone ArrayBuffer chunks directly to fetch without copying while slicing subarray views safely', async () => {
+    const receivedBodies: Array<{ kind: 'primary' | 'accelerate'; body: unknown }> = [];
+    let failPrimary = true;
+    const f = createPortableAccelerateFixture({
+      onStorage: (kind, _url, init) => {
+        receivedBodies.push({ kind, body: init.body });
+        if (kind === 'primary' && failPrimary) {
+          failPrimary = false;
+          return new Response('ServiceUnavailable', { status: 503 });
+        }
+        return undefined;
+      },
+    });
+    const created = await f.api.createMedia('peer', 9);
+    const standalone = new Uint8Array([104, 101, 108, 108, 111]);
+    await expect(f.api.putMediaChunk(created.id, 0, standalone)).resolves.toEqual({ received: 5, complete: false });
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[0]!.body).toBe(standalone);
+    expect(receivedBodies[1]!.body).toBe(standalone);
+
+    const backing = new Uint8Array([0, 0, 119, 111, 114, 108, 0, 0]);
+    const view = backing.subarray(2, 6);
+    await expect(f.api.putMediaChunk(created.id, 5, view)).resolves.toEqual({ received: 9, complete: true });
+    const thirdBody = receivedBodies[2]!.body as Uint8Array;
+    expect(thirdBody).not.toBe(view);
+    expect(thirdBody.byteOffset).toBe(0);
+    expect(thirdBody.byteLength).toBe(4);
+    expect(thirdBody.buffer.byteLength).toBe(4);
+    expect(f.stored.get('obj-1')?.toString('utf8')).toBe('helloworl');
+  });
+
   it('uses accelerate on packet 1 for mobile upload and download when server hints preferAccelerate, returns to primary when hint clears, and suppresses broken accelerate', async () => {
     let now = 500_000;
     let preferHint = true;

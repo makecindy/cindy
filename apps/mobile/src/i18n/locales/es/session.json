@@ -64,7 +64,48 @@
     },
     "urlPlaceholder": "Enlace de PR de GitHub o MR de GitLab",
     "moveUp": "Mover arriba",
-    "strip": "PR vinculados a esta tarea"
+    "strip": "PR vinculados a esta tarea",
+    "capsule": {
+      "short": {
+        "failed": "Comprobaciones fallidas",
+        "conflict": "Tiene conflictos",
+        "pending": "Comprobando",
+        "passed": "Comprobaciones correctas",
+        "open": "Abierto",
+        "draft": "Borrador",
+        "unavailable": "Estado sin cargar",
+        "merged": "Fusionado",
+        "closed": "Cerrado"
+      },
+      "pendingProgress": "Comprobaciones {{completed}}/{{total}}",
+      "all": {
+        "failed": "Todas con errores",
+        "conflict": "Todos con conflictos",
+        "pending": "Comprobando",
+        "passed": "Todas correctas",
+        "open": "Todos abiertos",
+        "draft": "Todos borradores",
+        "unavailable": "El estado aún no se ha cargado",
+        "merged": "Todos fusionados",
+        "closed": "Todos cerrados"
+      },
+      "count": {
+        "failed": "{{count}} con errores",
+        "conflict": "{{count}} con conflictos",
+        "pending": "{{count}} comprobando",
+        "passed": "{{count}} correctas",
+        "open": "{{count}} abiertos",
+        "draft": "{{count}} borradores",
+        "unavailable": "{{count}} sin estado",
+        "merged": "{{count}} fusionados",
+        "closed": "{{count}} cerrados"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_many": "{{count}} PR, {{summary}}",
+      "expandHint": "Expande las tarjetas de PR",
+      "collapse": "Contraer tarjetas de PR"
+    }
   },
   "paneResize": {
     "label": "Ancho de columna",
@@ -567,6 +608,9 @@
     "removeRecentDirConfirm": "¿Quitar «{{name}}» de la lista de carpetas recientes de este equipo? No se eliminarán tareas ni archivos.",
     "removeRecentDirAction": "Quitar",
     "removeRecentDirFailed": "No se pudo quitar la carpeta reciente",
+    "projectListIncomplete": "Es posible que la lista de proyectos esté incompleta",
+    "projectListRetry": "Reintentar",
+    "projectListRetryLabel": "Volver a cargar la lista de proyectos",
     "recentDirRemoved": "Quitada de carpetas recientes"
   },
   "menu": {
@@ -787,6 +831,7 @@
     "legacyPlanRecovery": "Esta computadora no puede restaurar mensajes guardados en el modo Plan. Desactiva el modo Plan o actualiza Cindy en la computadora y vuelve a intentarlo.",
     "creationRecoveryRequired": "Vuelve a intentar crear esta tarea antes de eliminar su primer mensaje. Ese mensaje guarda los detalles de recuperación de tus mensajes posteriores.",
     "confirmationRequired": "Esta computadora no puede confirmar si se recibió el mensaje. Revisa su historial o actualiza Cindy antes de volver a intentarlo.",
+    "maintenanceRetry": "El equipo se está preparando para el mantenimiento. Se ha conservado tu borrador. Vuelve a intentarlo más tarde.",
     "profileInUseByDesktop": "La aplicación de escritorio de Cindy, que se está ejecutando por su cuenta, está usando estos datos. Ciérrala y vuelve a enviar.",
     "taskInactive": "Esta tarea no puede recibir mensajes en este momento.",
     "inputNotSupported": "Este ordenador no permite enviar este tipo de mensaje a la tarea.",

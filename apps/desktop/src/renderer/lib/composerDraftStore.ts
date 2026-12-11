@@ -229,7 +229,10 @@ function draftKey(sessionId: string): string {
 export function setComposerDraftOwner(ownerId: string | null): void {
   const ownerChanged = activeDataOwnerId !== ownerId;
   if (ownerChanged) {
+    syncBridge.stageConfirmedImeText({ captured: true });
     pendingDraftAttachments.clear();
+    activeHydrationPromise = null;
+    activeHydrationPrefix = null;
     setBotGroupThreadAttachmentUrls([]);
     for (const timer of persistTimers.values()) clearTimeout(timer);
     persistTimers.clear();
@@ -243,6 +246,8 @@ export function setComposerDraftOwner(ownerId: string | null): void {
 
 const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
 const hydratedOwnerPrefixes = new Set<string>();
+let activeHydrationPromise: Promise<void> | null = null;
+let activeHydrationPrefix: string | null = null;
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
@@ -317,6 +322,10 @@ const syncBridge = createComposerDraftSyncBridge({
     if (update.op === 'clear') {
       cancelPendingDraftAttachments(localKey);
       cancelPersistDraft(key);
+      const hadContent = Boolean(
+        (existing?.text && tiptapDocHasContent(existing.text)) ||
+        (existing?.attachments.length ?? 0) > 0,
+      );
       const next: ComposerDraft = {
         ...(existing ?? { text: null, attachments: [] }),
         text: null,
@@ -324,9 +333,9 @@ const syncBridge = createComposerDraftSyncBridge({
       };
       if (draftHasContent(next)) {
         drafts.set(key, next);
-        notifyDraftListeners(key, 'host-sync');
+        if (hadContent) notifyDraftListeners(key, 'host-sync');
       } else {
-        if ((listeners.get(key)?.size ?? 0) > 0) {
+        if (hadContent && (listeners.get(key)?.size ?? 0) > 0) {
           drafts.set(key, next);
           notifyDraftListeners(key, 'host-sync');
         }
@@ -370,7 +379,7 @@ const syncBridge = createComposerDraftSyncBridge({
       drafts.set(key, nextDraft);
       notifyDraftListeners(key, 'host-sync');
     } else {
-      if ((listeners.get(key)?.size ?? 0) > 0) {
+      if (existing && (listeners.get(key)?.size ?? 0) > 0) {
         drafts.set(key, nextDraft);
         notifyDraftListeners(key, 'host-sync');
       }
@@ -418,8 +427,14 @@ export function watchRemoteComposerDraft(deviceId: string, sessionKey: string): 
   return syncBridge.watchRemoteDraft(deviceId, sessionKey);
 }
 
-export function setComposerDraftImeComposing(active: boolean, sessionId?: string | null): void {
-  syncBridge.setImeComposing(active, sessionId);
+export function setComposerDraftImeComposing(
+  active: boolean,
+  sessionId?: string | null,
+  endReason?: 'confirmed' | 'cancelled',
+  confirmedText?: JSONContent | null,
+  token?: object,
+): void {
+  syncBridge.setImeComposing(active, sessionId, endReason, confirmedText, token);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
@@ -448,7 +463,10 @@ function hydratePersistedDrafts(): void {
   if (!activeDataOwnerId) return;
   const prefix = ownerPrefix();
   if (isHostComposerDraftBridgeAvailable()) {
-    void syncBridge.hydrateOwner(activeDataOwnerId, prefix);
+    if (activeHydrationPrefix !== prefix || !activeHydrationPromise) {
+      activeHydrationPrefix = prefix;
+      activeHydrationPromise = syncBridge.hydrateOwner(activeDataOwnerId, prefix).catch(() => {});
+    }
     return;
   }
   if (hydratedOwnerPrefixes.has(prefix)) return;
@@ -459,8 +477,19 @@ function hydratePersistedDrafts(): void {
     if (drafts.has(key)) continue;
     drafts.set(key, { text, attachments: [] });
     persistedTextSnapshots.set(key, JSON.stringify(text));
-    notifyDraftListeners(key);
+    notifyDraftListeners(key, 'storage-sync');
     recomputeDraftPresence(sessionId, key);
+  }
+}
+
+export async function waitForComposerDraftHydration(): Promise<void> {
+  if (!activeDataOwnerId) return;
+  const prefix = ownerPrefix();
+  if (activeHydrationPrefix !== prefix || !activeHydrationPromise) {
+    hydratePersistedDrafts();
+  }
+  if (activeHydrationPrefix === prefix && activeHydrationPromise) {
+    await activeHydrationPromise;
   }
 }
 
@@ -504,7 +533,7 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   cancelPersistDraft(key);
   if (current === serialized) return;
   drafts.set(key, { ...(existing ?? { attachments: [] }), text: incoming });
-  notifyDraftListeners(key);
+  notifyDraftListeners(key, 'storage-sync');
   recomputeDraftPresence(change.sessionId, key);
 }
 
@@ -593,7 +622,7 @@ export function flushComposerDraftPersistence(): void {
 }
 
 type DraftListener = () => void;
-type DraftChangeSource = 'local' | 'host-sync';
+export type DraftChangeSource = 'local' | 'host-sync' | 'storage-sync' | 'clear';
 type DraftChangeListener = (source: DraftChangeSource) => void;
 const listeners = new Map<string, Set<DraftChangeListener>>();
 
@@ -785,6 +814,10 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
+  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
+      JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
+    syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
+  }
   drafts.set(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
     ? { ...nextDraft, builtInSkillIntent: intent }
     : nextDraft);
@@ -848,7 +881,7 @@ export function clearDraftAndNotify(
     drafts.set(key, { text: null, attachments: [] });
     for (const fn of set) {
       try {
-        fn('local');
+        fn('clear');
       } catch (err) {
         log.warn('clearDraftAndNotify listener threw:', err);
       }
@@ -900,7 +933,14 @@ export function trackPendingDraftAttachment(sessionId: string) {
   };
 }
 
-function cancelPendingDraftAttachments(sessionId: string): void {
+export function hasPendingDraftAttachments(sessionId: string): boolean {
+  for (const pending of pendingDraftAttachments) {
+    if (pending.sessionId === sessionId) return true;
+  }
+  return false;
+}
+
+export function cancelPendingDraftAttachments(sessionId: string): void {
   for (const pending of pendingDraftAttachments) {
     if (pending.sessionId === sessionId) pendingDraftAttachments.delete(pending);
   }
@@ -1290,6 +1330,8 @@ export function appendBrowserCommentToDraft(
 export function resetComposerDraftSyncForTest(): void {
   syncBridge.resetForTest();
   hydratedOwnerPrefixes.clear();
+  activeHydrationPromise = null;
+  activeHydrationPrefix = null;
   persistedTextSnapshots.clear();
   for (const timer of persistTimers.values()) clearTimeout(timer);
   persistTimers.clear();

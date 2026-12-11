@@ -72,6 +72,7 @@ async function setupHostFixture(t: test.TestContext, options: {
       listActiveSessions: () => [],
       isProfileHeld: () => held !== null,
       restoreManagedWorktree: async () => assert.fail('unexpected managed worktree restoration'),
+      ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
       log: { debug() {}, info() {}, warn() {} },
     });
     const createdSessions: Array<{ id: string; workingDir: string }> = [];
@@ -128,6 +129,7 @@ async function setupHostFixture(t: test.TestContext, options: {
       scriptBroker: { call: async () => ({}) },
       restoreArchivedSessionForSend: async () => {},
       getManagedWorktreeReadinessForSession: async () => assert.fail('unexpected managed worktree readiness check'),
+      ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
       createMessage: async () => ({} as never),
       rewindPersistedUserMessageAfterClear: async () => {},
       touchUserSendInDb: async () => {},
@@ -388,6 +390,7 @@ test('Host wakes bound session in fallback without mkdir when pre-run hook exits
     scriptBroker: { call: async () => ({}) },
     restoreArchivedSessionForSend: async () => {},
     getManagedWorktreeReadinessForSession: async () => assert.fail('unexpected managed worktree readiness check'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     createMessage: async () => ({} as never),
     rewindPersistedUserMessageAfterClear: async () => {},
     touchUserSendInDb: async () => {},
@@ -498,6 +501,7 @@ test('Host real createInputQueue assembly recovers missing non-managed dir on fr
     scriptBroker: { call: async () => ({}) },
     restoreArchivedSessionForSend: async () => {},
     getManagedWorktreeReadinessForSession: async () => assert.fail('unexpected managed worktree readiness check'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     createMessage: async () => ({} as never),
     rewindPersistedUserMessageAfterClear: async () => {},
     touchUserSendInDb: async () => {},
@@ -664,6 +668,7 @@ test('Host decouples cwd-independent PR gate hooks from missing bound workdirs w
     scriptBroker: { call: async () => ({}) },
     restoreArchivedSessionForSend: async () => {},
     getManagedWorktreeReadinessForSession: async () => assert.fail('unexpected managed worktree readiness check'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     createMessage: async () => ({} as never),
     rewindPersistedUserMessageAfterClear: async () => {},
     touchUserSendInDb: async () => {},
@@ -823,6 +828,7 @@ test('Host persists linked worktree markers across restart, retries after profil
     listActiveSessions: () => [],
     isProfileHeld: () => held,
     restoreManagedWorktree: async () => assert.fail('unexpected managed worktree restoration'),
+    ensureAttachedWorktreeReady: async () => ({ status: 'ready' }),
     log: { debug() {}, info() {}, warn() {} },
   });
 

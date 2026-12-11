@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
-import { aggregateTeammateStatus, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { BotGroupSummary } from '../../../shared/botGroupChat';
-import { useBotNestedTasksMap, useGroupNestedTasksMap, type BotWorkspaceTasksSummary, type SidebarPartnerDescriptor } from './useBotWorkspaceData';
+import { useBotNestedTasksMap, useGroupNestedTasksMap, type SidebarPartnerDescriptor } from './useBotWorkspaceData';
 
 export function useCompanionNestedTasks(
   partners: readonly SidebarPartnerDescriptor[],
@@ -21,18 +20,4 @@ export function useCompanionNestedTasks(
   }, [nestedTasksByGroup]);
   const nestedTasksByPartner = useBotNestedTasksMap(partners, groupOwnedSessionKeys);
   return { nestedTasksByGroup, nestedTasksByPartner };
-}
-
-export function mergeWithNestedStatus(
-  base: TeammateStatus,
-  summary?: BotWorkspaceTasksSummary,
-): TeammateStatus {
-  if (!summary || summary.sidebarTasks.length === 0) return base;
-  const taskStatuses: TeammateStatus[] = [];
-  if (summary.errorCount > 0) taskStatuses.push('error');
-  if (summary.awaitingCount > 0) taskStatuses.push('awaiting');
-  if (summary.workingCount > 0) taskStatuses.push('running');
-  if (summary.unreadDoneCount > 0) taskStatuses.push('done');
-  if (taskStatuses.length === 0) return base;
-  return aggregateTeammateStatus([base, ...taskStatuses]);
 }

@@ -85,6 +85,7 @@
   "connecting": "Conectando…",
   "reconnecting": "Reconectando…",
   "connectionTimeout": "O tempo de conexão esgotou. Verifique sua rede e se o computador está online e reconecte.",
+  "lockScreenServiceRequired": "O computador com Windows está bloqueado e “Controle da tela de bloqueio” não está ativo (é preciso autorizar novamente após atualizar ou reiniciar o Cindy). Desbloqueie o computador primeiro, autorize novamente “Controle da tela de bloqueio” no Cindy em “Configurações → Conexão remota → Área de trabalho remota” e reconecte.",
   "screenNotRunning": "O dispositivo está desligado. Inicie-o no computador e reconecte.",
   "liveScreenTitle": "Tela do dispositivo",
   "liveScreenConnecting": "Conectando à tela do dispositivo…",

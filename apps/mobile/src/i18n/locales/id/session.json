@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "Tautan GitHub PR atau GitLab MR",
     "moveUp": "Naikkan",
-    "strip": "PR yang terhubung ke tugas ini"
+    "strip": "PR yang terhubung ke tugas ini",
+    "capsule": {
+      "short": {
+        "failed": "Pemeriksaan gagal",
+        "conflict": "Ada konflik",
+        "pending": "Sedang diperiksa",
+        "passed": "Pemeriksaan lulus",
+        "open": "Terbuka",
+        "draft": "Draf",
+        "unavailable": "Status belum dimuat",
+        "merged": "Sudah di-merge",
+        "closed": "Ditutup"
+      },
+      "pendingProgress": "Pemeriksaan {{completed}}/{{total}}",
+      "all": {
+        "failed": "Semua gagal",
+        "conflict": "Semua ada konflik",
+        "pending": "Sedang diperiksa",
+        "passed": "Semua lulus",
+        "open": "Semua terbuka",
+        "draft": "Semua draf",
+        "unavailable": "Status belum dimuat",
+        "merged": "Semua di-merge",
+        "closed": "Semua ditutup"
+      },
+      "count": {
+        "failed": "{{count}} gagal",
+        "conflict": "{{count}} ada konflik",
+        "pending": "{{count}} diperiksa",
+        "passed": "{{count}} lulus",
+        "open": "{{count}} terbuka",
+        "draft": "{{count}} draf",
+        "unavailable": "{{count}} tanpa status",
+        "merged": "{{count}} di-merge",
+        "closed": "{{count}} ditutup"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PR, {{summary}}",
+      "expandHint": "Buka kartu PR",
+      "collapse": "Ciutkan kartu PR"
+    }
   },
   "paneResize": {
     "label": "Lebar kolom",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "Hapus “{{name}}” dari daftar folder terbaru komputer ini? Tugas dan file yang ada di disk tidak akan dihapus.",
     "removeRecentDirAction": "Hapus",
     "removeRecentDirFailed": "Gagal menghapus folder terbaru",
+    "projectListIncomplete": "Daftar proyek mungkin tidak lengkap",
+    "projectListRetry": "Coba lagi",
+    "projectListRetryLabel": "Muat ulang daftar proyek",
     "recentDirRemoved": "Dihapus dari folder terbaru"
   },
   "menu": {
@@ -782,6 +825,7 @@
     "legacyPlanRecovery": "Komputer ini belum bisa memulihkan pesan tersimpan dalam mode rencana. Matikan mode rencana, atau perbarui Cindy di komputer lalu coba lagi",
     "creationRecoveryRequired": "Coba lagi membuat tugas ini sebelum menghapus pesan pertamanya; pesan itu menyimpan info pemulihan untuk pesan berikutnya.",
     "confirmationRequired": "Komputer ini belum bisa memastikan pesannya diterima. Periksa riwayat pesan, atau perbarui Cindy di komputer lalu coba lagi.",
+    "maintenanceRetry": "Layanan latar belakang Cindy sedang bersiap untuk pemeliharaan. Draf Anda tetap tersimpan. Coba lagi nanti.",
     "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
     "taskInactive": "Tugas ini belum bisa menerima pesan saat ini.",
     "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",

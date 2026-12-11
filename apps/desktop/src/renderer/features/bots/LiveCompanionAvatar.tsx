@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useBotProfiles, useBotUnreadCounts, type BotProfile } from './botStore';
 import { withoutBotHiddenLanes } from './botGroupLane';
@@ -7,7 +7,7 @@ import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots } from './companionCloudPresentation';
 import { useRemoteBots } from './useRemoteBots';
 import { useBotGroupList } from './botGroupStore';
-import { mergeWithNestedStatus, useCompanionNestedTasks } from './useCompanionNestedTasks';
+import { useCompanionNestedTasks } from './useCompanionNestedTasks';
 import { isRemoteBotUnread } from './remoteBotRoster';
 import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
 import {
@@ -81,7 +81,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     const online = remote ? remote.online : true;
     return resolveCompanionCatState({
       hasPendingChoice: remote?.hasPendingChoice,
-      status: mergeWithNestedStatus(status ?? 'idle', nestedSummary),
+      status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary),
       activity: directActivity ?? remote?.teammateActivity,
       workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
       online,
@@ -111,7 +111,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
 
   return resolveCompanionCatState({
     hasPendingChoice: localBot?.hasPendingChoice,
-    status: mergeWithNestedStatus(status ?? 'idle', nestedSummary),
+    status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary),
     activity,
     workingPhase: activity?.workingPhase,
     online: true,

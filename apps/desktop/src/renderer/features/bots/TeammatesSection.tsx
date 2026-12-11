@@ -1,7 +1,7 @@
 import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
-import { aggregateTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { aggregateTeammateStatus, mergeTeammateTaskStatus } from '@cindy/maker-shared/teammate-status';
 import { localTeammateStatus, remoteTeammateStatus, groupTeammateStatus } from './teammateRosterStatus';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
@@ -16,8 +16,8 @@ import {
 } from './BotSidebarNestedTasks';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
 import type { SidebarPartnerDescriptor } from './useBotWorkspaceData';
-import { mergeWithNestedStatus, useCompanionNestedTasks } from './useCompanionNestedTasks';
-import { openBotGlanceTab, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
+import { useCompanionNestedTasks } from './useCompanionNestedTasks';
+import { resetBotGlanceToOverview, useActiveBotGlanceTaskId } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import {
   Check,
   CircleUserRound,
@@ -613,8 +613,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
     ...[...nestedTasksByGroup.values()].flatMap((summary) =>
-      summary.sidebarTasks
-        .filter(({ session }) => !session.pinnedAt)
+      [...summary.allTasks, ...summary.sidebarTasks]
+        .filter(({ session }) => session.status !== 'archived' && session.status !== 'deleted' && !session.pinnedAt)
         .map(({ session }) => `${session.deviceLinkDeviceId ?? ''}:${session.id}`),
     ),
   ])].sort());
@@ -725,25 +725,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const summary = nestedTasksByPartner.get(rowKey);
     return Boolean(summary?.sidebarTasks.some((item) => item.session.id === activeGlanceTaskId));
   };
-  const resetPartnerGlanceToOverview = (identity: {
-    id: string;
-    name: string;
-    templateId?: string;
-    deviceId?: string;
-    deviceName?: string;
-    sessionId?: string | null;
-    avatar?: string | null;
-    avatarColor?: string | null;
-  }) => {
-    if (!identity.sessionId || !activeGlanceTaskId) return;
-    void openBotGlanceTab({
-      sessionId: identity.sessionId,
-      bot: identity,
-      cloudHome: isCloudHomeBot(identity.id),
-      selectedTaskId: null,
-      selectedTaskDeviceId: null,
-      userInitiated: false,
-    });
+  const resetPartnerGlanceToOverview = (sessionId: string | null | undefined) => {
+    if (!sessionId) return;
+    void resetBotGlanceToOverview(sessionId);
   };
   const renderNestedWorkingBadge = (_rowKey: string, fallback: string): ReactNode => fallback;
   const renderNestedToggle = (rowKey: string): ReactNode => {
@@ -936,9 +920,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const hasGroupNested = Boolean(groupSummary && groupSummary.sidebarTasks.length > 0);
     const groupExpanded = isNestedExpanded(groupKey);
     const groupRoute = '/bots/groups/' + encodeURIComponent(group.id);
-    const groupStatus = mergeWithNestedStatus(
+    const groupStatus = mergeTeammateTaskStatus(
       groupTeammateStatus(group, bots, islandActivity, isBotGroupUnread(group)),
       groupSummary,
+      'group',
     );
     return (
       <BotGroupSidebarRow
@@ -996,6 +981,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     return 'deviceId' in bot ? `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}` : `/bots/${encodeURIComponent(bot.id)}`;
   };
   const openLocalBot = (bot: BotProfile) => {
+    resetPartnerGlanceToOverview(canonicalBotSessionId(bot) ?? null);
     const { to, state } = botOpenRoute(bot);
     if (state) navigate(to, { state });
     else navigate(to);
@@ -1152,6 +1138,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       void openTargetInNewWindow(route);
                       return;
                     }
+                    resetPartnerGlanceToOverview(bot.sessionId ?? null);
                     navigate(route);
                   }}
                   onAuxClick={(event) => {
@@ -1340,7 +1327,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   : 'deviceId' in entry.bot ? isRemoteBotUnread(entry.bot) : (unreadByBotId[entry.bot.id] ?? 0) > 0;
               const baseStatus = entry.kind === 'group' ? groupTeammateStatus(entry.group, bots, islandActivity, unread)
                 : entry.kind === 'cindy' ? cindyStatus : statusForBot(entry.bot);
-              const status = mergeWithNestedStatus(baseStatus, nestedSummary);
+              const status = mergeTeammateTaskStatus(baseStatus, nestedSummary, entry.kind === 'group' ? 'group' : 'bot');
               const mentioned = entry.kind === 'group' && unread && entry.group.serverUnread?.mentioned === true;
               const taskHints: string[] = [];
               if (nestedSummary && nestedSummary.inboxCount > 0) {
@@ -1395,22 +1382,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           void openTargetInNewWindow(route);
                           return;
                         }
-                        if (selected && entry.kind !== 'group') {
-                          const targetBot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
-                          if (targetBot) {
-                            const isRemote = 'deviceId' in targetBot;
-                            resetPartnerGlanceToOverview({
-                              id: targetBot.id,
-                              name: isRemote ? targetBot.name : botRosterLabel(targetBot, bots),
-                              templateId: targetBot.templateId,
-                              deviceId: isRemote ? targetBot.deviceId : undefined,
-                              deviceName: isRemote ? targetBot.deviceName : undefined,
-                              sessionId: isRemote ? targetBot.sessionId ?? null : canonicalBotSessionId(targetBot) ?? null,
-                              avatar: targetBot.avatar,
-                              avatarColor: targetBot.avatarColor,
-                            });
-                          }
-                        }
                         if (entry.kind === 'cindy' && currentCindy && !('deviceId' in currentCindy.bot)) {
                           openLocalBot(currentCindy.bot);
                           return;
@@ -1418,6 +1389,12 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         if (entry.kind === 'bot' && !('deviceId' in entry.bot)) {
                           openLocalBot(entry.bot);
                           return;
+                        }
+                        if (entry.kind !== 'group') {
+                          const targetBot = entry.kind === 'cindy' ? currentCindy?.bot : entry.bot;
+                          if (targetBot && 'deviceId' in targetBot) {
+                            resetPartnerGlanceToOverview(targetBot.sessionId ?? null);
+                          }
                         }
                         navigate(route);
                       }}
@@ -1562,7 +1539,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
                     /></>
                   : botListSubtitleText(bot, t('bots.list.startChat'));
-                const cindyRowStatus = mergeWithNestedStatus(
+                const cindyRowStatus = mergeTeammateTaskStatus(
                   cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus,
                   cindyNestedSummary,
                 );
@@ -1613,15 +1590,20 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           void openTargetInNewWindow(currentCindy.route);
                           return;
                         }
-                        if (selected) {
-                          resetPartnerGlanceToOverview(cindyIdentity);
+                        if (local) {
+                          openLocalBot(local);
+                        } else {
+                          resetPartnerGlanceToOverview(cindyIdentity.sessionId);
+                          navigate(currentCindy.route);
                         }
-                        if (local) openLocalBot(local);
-                        else navigate(currentCindy.route);
                       }}
                       onSelect={(option) => {
-                        if ('deviceId' in option.bot) navigate(option.route);
-                        else openLocalBot(option.bot);
+                        if ('deviceId' in option.bot) {
+                          resetPartnerGlanceToOverview(option.bot.sessionId ?? null);
+                          navigate(option.route);
+                        } else {
+                          openLocalBot(option.bot);
+                        }
                       }}
                       onContextMenu={local ? event => {
                         event.preventDefault(); event.stopPropagation();
@@ -1654,7 +1636,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
                 const remoteKey = remoteBotKey(bot);
                 const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
-                const remoteRowStatus = mergeWithNestedStatus(status, remoteNestedSummary);
+                const remoteRowStatus = mergeTeammateTaskStatus(status, remoteNestedSummary);
                 const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
                 const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
                 const remoteTimestampText = formatBotListTimestamp(bot.activityAt, now, t);
@@ -1692,9 +1674,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                             void openTargetInNewWindow(route);
                             return;
                           }
-                          if (selected) {
-                            resetPartnerGlanceToOverview(remoteIdentity);
-                          }
+                          resetPartnerGlanceToOverview(remoteIdentity.sessionId);
                           navigate(route);
                         }}
                         onAuxClick={(event) => {
@@ -1764,7 +1744,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               const showRunning = typing && status !== 'awaiting';
               const localRowKey = `local:${bot.id}`;
               const localNestedSummary = nestedTasksByPartner.get(localRowKey);
-              const localRowStatus = mergeWithNestedStatus(status, localNestedSummary);
+              const localRowStatus = mergeTeammateTaskStatus(status, localNestedSummary);
               const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
@@ -1808,9 +1788,6 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         event.preventDefault();
                         void openTargetInNewWindow(`/bots/${encodeURIComponent(bot.id)}`);
                         return;
-                      }
-                      if (selected) {
-                        resetPartnerGlanceToOverview(localIdentity);
                       }
                       openLocalBot(bot);
                     }}
