@@ -4,6 +4,14 @@ import { readFile, rename, rm, stat, open } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
+import {
+  DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS,
+  DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS,
+  DIRECT_UPLOAD_SLOW_FLOOR_BYTES_PER_SEC,
+  DirectMediaRouteState,
+  directUploadPrimaryCutoffMs,
+  isSlowDirectUpload,
+} from '@cindy/agent-net-protocol';
 import { isSharedTaskMediaKey, type AttachmentIntegrity } from '@cindy/device-link';
 
 import { sharedTaskMediaId } from './sharedTaskMediaContext.js';
@@ -12,6 +20,7 @@ import { createLogger } from '../logger.js';
 import { sourceFileReadError, withSourceFileHandleContext } from './sourceFileError';
 import { mimeOf, MIME_BY_EXT } from './mediaMime';
 import { hasAgentNetMediaTarget, isAgentNetMediaReference, openThroughAgentNet, removeThroughAgentNet, uploadThroughAgentNet, captureAgentNetMediaGuard, assertLegacyMediaAllowed } from './agentNetMediaRouting.js';
+export { DirectMediaRouteState } from '@cindy/agent-net-protocol';
 export { mimeOf } from './mediaMime';
 
 export const MAX_MEDIA_BYTES = 2 * 1024 * 1024 * 1024;
@@ -46,6 +55,7 @@ export interface MediaTransferPorts {
   deviceLinkApiFetch: ReturnType<typeof import('./deviceLinkApi.js').createDeviceLinkApi>['deviceLinkApiFetch'];
   officialDeviceLinkApiFetch: ReturnType<typeof import('./deviceLinkApi.js').createDeviceLinkApi>['officialDeviceLinkApiFetch'];
   requireAppCapability: typeof import('../appCapabilities.js').requireAppCapability;
+  mediaRouteForUpload: (sharedTaskId: string | undefined) => DirectMediaRouteState;
 }
 
 export function createMediaTransfer(ports: MediaTransferPorts) {
@@ -78,10 +88,10 @@ async function presignPut(
   size: number,
   ext: string,
   contentType: string,
+  sharedTaskId = sharedTaskMediaId(),
 ): Promise<PresignPutResponse> {
   assertLegacyMediaAllowed();
   requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
-  const sharedTaskId = sharedTaskMediaId();
   const apiFetch = sharedTaskId ? officialDeviceLinkApiFetch : deviceLinkApiFetch;
   return apiFetch<PresignPutResponse>(PRESIGN_PUT_PATH, {
     method: 'POST',
@@ -236,7 +246,10 @@ async function putBytesToOss(
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
       log.warn(`OSS PUT rejected status=${resp.status} host=${host} body=${txt.slice(0, 200)}`);
-      throw new NonRetriableOssPutError(new Error(`OSS PUT 失败 (${resp.status})`), resp.status);
+      throw new NonRetriableOssPutError(
+        Object.assign(new Error(`OSS PUT 失败 (${resp.status})`), { httpStatus: resp.status }),
+        resp.status,
+      );
     }
     try {
       await resp.body?.cancel();
@@ -298,12 +311,37 @@ async function putBytesToOss(
   throw new OssPutNetworkUnavailableError(visibleHints ? `OSS 上传失败（${visibleHints}）` : 'OSS 上传失败');
 }
 
+const PUT_ATTEMPT_CUTOFF_CEILING_MS = 120_000;
+
+function primaryUploadCutoffMs(sizeBytes: number | undefined, reportsProgress: boolean): number {
+  if (reportsProgress) return directUploadPrimaryCutoffMs(sizeBytes ?? 1);
+  if (sizeBytes === undefined) return DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS;
+  const scaled = Math.ceil(Math.max(1, sizeBytes) / DIRECT_UPLOAD_SLOW_FLOOR_BYTES_PER_SEC) * 1000;
+  return Math.max(
+    directUploadPrimaryCutoffMs(sizeBytes),
+    Math.min(PUT_ATTEMPT_CUTOFF_CEILING_MS, scaled),
+  );
+}
+
+function isAccelerateFallbackError(err: unknown): boolean {
+  if (err instanceof OssPutNetworkUnavailableError) return true;
+  return typeof (err as { httpStatus?: unknown } | null | undefined)?.httpStatus === 'number';
+}
+
+interface OssPutRouteOptions {
+  sizeBytes: number;
+  sharedTaskId?: string;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+  reportsProgress?: boolean;
+  setProgressSink?: (sink: ((bytesSent: number) => void) | undefined) => void;
+}
+
 async function putPresignedToOss(
   presigned: Pick<PresignPutResponse, 'putUrl' | 'accelerateUrl'>,
   bodySource: OssPutBodySource,
   contentType: string,
-  signal?: AbortSignal,
-  assertCurrent?: () => void,
+  opts: OssPutRouteOptions,
 ): Promise<void> {
   let accelerateUrl: string | undefined;
   if (typeof presigned.accelerateUrl === 'string' && presigned.accelerateUrl !== presigned.putUrl) {
@@ -314,13 +352,119 @@ async function putPresignedToOss(
       }
     } catch { }
   }
+  if (!accelerateUrl) {
+    await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+    return;
+  }
+
+  const route = ports.mediaRouteForUpload(opts.sharedTaskId);
+  const routeGeneration = route.generation;
+  const updateRoute = (update: () => void) => {
+    if (route.generation === routeGeneration) update();
+  };
+
+  if (route.prefersAccelerate()) {
+    try {
+      await putBytesToOss(accelerateUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+      updateRoute(() => route.noteAccelerateHealthy());
+      return;
+    } catch (err) {
+      if (opts.signal?.aborted || !isAccelerateFallbackError(err)) throw err;
+      updateRoute(() => route.clearAccelerate());
+      opts.assertCurrent?.();
+      log.warn(`OSS PUT preferred accelerate route failed host=${hostOf(accelerateUrl)}; falling back to default host=${hostOf(presigned.putUrl)}`);
+      await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+      updateRoute(() => route.notePrimaryHealthy());
+      log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
+      return;
+    }
+  }
+
+  const probeController = new AbortController();
+  const onParentAbort = () => probeController.abort(opts.signal?.reason);
+  if (opts.signal?.aborted) onParentAbort();
+  else opts.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+  const startedAt = Date.now();
+  const cutoffMs = primaryUploadCutoffMs(opts.sizeBytes, Boolean(opts.reportsProgress));
+  let timedOutByProbe = false;
+  let settled = false;
+  let lastBytesSent = 0;
+  let cutoffTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let slowProbeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const triggerProbeTimeout = () => {
+    if (settled || probeController.signal.aborted) return;
+    timedOutByProbe = true;
+    probeController.abort();
+  };
+
+  if (opts.reportsProgress) {
+    idleTimer = setTimeout(triggerProbeTimeout, cutoffMs);
+    slowProbeTimer = setTimeout(() => {
+      if (settled || probeController.signal.aborted) return;
+      const elapsedMs = Date.now() - startedAt;
+      if (lastBytesSent < opts.sizeBytes && (lastBytesSent === 0 || isSlowDirectUpload(lastBytesSent, elapsedMs))) {
+        triggerProbeTimeout();
+      }
+    }, DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS);
+    opts.setProgressSink?.((bytesSent) => {
+      if (settled || probeController.signal.aborted || !Number.isFinite(bytesSent) || bytesSent <= 0) return;
+      lastBytesSent = bytesSent;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(triggerProbeTimeout, cutoffMs);
+      const elapsedMs = Date.now() - startedAt;
+      if (bytesSent < opts.sizeBytes && elapsedMs >= DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS && isSlowDirectUpload(bytesSent, elapsedMs)) {
+        triggerProbeTimeout();
+      }
+    });
+  } else {
+    cutoffTimer = setTimeout(triggerProbeTimeout, cutoffMs);
+  }
+
+  let primaryFailureKind: 'probe-timeout' | 'network-unavailable' | null = null;
   try {
-    await putBytesToOss(presigned.putUrl, bodySource, contentType, signal, assertCurrent);
+    await putBytesToOss(presigned.putUrl, bodySource, contentType, probeController.signal, opts.assertCurrent);
+    updateRoute(() => route.notePrimaryUploadOutcome(opts.sizeBytes, Math.max(0, Date.now() - startedAt), true));
+    return;
   } catch (err) {
-    if (!accelerateUrl || !(err instanceof OssPutNetworkUnavailableError)) throw err;
-    log.warn(`OSS PUT default route unavailable host=${hostOf(presigned.putUrl)}; retrying via accelerate host=${hostOf(accelerateUrl)}`);
-    await putBytesToOss(accelerateUrl, bodySource, contentType, signal, assertCurrent);
+    if (opts.signal?.aborted) throw new Error('UPLOAD_CANCELLED');
+    if (timedOutByProbe) {
+      primaryFailureKind = 'probe-timeout';
+    } else if (err instanceof OssPutNetworkUnavailableError) {
+      primaryFailureKind = 'network-unavailable';
+    } else {
+      throw err;
+    }
+  } finally {
+    settled = true;
+    clearTimeout(cutoffTimer);
+    clearTimeout(idleTimer);
+    clearTimeout(slowProbeTimer);
+    opts.setProgressSink?.(undefined);
+    opts.signal?.removeEventListener('abort', onParentAbort);
+  }
+
+  opts.assertCurrent?.();
+  log.warn(
+    primaryFailureKind === 'probe-timeout'
+      ? `OSS PUT default route slow host=${hostOf(presigned.putUrl)}; retrying via accelerate host=${hostOf(accelerateUrl)}`
+      : `OSS PUT default route unavailable host=${hostOf(presigned.putUrl)}; retrying via accelerate host=${hostOf(accelerateUrl)}`,
+  );
+  try {
+    await putBytesToOss(accelerateUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+    updateRoute(() => route.preferAccelerate());
     log.info(`OSS PUT recovered via accelerate host=${hostOf(accelerateUrl)}`);
+  } catch (accErr) {
+    if (opts.signal?.aborted || !isAccelerateFallbackError(accErr)) throw accErr;
+    updateRoute(() => route.clearAccelerate());
+    if (primaryFailureKind !== 'probe-timeout') throw accErr;
+    opts.assertCurrent?.();
+    log.warn(`OSS PUT accelerate route failed after slow probe host=${hostOf(accelerateUrl)}; retrying default host=${hostOf(presigned.putUrl)}`);
+    await putBytesToOss(presigned.putUrl, bodySource, contentType, opts.signal, opts.assertCurrent);
+    updateRoute(() => route.notePrimaryHealthy());
+    log.info(`OSS PUT recovered via default host=${hostOf(presigned.putUrl)}`);
   }
 }
 
@@ -377,114 +521,206 @@ async function uploadLocalFile(
       return uploaded;
     } finally { await handle.close(); }
   }
-  const presigned = await abortable(presignPut(size, ext, contentType), opts.signal);
-  const { key } = presigned;
-  let sha256: string;
+  const sharedTaskId = sharedTaskMediaId();
   const sourcesClosed: Promise<void>[] = [];
 
-  try {
-    opts.assertCurrent?.();
-    opts.signal?.throwIfAborted();
-    if (size <= STREAM_THRESHOLD) {
+  if (size <= STREAM_THRESHOLD) {
+    const readController = new AbortController();
+    const onParentAbort = () => readController.abort(opts.signal?.reason);
+    if (opts.signal?.aborted) onParentAbort();
+    else opts.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+    let parallelFailed = false;
+    let presignedKey: string | null = null;
+    let removeScheduled: Promise<void> | null = null;
+    const discardPresigned = (objectKey: string): Promise<void> => {
+      if (!removeScheduled) removeScheduled = removeRemote(objectKey);
+      return removeScheduled;
+    };
+
+    const presignPromise = abortable(presignPut(size, ext, contentType, sharedTaskId), opts.signal).then(
+      (result) => {
+        presignedKey = result.key;
+        if (parallelFailed) void discardPresigned(result.key);
+        return result;
+      },
+      (error) => {
+        readController.abort();
+        throw error;
+      },
+    );
+    const readAndHashPromise = (async (): Promise<{ buf: Buffer; sha256: string }> => {
       let buf: Buffer;
       if (opts.maxBytes !== undefined) {
         const chunks: Buffer[] = [];
         let received = 0;
-        const source = createReadStream(localPath, {
-          end: size,
-          ...(opts.signal ? { signal: opts.signal } : {}),
-        });
+        const source = createReadStream(
+          localPath,
+          opts.signal ? { end: size, signal: readController.signal } : { end: size },
+        );
+        const onReadAbort = () => {
+          source.destroy(new DOMException('aborted', 'AbortError'));
+        };
+        if (readController.signal.aborted) onReadAbort();
+        else readController.signal.addEventListener('abort', onReadAbort, { once: true });
         sourcesClosed.push(new Promise((resolve) => source.once('close', () => resolve())));
-        await withSourceFileHandleContext(localPath, async () => {
-          for await (const chunk of source) {
-            received += chunk.length;
-            if (received > size) throw new Error('REMOTE_FILE_TOO_LARGE');
-            chunks.push(chunk);
-          }
-        });
+        try {
+          await withSourceFileHandleContext(localPath, async () => {
+            for await (const chunk of source) {
+              received += chunk.length;
+              if (received > size) throw new Error('REMOTE_FILE_TOO_LARGE');
+              chunks.push(chunk);
+            }
+          });
+        } finally {
+          readController.signal.removeEventListener('abort', onReadAbort);
+        }
         buf = Buffer.concat(chunks);
       } else {
         buf = await withSourceFileHandleContext(localPath, () =>
-          readFile(localPath, opts.signal ? { signal: opts.signal } : undefined));
+          readFile(localPath, { signal: readController.signal }));
       }
       opts.assertCurrent?.();
       if (buf.byteLength !== size) {
         throw new Error(`文件在上传前发生变化:预期 ${size} 字节,实际 ${buf.byteLength} 字节`);
       }
-      sha256 = createHash('sha256').update(buf).digest('hex');
+      const digest = createHash('sha256').update(buf).digest('hex');
+      return { buf, sha256: digest };
+    })();
+    void presignPromise.catch(() => undefined);
+    void readAndHashPromise.catch(() => undefined);
+
+    let presigned: PresignPutResponse;
+    let prepared: { buf: Buffer; sha256: string };
+    try {
+      [presigned, prepared] = await Promise.all([presignPromise, readAndHashPromise]);
+    } catch (error) {
+      parallelFailed = true;
+      readController.abort();
+      await Promise.all(sourcesClosed);
+      if (presignedKey) {
+        const removing = discardPresigned(presignedKey);
+        if (!opts.signal?.aborted) await removing;
+      } else if (!opts.signal?.aborted) {
+        await abortable(presignPromise, opts.signal).then(
+          (res) => discardPresigned(res.key),
+          () => undefined,
+        ).catch(() => undefined);
+      }
+      if (opts.signal?.aborted) throw new Error('UPLOAD_CANCELLED');
+      throw error;
+    } finally {
+      opts.signal?.removeEventListener('abort', onParentAbort);
+    }
+
+    const { key } = presigned;
+    try {
+      opts.assertCurrent?.();
+      opts.signal?.throwIfAborted();
       await putPresignedToOss(
         presigned,
-        { create: () => exactArrayBuffer(buf) },
+        { create: () => exactArrayBuffer(prepared.buf) },
         contentType,
-        opts.signal,
-        opts.assertCurrent,
+        {
+          sizeBytes: size,
+          sharedTaskId,
+          signal: opts.signal,
+          assertCurrent: opts.assertCurrent,
+        },
       );
       opts.onProgress?.(size);
-    } else {
-      interface StreamAttempt {
-        sent: number;
-        sha256: string;
-        sourceError: unknown;
-        dispose(): void;
-      }
-      const attempts: StreamAttempt[] = [];
-      const bodySource: OssPutBodySource = {
-        create(): ReadableStream {
-          const source = createReadStream(
-            localPath,
-            opts.maxBytes !== undefined ? { end: size } : undefined,
-          );
-          sourcesClosed.push(new Promise((resolve) => source.once('close', () => resolve())));
-          const hasher = createHash('sha256');
-          const current: StreamAttempt = {
-            sent: 0,
-            sha256: '',
-            sourceError: null,
-            dispose() {
-              source.destroy();
-              counter.destroy();
-            },
-          };
-          const counter = new Transform({
-            transform(chunk: Buffer, _enc, cb) {
-              try { opts.assertCurrent?.(); } catch (error) { current.sourceError = error; cb(error as Error); return; }
-              current.sent += chunk.length;
-              if (opts.maxBytes !== undefined && current.sent > size) {
-                const error = new Error('REMOTE_FILE_TOO_LARGE');
-                current.sourceError = error;
-                cb(error);
-                return;
-              }
-              hasher.update(chunk);
-              if (attempts.at(-1) === current) opts.onProgress?.(current.sent);
-              cb(null, chunk);
-            },
-            flush(cb) {
-              current.sha256 = hasher.digest('hex');
-              cb();
-            },
-          });
-          source.on('error', (err) => {
-            const failure = sourceFileReadError(err, localPath);
-            current.sourceError = failure;
-            counter.destroy(failure);
-          });
-          attempts.push(current);
-          return Readable.toWeb(source.pipe(counter)) as unknown as ReadableStream;
-        },
-        localFailure: () => attempts.at(-1)?.sourceError ?? null,
-        dispose: () => attempts.at(-1)?.dispose(),
-      };
-      await putPresignedToOss(presigned, bodySource, contentType, opts.signal, opts.assertCurrent);
-      const uploadedAttempt = attempts.at(-1);
-      if (!uploadedAttempt || uploadedAttempt.sent !== size) {
-        throw new Error(
-          `文件在上传期间发生变化：预期 ${size} 字节，实际 ${uploadedAttempt?.sent ?? 0} 字节`,
-        );
-      }
-      if (!uploadedAttempt.sha256) throw new Error('上传流未读完，无法确认字节摘要');
-      sha256 = uploadedAttempt.sha256;
+      opts.assertCurrent?.();
+      opts.signal?.throwIfAborted();
+    } catch (error) {
+      const removing = discardPresigned(key);
+      await (opts.signal?.aborted ? Promise.all(sourcesClosed) : removing);
+      throw error;
     }
+    log.debug(`uploaded key=${key} size=${size} ct=${contentType} integrity=sha256`);
+    return { key, size, contentType, sha256: prepared.sha256 };
+  }
+
+  const presigned = await abortable(presignPut(size, ext, contentType, sharedTaskId), opts.signal);
+  const { key } = presigned;
+  let sha256: string;
+
+  try {
+    opts.assertCurrent?.();
+    opts.signal?.throwIfAborted();
+    interface StreamAttempt {
+      sent: number;
+      sha256: string;
+      sourceError: unknown;
+      dispose(): void;
+    }
+    const attempts: StreamAttempt[] = [];
+    let progressSink: ((bytesSent: number) => void) | undefined;
+    const bodySource: OssPutBodySource = {
+      create(): ReadableStream {
+        const source = createReadStream(
+          localPath,
+          opts.maxBytes !== undefined ? { end: size } : undefined,
+        );
+        sourcesClosed.push(new Promise((resolve) => source.once('close', () => resolve())));
+        const hasher = createHash('sha256');
+        const current: StreamAttempt = {
+          sent: 0,
+          sha256: '',
+          sourceError: null,
+          dispose() {
+            source.destroy();
+            counter.destroy();
+          },
+        };
+        const counter = new Transform({
+          transform(chunk: Buffer, _enc, cb) {
+            try { opts.assertCurrent?.(); } catch (error) { current.sourceError = error; cb(error as Error); return; }
+            current.sent += chunk.length;
+            if (opts.maxBytes !== undefined && current.sent > size) {
+              const error = new Error('REMOTE_FILE_TOO_LARGE');
+              current.sourceError = error;
+              cb(error);
+              return;
+            }
+            hasher.update(chunk);
+            if (attempts.at(-1) === current) {
+              progressSink?.(current.sent);
+              opts.onProgress?.(current.sent);
+            }
+            cb(null, chunk);
+          },
+          flush(cb) {
+            current.sha256 = hasher.digest('hex');
+            cb();
+          },
+        });
+        source.on('error', (err) => {
+          const failure = sourceFileReadError(err, localPath);
+          current.sourceError = failure;
+          counter.destroy(failure);
+        });
+        attempts.push(current);
+        return Readable.toWeb(source.pipe(counter)) as unknown as ReadableStream;
+      },
+      localFailure: () => attempts.at(-1)?.sourceError ?? null,
+      dispose: () => attempts.at(-1)?.dispose(),
+    };
+    await putPresignedToOss(presigned, bodySource, contentType, {
+      sizeBytes: size,
+      sharedTaskId,
+      signal: opts.signal,
+      assertCurrent: opts.assertCurrent,
+      reportsProgress: true,
+      setProgressSink: (sink) => { progressSink = sink; },
+    });
+    const uploadedAttempt = attempts.at(-1);
+    if (!uploadedAttempt || uploadedAttempt.sent !== size) {
+      throw new Error(
+        `文件在上传期间发生变化：预期 ${size} 字节，实际 ${uploadedAttempt?.sent ?? 0} 字节`,
+      );
+    }
+    if (!uploadedAttempt.sha256) throw new Error('上传流未读完，无法确认字节摘要');
+    sha256 = uploadedAttempt.sha256;
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
   } catch (error) {
@@ -514,16 +750,19 @@ async function uploadBuffer(
     const uploaded = await uploadThroughAgentNet(size, contentType, async (offset, length) => bytes.subarray(offset, offset + length), opts);
     if (!uploaded) throw new Error('AGENT_NET_MEDIA_TARGET_CHANGED'); return uploaded;
   }
-  const presigned = await abortable(presignPut(size, ext, contentType), opts.signal);
+  const sharedTaskId = sharedTaskMediaId();
+  const presigned = await abortable(presignPut(size, ext, contentType, sharedTaskId), opts.signal);
   const { key } = presigned;
-  const ab = bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength,
-  ) as ArrayBuffer;
+  const ab = exactArrayBuffer(bytes);
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   try {
     opts.assertCurrent?.();
-    await putPresignedToOss(presigned, { create: () => ab }, contentType, opts.signal, opts.assertCurrent);
+    await putPresignedToOss(presigned, { create: () => ab }, contentType, {
+      sizeBytes: size,
+      sharedTaskId,
+      signal: opts.signal,
+      assertCurrent: opts.assertCurrent,
+    });
     opts.assertCurrent?.();
     opts.signal?.throwIfAborted();
   } catch (error) {
@@ -536,6 +775,13 @@ async function uploadBuffer(
 }
 
 function exactArrayBuffer(buf: Buffer): ArrayBuffer {
+  if (
+    buf.buffer instanceof ArrayBuffer &&
+    buf.byteOffset === 0 &&
+    buf.byteLength === buf.buffer.byteLength
+  ) {
+    return buf.buffer;
+  }
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
 }
 
@@ -693,6 +939,8 @@ const __testing = {
   MAX_MEDIA_BYTES,
   electronNetPreferredHosts,
   TRANSPORT_PREFERENCE_TTL_MS,
+  exactArrayBuffer,
+  primaryUploadCutoffMs,
 };
 
 return { uploadLocalFile, uploadBuffer, downloadToBuffer, openMediaStream, downloadToFile, removeRemote, __testing };

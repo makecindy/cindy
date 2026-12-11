@@ -10,8 +10,9 @@ vi.mock('../agentNetRuntime.js', () => ({
   agentNetClientForRelay: () => { throw new Error('unexpected device-management runtime'); },
   useDeviceLinkDeviceList: () => {},
 }));
+const ownerScopeState = vi.hoisted(() => ({ owner: 'test-owner' }));
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => { throw new Error('unexpected device-management owner read'); },
+  activeOwnerScopeKey: () => ownerScopeState.owner,
   isAppSessionBoundaryPending: () => { throw new Error('unexpected device-management boundary read'); },
 }));
 vi.mock('../selfHostedRelayConfig.js', () => ({
@@ -63,6 +64,10 @@ import {
   removeRemote,
   __testing,
 } from '../mediaTransfer.desktop.js';
+import {
+  clearDesktopAgentNetMediaRoutes,
+  resetDesktopAgentNetMediaRoutes,
+} from '../agentNetMediaRouteStore.js';
 import { setSelfHostedRelaySource } from '../selfHostedRelayRouting.js';
 import { installAgentNetMediaBackend, type AgentNetMediaBackend } from '../agentNetMediaRouting.js';
 
@@ -86,6 +91,8 @@ function okPut() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  ownerScopeState.owner = 'test-owner';
+  clearDesktopAgentNetMediaRoutes();
   __testing.electronNetPreferredHosts.clear();
   wirePresign();
   renameMock.mockResolvedValue(undefined);
@@ -1139,6 +1146,279 @@ describe('integrity regression coverage', () => {
     await downloadToFile(KEY, '/tmp/final.bin', undefined, onProgress);
 
     expect(onProgress).toHaveBeenCalledWith(bytes.byteLength);
+  });
+});
+
+describe('putPresignedToOss — 慢速探测与 30 分钟加速路由记忆', () => {
+  const PRIMARY_URL = 'https://oss.example/put';
+  const ACCELERATE_URL = 'https://bucket.oss-accelerate.example/put?Signature=ACC';
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    clearDesktopAgentNetMediaRoutes();
+    statMock.mockResolvedValue({ isFile: () => true, size: 100 });
+    readFileMock.mockResolvedValue(Buffer.alloc(100, 7));
+    apiFetch.mockImplementation(async (path: string) => {
+      if (path === PUT_PATH) {
+        return { putUrl: PRIMARY_URL, accelerateUrl: ACCELERATE_URL, key: KEY, expiresAt: 'x' };
+      }
+      if (path === DEL_PATH) return { deleted: true };
+      throw new Error(`unexpected path ${path}`);
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('主路慢速超过阈值后切加速地址并记忆 30 分钟，到期或切号/切网后恢复探测主路', async () => {
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+
+    const first = uploadLocalFile('/fixture/slow-1.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]));
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await expect(first).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL]);
+
+    calledUrls.length = 0;
+    await expect(uploadLocalFile('/fixture/second.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([ACCELERATE_URL]);
+
+    resetDesktopAgentNetMediaRoutes();
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation(async (url: string) => {
+      calledUrls.push(url);
+      return { ok: true, status: 200, text: async () => '' };
+    });
+    await expect(uploadLocalFile('/fixture/after-net-reset.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([PRIMARY_URL]);
+
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    const slowAgain = uploadLocalFile('/fixture/slow-2.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]));
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await expect(slowAgain).resolves.toMatchObject({ key: KEY });
+
+    ownerScopeState.owner = 'owner-b';
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation(async (url: string) => {
+      calledUrls.push(url);
+      return { ok: true, status: 200, text: async () => '' };
+    });
+    await expect(uploadLocalFile('/fixture/owner-b.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([PRIMARY_URL]);
+
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    const thirdSlow = uploadLocalFile('/fixture/slow-3.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]));
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await expect(thirdSlow).resolves.toMatchObject({ key: KEY });
+
+    await vi.advanceTimersByTimeAsync(30 * 60_000 + 1);
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation(async (url: string) => {
+      calledUrls.push(url);
+      return { ok: true, status: 200, text: async () => '' };
+    });
+    await expect(uploadLocalFile('/fixture/after-ttl.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([PRIMARY_URL]);
+  });
+
+  it('记忆走加速时遇到 4xx 拒绝 → 清偏好并回退主路成功，后续不再优先走加速', async () => {
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+    });
+    const warmup = uploadLocalFile('/fixture/warmup.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]));
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await warmup;
+
+    calledUrls.length = 0;
+    undiciFetchMock.mockImplementation(async (url: string) => {
+      calledUrls.push(url);
+      if (url === ACCELERATE_URL) return { ok: false, status: 403, text: async () => '<Error/>' };
+      return { ok: true, status: 200, text: async () => '' };
+    });
+    await expect(uploadLocalFile('/fixture/fallback.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([ACCELERATE_URL, PRIMARY_URL]);
+
+    calledUrls.length = 0;
+    await expect(uploadLocalFile('/fixture/next.png')).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([PRIMARY_URL]);
+  });
+
+  it('主路慢速探测中止后若加速地址失败，仍无超时回退主路完成上传', async () => {
+    let primaryAttempts = 0;
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        primaryAttempts += 1;
+        if (primaryAttempts === 1) {
+          return new Promise((_, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError')),
+            );
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, text: async () => '' });
+      }
+      return Promise.resolve({ ok: false, status: 403, text: async () => '' });
+    });
+
+    const upload = uploadLocalFile('/fixture/slow-then-acc-fail.png');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(__testing.primaryUploadCutoffMs(100, false));
+    await expect(upload).resolves.toMatchObject({ key: KEY });
+    expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL, PRIMARY_URL]);
+  });
+
+  it('超 64 MiB 流式上传在 6 秒慢速探测后切加速并销毁主路流，不将大文件整包读入内存', async () => {
+    const size = __testing.STREAM_THRESHOLD + 1;
+    statMock.mockResolvedValue({ isFile: () => true, size });
+    const chunk = Buffer.alloc(1024 * 1024, 0x33);
+    const opened: Readable[] = [];
+    let attempt = 0;
+    createReadStreamMock.mockImplementation(() => {
+      attempt += 1;
+      const source = attempt === 1
+        ? new Readable({
+          read() {
+            this.push(Buffer.alloc(1024, 0x33));
+          },
+        })
+        : Readable.from(
+          (function* chunks() {
+            for (let offset = 0; offset < __testing.STREAM_THRESHOLD; offset += chunk.length) {
+              yield chunk;
+            }
+            yield Buffer.from([0x44]);
+          })(),
+        );
+      opened.push(source);
+      return source;
+    });
+
+    const calledUrls: string[] = [];
+    undiciFetchMock.mockImplementation((url: string, init: RequestInit) => {
+      calledUrls.push(url);
+      if (url === PRIMARY_URL) {
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        });
+      }
+      return drainingPut(url, init);
+    });
+
+    const upload = uploadLocalFile('/fixture/slow-stream.mp4');
+    await vi.waitFor(() => expect(calledUrls).toEqual([PRIMARY_URL]), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(upload).resolves.toMatchObject({ key: KEY, size });
+    expect(calledUrls).toEqual([PRIMARY_URL, ACCELERATE_URL]);
+    expect(readFileMock).not.toHaveBeenCalled();
+    expect(opened).toHaveLength(2);
+    expect(opened[0]!.destroyed).toBe(true);
+  });
+});
+
+describe('uploadLocalFile — presignPut 与本地读盘并行及 exactArrayBuffer 零拷贝', () => {
+  it('<= 64 MiB 本地文件在 presignPut 返回前即开始读盘，presign 失败时中止并关闭有界读流', async () => {
+    statMock.mockResolvedValue({ isFile: () => true, size: 100 });
+    const presignGate = Promise.withResolvers<{ putUrl: string; key: string; expiresAt: string }>();
+    apiFetch.mockImplementation(async (path: string) => {
+      if (path === PUT_PATH) return presignGate.promise;
+      if (path === DEL_PATH) return { deleted: true };
+      throw new Error(`unexpected path ${path}`);
+    });
+    const readStarted = Promise.withResolvers<void>();
+    readFileMock.mockImplementation(async () => {
+      readStarted.resolve();
+      return Buffer.alloc(100, 9);
+    });
+    okPut();
+
+    const upload = uploadLocalFile('/fixture/parallel.png');
+    await readStarted.promise;
+    expect(readFileMock).toHaveBeenCalledTimes(1);
+    presignGate.resolve({ putUrl: 'https://oss.example/put', key: KEY, expiresAt: 'x' });
+    await expect(upload).resolves.toMatchObject({
+      key: KEY,
+      size: 100,
+      sha256: createHash('sha256').update(Buffer.alloc(100, 9)).digest('hex'),
+    });
+
+    const failPresign = Promise.withResolvers<{ putUrl: string; key: string; expiresAt: string }>();
+    apiFetch.mockImplementation(async (path: string) => {
+      if (path === PUT_PATH) return failPresign.promise;
+      return { deleted: true };
+    });
+    let slowSource!: Readable;
+    createReadStreamMock.mockImplementation(() => {
+      slowSource = new Readable({ read() {} });
+      return slowSource;
+    });
+    const failing = uploadLocalFile('/fixture/abort-read.bin', { maxBytes: 100 });
+    await vi.waitFor(() => expect(createReadStreamMock).toHaveBeenCalledTimes(1));
+    failPresign.reject(new Error('presign down'));
+    await expect(failing).rejects.toThrow('presign down');
+    expect(slowSource.closed || slowSource.destroyed).toBe(true);
+  });
+
+  it('exactArrayBuffer 对完整独占 Buffer 零拷贝直返，对切片视图安全拷贝', () => {
+    const owned = Buffer.alloc(32, 0x5a);
+    expect(__testing.exactArrayBuffer(owned)).toBe(owned.buffer);
+
+    const backing = Buffer.alloc(32, 0x11);
+    backing.fill(0x22, 8, 20);
+    const slice = backing.subarray(8, 20);
+    const copied = __testing.exactArrayBuffer(slice);
+    expect(copied).not.toBe(backing.buffer);
+    expect(copied.byteLength).toBe(12);
+    expect(Buffer.from(copied)).toEqual(Buffer.alloc(12, 0x22));
   });
 });
 

@@ -11,6 +11,7 @@ import {
   OUTBOUND_IMAGE_MAX_EDGE,
   OUTBOUND_IMAGE_MAX_PIXELS,
   OUTBOUND_IMAGE_MIN_SHORT_EDGE,
+  OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES,
   OUTBOUND_IMAGE_RECOMPRESS_MIN_BYTES,
   compressOutboundImage,
   planOutboundImageCompression,
@@ -18,10 +19,20 @@ import {
 } from '../outboundImageCompress';
 
 describe('planOutboundImageCompression', () => {
-  it('png 只降采样(skipWithoutResize),jpeg 按体积决定是否必重编码', () => {
-    expect(planOutboundImageCompression('image/png', 10 * 1024 * 1024)).toEqual({
+  it('png 与 jpeg 按体积门槛决定是否免缩边重编码', () => {
+    expect(
+      planOutboundImageCompression('image/png', OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES + 1),
+    ).toEqual({
+      format: 'png',
+      skipWithoutResize: false,
+      convertOpaquePngToJpeg: true,
+    });
+    expect(
+      planOutboundImageCompression('image/png', OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES),
+    ).toEqual({
       format: 'png',
       skipWithoutResize: true,
+      convertOpaquePngToJpeg: true,
     });
     expect(
       planOutboundImageCompression('image/jpeg', OUTBOUND_IMAGE_RECOMPRESS_MIN_BYTES + 1),
@@ -126,6 +137,67 @@ describe('compressOutboundImage', () => {
     const normalMeta = await sharp(normalOut!.bytes).metadata();
     expect(normalMeta.width).toBe(OUTBOUND_IMAGE_MAX_EDGE);
     expect(normalMeta.height).toBe(1536);
+  });
+
+  it('真实 sharp：无透明通道与全 255 alpha 大 PNG 转 JPEG，含透明像素与小 PNG 保留 PNG，变大时回退', async () => {
+    const makeNoisyPng = async (w: number, h: number, channels: 3 | 4, transparentPixel = false) => {
+      const raw = Buffer.allocUnsafe(w * h * channels);
+      let seed = 0x12345678;
+      for (let i = 0; i < w * h; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const base = i * channels;
+        raw[base] = (seed >>> 24) & 255;
+        raw[base + 1] = (seed >>> 16) & 255;
+        raw[base + 2] = (seed >>> 8) & 255;
+        if (channels === 4) {
+          raw[base + 3] = transparentPixel && i === 0 ? 128 : 255;
+        }
+      }
+      return sharp(raw, { raw: { width: w, height: h, channels } })
+        .png({ compressionLevel: 1 })
+        .toBuffer();
+    };
+
+    const opaqueRgbPng = await makeNoisyPng(420, 420, 3);
+    expect(opaqueRgbPng.byteLength).toBeGreaterThan(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
+    const rgbResult = await compressOutboundImage(opaqueRgbPng, 'image/png');
+    expect(rgbResult).not.toBeNull();
+    expect(rgbResult).toMatchObject({ contentType: 'image/jpeg', ext: 'jpg' });
+    expect(rgbResult!.bytes.byteLength).toBeLessThan(opaqueRgbPng.byteLength);
+    expect((await sharp(rgbResult!.bytes).metadata()).format).toBe('jpeg');
+
+    const opaqueRgbaPng = await makeNoisyPng(420, 420, 4, false);
+    expect(opaqueRgbaPng.byteLength).toBeGreaterThan(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
+    expect((await sharp(opaqueRgbaPng).metadata()).hasAlpha).toBe(true);
+    const rgbaResult = await compressOutboundImage(opaqueRgbaPng, 'image/png');
+    expect(rgbaResult).not.toBeNull();
+    expect(rgbaResult).toMatchObject({ contentType: 'image/jpeg', ext: 'jpg' });
+    expect(rgbaResult!.bytes.byteLength).toBeLessThan(opaqueRgbaPng.byteLength);
+
+    const transparentPng = await makeNoisyPng(420, 420, 4, true);
+    expect(transparentPng.byteLength).toBeGreaterThan(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
+    expect(await compressOutboundImage(transparentPng, 'image/png')).toBeNull();
+
+    const oversizedTransparentPng = await makeNoisyPng(2400, 1200, 4, true);
+    const resizedTransparent = await compressOutboundImage(oversizedTransparentPng, 'image/png');
+    expect(resizedTransparent).not.toBeNull();
+    expect(resizedTransparent).toMatchObject({ contentType: 'image/png', ext: 'png' });
+    const resizedTransparentMeta = await sharp(resizedTransparent!.bytes).metadata();
+    expect(resizedTransparentMeta.format).toBe('png');
+    expect(resizedTransparentMeta.hasAlpha).toBe(true);
+    expect(resizedTransparentMeta.width).toBe(OUTBOUND_IMAGE_MAX_EDGE);
+
+    const smallOpaquePng = await makeNoisyPng(100, 100, 3);
+    expect(smallOpaquePng.byteLength).toBeLessThanOrEqual(OUTBOUND_IMAGE_PNG_TO_JPEG_MIN_BYTES);
+    expect(await compressOutboundImage(smallOpaquePng, 'image/png')).toBeNull();
+
+    const largerOutput = await compressOutboundImage(opaqueRgbPng, 'image/png', {
+      transform: vi.fn<OutboundImageTransform>().mockResolvedValue({
+        bytes: Buffer.alloc(opaqueRgbPng.byteLength + 16, 1),
+        format: 'jpeg',
+      }),
+    });
+    expect(largerOutput).toBeNull();
   });
 });
 

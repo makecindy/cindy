@@ -8,7 +8,13 @@ interface SourceFileAccessRecovery {
   assertCurrent(): void;
   signal?: AbortSignal;
 }
-const recoveryContext = new AsyncLocalStorage<SourceFileAccessRecovery & { attempted: Set<string>; discard: Set<() => void> }>();
+interface SourceFileAccessRecoveryScope extends SourceFileAccessRecovery {
+  attempted: Set<string>;
+  discard: Set<() => void>;
+  selectChain: Promise<void>;
+  selectFailed: boolean;
+}
+const recoveryContext = new AsyncLocalStorage<SourceFileAccessRecoveryScope>();
 
 export function withSourceFileAccessRecovery<T>(recovery: SourceFileAccessRecovery, operation: () => Promise<T>): Promise<T> {
   const discard = new Set<() => void>();
@@ -17,7 +23,9 @@ export function withSourceFileAccessRecovery<T>(recovery: SourceFileAccessRecove
     discard.clear();
   };
   recovery.signal?.addEventListener('abort', discardUploads, { once: true });
-  return recoveryContext.run({ ...recovery, attempted: new Set(), discard }, async () => {
+  return recoveryContext.run(
+    { ...recovery, attempted: new Set(), discard, selectChain: Promise.resolve(), selectFailed: false },
+    async () => {
     try {
       return await operation();
     } catch (error) {
@@ -86,11 +94,12 @@ export function sourceFileAccessTransferOptions(): { assertCurrent?: () => void;
   return scope ? { assertCurrent: scope.assertCurrent, signal: scope.signal } : {};
 }
 
-export function onSourceFileAccessDiscard(cleanup: () => void): void {
+export function onSourceFileAccessDiscard(cleanup: () => void): boolean {
   const scope = recoveryContext.getStore();
-  if (!scope) return;
+  if (!scope) return false;
   if (scope.signal?.aborted) cleanup();
   else scope.discard.add(cleanup);
+  return true;
 }
 
 export function releaseSourceFileAccessUploads(): void {
@@ -110,7 +119,53 @@ async function isSelectedSource(source: string, selected: string): Promise<boole
   }
 }
 
-export async function readWithSourceFileAccessRecovery<T>(source: string, read: () => Promise<T>): Promise<T> {
+async function confirmSourceAccessSerialized(
+  scope: SourceFileAccessRecoveryScope,
+  source: string,
+  originalError: unknown,
+  batchSignal?: AbortSignal,
+): Promise<void> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const previous = scope.selectChain;
+  scope.selectChain = previous.then(() => gate);
+  await previous;
+  try {
+    try {
+      scope.assertCurrent();
+    } catch (assertError) {
+      attachDiagnosticCause(originalError, assertError);
+      throw originalError;
+    }
+    if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
+    if (scope.selectFailed) throw createSourceFileAccessError();
+    if (scope.attempted.has(source)) throw originalError;
+    scope.attempted.add(source);
+    let selected: string | null;
+    try {
+      selected = await scope.selectFile(source);
+    } catch (selectError) {
+      scope.selectFailed = true;
+      throw selectError;
+    }
+    scope.assertCurrent();
+    if (scope.signal?.aborted || batchSignal?.aborted) throw new Error('UPLOAD_CANCELLED');
+    if (!selected || !(await isSelectedSource(source, selected))) {
+      scope.selectFailed = true;
+      throw createSourceFileAccessError();
+    }
+  } finally {
+    release();
+  }
+}
+
+export async function readWithSourceFileAccessRecovery<T>(
+  source: string,
+  read: () => Promise<T>,
+  batchSignal?: AbortSignal,
+): Promise<T> {
   const scope = recoveryContext.getStore();
   scope?.assertCurrent();
   try {
@@ -120,16 +175,7 @@ export async function readWithSourceFileAccessRecovery<T>(source: string, read: 
   } catch (error) {
     if (!scope || !isSourceFileAccessError(error, source)
       || !(process.platform === 'win32' ? path.win32 : path).isAbsolute(source) || scope.attempted.has(source)) throw error;
-    try {
-      scope.assertCurrent();
-    } catch (assertError) {
-      attachDiagnosticCause(error, assertError);
-      throw error;
-    }
-    scope.attempted.add(source);
-    const selected = await scope.selectFile(source);
-    scope.assertCurrent();
-    if (!selected || !await isSelectedSource(source, selected)) throw createSourceFileAccessError();
+    await confirmSourceAccessSerialized(scope, source, error, batchSignal);
     scope.assertCurrent();
     const result = await read();
     scope.assertCurrent();
