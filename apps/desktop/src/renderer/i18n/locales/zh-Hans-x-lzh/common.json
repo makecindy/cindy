@@ -27274,6 +27274,7 @@
       "coveredByMerged": "已在智能供方 {{name}} 中，仅计一次",
       "notConnected": "未连线",
       "remove": "逐出此路",
+      "allowCredits": "额尽则以 credits 续之",
       "useSource": "令此路用 {{name}}",
       "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
       "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",

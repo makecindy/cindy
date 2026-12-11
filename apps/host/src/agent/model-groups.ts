@@ -81,6 +81,7 @@ async function readLocalSubscriptionQuota(
   const ref = resolveSubscriptionPoolProvider(view.id);
   if (ref?.kind !== 'openai' || ref.apiKey) return null;
   const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true });
+  if (!accountId && pool.accounts.length > 1) return null;
   const members = pool.accounts.filter(account => !accountId || account.id === accountId);
   const eligible = members.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
   if (eligible.length === 0 && (pool.configured || accountId)) return { available: false, credits: false };

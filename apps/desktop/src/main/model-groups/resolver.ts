@@ -568,7 +568,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
-      const subscriptionQuota = structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
+      const subscriptionQuota = candidate.allowCredits === true && structurallyAvailable && view && !payAsYouGo && !agentDeviceId && !sshHostId
         ? await deps.localSubscriptionQuota?.(view, candidate.accountId, now, quota, candidate.model)
         : null;
       const available = structurallyAvailable && subscriptionQuota?.available !== false;
@@ -594,7 +594,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        ...(!payAsYouGo && !agentDeviceId && !sshHostId && (subscriptionQuota?.credits === true || accountFact?.credits === true)
+        ...(candidate.allowCredits === true && !payAsYouGo && !agentDeviceId && !sshHostId
+          && (subscriptionQuota?.credits === true || accountFact?.credits === true)
           ? { credits: true as const }
           : {}),
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),

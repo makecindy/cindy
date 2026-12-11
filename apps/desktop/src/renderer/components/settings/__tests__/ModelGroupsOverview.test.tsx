@@ -953,6 +953,26 @@ describe('local subscription accounts that ran out of quota', () => {
     }
   });
 
+  it('uses the same quota tone in the map and in the source row for an account with credits', async () => {
+    const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' });
+    try {
+      const mapBalance = await waitFor(() => {
+        const balance = cell().querySelector('[data-model-group-node-credits]');
+        expect(balance).not.toBeNull();
+        return balance!;
+      });
+      const tone = [...mapBalance.classList].find(className => className.includes('--quota-bar-'));
+      expect(tone).toContain('--quota-bar-warn');
+      fireEvent.click(screen.getByTestId('model-groups-map').querySelector('button[data-model-group-node^="route:"]')!);
+      await waitFor(() => {
+        const rowBalance = document.querySelector('[data-model-group-candidate="0"] [data-source-credits-balance]');
+        expect(rowBalance?.classList.contains(tone!)).toBe(true);
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
   it('greys the source out with the reset time once credits run out', async () => {
     const { cell, cleanup } = await renderSpent({ hasCredits: false, unlimited: false, balance: '0' });
     try {

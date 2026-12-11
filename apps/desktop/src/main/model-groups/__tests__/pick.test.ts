@@ -1407,7 +1407,7 @@ describe('flattened multi-account plugin engine candidates', () => {
 
 describe('subscription accounts that can go on with credits', () => {
   const acct = (accountId: string): ModelGroupRoute['candidates'][number] =>
-    ({ agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt' });
+    ({ agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt', allowCredits: true });
   const api = { agentKind: 'codex', providerId: 'api', model: 'gpt' } as const;
   const creditRoute = (
     strategy: ModelGroupRoute['strategy'],
@@ -1433,6 +1433,16 @@ describe('subscription accounts that can go on with credits', () => {
     const soonest = pick([fact([week(100, 50)]), fact([week(100, 3)]), fact(null, false), payg(false)]);
     expect(soonest.index).toBe(1);
     expect(soonest.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
+  });
+
+  it('treats credits without an opt-in like any other subscription in the original recovery order', () => {
+    const legacy = { ...acct('spent'), allowCredits: undefined };
+    const route = creditRoute('order', [legacy, acct('plain'), acct('later')]);
+    const facts = [spent(1), fact([week(100, 2)]), fact([week(100, 3)])];
+    const result = pickModelGroupCandidate(route, facts, { now: NOW });
+    expect(result.index).toBe(0);
+    expect(result.trace[0]).toMatchObject({ state: 'picked', why: 'soonest' });
+    expect(pickModelGroupCandidate(route, [fact([week(100, 1)]), ...facts.slice(1)], { now: NOW })).toEqual(result);
   });
 
   it('keeps a pay-as-you-go key set as fallback ahead of credits', () => {
@@ -1482,7 +1492,7 @@ describe('subscription accounts that can go on with credits', () => {
     }) as unknown as ProviderView;
     const route = creditRoute('order', [
       acct('plain'), acct('spent'), { ...acct('shared'), agentDeviceId: 'dev-2' },
-      { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt', allowCredits: true },
       { agentKind: 'codex', providerId: 'openai', model: 'gpt', agentDeviceId: 'dev-2' },
     ]);
     const localAccount = vi.fn((_providerId: string, accountId: string) => ({

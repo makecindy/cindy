@@ -27755,6 +27755,7 @@
       "coveredByMerged": "Já faz parte do provedor inteligente {{name}}; conta apenas uma vez",
       "notConnected": "Sem conexão",
       "remove": "Remover desta rota",
+      "allowCredits": "Continuar com créditos quando a cota acabar",
       "useSource": "Permitir que esta rota use {{name}}",
       "sourceOffHint": "Ao desligar, novas tarefas deixam de usá-la. As tarefas que já a usam não são interrompidas e trocam automaticamente para outra fonte a partir da próxima mensagem.",
       "sourceOffHintNoAlternative": "No momento, nenhuma outra fonte pode substituí-la. Ao desligar, as tarefas que a usam continuam com ela por enquanto e trocam automaticamente quando outra fonte estiver disponível; novas tarefas usam o modelo que você escolheu originalmente.",

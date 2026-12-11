@@ -907,7 +907,7 @@ it('shows the quota reset until the subscription recovers', () => {
   const route = { id: 'auto:pool', name: 'Pool', strategy: 'rotate' as const, sources: [source, ready] };
   const reset = Math.floor(Date.now() / 1000) + 3600;
   const time = new Date(reset * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset) => {
+  const renderDetail = (status: 'limited' | 'ready', credits: 'available' | 'unknown' | null = null, resetsAt: number | null = reset, allowCredits?: true) => {
     const bucket = (id: string, usedPercent: number) => ({
       limitId: id, limitName: id, updatedAt: Date.now(), secondary: null, primary: { windowMinutes: 300, usedPercent, resetsAt },
     });
@@ -921,7 +921,8 @@ it('shows the quota reset until the subscription recovers', () => {
       { key: modelGroupSourceKey(source), ...source, label: 'Subscription', usable: true },
       { key: modelGroupSourceKey(ready), ...ready, label: 'Other', usable: true },
     ];
-    return <SourceRouteDetail config={{ routes: [] }} route={route} options={options} save={async () => true} onBack={() => {}} />;
+    return <SourceRouteDetail config={{ routes: [] }} route={{ ...route, sources: [{ ...source, allowCredits }, ready] }}
+      options={options} save={async () => true} onBack={() => {}} />;
   };
   const shown = new RegExp(`${time}$`);
   const member = () => view.container.querySelector('[data-source-route-member="0"]')!;
@@ -929,8 +930,15 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(screen.getByText(shown)).toBeTruthy();
   view.rerender(renderDetail('ready'));
   expect(screen.queryByText(shown)).toBeNull();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  view.rerender(renderDetail('ready', 'available'));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'available'));
   expect(screen.queryByText(shown)).toBeNull();
+  expect(member().className).toContain('opacity-60');
+  view.rerender(renderDetail('limited', 'available', reset, true));
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
   expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
   expect(screen.getByText(shown)).toBeTruthy();

@@ -490,6 +490,7 @@ test('Host smart routing uses a local subscription with credits after sources wi
   const route = {
     id: ROUTE_ID, name: 'Fixture route', strategy: 'order', candidates: providers.map(provider => ({
       agentKind: 'codex', providerId: provider.id, model: 'fixture/first', off: false,
+      ...(provider.id === 'openai' ? { allowCredits: true as const } : {}),
     })),
   };
   h.groups.handlers.set({ routes: [route] });
@@ -499,6 +500,13 @@ test('Host smart routing uses a local subscription with credits after sources wi
   if (normal.outcome === 'routed') assert.equal(normal.route.providerId, 'xd', JSON.stringify(normal.trace));
 
   route.candidates[1].off = true;
+  h.groups.handlers.set({ routes: [{ ...route, candidates: route.candidates.map(candidate => ({
+    ...candidate, allowCredits: undefined,
+  })) }] });
+  const withoutOptIn = await h.groups.handlers.resolve(req);
+  assert.equal(withoutOptIn.outcome, 'routed');
+  if (withoutOptIn.outcome === 'routed') assert.equal(withoutOptIn.why, 'only');
+
   h.groups.handlers.set({ routes: [route] });
   const fallback = await h.groups.handlers.resolve(req);
   assert.equal(fallback.outcome, 'routed');
@@ -530,6 +538,7 @@ test('Host smart routing reads the quota of the model it would run, not the gene
   h.groups.handlers.set({ routes: [{
     id: ROUTE_ID, name: 'Fixture route', strategy: 'order', candidates: providers.map(provider => ({
       agentKind: 'codex', providerId: provider.id, model: 'fixture/spark', off: false,
+      ...(provider.id === 'openai' ? { allowCredits: true as const } : {}),
     })),
   }] });
   const picked = await h.groups.handlers.resolve({ selection: { type: 'route', id: ROUTE_ID }, dryRun: true });

@@ -105,21 +105,31 @@ function legacyStrategyRoute<T extends { strategy: ModelGroupStrategy }>(route: 
     : { ...route, strategy: LEGACY_STRATEGY[route.strategy], pick: route.strategy };
 }
 
+function withoutCreditsSetting<T extends { allowCredits?: true }>(source: T): T {
+  if (source.allowCredits !== true) return source;
+  const { allowCredits: _allowCredits, ...rest } = source;
+  return rest as T;
+}
+
+function legacyRemoteModelRoute(route: ModelGroupRoute): ModelGroupRoute {
+  return legacyStrategyRoute({ ...route, candidates: route.candidates.map(withoutCreditsSetting) });
+}
+
 export function modelGroupsConfigForRemote(
   config: ModelGroupsConfig,
   options?: ModelGroupGetOptions,
 ): ModelGroupsRemoteConfig {
   const routes = config.routes
     .filter((route) => !route.hidden && !route.parent)
-    .map(legacyStrategyRoute);
+    .map(legacyRemoteModelRoute);
   if (!options?.includeSourceRoutes) return { routes };
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
     .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
-    .map(legacyStrategyRoute);
+    .map((route) => legacyStrategyRoute({ ...route, sources: route.sources.map(withoutCreditsSetting) }));
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
-    .map(legacyStrategyRoute);
+    .map(legacyRemoteModelRoute);
   return {
     routes,
     ...(sourceRoutes.length > 0 ? { sourceRoutes } : {}),
@@ -200,6 +210,7 @@ export interface ModelGroupCandidate {
   weight?: number;
   tier?: ModelGroupTier;
   effort?: string;
+  allowCredits?: true;
   merged?: { id: string; model: string };
   via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number; tier?: ModelGroupTier };
 }
@@ -233,6 +244,7 @@ export interface ModelGroupSource {
   off?: boolean;
   weight?: number;
   tier?: ModelGroupTier;
+  allowCredits?: true;
   sameModelsOnly?: true;
 }
 
@@ -242,6 +254,7 @@ export interface ModelGroupAccountSettings {
   off?: boolean;
   weight?: number;
   tier?: ModelGroupTier;
+  allowCredits?: true;
 }
 
 export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'sameModelsOnly'>): boolean {
@@ -287,7 +300,7 @@ export const SOURCE_ROUTE_METADATA_FIELDS = ['name', 'strategy', 'effort', 'auto
 
 export type ModelGroupSourceRowEdit =
   | { id: string; change: 'order' }
-  | { id: string; change: 'setting'; key: string; field: 'off' | 'weight' | 'tier' };
+  | { id: string; change: 'setting'; key: string; field: 'off' | 'weight' | 'tier' | 'allowCredits' };
 
 export type ModelGroupSourceRouteEdit = ModelGroupSourceRowEdit
   | { id: string; change: 'metadata' | 'members' | 'remove'; metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[] };
@@ -496,6 +509,7 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     ...(weight !== 1 ? { weight } : {}),
     ...(tier ? { tier } : {}),
     ...(effort ? { effort } : {}),
+    ...(!agentDeviceId && !mergedId && value.allowCredits === true ? { allowCredits: true as const } : {}),
   };
 }
 
@@ -749,6 +763,7 @@ function normalizeSources(raw: unknown): ModelGroupSource[] {
       ...(entry.off === true ? { off: true } : {}),
       ...(weight !== 1 ? { weight } : {}),
       ...(tier ? { tier } : {}),
+      ...(!location && entry.allowCredits === true ? { allowCredits: true as const } : {}),
       ...(entry.sameModelsOnly === true ? { sameModelsOnly: true as const } : {}),
     }];
   }).slice(0, MODEL_GROUP_LIMITS.candidates);
@@ -778,6 +793,7 @@ function normalizeAccountSettings(raw: unknown): ModelGroupAccountSettings[] {
       providerId, accountId,
       ...(typeof row.off === 'boolean' ? { off: row.off } : {}),
       ...(typeof row.weight === 'number' ? { weight: modelGroupWeight(row.weight) } : {}),
+      ...(row.allowCredits === true ? { allowCredits: true as const } : {}),
       ...(tier ? { tier } : {}),
     };
     settings.set(modelGroupSourceKey(setting), setting);

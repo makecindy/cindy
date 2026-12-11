@@ -535,14 +535,16 @@ function readLocalSubscriptionQuota(
   _now: number,
   quota: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
 ): ModelGroupLocalSubscriptionQuota {
-  const build = buildByQuotaMap.get(quota);
   const { id: providerId } = view;
+  const pool = accountId === undefined ? (listSubscriptionPoolSources(providerId) ?? []) : [];
+  if (accountId === undefined && Math.max(pool.length, view.subscriptionAccountKeys?.length ?? 0) > 1) return { credits: false };
+  const build = buildByQuotaMap.get(quota);
   const accountSourceId = accountId && accountId !== 'default' ? `${providerId}:account:${accountId}` : providerId;
   const creditsFromQuota = (build?.routing?.subscriptions ?? build?.input.sources ?? []).some((source) => source.kind === 'subscription'
     && source.family === 'codex' && source.providerId === providerId && !source.device && !source.shared
     && (accountId === undefined || source.id === accountSourceId)
     && (source.creditsUnlimited || (source.credits ?? 0) > 0));
-  const creditsFromPool = accountId === undefined && (listSubscriptionPoolSources(providerId) ?? []).some((item) =>
+  const creditsFromPool = pool.some((item) =>
     item.usable && !item.apiConnectionId && readSubscriptionAccountCreditsAvailable(providerId, item.id));
   return { credits: creditsFromQuota || creditsFromPool };
 }

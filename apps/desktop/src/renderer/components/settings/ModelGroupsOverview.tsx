@@ -5,13 +5,12 @@ import { useTranslation } from 'react-i18next';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ProviderMark } from '@/components/new-chat/ModelSelector';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
-import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
-import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
 import { modelGroupWhyText } from '@/features/model-groups/modelGroupsClient';
 import { creditsBackupText, type CreditsBackup } from '@/features/model-groups/creditsBackup';
+import { sourceQuotaTone } from '@/features/model-groups/sourceQuotaTone';
 import {
   type ShareQuotaView,
 } from '@/features/model-groups/providerAccountPools';
@@ -56,11 +55,6 @@ import { useProvidersPageApi } from './providersPageApi';
 const log = createLogger('ModelGroupsOverview');
 const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 const RECENT_ROWS = 10;
-
-function leftTone(left: number, credits: CreditsBackup | null | undefined): string {
-  if (credits) return QUOTA_TEXT_COLOR_CLASSES.warn ?? 'text-[var(--text-tertiary)]';
-  return QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]';
-}
 
 interface Point { l: number; r: number; y: number }
 
@@ -167,7 +161,7 @@ function MapNodeButton({ node, left, credits, active, off, reason, enterDelayMs,
           <span className="min-w-0 flex-1 truncate">{node.name}</span>
           {left != null ? (
             <span data-model-group-node-left data-model-group-node-credits={backup ? '' : undefined}
-              className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', leftTone(left, backup))}>{leftText}</span>
+              className={cn('shrink-0 text-12 font-normal tabular-nums leading-[1.33]', sourceQuotaTone(left, credits))}>{leftText}</span>
           ) : node.payg && (
             <span data-model-group-node-payg className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--text-tertiary)]">{paygLabel}</span>
           )}

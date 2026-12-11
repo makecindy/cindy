@@ -349,7 +349,7 @@ export function pickModelGroupCandidate(
       group: candidate.via?.key ?? null,
       innerHeadroom: innerUsesHeadroom ? remaining : null,
       payAsYouGo,
-      credits: fact?.credits === true,
+      credits: fact?.credits === true && candidate.allowCredits === true,
       innerTier,
       outerTier,
       tier: outerTier,
