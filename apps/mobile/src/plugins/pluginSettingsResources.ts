@@ -13,7 +13,6 @@ import {
   settingsBridgeAsset,
 } from "./pluginSettingsHtml";
 
-/** Serve only approved package bytes from an ephemeral, token-protected native loopback origin. */
 export async function preparePluginSettingsResources(
   client: PluginSettingsClient,
   theme: SettingsBootstrapConfig["theme"],
@@ -58,8 +57,6 @@ export async function preparePluginSettingsResources(
     const { document } = client;
     const bridge = settingsBridgeAsset(document, theme);
     const files: string[][] = [];
-    // Independent reads share the existing authenticated lease. Bound concurrency to
-    // avoid one network round trip per file without flooding the target computer.
     for (let offset = 0; offset < document.files.length; offset += 4) {
       check();
       const batch = await Promise.all(
@@ -86,7 +83,6 @@ export async function preparePluginSettingsResources(
                 text = prepareSettingsHtml(text, bridge.path);
               file.writeSync(text);
             } else file.writeSync(bytes);
-            // Keep Host MIME for validation; the native server takes a bare media type.
             return [declaration.path, file.name, mediaType];
           }),
       );

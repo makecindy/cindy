@@ -14,14 +14,9 @@ function trimTrailingSeparators(pathValue: string): string {
 }
 
 export function normalizeInstallPathKey(pathValue: string, options: InstallPathComparisonOptions = {}): string {
-  // Remote paths cannot use the viewing computer's platform. The default keeps
-  // the existing drive-path comparison and extends it to UNC; local callers
-  // explicitly pass their platform to retain POSIX case sensitivity.
   const windows = options.windows ?? true;
   const normalized = workingDirComparisonKey(pathValue.trim(), { windows }) ?? '';
   if (!windows) {
-    // path.posix.normalize collapses a leading // and repeated slashes. Registry
-    // keys are already trimmed, so comparison trims a non-root trailing slash too.
     return trimTrailingSeparators(normalized.replace(/\/+/g, '/'));
   }
   const prefix = normalized.startsWith('//') ? '//' : '';

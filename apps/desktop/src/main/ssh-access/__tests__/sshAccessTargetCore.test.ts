@@ -9,30 +9,16 @@ import { SSH_ACCESS_MAX_MANUAL_KEYS } from '../sshAccessRecord.js';
 import { handleSshAccessRequest } from '../ipc.desktop.js';
 
 vi.mock('../../logger', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }) }));
-// The settings IPC body (ipc.desktop.ts) is exercised below without Electron or the desktop assembly.
 vi.mock('electron', () => ({ ipcMain: { handle() {} }, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent() {}, isTrustedAppRendererWindow: () => true }));
 vi.mock('../sshAccessTarget.desktop.js', () => ({ currentSshAccessTarget: () => null }));
 
-// 测试价值
-// - 生产入口与可观察结果：createSshAccessTarget 的 activate / handleRemote / settingsChanged / noteDeviceList / readLocal /
-//   setEnabled / removeDevice，平台事实经端口注入，home 与 profile 用真实临时目录；断言磁盘上的授权文件、远端回包、
-//   结束会话的指纹与发出的 announce。
-// - Bug／规则依据：spec 决定 2–4、9、11、12 与 2026-11-26 补充（云电脑文件首行标记、手工文件先导入为 manual 再接管）；
-//   protocol 记录 device-link-ssh-access.md 的 announce 规则与 server-channel-review.md（关着时不发）。
-// - 现有覆盖缺口：新模块；文件写入与会话结束各自有单测，这里验证它们在什么时候被触发。
-// - 最小失败输入：恢复默认后仍保留 true；撤销后 authorized_keys 里还有那一行；换账号后旧账号的 key 还在；
-//   另一台设备用同一把 key 登记；关着时对没有 key 的电脑发 announce；启动时把已移除设备的 key 写回云电脑文件；
-//   不能按设备断开会话时（以 root 运行）readLocal 仍说能断开；添加公钥到上限时设置页只拿到「稍后重试」；
-//   上次读名单之后才登录的设备来登记，要等下一次定期读取（5 分钟上下）才被授权，界面一直「正在设置 SSH…」。
-// - tier：unit（真实 fs 只在 mkdtemp 目录，平台与网络全部注入，announce 去抖用假计时器，单文件约 1s）。
 const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
 const FP_A = 'SHA256:djvBZ5K68oGMBtD5pFWRAPELgttcdadkztqINg63Joc';
 const KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
 const FP_B = 'SHA256:mPr78KSflLHkRNgS3SpYoVqLKVcOT11nnMVTK+2G96Q';
 const KEY_C = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJKEt0idaTeuNCEMu+wXT8G+Y6mBJ+zDXpCTg20sfDgC';
 
-/** A distinct well-formed ssh-ed25519 key line per index (the 32 key bytes repeat index + 1). */
 function ed25519Key(index: number): string {
   const field = (bytes: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, bytes.length]), bytes]);
   return `ssh-ed25519 ${Buffer.concat([field(Buffer.from('ssh-ed25519')), field(Buffer.alloc(32, index + 1))]).toString('base64')}`;
@@ -51,7 +37,6 @@ interface Harness {
   announces: Array<[string, SshAccessAnnounce]>;
   terminated: string[][];
   revoked: string[];
-  /** What the fake terminator says it can do: end particular keys' sessions (Linux, not as root). */
   endsKeySessions: boolean;
 }
 
@@ -115,7 +100,6 @@ const readText = (file: string) => fs.readFile(file, 'utf8').catch(() => null);
 const recordFile = (owner = 'owner-a') => path.join(h.userData, 'owners', owner, 'ssh-access.json');
 const enroll = (target: SshAccessTarget, deviceId: string, publicKey: string) =>
   target.handleRemote(deviceId, { action: 'enroll', requestId: `req-${deviceId}-0001`, publicKey });
-/** Every queued reconcile has run once these reads (queued behind them) return. */
 async function settle(target: SshAccessTarget) { for (let i = 0; i < 3; i += 1) await target.readLocal(); }
 
 describe('SSH access target: effective setting', () => {
@@ -131,7 +115,6 @@ describe('SSH access target: effective setting', () => {
     expect((await enroll(target, 'laptop', KEY_A)).authorized).toBe(true);
     expect(await readText(userFile())).toContain(`${KEY_A} cindy-device:laptop`);
 
-    // Restoring the default deletes the stored choice (default off here): the line leaves, the record keeps the key.
     const restored = await target.setEnabled(null);
     expect('sshAccessEnabled' in h.settings).toBe(false);
     expect(restored).toMatchObject({ setting: false, customized: false, enabled: false });
@@ -139,7 +122,6 @@ describe('SSH access target: effective setting', () => {
     expect(await readText(userFile())).toBe('');
     expect(h.terminated).toEqual([[FP_A]]);
 
-    // Master switch off ⇒ off even with an explicit choice; back on ⇒ the kept key returns.
     await target.setEnabled(true);
     expect(await readText(userFile())).toContain(KEY_A);
     h.settings = { ...h.settings, remoteControlEnabled: false };
@@ -212,7 +194,6 @@ describe('SSH access target: keys', () => {
     await enroll(target, 'studio', KEY_B);
     await target.addManualKey(KEY_C, 'work');
 
-    // Revoked in 「它可以：控制本机」 (settings change from anywhere).
     h.settings = { ...h.settings, revokedControllers: ['laptop'] };
     target.settingsChanged();
     await settle(target);
@@ -220,13 +201,11 @@ describe('SSH access target: keys', () => {
     expect(h.terminated).toEqual([[FP_A]]);
     expect(JSON.parse((await readText(recordFile()))!).devices).not.toHaveProperty('laptop');
 
-    // Removed from the account: a complete device list without it.
     target.noteDeviceList(['laptop', 'phone'], Date.now());
     await settle(target);
     expect(await readText(userFile())).not.toContain(KEY_B);
     expect(h.terminated).toEqual([[FP_A], [FP_B]]);
 
-    // Another account signs in on this computer: the previous owner's keys leave, its record stays.
     h.owner = 'owner-b';
     await target.activate();
     expect(await readText(userFile())).toBe('');
@@ -248,7 +227,6 @@ describe('SSH access target: keys', () => {
   });
 
   it('tells the settings UI before a revocation whether the device\'s sessions can be ended here', async () => {
-    // Linux with Cindy running as root: the terminator cannot end particular keys' sessions, whatever the platform.
     h.endsKeySessions = false;
     const target = makeTarget('linux');
     await target.activate();
@@ -330,17 +308,13 @@ describe('SSH access target: a device that signed in after the last list read', 
     h.directory = ['laptop'];
     const target = makeTarget();
     await target.activate();
-    // The first device key makes the cloud computer read the account's device list.
     await enroll(target, 'laptop', KEY_A);
-    // Let the reads that start-up queued finish: studio signs in minutes later, not inside them.
     await vi.advanceTimersByTimeAsync(10_000);
     await settle(target);
     const reads = h.directoryReads;
     expect(reads).toBeGreaterThanOrEqual(1);
-    // studio signs in after that read; the account's list has it now. Its first enrollment comes right away.
     h.directory = ['laptop', 'studio'];
     expect(await enroll(target, 'studio', KEY_B)).toMatchObject({ enabled: true, authorized: false });
-    // Another device the list did not have, in the same interval, shares the one read already waiting.
     await enroll(target, 'phone', ed25519Key(5));
     await vi.advanceTimersByTimeAsync(10_000);
     await settle(target);
@@ -384,7 +358,7 @@ describe('SSH access target: announce', () => {
     h.announces = [];
     await enroll(target, 'laptop', KEY_A);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(h.announces).toEqual([]); // the reply already told the caller
+    expect(h.announces).toEqual([]);
     target.peerOnline('laptop');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.announces).toEqual([['laptop', { version: 1, enabled: true, revision, authorized: true }]]);
@@ -397,13 +371,10 @@ describe('SSH access target: announce', () => {
     target.peerOnline('studio');
     target.peerOnline('laptop');
     await vi.advanceTimersByTimeAsync(1_000);
-    // Off: only the peer that still has a key here hears it again.
     expect(h.announces.map(([id]) => id)).toEqual(['laptop']);
   });
 });
 
-// 设置 IPC 的业务体：结构校验在调用被控端之前，被控端错误映射成 IPC 错误码且不带内部细节
-// (engineering-conventions §2、electron-security §5)。真实被控端驱动一条完整的添加 / 移除，其余用替身计数。
 describe('SSH access settings IPC body', () => {
   it('runs the operations on the real target and maps its errors', async () => {
     h.settings.sshAccessEnabled = true;
@@ -419,8 +390,6 @@ describe('SSH access settings IPC body', () => {
     expect(h.terminated).toEqual([['SHA256:XySgr8Xym3UBX0xPo8AkyHRPb4jhTA2wFX9VQNbhHCU']]);
   });
 
-  // At the limit of added keys the dialog must say so (its own IPC code), not "try again later"; the Host command line
-  // keeps the wire code.
   it('refuses a key past the limit of added keys with a code of its own', async () => {
     h.settings.sshAccessEnabled = true;
     const target = makeTarget();

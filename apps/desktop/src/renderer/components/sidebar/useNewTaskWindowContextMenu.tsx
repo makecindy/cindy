@@ -20,14 +20,8 @@ import {
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import { getSidebarNewWindowShortcutKey } from '@/lib/sidebarNewWindowActivation';
 
-// Native window dragging ignores a portal's z-index. Keep the menu surface
-// below the 46px titlebar / 50px invisible drag strip, including collision shifts.
 const NEW_TASK_MENU_COLLISION_PADDING = { top: 58, right: 8, bottom: 8, left: 8 };
 
-/**
- * Shared right-click / keyboard context menu for the left-sidebar New button
- * (both expanded row and collapsed rail button).
- */
 export function useNewTaskWindowContextMenu(onOpenInNewWindow: () => void): {
   menuOpen: boolean;
   onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;

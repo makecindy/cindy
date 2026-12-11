@@ -6,13 +6,11 @@ import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY, readDisabledBuiltinPluginIds } f
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-adapter.js';
 
-/** Real HTTP MCP transport and thread identity for native CLI processes. */
 export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemoteMcpBridgeToken(): string | null }) {
   const http = createCodexHttpBridgeRuntime(ports);
   const codex = createCodexEnvironment({ ...http, ...ports });
   const pi = createPiEnvironment(http);
   const logger = createMakerLogger('maker/mcp');
-  // Required: every member is set, and the engine bags in runtime.ts count them as written.
   const codexDeps: Required<Pick<AgentDeps, 'prepareCodexExtraSpawnConfig' | 'registerCodexMcpThreadContext' |
     'unregisterCodexMcpThreadContext' | 'closeCodexMcpSessionInstance' | 'prepareCodexMcpToolCancellation' | 'withCodexMcpDiscoveryContext'>> = {
     prepareCodexExtraSpawnConfig: providers => codex.getCodexExtraSpawnConfig({ mcpProviders: providers, logger }),
@@ -27,7 +25,6 @@ export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemot
     prepareCodexMcpToolCancellation: codex.prepareCodexMcpToolCancellation,
     withCodexMcpDiscoveryContext: (context, run) => codex.withCodexMcpDiscoveryContext({ ...context, agentKind: 'codex' }, run),
   };
-  // PiAgent calls (providers, ctx); the shared environment also takes the logger.
   const piDeps: Required<Pick<AgentDeps, 'preparePiExtraSpawnConfig'>> = {
     preparePiExtraSpawnConfig: (providers, ctx) => pi.getPiExtraSpawnConfig(providers, logger, ctx),
   };
@@ -36,9 +33,7 @@ export function createHostMcpRuntime(ports: { appServerIds(): string[]; getRemot
     piDeps,
     prepareCodexMcp: codex.getCodexExtraSpawnConfig,
     shutdownCodexEnvironment: codex.shutdownCodexEnvironment,
-    /** Server names of the applied Codex MCP bridge (desktop capability routing reads the same). */
     getActiveCodexBridgeServerNames: codex.getActiveCodexBridgeServerNames,
-    /** Auth boundaries drop the Pi bridge built with the previous credentials (desktop: maker-host/index.ts). */
     invalidatePiEnvironment: pi.invalidatePiEnvironment,
     async close() {
       const settled = await Promise.allSettled([codex.shutdownCodexEnvironment(), pi.shutdownPiEnvironment()]);

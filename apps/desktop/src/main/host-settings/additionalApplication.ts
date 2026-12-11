@@ -3,7 +3,6 @@ import { getMakerIfReady } from '../maker-host/index.js';
 import { additionalSettingsRuntime, additionalModelRuntime } from './additionalRuntime.js';
 import type { AdditionalSettingsDomain } from '../../shared/settingsEditableCatalog.js';
 
-/** Apply through the same runtime services as native settings, preserving busy turns. */
 export async function applyAdditionalSettings(domain: AdditionalSettingsDomain): Promise<void> {
   if (domain === 'modelContext' || domain === 'modelAccess' || domain === 'providerNames' || domain === 'modelPrices') {
     const runtime = additionalModelRuntime();

@@ -1,10 +1,3 @@
-/**
- * 已建任务里「点模型」的发布保证矩阵。
- *
- * 不启 Electron:把点选快照、窗口闸门、延期 profile、换窗结算串成一次 plan。
- * 每一行对应用户会踩到的一类体验,断言 outcome + effort/Fast,避免再出现
- * 「切过去了但 thinking/Fast 丢了」或「未核实窗口直接无法切换」。
- */
 import { describe, expect, it } from 'vitest';
 
 import { resolveSessionRuntimeAxes } from '../../main/maker-ipc/sessionRuntimeControl.js';

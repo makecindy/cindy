@@ -1,4 +1,3 @@
-/** Host-owned restart coordination. A failed/stalled old runtime must never replay input. */
 export async function restartBotRuntime(
   sessionId: string,
   assertOwnerCurrent: () => void,
@@ -34,9 +33,5 @@ export async function restartBotRuntime(
     await Promise.race([operation, timeout]);
   } finally {
     clearTimeout(timer);
-    // If the deadline wins, withSessionRestartLock keeps the session fenced
-    // until rebuild settles. New work fails promptly; no watchdog can admit
-    // a replacement while native close still runs. assertCurrent forbids
-    // a late handoff/DB rebuild.
   }
 }

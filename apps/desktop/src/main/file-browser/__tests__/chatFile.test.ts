@@ -1,20 +1,7 @@
-/**
- * chatFile.test.ts — 聊天文件远程取回编排(chat-file.ts)契约。
- * ---------------------------------------------------------------------------
- * 锁四件事:
- *  1. toWorkdirRel 的 POSIX / Windows 两风格换算与 `..` 逃逸拒绝;
- *  2. ssh:workdir 内走 stat + fetchBigFile,workdir 外 OUTSIDE_WORKDIR;
- *  3. device:workdir 内走 deviceStat + fetchBigFile,workdir 外走 media:fetch
- *     任意绝对路径通道落缓存;
- *  4. 失败语义:stat 失败 → NOT_FOUND;取回失败 → stale 兜底命中回历史副本
- *     (stale:true),miss 回 FETCH_FAILED。
- */
 import os from 'node:os';
 
 import { describe, expect, it, vi } from 'vitest';
 
-// chat-file 经 ssh-media 传递依赖 electron / SSH pool 的模块链,单测全走注入,
-// 这里把生产默认依赖链切断(同 sshMedia.test.ts)。
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
   app: { getPath: () => os.tmpdir(), getAppPath: () => os.tmpdir() },
@@ -79,7 +66,6 @@ describe('toWorkdirRel', () => {
     expect(toWorkdirRel('/w/proj', '/w/other/a.txt')).toBeNull();
     expect(toWorkdirRel('/w/proj', '/w/proj/../up.txt')).toBeNull();
     expect(toWorkdirRel('/w/proj', '/w/proj')).toBeNull();
-    // 前缀相似但不同目录不误判
     expect(toWorkdirRel('/w/proj', '/w/proj2/a.txt')).toBeNull();
   });
 
@@ -103,7 +89,6 @@ describe('toWorkdirRel', () => {
     expect(toWorkdirRel('c:/users/me/proj', 'C:\\USERS\\ME\\PROJ\\a.txt')).toBe('a.txt');
     expect(toWorkdirRel('C:\\w', 'D:\\w\\a.txt')).toBeNull();
     expect(toWorkdirRel('C:\\w', 'C:\\w\\..\\a.txt')).toBeNull();
-    // 风格不匹配(POSIX workdir + Windows 路径)→ null
     expect(toWorkdirRel('/w', 'C:\\w\\a.txt')).toBeNull();
   });
 });
@@ -283,7 +268,6 @@ describe('fetchChatFile — device 来源', () => {
       expect.any(Function),
       undefined,
     );
-    // 用后删 OSS 对象
     expect(deps.removeRemote).toHaveBeenCalledWith('k1');
     expect(deps.deviceStat).not.toHaveBeenCalled();
   });
@@ -295,7 +279,6 @@ describe('fetchChatFile — device 来源', () => {
     const hit = makeDeps({ deviceStat: linkDown, findStale: vi.fn().mockResolvedValue('/cache/old.png') });
     const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/w/x/b.png' }, noop, hit);
     expect(res).toEqual({ ok: true, cachePath: '/cache/old.png', stale: true, size: -1 });
-    // 真 ENOENT 仍是 NOT_FOUND,不走 stale
     const enoent = makeDeps({
       deviceStat: vi.fn().mockRejectedValue(new Error('ENOENT: no such file or directory')),
       findStale: vi.fn().mockResolvedValue('/cache/old.png'),
@@ -305,25 +288,21 @@ describe('fetchChatFile — device 来源', () => {
   });
 
   it('workdir 外缓存命中(executor 被跳过):仍必须删掉本次上传的 OSS 对象', async () => {
-    // fetchToCache 模拟命中:不调 executor 直接回缓存路径。
     const deps = makeDeps({
       fetchToCache: vi.fn(async () => '/cache/hit.pdf') as unknown as ChatFileDeps['fetchToCache'],
     });
     const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/other/c.pdf' }, noop, deps);
     expect(res).toEqual({ ok: true, cachePath: '/cache/hit.pdf', stale: false, size: 20 });
     expect(deps.downloadToFile).not.toHaveBeenCalled();
-    // 命中路径没有消费 ossKey,必须补删,否则每次命中泄漏一个对象。
     expect(deps.removeRemote).toHaveBeenCalledWith('k1');
   });
 
   it('workdir 外:fetchToCache 在 executor 执行前抛错 → 补删已上传的 OSS 对象(泄漏回归)', async () => {
     const deps = makeDeps({
-      // executor 从未被调用就拒绝(缓存目录准备失败 / 并发去重 promise 被拒等)
       fetchToCache: vi.fn().mockRejectedValue(new Error('disk full')) as unknown as ChatFileDeps['fetchToCache'],
     });
     const res = await fetchChatFile({ origin, workdir: '/w', absPath: '/other/c.pdf' }, noop, deps);
     expect(res).toMatchObject({ ok: false, code: 'FETCH_FAILED' });
-    // media:fetch 已让被控端上传 k1,catch 路径必须 best-effort 补删
     expect(deps.removeRemote).toHaveBeenCalledWith('k1');
   });
 

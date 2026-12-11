@@ -8,7 +8,6 @@ import { createPluginPromptReads } from './pluginPromptReads';
 const Context = createContext<ReturnType<typeof createPluginPromptReads> | null>(null);
 export const usePluginPromptReads = () => useContext(Context);
 
-/** One read owner across retained screens; never owns approval operations or starts polling. */
 export function PluginPromptReadsProvider({ children }: { children: ReactNode }) {
   const { accountGeneration } = useAuth();
   const { invoke, connectionEpoch, presenceVersion, availabilityVersion, status, onRemoteResourceChanged, getSubscriptionIdentity } = useDeviceLink();

@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,7 +11,6 @@ const plugin = require('../../plugins/with-communication-notifications');
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
-// A minimal real node-xcode project, not mocks of the mutation API.
 function project() {
   const result = xcode.project('unused.pbxproj');
   result.hash = { project: { rootObject: 'ROOT', objects: {
@@ -52,8 +51,6 @@ describe('communication notification extension', () => {
     expect(pbx.hasFile('CindyNotificationService/NotificationRetirement.swift')).toBeTruthy();
     expect(readFileSync(path.join(root, 'CindyNotificationService/NotificationRetirement.swift'), 'utf8')).toContain('enum NotificationRetirement');
     expect(readFileSync(path.join(root, 'CindyNotificationService/teammate-cindy.png')).length).toBeGreaterThan(0);
-    // Regression: Xcode rejects Communication Notifications on the NSE target;
-    // the containing application must still request it (unit, actual plugin mods).
     const extensionEntitlements = plist.parse(readFileSync(path.join(root, 'CindyNotificationService/CindyNotificationService.entitlements'), 'utf8'));
     expect(extensionEntitlements).not.toHaveProperty('com.apple.developer.usernotifications.communication');
     const configured = plugin(config);
@@ -66,11 +63,37 @@ describe('communication notification extension', () => {
       entitlements: { 'keychain-access-groups': [`$(AppIdentifierPrefix)${bundleIdentifier}.agent-net-notifications`] },
     }]);
   });
+
+  it('replaces legacy Android teammate PNG drawables with WebP assets and keep rules', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'cindy-notification-android-'));
+    roots.push(root);
+    const drawableDir = path.join(root, 'app/src/main/res/drawable-nodpi');
+    mkdirSync(drawableDir, { recursive: true });
+    const legacyPng = path.join(drawableDir, 'cindy_teammate_cindy.png');
+    writeFileSync(legacyPng, 'legacy');
+
+    const config = { name: 'Cindy', slug: 'cindy', version: '2.3.4', ios: { bundleIdentifier: 'com.xd.cindycn' } };
+    const configured = plugin(config);
+    await configured.mods.android.dangerous({
+      ...configured,
+      modResults: null,
+      modRequest: {
+        projectRoot: path.resolve(import.meta.dirname, '../..'),
+        platformProjectRoot: root,
+      },
+    });
+
+    expect(existsSync(legacyPng)).toBe(false);
+    for (const name of ['cindy', 'dash', 'lizi']) {
+      const bytes = readFileSync(path.join(drawableDir, `cindy_teammate_${name}.webp`));
+      expect(bytes.subarray(0, 4).toString('ascii')).toBe('RIFF');
+      expect(bytes.subarray(8, 12).toString('ascii')).toBe('WEBP');
+    }
+    const keepXml = readFileSync(path.join(root, 'app/src/main/res/raw/cindy_chat_keep.xml'), 'utf8');
+    expect(keepXml).toContain('tools:keep="@drawable/cindy_teammate_*"');
+  });
 });
 
-// 提问卡片的通知内容扩展(docs/product-rules/notification-actions.md「提问」)。入口是真实的 configureProject。
-// 回归:扩展只采用协议、不引用框架符号,不显式链接 UserNotificationsUI 就会在启动时因找不到扩展上下文类而退出,
-// 展开的通知是一块空白(2026-11-12 模拟器实测)。类别名是与手机端登记、服务端下发的三方契约。
 describe('notification content extension', () => {
   it('embeds one extension bound to the question card category and links its UI framework', async () => {
     const content = require('../../plugins/with-notification-content');

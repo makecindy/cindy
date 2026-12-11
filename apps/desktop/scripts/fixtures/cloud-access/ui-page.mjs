@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 
 const CLOUD = 'cloud-device-0123456789abcdef01234567';
 const PENDING = 'cloud-device-89abcdef0123456789abcdef';
-// A third cloud Cindy, for the owner allowed several (case 'several').
 const THIRD = 'cloud-device-456789abcdef0123456789ab';
 const maintenance = {
   instanceId: 'fixture-running', revision: 'a'.repeat(64), defaultsRevision: 1, autoUpdate: true,
@@ -23,8 +22,6 @@ const instance = (deviceId, extra) => ({
   manualUpgrade: true, ...extra,
 });
 
-// The update hours: one dropdown. A saved schedule it cannot show
-// stays as it was until another choice is saved.
 const complexPolicy = {
   ...maintenance,
   raw: {
@@ -49,7 +46,6 @@ const scheduleCase = (complex, width, extra = {}) => ({
   },
 });
 
-// The card's ⋯ menu (the card's only actions layout), in each card state.
 const MENU_STATES = {
   running: {},
   update: { updateAvailable: true, latestVersion: '0.1.126-cloud.3' },
@@ -84,11 +80,8 @@ export default {
     'src/renderer/contexts/AuthContext': {
       partial: 'export const useAuth=()=>({mode:"cloud",isAuthenticated:true,isInitializing:false,canEnterApp:true,dataOwnerId:"fixture-owner",dataOwnerGeneration:1});',
     },
-    // deviceSeenRegistry (the device cards' new-device notice) also asks whether the list is authoritative.
     'src/renderer/features/device-link/useDeviceLinkDeviceList':
       'export const useDeviceLinkDeviceList=()=>[];export const useDeviceLinkDeviceListAuthoritative=()=>true;',
-    // The device directory as the device-link service reports it: this Mac, the cloud
-    // instance (a Linux device) and an ordinary computer.
     'src/renderer/hooks/useDeviceLinkSettings': `const d=(deviceId,name,platform,appVersion,online,isSelf=false)=>({deviceId,name,platform,appVersion,lastSeenAt:Date.now()-3600e3,online,busy:false,remoteControlEnabled:true,controlEnabled:true,isSelf,deviceInfo:null});
 const noop=async()=>{};
 export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connectionIssue:null,standby:false,devices:[d("self","Studio Mac","darwin","0.1.126",true,true),d("${CLOUD}","云端 Cindy","linux","0.1.121-cloud.10",!window.__uiPage?.ctx?.data?.offline),...(window.__uiPage?.ctx?.data?.several?[d("${THIRD}","测试机","linux","0.1.121-cloud.10",false)]:[]),d("mac-mini","Mac mini","darwin","0.1.125",false)],controlledBy:[],revokedControllers:[],disabledControlDeviceIds:[],listError:null,refreshing:false,refresh:noop,setEnabled:noop,rename:noop,remove:async()=>false,disconnectAll:noop,revoke:noop,restore:noop,setDeviceControlEnabled:noop});`,
@@ -232,7 +225,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
         document.querySelector('[data-access]')?.getAttribute('data-access') ===
         window.__uiPage.ctx.data.access,
     );
-    // A row (older list) or a card (device cards): either marks the device as shown.
     await page.locator(`[data-device-id="${CLOUD}"]`).first().waitFor();
   },
   async check(page, ui) {
@@ -243,15 +235,12 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       const terminal = dialog.getByRole('button', { name: await ui.t('deviceTerminal.title'), exact: true });
       await terminal.waitFor();
       await dialog.getByRole('button', { name: await ui.t('remoteDesktop.title'), exact: true }).waitFor();
-      // The dialog opens with an animation: capture where it comes to rest.
       await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
       await ui.capture('terminal', { locator: dialog });
       return;
     }
-    // A release page: no dev options box takes space in the page.
     assert.equal(await page.locator('main .border-dashed').count(), 0);
     if (ui.data.several) {
-      // Each by its own name; the two sharing one get the client's usual suffix, (1) first.
       const title = (deviceId) =>
         page.locator(`li[data-device-id="${deviceId}"] .truncate.font-medium`).first().innerText();
       const sole = await ui.t('cloudSettings.onboarding.defaultNameSole');
@@ -263,7 +252,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
         rows.map((row) => row.getAttribute('data-device-id')),
       );
       assert.ok(order.indexOf(CLOUD) < order.indexOf(PENDING), '(1) comes before (2)');
-      // Claiming is closed: no count and no button.
       assert.equal(
         await page.getByText(await ui.t('cloudSettings.onboarding.capacityFull')).count(),
         0,
@@ -273,7 +261,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
         0,
       );
       await ui.capture('several');
-      // Waking the third leaves the first free to sleep.
       const third = page.locator(`li[data-device-id="${THIRD}"]`);
       await third.getByRole('button', { name: await ui.t('cloudSettings.instance.manage'), exact: true }).click();
       await page
@@ -306,7 +293,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     }
     const card = page.locator(`li[data-device-id="${CLOUD}"]`);
     const manage = card.getByRole('button', { name: await ui.t('cloudSettings.instance.manage'), exact: true });
-    /** Opens the card's ⋯ menu; returns it. */
     const openMenu = async () => {
       await manage.click();
       const menu = page.getByRole('menu');
@@ -324,7 +310,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       const dialog = page.getByRole('dialog', { name: await ui.t('cloudSettings.instance.updates') });
       const hours = dialog.getByRole('combobox', { name: await ui.t('cloudSettings.instance.schedule') });
       await hours.waitFor();
-      // No time zone picker, weekday buttons, times or added windows.
       assert.equal(await dialog.locator('details, input[type="time"]').count(), 0);
       assert.equal(await dialog.getByRole('button', { pressed: true }).count(), 0);
       if (ui.data.schedule === 'complex') {
@@ -338,14 +323,12 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
           }),
         );
       }
-      // Changes save as they are made: 完成 is the only button in the footer.
       await dialog.getByRole('button', { name: await ui.t('cloudSettings.instance.done'), exact: true }).waitFor();
       await ui.capture('dialog');
       if (ui.data.scheduleOpen) {
         await hours.click();
         const options = page.getByRole('option');
         await options.first().waitFor();
-        // The default and the other 23 daily windows: the default is not offered twice.
         assert.equal(await options.count(), 24);
         await ui.capture('dropdown');
         await page.keyboard.press('Escape');
@@ -360,16 +343,12 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       await card
         .getByText(await ui.t(state === 'upgrading' ? 'cloudSettings.instance.cardUpdating' : `cloudSettings.instance.state.${state === 'asleep' ? 'asleep' : 'running'}`), { exact: false })
         .waitFor();
-      // No row under the header; the menu sits before remote desktop. Its name is just Manage.
       assert.equal(await card.locator('[data-cloud-instance]').count(), 0);
       const header = card.getByRole('button', { name: await ui.t('remoteDesktop.title') }).locator('..');
       const labels = await header.locator('button').evaluateAll((buttons) => buttons.map((b) => b.getAttribute('aria-label')));
       assert.deepEqual(labels.slice(0, 2), [await ui.t('cloudSettings.instance.manage'), await ui.t('remoteDesktop.title')]);
-      // The update dot only for an update to take.
       assert.equal(await manage.locator('.bg-\\[var\\(--status-bar-accent\\)\\]').count(), state === 'update' ? 1 : 0);
-      // The menu entry never spins; a spinner sits on the item in progress.
       assert.equal(await manage.locator('.animate-spinner').count(), 0);
-      // One line of actions; the name shows in full and the subtitle wraps in lines, not letters.
       const centers = await header.locator('button').evaluateAll((buttons) =>
         buttons.map((b) => { const r = b.getBoundingClientRect(); return Math.round(r.top + r.height / 2); }));
       assert.equal(new Set(centers).size, 1, `one line of actions: ${centers}`);
@@ -377,7 +356,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the card name is not cut');
       const subtitle = card.locator('span.break-words').first();
       assert.ok((await subtitle.boundingBox()).height <= 3 * 17, 'the subtitle wraps in at most three lines');
-      // Glyph spacing as the menu entry demo measured it: between drawn strokes (lucide extents).
       if (state === 'running' || state === 'update') {
         const gaps = await header.evaluate((row) => {
           const EXT = {
@@ -400,7 +378,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
         const updates = await menuItem(menu, 'cloudSettings.instance.updates');
         await updates.waitFor();
         if (state === 'upgrading') {
-          // Upgrading spins on Updates, which still opens the dialog; Sleep waits.
           assert.equal(await updates.locator('.animate-spinner').count(), 1);
           assert.equal(await updates.getAttribute('data-disabled'), null);
           assert.equal(await menu.getByRole('menuitem').last().getAttribute('data-disabled'), '');
@@ -410,7 +387,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       }
       return;
     }
-    // The cloud instances link opens My devices (no separate group).
     assert.equal(await page.locator('#settings-search-target-remote-devices > button').getAttribute('aria-expanded'), 'true');
     const remove = card.getByRole('button', { name: await ui.t('settings.devices.delete'), exact: true });
     assert.equal(await remove.count(), 1);
@@ -427,7 +403,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       await ui.capture('claim');
       return;
     }
-    // Other devices keep their delete button, status and exact row set.
     const other = page.locator('li[data-device-id="mac-mini"]');
     assert.equal(await other.getByRole('button', { name: await ui.t('settings.devices.delete'), exact: true }).count(), 1);
     assert.equal(await other.locator('[data-cloud-instance]').count(), 0);
@@ -437,7 +412,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       await card.getByRole('button', { name: await ui.t('cloudSettings.onboarding.initialize'), exact: true }).waitFor();
       await card.scrollIntoViewIfNeeded();
       await ui.capture('card');
-      // Signing in is the next step: only sleep is in the menu.
       const menu = await openMenu();
       assert.deepEqual(
         await menu.getByRole('menuitem').evaluateAll((items) => items.map((item) => item.textContent)),
@@ -447,7 +421,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       return;
     }
     await manage.waitFor();
-    /** The settings item: disabled with its reason, or usable. */
     const settingsItem = async (reasonKey) => {
       const menu = await openMenu();
       const settings = await menuItem(menu, 'cloudSettings.onboarding.openSettings');
@@ -478,7 +451,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     await card.scrollIntoViewIfNeeded();
     await ui.capture('card');
     const menu = await settingsItem(null);
-    // The update mark is on the menu's Updates item.
     const updates = await menuItem(menu, 'cloudSettings.instance.updates');
     assert.equal(
       await updates.getByText(await ui.t('cloudSettings.instance.updateBadge')).count(),
@@ -488,7 +460,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
       await closeMenu(menu);
       return;
     }
-    // Updates and maintenance open in a dialog; the upgrade asks first, above it.
     await updates.click();
     const dialog = page.getByRole('dialog', { name: await ui.t('cloudSettings.instance.updates') });
     await dialog.getByText(/0\.1\.121-cloud\.10/).first().waitFor();
@@ -498,7 +469,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     const confirm = page.getByRole('alertdialog');
     await confirm.getByRole('button', { name: await ui.t('cloudSettings.instance.upgradeConfirm'), exact: true }).waitFor();
     await ui.capture('upgrade-confirm');
-    // Cancel the confirmation and the dialog: nothing is written (instanceUpgrade is forbidden).
     await page.keyboard.press('Escape');
     await confirm.waitFor({ state: 'detached' });
     await dialog.getByRole('button', { name: await ui.t('cloudSettings.instance.done'), exact: true }).click();
@@ -507,7 +477,6 @@ export const useDeviceLinkSettings=()=>({enabled:true,linkStatus:"online",connec
     await pending.getByRole('button', { name: await ui.t('cloudSettings.onboarding.initialize'), exact: true }).waitFor();
     await pending.scrollIntoViewIfNeeded();
     await ui.capture('cis-only');
-    // Collapsed, My devices keeps this computer and the cloud instances visible.
     await page.locator('#settings-search-target-remote-devices > button').click();
     assert.equal(await card.isVisible(), true);
     assert.equal(await pending.isVisible(), true);

@@ -1,9 +1,3 @@
-/**
- * Tests for `@cindy/maker-shared/subscription-capacity`.
- *
- * Covers the pure state machine, anti-pollution P75 aggregation, reset-window boundaries,
- * warming threshold, multi-pool isolation, persistence sanitization, and display formatting.
- */
 import { describe, expect, it } from 'vitest';
 import {
   CAPACITY_MIN_SAMPLE_DELTA_PERCENT,
@@ -20,6 +14,8 @@ import {
   parseSubscriptionCapacityFile,
   percentileSorted,
   recordCapacityTurn,
+  resolveMemberCapacityWeights,
+  type SubscriptionCapacityEstimate,
   type SubscriptionCapacityPoolRecord,
 } from '../subscriptionCapacity';
 
@@ -28,6 +24,18 @@ const RESET_MS = BASE_MS + 5 * 86_400_000;
 const WEEK_MINUTES = 10_080;
 
 describe('subscriptionCapacity', () => {
+  it('starts a sourced interval without billing the gap from a legacy baseline', () => {
+    const quota = { accountScopeKey: 'openai:default', poolKey: 'weekly', resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };
+    const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 49, atMs: BASE_MS }).record;
+    const booked = recordCapacityTurn(start, { ...quota, usd: 10, tokens: 1_000, atMs: BASE_MS + 1 });
+    const restored = parseSubscriptionCapacityFile({ version: 1, pools: { weekly: booked } }).pools.weekly;
+    const result = observeCapacityQuota(restored, {
+      ...quota, quotaSource: 'codex-app-server', usedPercent: 65, atMs: BASE_MS + 2,
+    });
+    expect(result.sampleEmitted).toBe(false);
+    expect(result.record.active).toMatchObject({ baselineUsedPercent: 65, segmentUsd: 0, quotaSource: 'codex-app-server' });
+  });
+
   it('ignores unbracketed turns before any baseline quota snapshot exists', () => {
     const afterTurn = recordCapacityTurn(undefined, {
       accountScopeKey: 'anthropic:default',
@@ -57,7 +65,6 @@ describe('subscriptionCapacity', () => {
     const closing = observeCapacityQuota(settled, { ...quota, usedPercent: 8, atMs: BASE_MS + 30 });
     expect(closing.record.samples).toMatchObject([{ deltaPercent: 8, usd: 40, fullUsd: 500 }]);
 
-    // Without a local turn in flight the same rise is external usage and advances the baseline.
     const otherStart = observeCapacityQuota(undefined, { ...quota, usedPercent: 0, atMs: BASE_MS }).record;
     const external = observeCapacityQuota(otherStart, { ...quota, usedPercent: 6, atMs: BASE_MS + 10 });
     expect(external.sampleEmitted).toBe(false);
@@ -69,7 +76,6 @@ describe('subscriptionCapacity', () => {
     const quota = { ...pool, resetsAtMs: RESET_MS, windowMinutes: WEEK_MINUTES };
     const start = observeCapacityQuota(undefined, { ...quota, usedPercent: 0, atMs: BASE_MS }).record;
     const settledFirst = recordCapacityTurn(start, { ...pool, usd: 10, tokens: 3_000, atMs: BASE_MS + 10 });
-    // The next turn is running and its own consumption is already visible: no sample yet, keep the baseline.
     const midNextTurn = observeCapacityQuota(settledFirst, {
       ...quota,
       usedPercent: 6,
@@ -105,7 +111,6 @@ describe('subscriptionCapacity', () => {
   it('calibrates a weekly capacity estimate after reaching the warming threshold across multiple segments', () => {
     let record: SubscriptionCapacityPoolRecord | undefined;
 
-    // Baseline at 10% used.
     ({ record } = observeCapacityQuota(record, {
       accountScopeKey: 'anthropic:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -115,7 +120,6 @@ describe('subscriptionCapacity', () => {
       atMs: BASE_MS,
     }));
 
-    // Segment 1: $10 spent, +5% used -> fullUsd = $200, still warming (5% < 10%).
     record = recordCapacityTurn(record, {
       accountScopeKey: 'anthropic:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -142,7 +146,6 @@ describe('subscriptionCapacity', () => {
     expect(warming.requiredDeltaPercent).toBe(CAPACITY_REQUIRED_DELTA_PERCENT);
     expect(warming.sampleCount).toBe(1);
 
-    // Identical repeated observation is strictly idempotent.
     const repeat = observeCapacityQuota(record, {
       accountScopeKey: 'anthropic:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -154,7 +157,6 @@ describe('subscriptionCapacity', () => {
     expect(repeat.sampleEmitted).toBe(false);
     expect(repeat.record.samples).toHaveLength(1);
 
-    // Segment 2: $13.20 spent, +6% used -> fullUsd = $220; cumulative Δp = 11% >= 10% -> ready!
     record = recordCapacityTurn(repeat.record, {
       accountScopeKey: 'anthropic:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -176,19 +178,17 @@ describe('subscriptionCapacity', () => {
 
     const ready = computeCapacityEstimate(record, { remainingPercent: 79, nowMs: BASE_MS + 300_000 });
     expect(ready.status).toBe('ready');
-    // P75 of [200, 220] = 200 + 0.75 * 20 = 215
-    expect(ready.fullUsd).toBeCloseTo(215, 4);
-    expect(ready.remainingUsd).toBeCloseTo(215 * 0.79, 4);
-    // tokensPerUsd = 4,640,000 / 23.2 = 200,000 -> fullTokens = 43,000,000
-    expect(ready.fullTokens).toBe(43_000_000);
-    expect(ready.remainingTokens).toBe(Math.round(43_000_000 * 0.79));
+    expect(ready.fullUsd).toBeCloseTo(23.2 / 0.11, 4);
+    expect(ready.remainingUsd).toBeCloseTo((23.2 / 0.11) * 0.79, 4);
+    expect(ready.fullTokens).toBe(Math.round(4_640_000 / 0.11));
+    expect(ready.remainingTokens).toBe(Math.round(Math.round(4_640_000 / 0.11) * 0.79));
     expect(ready.cacheReadRatio).toBeCloseTo((1_500_000 + 2_112_000) / 4_640_000, 4);
     expect(ready.currentWindowUsd).toBeCloseTo(23.2, 4);
     expect(ready.sampleCount).toBe(2);
     expect(ready.observedDeltaPercent).toBe(11);
   });
 
-  it('rejects external-usage pollution via baseline advancement and P75 aggregation', () => {
+  it('rejects external-usage pollution via baseline advancement and delta-weighted trimming', () => {
     let record: SubscriptionCapacityPoolRecord | undefined;
     ({ record } = observeCapacityQuota(record, {
       accountScopeKey: 'openai:acct-1',
@@ -199,8 +199,6 @@ describe('subscriptionCapacity', () => {
       atMs: BASE_MS,
     }));
 
-    // Pure external usage: +12% used on another device with 0 local turns.
-    // Must advance baseline to 12% WITHOUT emitting a $0 sample.
     const externalOnly = observeCapacityQuota(record, {
       accountScopeKey: 'openai:acct-1',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -214,7 +212,6 @@ describe('subscriptionCapacity', () => {
     expect(externalOnly.record.active?.baselineUsedPercent).toBe(12);
     record = externalOnly.record;
 
-    // Mixed polluted segment: $5 local + $10 external -> +15% used -> apparent fullUsd = $33.33 (polluted low!)
     record = recordCapacityTurn(record, {
       accountScopeKey: 'openai:acct-1',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -231,11 +228,10 @@ describe('subscriptionCapacity', () => {
       atMs: BASE_MS + 180_000,
     }));
 
-    // Three clean local segments at ~$100 fullUsd each.
     const cleanSegments: Array<[number, number]> = [
-      [4.9, 32], // +5% -> $98
-      [5.1, 37], // +5% -> $102
-      [5.0, 42], // +5% -> $100
+      [4.9, 32],
+      [5.1, 37],
+      [5.0, 42],
     ];
     let t = BASE_MS + 240_000;
     for (const [usd, nextUsed] of cleanSegments) {
@@ -260,8 +256,7 @@ describe('subscriptionCapacity', () => {
 
     const estimate = computeCapacityEstimate(record!, { remainingPercent: 58, nowMs: t });
     expect(estimate.status).toBe('ready');
-    // Sorted fullUsd: [33.33, 98, 100, 102] -> P75 = 100 + 0.25 * (102 - 100) = 100.5
-    expect(estimate.fullUsd).toBeCloseTo(100.5, 2);
+    expect(estimate.fullUsd).toBeCloseTo(100, 6);
   });
 
   it('resets active window cleanly without emitting cross-reset samples', () => {
@@ -282,7 +277,6 @@ describe('subscriptionCapacity', () => {
       atMs: BASE_MS + 60_000,
     });
 
-    // Window rolls over to next week (usedPercent drops to 5%, new resetsAtMs).
     const rolled = observeCapacityQuota(record, {
       accountScopeKey: 'anthropic:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -295,6 +289,94 @@ describe('subscriptionCapacity', () => {
     expect(rolled.record.samples).toHaveLength(0);
     expect(rolled.record.active?.baselineUsedPercent).toBe(5);
     expect(rolled.record.active?.windowUsd).toBe(0);
+  });
+
+  it('keeps the segment through a small dip while the reported reset time stays put', () => {
+    const observe = (
+      record: SubscriptionCapacityPoolRecord | undefined,
+      usedPercent: number,
+      atMs: number,
+      resetsAtMs = RESET_MS,
+    ) => observeCapacityQuota(record, {
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent,
+      resetsAtMs,
+      windowMinutes: WEEK_MINUTES,
+      atMs,
+      percentPrecision: 'integer',
+    }).record;
+    let record = observe(undefined, 40, BASE_MS);
+    record = recordCapacityTurn(record, {
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usd: 30,
+      tokens: 1_000_000,
+      atMs: BASE_MS + 60_000,
+    })!;
+    record = observe(record, 41.6, BASE_MS + 120_000);
+    record = observe(record, 41, BASE_MS + 180_000);
+    expect(record.active).toMatchObject({ baselineUsedPercent: 40, segmentUsd: 30, windowUsd: 30 });
+    record = observe(record, 46, BASE_MS + 240_000);
+    expect(record.samples).toMatchObject([{ deltaPercent: 6, usd: 30, fullUsd: 500 }]);
+
+    expect(observe(record, 43.5, BASE_MS + 300_000).active)
+      .toMatchObject({ baselineUsedPercent: 43.5, windowUsd: 0 });
+    expect(observe(record, 45.5, BASE_MS + 300_000, RESET_MS + 7 * 86_400_000).active)
+      .toMatchObject({ baselineUsedPercent: 45.5, windowUsd: 0 });
+  });
+
+  it('drops integer-percent samples kept from before the 5-point threshold', () => {
+    const sample = (deltaPercent: number, fullUsd: number, observedAtMs: number) => ({
+      resetsAtMs: RESET_MS,
+      deltaPercent,
+      usd: (fullUsd * deltaPercent) / 100,
+      tokens: 1_000_000,
+      cacheReadTokens: 0,
+      fullUsd,
+      fullTokens: 100_000_000,
+      turnCount: 1,
+      observedAtMs,
+    });
+    const stored = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: {
+        'openai:a|weekly': {
+          accountScopeKey: 'openai:a',
+          poolKey: CAPACITY_WEEKLY_POOL_KEY,
+          windowMinutes: WEEK_MINUTES,
+          updatedAtMs: BASE_MS - 1_000,
+          active: null,
+          samples: [
+            sample(3, 900, BASE_MS - 5_000),
+            sample(3, 1_000, BASE_MS - 4_000),
+            sample(3, 1_100, BASE_MS - 3_000),
+            sample(6, 800, BASE_MS - 2_000),
+            sample(8, 840, BASE_MS - 1_000),
+          ],
+        },
+      },
+    }).pools['openai:a|weekly']!;
+    expect(computeCapacityEstimate(stored, { nowMs: BASE_MS })).toMatchObject({ sampleCount: 5, observedDeltaPercent: 23 });
+    expect(computeCapacityEstimate(stored, { nowMs: BASE_MS }).fullUsd).toBeCloseTo((27 + 30 + 33 + 48 + 67.2) / 0.23, 6);
+
+    const { record } = observeCapacityQuota(stored, {
+      accountScopeKey: 'openai:a',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 20,
+      resetsAtMs: RESET_MS,
+      windowMinutes: WEEK_MINUTES,
+      atMs: BASE_MS,
+      percentPrecision: 'integer',
+    });
+    expect(record.samples.map((entry) => entry.deltaPercent)).toEqual([6, 8]);
+    expect(computeCapacityEstimate(record, { nowMs: BASE_MS })).toMatchObject({
+      status: 'ready',
+      sampleCount: 2,
+      fullUsd: (48 + 67.2) / 0.14,
+    });
+    expect(parseSubscriptionCapacityFile({ version: 1, pools: { pool: record } }).pools.pool)
+      .toMatchObject({ percentPrecision: 'integer' });
   });
 
   it('waits until Δp >= 3% before emitting a sample so integer rounding noise does not distort estimates', () => {
@@ -351,7 +433,7 @@ describe('subscriptionCapacity', () => {
             },
             {
               resetsAtMs: null,
-              deltaPercent: 1, // invalid (< 3%)
+              deltaPercent: 1,
               usd: 2,
               tokens: 100_000,
               cacheReadTokens: 0,
@@ -417,7 +499,6 @@ describe('subscriptionCapacity', () => {
       atMs: t0,
     }).record;
 
-    // $0 turn with tokens must be ignored so it cannot bias fullTokens
     const afterZero = recordCapacityTurn(rec, {
       accountScopeKey: 'openai:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -435,7 +516,6 @@ describe('subscriptionCapacity', () => {
       atMs: t0 + 20_000,
     })!;
 
-    // NaN usedPercent must not reset active window
     const afterNan = observeCapacityQuota(rec, {
       accountScopeKey: 'openai:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -448,7 +528,6 @@ describe('subscriptionCapacity', () => {
     expect(afterNan.record.active?.baselineUsedPercent).toBe(20);
     expect(afterNan.record.active?.segmentUsd).toBe(10);
 
-    // Out-of-order stale snapshot with lower usedPercent must be dropped
     const afterStale = observeCapacityQuota(rec, {
       accountScopeKey: 'openai:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -461,7 +540,6 @@ describe('subscriptionCapacity', () => {
     expect(afterStale.record.active?.baselineUsedPercent).toBe(20);
     expect(afterStale.record.active?.segmentUsd).toBe(10);
 
-    // Emit valid sample at t0 + 40s (20% -> 25%, $10 -> fullUsd $200)
     const emitted = observeCapacityQuota(rec, {
       accountScopeKey: 'openai:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -473,7 +551,6 @@ describe('subscriptionCapacity', () => {
     expect(emitted.sampleEmitted).toBe(true);
     expect(emitted.record.samples).toHaveLength(1);
 
-    // Incompatible window length (5h vs 7d) clears incompatible sample history
     const incompatible = observeCapacityQuota(emitted.record, {
       accountScopeKey: 'openai:default',
       poolKey: CAPACITY_WEEKLY_POOL_KEY,
@@ -485,5 +562,148 @@ describe('subscriptionCapacity', () => {
     expect(incompatible.sampleEmitted).toBe(false);
     expect(incompatible.record.samples).toHaveLength(0);
     expect(incompatible.record.windowMinutes).toBe(300);
+  });
+
+  it('keeps the measured capacity when another device on the same account pollutes most samples', () => {
+    const sample = (deltaPercent: number, fullUsd: number, observedAtMs: number) => ({
+      resetsAtMs: RESET_MS,
+      deltaPercent,
+      usd: (fullUsd * deltaPercent) / 100,
+      tokens: fullUsd * deltaPercent * 1_000,
+      cacheReadTokens: 0,
+      fullUsd,
+      fullTokens: fullUsd * 100_000,
+      turnCount: 1,
+      observedAtMs,
+    });
+    const record = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: {
+        'openai:a|weekly': {
+          accountScopeKey: 'openai:a',
+          poolKey: CAPACITY_WEEKLY_POOL_KEY,
+          windowMinutes: WEEK_MINUTES,
+          updatedAtMs: BASE_MS,
+          active: null,
+          samples: [
+            sample(5, 80, BASE_MS - 7_000),
+            sample(5, 100, BASE_MS - 6_000),
+            sample(5, 120, BASE_MS - 5_000),
+            sample(40, 1_000, BASE_MS - 4_000),
+            sample(5, 150, BASE_MS - 3_000),
+            sample(5, 200, BASE_MS - 2_000),
+            sample(10, 1_000, BASE_MS - 1_000),
+          ],
+        },
+      },
+    }).pools['openai:a|weekly']!;
+
+    expect(computeCapacityEstimate(record, { nowMs: BASE_MS })).toMatchObject({
+      status: 'ready',
+      sampleCount: 2,
+      observedDeltaPercent: 50,
+      fullUsd: 1_000,
+      fullTokens: 100_000_000,
+    });
+  });
+
+  it.each([
+    { label: 'one sample reads far above the rest', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [5, 1_000]], expected: { status: 'ready', sampleCount: 4, fullUsd: 100 } },
+    { label: 'one contaminated sample spans most of the quota', samples: [[5, 1_000], [5, 1_000], [5, 1_000], [70, 100]], expected: { status: 'ready', sampleCount: 3, observedDeltaPercent: 15, fullUsd: 1_000 } },
+    { label: 'a cleaner interval covers more quota than several small low samples combined', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [60, 1_000]], expected: { status: 'ready', sampleCount: 1, observedDeltaPercent: 60, fullUsd: 1_000 } },
+    { label: 'one high outlier is large but does not cover most of the quota', samples: [[5, 100], [5, 100], [5, 100], [5, 100], [20, 1_000]], expected: { status: 'ready', sampleCount: 4, observedDeltaPercent: 20, fullUsd: 100 } },
+    { label: 'trimming leaves too little quota to trust', samples: [[5, 400], [5, 150]], expected: { status: 'warming', sampleCount: 1, fullUsd: null } },
+  ])('keeps the estimate honest when $label', ({ samples, expected }) => {
+    const record = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: {
+        'openai:a|weekly': {
+          accountScopeKey: 'openai:a',
+          poolKey: CAPACITY_WEEKLY_POOL_KEY,
+          windowMinutes: WEEK_MINUTES,
+          updatedAtMs: BASE_MS,
+          active: null,
+          samples: samples.map(([deltaPercent, fullUsd], index) => ({
+            resetsAtMs: RESET_MS,
+            deltaPercent,
+            usd: (fullUsd! * deltaPercent!) / 100,
+            tokens: 1_000_000,
+            cacheReadTokens: 0,
+            fullUsd,
+            fullTokens: 100_000_000,
+            weightedTokens: fullUsd! * deltaPercent! * 1_000,
+            fullWeightedTokens: fullUsd! * 100_000,
+            turnCount: 1,
+            observedAtMs: BASE_MS - (samples.length - index) * 1_000,
+          })),
+        },
+      },
+    }).pools['openai:a|weekly']!;
+    const estimate = computeCapacityEstimate(record, { nowMs: BASE_MS });
+    expect(estimate).toMatchObject(expected);
+    expect(estimate.fullWeightedTokens).toBe(expected.fullUsd === null ? undefined : expected.fullUsd * 100_000);
+  });
+
+  it.each([
+    { pricedCount: 1, weightedCount: 3, fullUsd: null, fullWeightedTokens: 8_000_000, count: 3 },
+    { pricedCount: 3, weightedCount: 1, fullUsd: 100, fullWeightedTokens: undefined, count: 3 },
+  ])('reports only the capacity metrics with sufficient independent coverage ($pricedCount priced, $weightedCount weighted)', ({
+    pricedCount, weightedCount, fullUsd, fullWeightedTokens, count,
+  }) => {
+    const record: SubscriptionCapacityPoolRecord = {
+      accountScopeKey: 'openai:a', poolKey: CAPACITY_WEEKLY_POOL_KEY, windowMinutes: WEEK_MINUTES,
+      updatedAtMs: BASE_MS, active: null,
+      samples: Array.from({ length: 3 }, (_, index) => ({
+        resetsAtMs: RESET_MS, deltaPercent: 5, tokens: 1_000_000, cacheReadTokens: 0,
+        usd: index < pricedCount ? 5 : 0, fullUsd: index < pricedCount ? 100 : 0,
+        fullTokens: 20_000_000, turnCount: 1, observedAtMs: BASE_MS - index * 1_000,
+        ...(index < weightedCount ? { weightedTokens: 400_000, fullWeightedTokens: 8_000_000 } : {}),
+      })),
+    };
+    const estimate = computeCapacityEstimate(record, { nowMs: BASE_MS, remainingPercent: 50 });
+    expect(estimate).toMatchObject({
+      status: 'ready', fullUsd, fullTokens: 20_000_000,
+      sampleCount: count, observedDeltaPercent: 15,
+      remainingUsd: fullUsd === null ? null : fullUsd / 2,
+    });
+    expect(estimate.fullWeightedTokens).toBe(fullWeightedTokens);
+    expect(estimate.remainingWeightedTokens).toBe(fullWeightedTokens === undefined ? undefined : fullWeightedTokens / 2);
+  });
+
+  const readyEstimate = (fullUsd: number): SubscriptionCapacityEstimate => ({
+    poolKey: CAPACITY_WEEKLY_POOL_KEY,
+    windowMinutes: WEEK_MINUTES,
+    status: 'ready',
+    fullUsd,
+    fullTokens: null,
+    remainingUsd: null,
+    remainingTokens: null,
+    remainingPercent: null,
+    currentWindowUsd: 0,
+    currentWindowTokens: 0,
+    cacheReadRatio: null,
+    sampleCount: 2,
+    observedDeltaPercent: 20,
+    requiredDeltaPercent: CAPACITY_REQUIRED_DELTA_PERCENT,
+    updatedAtMs: BASE_MS,
+  });
+
+  it.each([
+    { label: 'max_20x', otherPlan: 'Max', expectedUsd: 1_200 },
+    { label: 'Max 20x', otherPlan: 'Pro', expectedUsd: 240 },
+  ])('scales a measured Claude $label week to an unmeasured $otherPlan by weekly multiples', ({ label, otherPlan, expectedUsd }) => {
+    const [, other] = resolveMemberCapacityWeights([
+      { id: 'measured', family: 'claude', plan: label, primaryWindowMinutes: WEEK_MINUTES, estimate: readyEstimate(2_400) },
+      { id: 'other', family: 'claude', plan: otherPlan, primaryWindowMinutes: WEEK_MINUTES },
+    ]);
+    expect(other).toMatchObject({ source: 'tier-scaled', fullUsd: expectedUsd });
+  });
+
+  it('scales a measured ChatGPT Pro Max week to Pro Lite by the published weekly multiples', () => {
+    const [, lite] = resolveMemberCapacityWeights([
+      { id: 'max', family: 'codex', plan: 'promax', primaryWindowMinutes: WEEK_MINUTES, estimate: readyEstimate(1_650) },
+      { id: 'lite', family: 'codex', plan: 'prolite', primaryWindowMinutes: WEEK_MINUTES },
+    ]);
+    expect(lite).toMatchObject({ source: 'tier-scaled', fullUsd: 330 });
   });
 });

@@ -2,7 +2,6 @@ import { normalizeProjectOrderPath } from './projectOrderSync.js';
 import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from './projectAliasSync.js';
 export { PROJECT_ALIASES_CHANGED_CHANNEL } from './projectAliasSync.js';
 
-/** Host-owned display metadata. Never changes filesystem paths or task grouping. */
 export const PROJECT_ALIASES_LIST_CHANNEL = 'local-db:project-aliases:list';
 export type RemoteProjectAliasIndex = ReadonlyMap<string, string>;
 
@@ -13,7 +12,6 @@ export function remoteProjectAliasKey(
   return `device:${encodeURIComponent(deviceId)}:${normalizeProjectOrderPath(workingDir)}`;
 }
 
-/** Local keys belong to the responding host; SSH/viewer-only aliases must not leak into them. */
 export function parseHostProjectAliases(
   deviceId: string,
   value: unknown,
@@ -33,7 +31,6 @@ export function parseHostProjectAliases(
     )
       continue;
     const key = remoteProjectAliasKey(deviceId, projectKey.slice(6));
-    // Host lists newest first, including legacy case variants.
     if (!aliases.has(key)) aliases.set(key, alias.trim());
   }
   return aliases;

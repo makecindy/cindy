@@ -1,10 +1,3 @@
-/**
- * Organization member upload HTTP client.
- *
- * Connection JWT only. skipAutoRefresh is required: a 401 on this audience is
- * not an Access Token expiry. Commit is always HTTP 202 — callers must read
- * body.status (expired is not a success).
- */
 import {
   CINDY_CLIENT_VERSION_HEADER,
   parseCommitPluginMemberUploadResponse,
@@ -59,8 +52,6 @@ export function createUnknownFailureCodeReporter(
   return {
     report(code) {
       if (reportedCodes.has(code)) return;
-      // Saturate instead of evicting: eviction lets a stream of new codes recycle old entries
-      // and produce an unbounded warning flood.
       if (reportedCodes.size >= UNKNOWN_FAILURE_CODE_REPORT_LIMIT) return;
       reportedCodes.add(code);
       reportUnknownCode(code);
@@ -160,7 +151,6 @@ export class PluginPublisherApi {
     }
   }
 
-  /** visibilityAudience is only sent when it changes the plugin's audience. */
   async prepare(input: PreparePluginMemberUploadRequest): Promise<PreparePluginMemberUploadResponse> {
     const body = parsePreparePluginMemberUploadRequest(input);
     const raw = await this.authorizedFetch<unknown>('/api/publisher/uploads', {
@@ -175,7 +165,6 @@ export class PluginPublisherApi {
       `/api/publisher/uploads/${encodeURIComponent(uploadId)}/commit`,
       { method: 'POST', body: {} },
     );
-    // HTTP 202 is success for serverApiFetch; expired is a body.status, not a 4xx.
     return parseCommitPluginMemberUploadResponse(raw);
   }
 

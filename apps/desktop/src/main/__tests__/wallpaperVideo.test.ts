@@ -70,9 +70,6 @@ function url(ext: string) {
 }
 
 describe('official wallpaper downloads', () => {
-  // User request 2026-10-17: still-only entries must use the existing verified
-  // downloader/cache, without inventing MP4 downloads. Unit tier; previous
-  // fixtures only represented scenes that always had both media kinds.
   it('rejects arbitrary paths, URLs, prototype keys and unknown scenes before any IO', async () => {
     for (const id of ['https://example/a.mp4', '../secret', 'constructor', 'none', null]) {
       await expect(ensureWallpaperVideo(id)).rejects.toThrow('INVALID_PARAMS');
@@ -183,7 +180,6 @@ describe('official wallpaper downloads', () => {
         kind: 'video',
         loaded: 0,
         total: 3,
-        // A restart is explained, not just shown as an empty bar.
         download: expect.objectContaining({ phase: 'retrying', retryReason: 'network' }),
       }),
     );

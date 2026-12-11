@@ -3,6 +3,8 @@ import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { ModelSelectorContent } from '../../../src/renderer/components/new-chat/ModelSelector';
 import { useControlledModelLocations } from '../../../src/renderer/hooks/useControlledModelLocations';
 import { CreateWorkerPopover } from '../../../src/renderer/features/cc-agent/CreateWorkerPopover';
+import { useOrcaWorkerSelection } from '../../../src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { modelCatalogKey } from '../../../src/shared/controlledModelCatalog';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -32,6 +34,13 @@ const calls: unknown[] = [];
 let lastSelection: unknown = null;
 Object.assign(window, { catalogAcceptance: { calls, selected: () => lastSelection, favorites: () => favorites } });
 
+function RevokedWorker() {
+  const { handleCreateWorker } = useOrcaWorkerSelection({ leadSessionId: 'lead-b', deviceId: 'device-b', viewVisible: true });
+  return <><CreateWorkerPopover open deviceId="device-b" catalogHostDeviceId="device-b" leadAgentDeviceId="device-a"
+    remoteAgentDevices={[{ deviceId: 'device-a', name: 'Computer A' }]} onCreate={handleCreateWorker}
+    onClose={() => {}} /><ToastContainer /></>;
+}
+
 function Fixture({ scenario }: { scenario: string }) {
   const local = scenario === 'local';
   const sources = useControlledModelLocations(local ? undefined : 'device-b');
@@ -40,6 +49,7 @@ function Fixture({ scenario }: { scenario: string }) {
   const [model, setModel] = useState(local ? 'a-open-model' : 'b-main-model');
   const [providerId, setProviderId] = useState(local ? 'a-open' : 'b-main');
   const [open, setOpen] = useState(true);
+  if (scenario === 'worker-revoked') return <RevokedWorker />;
   if (scenario === 'worker') return <CreateWorkerPopover open={open} deviceId="device-b"
     catalogHostDeviceId="device-b" leadAgentDeviceId="share:b-only" remoteAgentDevices={devices}
     onClose={() => setOpen(false)} onCreate={form => { lastSelection = form; setOpen(false); }} />;
@@ -62,19 +72,25 @@ void mountPage({ route: '/', host: ctx => {
   commitProvidersSnapshot(beginProvidersRefresh(), { dataOwnerId: owner.dataOwnerId,
     ownerGeneration: owner.generation, providers: catalogs['device-a'], providerOrder: [] });
   return {
+    localDb: { orcaWorkflows: { listWorkersByLead: async () => [], onOrcaWorkerChanged: subscription('workers') } },
     maker: { getCapabilities: async () => capabilities('device-a'), listAvailableAgents: async () => ['codex'],
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       onProvidersChanged: subscription('providers'), send: forbid('maker.send') },
-    deviceLink: { onRemotePush: subscription('remotePush'), onPeerLinkReset: subscription('peerReset'),
+    deviceLink: { onControlTargetChanged: subscription('controlTarget'),
+      onRemotePush: subscription('remotePush'), onPeerLinkReset: subscription('peerReset'),
       onStatusChanged: subscription('status'), onPresenceChanged: subscription('presence'),
       invoke: async (host: string, channel: string, args: unknown[] = []) => {
         calls.push({ host, channel, args });
         if (host !== 'device-b') throw new Error('Catalog must be read through B');
+        if (ctx.case === 'worker-revoked' && channel === 'maker:worker:create') {
+          throw new Error('[DEVICE_LINK_ACCESS_REVOKED] The model computer has revoked access from the task computer.');
+        }
         let source = host;
         let includeSharedGroupStatus = false;
         if (channel === 'maker:model-catalog:read') {
           const request = args[0] as { op: string; agentDeviceId: string; channel: string; args?: Array<{ includeSharedGroupStatus?: boolean }> };
-          if (request.op === 'locations') return { locations };
+          if (request.op === 'locations') return { locations: ctx.case === 'revoked'
+            ? locations.filter(source => source.agentDeviceId !== 'device-a') : locations };
           source = request.agentDeviceId; channel = request.channel;
           includeSharedGroupStatus = request.args?.[0]?.includeSharedGroupStatus === true;
         }

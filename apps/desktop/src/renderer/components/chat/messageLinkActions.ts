@@ -1,6 +1,3 @@
-/** Navigation-only actions shared by message links and mail previews.
- * Keep task association and account stores in useOpenWithMenu, not this module.
- */
 import type { MouseEvent } from 'react';
 import type { TFunction } from 'i18next';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
@@ -14,17 +11,14 @@ import {
 } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { isSeparateLinkActivation } from './linkInteraction';
 
-/** 在侧边栏浏览器打开 url,失败 toast(addTab 上限 / IPC 异常等)。 */
 export async function openInSidebar(sessionId: string, url: string, t: TFunction): Promise<void> {
   try {
     await openUrlInSidebarBrowser(sessionId, url);
   } catch {
-    // store 层已 log,这里只给用户反馈。
     toast.error(t('chat.markdownRenderer.openInSidebarFailed'));
   }
 }
 
-/** http(s) / file 链接左键:按 URL 属于外部网页还是内部网页选对应偏好直开。 */
 export async function openUrlByPreference(
   sessionId: string,
   url: string,
@@ -35,7 +29,6 @@ export async function openUrlByPreference(
     try {
       supported = (await readMailPreview(sessionId, url, false)).supported;
     } catch {
-      /* Older hosts retain normal link opening. */
     }
     if (supported) {
       await openMailPreview(sessionId, url);
@@ -50,7 +43,6 @@ export async function openUrlByPreference(
   if (!res.success) toast.error(t('chat.markdownRenderer.openLinkFailed'));
 }
 
-/** Identical activation for user URLs, assistant Markdown and keyboard/middle clicks. */
 export async function activateMessageUrl(
   event: Pick<
     MouseEvent<HTMLElement>,
@@ -74,17 +66,12 @@ export async function activateMessageUrl(
   }
 }
 
-/** 左键"按偏好直开"只对浏览器"作为页面渲染"有意义的 html 家族生效;其余本地
- *  文件保持原有"点击即预览"。右键菜单的 BROWSER_OPENABLE_EXTS 也收敛到
- *  HTML,二者保持同一产品语义。 */
 export function isHtmlFilePath(filePath: string): boolean {
   return /\.(html?|xhtml)$/i.test(filePath);
 }
 
-// Repeated clicks share preparation and navigation, not a completed-result cache.
 const pendingHtmlPreviews = new Map<string, Promise<void>>();
 
-/** Local HTML opens in place; remote HTML uses the viewer-local HTTP preview. */
 export async function openHtmlFileByPreference(
   sessionId: string,
   absPath: string,

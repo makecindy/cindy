@@ -13,8 +13,6 @@ const DEFAULT_DEVICE_NAME = 'XDMaker Mock Mac';
 const DEFAULT_SESSION_ID = 'mock-session-1';
 const MOCK_WORKTREE_BRANCHES = ['main', 'feature/mobile-worktree', 'release/mobile'];
 
-// 日志脱敏:session id 可能来自 env / 真实本地 db,只打印首尾预览,不落明文
-// (CodeQL js/clear-text-logging)。
 function idPreview(value) {
   const s = String(value ?? '');
   if (s.length <= 8) return s;
@@ -60,7 +58,7 @@ if (options.dryRun) {
   console.log(`- device-link api base: ${deviceLinkApiBase}`);
   console.log(`- device id: ${deviceId}`);
   console.log(`- device name: ${deviceName}`);
-  console.log(`- session id: ${idPreview(state.sessionId ?? sessionId)}`); // lgtm[js/clear-text-logging]
+  console.log(`- session id: ${idPreview(state.sessionId ?? sessionId)}`);
   console.log(`- source: ${realDbPath ? 'real-db' : `mock:${scenario}`}`);
   if (realDbPath) {
     console.log(`- real db: ${state.realDb?.dbPath ?? realDbPath}`);
@@ -261,7 +259,7 @@ async function handleInvoke(controllerId, channel, args) {
       maybeThrowVisualSessionFailure(targetSessionId);
       const list = state.pendingInteractions.get(targetSessionId) ?? [];
       if (debug) {
-        console.error(`[mock-device-link-host] pending sessionId=${idPreview(targetSessionId)} count=${list.length}`); // lgtm[js/clear-text-logging]
+        console.error(`[mock-device-link-host] pending sessionId=${idPreview(targetSessionId)} count=${list.length}`);
       }
       return list;
     }
@@ -442,8 +440,6 @@ async function handleInvoke(controllerId, channel, args) {
         audioBytes: 4096,
       };
     case 'device-link:voice:credential-sync': {
-      // 与 desktop dispatch 语义对齐:穿透 credential 同步已下线,手机语音改走
-      // Cindy 官方托管服务;旧手机据此拿到可读错误而不是 CHANNEL_NOT_ALLOWED。
       const err = new Error('手机语音输入已改用 Cindy 官方语音服务,请升级手机版。');
       err.code = 'VOICE_CREDENTIAL_SYNC_REMOVED';
       throw err;
@@ -994,12 +990,10 @@ function resolveRealDbPath(dbPath, Database) {
       const stat = fs.statSync(candidate);
       scored.push({ path: candidate, sessionCount, messageCount, mtimeMs: stat.mtimeMs });
     } catch {
-      // Ignore unrelated SQLite files or old DBs that do not match the current schema.
     } finally {
       try {
         db?.close();
       } catch {
-        // best effort
       }
     }
   }
@@ -1296,11 +1290,6 @@ function listMessages(id, opts = {}) {
   return filtered.slice(-limit);
 }
 
-/**
- * Native E2E does not create real git directories, but the worktree fixture mirrors the
- * Desktop IPC response shapes and ownership transition closely enough to exercise the
- * mobile two-step flow: pre-create a worktree, then claim it with maker:create-session.
- */
 function createMockWorktreeState(mockState) {
   const baseRepos = new Set(
     mockState.sessions
@@ -1534,8 +1523,6 @@ async function enqueueMessage(controllerId, id, queued) {
 }
 
 function createSession(opts = {}) {
-  // 对齐真实被控端 readCreateSessionOpts:控制端预生成的 id 原样采用(maker-core
-  // 对 provided id 幂等),缺省才由 mock 生成——新建会话乐观管线依赖这一契约。
   const id = typeof opts?.id === 'string' && opts.id ? opts.id : `mock-created-${Date.now()}`;
   const workingDir = typeof opts?.workingDir === 'string' ? opts.workingDir : '/tmp/xdt-maker-mobile-e2e';
   const precreatedWorktree = mockWorktree.bySessionId.get(id);
@@ -2144,7 +2131,7 @@ function maybeScheduleVisualTransition(controllerId, topic) {
 
 function maybeThrowVisualSessionFailure(targetSessionId) {
   if (debug) {
-    console.error(`[mock-device-link-host] maybe visual failure scenario=${scenario} target=${idPreview(targetSessionId)}`); // lgtm[js/clear-text-logging]
+    console.error(`[mock-device-link-host] maybe visual failure scenario=${scenario} target=${idPreview(targetSessionId)}`);
   }
   if (scenario !== 'visual' || targetSessionId !== 'visual-offline') return;
   const err = new Error('[NOT_CONNECTED] visual offline fixture');
@@ -2363,7 +2350,6 @@ function normalizeBaseUrl(value) {
   return value.trim().replace(/\/$/, '');
 }
 
-// deriveDeviceLinkApiBase 收敛至共享 lib(仅本地 3333→3335 端口推导;生产域名分支已随 apiBaseUrl 退役删除)
 import { deriveDeviceLinkApiBase } from './lib/device-link-base.mjs';
 
 function sleep(ms) {

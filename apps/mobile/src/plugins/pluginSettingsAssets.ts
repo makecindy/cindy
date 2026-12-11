@@ -1,6 +1,5 @@
 import type { PluginPageFile } from "@cindy/device-link";
 
-/** Host text resources include UTF-8 parameters; retain the full value for chunk checks. */
 export function pluginSettingsMediaType(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > 128 || /[\r\n]/.test(value))
     return undefined;
@@ -11,7 +10,6 @@ export function pluginSettingsMediaType(value: unknown): string | undefined {
   return match?.[1].toLowerCase();
 }
 
-/** Validate every chunk against this lease's immutable declaration, including the decoded size. */
 export async function readPluginSettingsAsset(
   file: PluginPageFile,
   read: (path: string, offset: number) => Promise<unknown>,

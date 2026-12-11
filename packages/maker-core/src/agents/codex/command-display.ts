@@ -7,7 +7,6 @@ export interface CommandExecutionDisplayInput extends Record<string, unknown> {
   command: string;
   cwd?: string;
   displayCommand?: string;
-  /** codex commandActions 原样透传（见 translator CommandExecutionItem 注释）。 */
   commandActions?: unknown[];
 }
 

@@ -3,24 +3,11 @@ import { remoteProviderDisableKey, isProviderDisabled } from '@cindy/model-provi
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS, parseKimiAccountUsageResult, parseZhipuAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { kimiSource, zhipuSource } from './collect.js';
-/**
- * Subscription accounts on the user's other computers, for the menu bar.
- *
- * The same reach as the model picker's remote providers: computers on this account that are
- * online, accept remote control and are not phones, and on them only the connections opened
- * with "allow remote invocation". Each account is read through the same device-link usage
- * channels the remote session chip uses, over a background link that does not put the other
- * computer under control. Responses are data from another machine: anything malformed drops
- * that one account. Deciding which of these duplicate an account already listed is left to
- * `distinctRemoteSubscriptions`.
- *
- * A computer that goes offline (or one account that fails to read) keeps its last reading for a
- * while, marked with when it was seen, instead of disappearing: `retainRemoteSubscriptions`.
- */
 
 import { parseGhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ClaudeSubscriptionUsageSnapshot, XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
+import { parseRemoteSubscriptionPool } from '../../shared/remoteSubscriptionPool.js';
 import { parseOpenCodeGoAccountUsageResult } from '../../shared/providerAccountUsage.js';
 
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
@@ -49,7 +36,6 @@ import type { MenubarRemoteDevice, MenubarSubscriptionInput, QuotaRoutingPoolSum
 
 const MOBILE_PLATFORMS = new Set(['ios', 'android']);
 const DEVICE_FANOUT = 3;
-/** How long an unreachable computer's accounts stay listed with their last reading. */
 export const REMOTE_RETAIN_MS = 3 * 24 * 60 * 60_000;
 
 type InvokeResult = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
@@ -61,30 +47,23 @@ export interface RemoteSubscriptionDeps {
   onError?(scope: string, error: unknown): void;
 }
 
-/** A computer whose accounts the user lets this one read, whether or not it is online now. */
 function isQuotaPeer(device: DeviceLinkDeviceView): boolean {
   return !device.isSelf && !isProviderSharePeer(device.deviceId) && !isSharedTaskPeer(device.deviceId)
     && device.remoteControlEnabled && device.controlEnabled && !MOBILE_PLATFORMS.has(device.platform ?? '');
 }
 
-/** Same admission as the picker's other-computer providers and the cross-device usage sync. */
 export function isRemoteQuotaDevice(device: DeviceLinkDeviceView): boolean {
   return isQuotaPeer(device) && device.online && mayServeBackgroundRead(device.appVersion);
 }
 
 export interface RemoteSubscriptionRead {
   sources: MenubarSubscriptionInput[];
-  /** Per-account pool health/quota summaries on reachable peers (for Smart Routing, never rendered directly). */
   pools?: QuotaRoutingPoolSummary[];
-  /** Computers that could not be read now (offline, or their account list failed). */
   unreachable: Set<string>;
-  /** Accounts listed by a reachable computer whose own reading failed. */
   failed: Set<string>;
-  /** An online computer or account failed to read; worth trying again soon. */
   incomplete: boolean;
 }
 
-/** A remote account as last read, kept for `retainRemoteSubscriptions`. */
 export interface RemoteSeen {
   source: MenubarSubscriptionInput;
   seenAtMs: number;
@@ -94,11 +73,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * Builtin accounts keep the legacy call shape; a named account passes its provider id and must
- * be echoed back, so an older computer that ignores the argument cannot lend the builtin
- * account's numbers to it.
- */
 async function readUsage(
   deps: RemoteSubscriptionDeps,
   deviceId: string,
@@ -116,57 +90,6 @@ async function readUsage(
   return value;
 }
 
-const MAX_REMOTE_COOLING_HORIZON_MS = 365 * 86_400_000;
-
-function isAllowedCoolingScope(scope: string): boolean {
-  return scope === '' || scope.startsWith('claude:') || scope.startsWith('model:');
-}
-
-function sanitizeCoolingScopes(raw: unknown, nowMs: number): Record<string, number> | undefined {
-  if (!isRecord(raw)) return undefined;
-  const maxUntil = nowMs + MAX_REMOTE_COOLING_HORIZON_MS;
-  const out: Record<string, number> = {};
-  let count = 0;
-  for (const [scope, until] of Object.entries(raw)) {
-    if (count >= 64) break;
-    if (
-      scope.length <= 256
-      && isAllowedCoolingScope(scope)
-      && typeof until === 'number'
-      && Number.isFinite(until)
-      && until > 0
-      && until <= maxUntil
-    ) {
-      out[scope] = until;
-      count += 1;
-    }
-  }
-  return count > 0 ? out : undefined;
-}
-
-function parsePool(pool: unknown, providerId: string, nowMs: number): SubscriptionPoolView {
-  if (!isRecord(pool) || pool.providerId !== providerId || typeof pool.configured !== 'boolean' ||
-      !Array.isArray(pool.accounts) || !pool.accounts.every(account =>
-        isRecord(account) && typeof account.id === 'string' && account.id.length > 0 &&
-        typeof account.paused === 'boolean' && typeof account.running === 'number' &&
-        ['ready', 'limited', 'signed-out', 'unavailable'].includes(String(account.status)))) {
-    throw new Error('Invalid subscription pool response');
-  }
-  const typed = pool as unknown as SubscriptionPoolView;
-  return {
-    ...typed,
-    accounts: typed.accounts.map((account) => {
-      const coolingScopes = sanitizeCoolingScopes((account as unknown as Record<string, unknown>).coolingScopes, nowMs);
-      if (coolingScopes) return { ...account, coolingScopes };
-      if ('coolingScopes' in account) {
-        const { coolingScopes: _drop, ...rest } = account;
-        return rest;
-      }
-      return account;
-    }),
-  };
-}
-
 async function readAccount(
   deps: RemoteSubscriptionDeps,
   device: MenubarRemoteDevice,
@@ -177,7 +100,7 @@ async function readAccount(
   if (isSubscriptionProvider(provider.id) || provider.subscriptionPool || provider.subscriptionAccountPool) {
     const response = await deps.invoke(device.id, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{ action: 'read', providerId: provider.id }]);
     if (response.ok) {
-      const pool = parsePool(response.result, provider.id, deps.nowMs);
+      const pool = parseRemoteSubscriptionPool(response.result, provider.id, deps.nowMs);
       if (pool.configured) {
         pools.push({
           deviceId: device.id,
@@ -199,8 +122,6 @@ async function readAccount(
     return [];
   });
   if (plans.length || kind === 'kimi' || kind === 'opencode-go') {
-    // Legacy catalogs can identify a product without identifying an engine. Keep that
-    // reading for display, but do not attach it to an engine's routing facts.
     const queries: PeerPlanQuery[] = plans.length
       ? plans : kind === 'kimi' || kind === 'opencode-go' ? [{ plan: kind }] : [];
     const readings = await Promise.all(queries.map(async ({ plan, agent }) => {
@@ -238,8 +159,6 @@ async function readAccount(
     const payload = await readUsage(deps, device.id, 'maker:usage:xai-subscription', [], provider.id, 'xai');
     source = payload ? xaiSource(provider, payload as unknown as XaiSubscriptionUsageSnapshot, deps.nowMs) : null;
   } else if (offersZhipuQuota(provider)) {
-    // This legacy RPC does not accept an engine. Only an unambiguous catalog entry
-    // can use the response for routing.
     const agents = PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => routingPlanReaders.zhipu(provider, agent));
     routingAgent = agents.length === 1 ? agents[0] : undefined;
     const response = await deps.invoke(device.id, 'maker:usage:zhipu-coding-plan', [{ providerId: provider.id }]);
@@ -279,7 +198,6 @@ function offersZhipuQuota(provider: ProviderView): boolean {
   return 'zhipuCodingPlanUsage' in provider && provider.zhipuCodingPlanUsage === true;
 }
 
-/** Null when the computer's account list could not be read. */
 async function readDevice(
   deps: RemoteSubscriptionDeps,
   view: DeviceLinkDeviceView,
@@ -305,7 +223,6 @@ async function readDevice(
         const key = `remote:${device.id}:${provider.id}`;
         try {
           const source = await readAccount(deps, device, provider, pools, failed);
-          // Still listed but no usable reading (empty or failed response): keep its last reading too.
           if (!source) failed.push(key);
           return source;
         } catch (error) {
@@ -325,7 +242,7 @@ async function readDevice(
               if (response.error.code === 'CHANNEL_NOT_ALLOWED' || response.error.code === 'PERMISSION_DENIED') return [];
               throw new Error(response.error.message);
             }
-            const pool = parsePool(response.result, engine.providerId, deps.nowMs);
+            const pool = parseRemoteSubscriptionPool(response.result, engine.providerId, deps.nowMs);
             pools.push({
               deviceId: device.id,
               providerId: engine.providerId,
@@ -386,12 +303,6 @@ export async function readRemoteSubscriptions(deps: RemoteSubscriptionDeps): Pro
   return result;
 }
 
-/**
- * Fresh readings replace what was seen before; an unreachable computer's accounts (and a single
- * account that failed) keep their last reading for `REMOTE_RETAIN_MS`, marked with when it was
- * seen. A window whose reset has passed since then is shown as refilled. Accounts a reachable
- * computer no longer lists, and computers that left the list or stopped allowing access, drop.
- */
 export function retainRemoteSubscriptions(
   previous: ReadonlyMap<string, RemoteSeen>,
   read: RemoteSubscriptionRead,

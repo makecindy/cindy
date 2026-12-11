@@ -5,11 +5,6 @@ import java.security.KeyPairGenerator
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 
-/**
- * Test-only JVM controller for Swift's opt-in `AndroidInteropTests`: the production Android
- * descriptor, channel and controller transaction run against Swift's real host session.
- * Fixture passwords are synthetic; private keys never leave either process.
- */
 object UnlockInteropPeer {
   @JvmStatic fun main(args: Array<String>) {
     val input = System.`in`.bufferedReader(Charsets.UTF_8)

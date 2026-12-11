@@ -36,20 +36,23 @@ import { useRemoteBots } from './useRemoteBots';
 import { useCompanionCloud } from './companionCloudStore';
 import { useTranslation } from 'react-i18next';
 import { BotsFeatureLayout } from './BotsFeatureLayout';
+import {
+  loadBotGroupChatView,
+  loadBotSessionView,
+  loadBotsHomeView,
+  loadRemoteBotSessionView,
+} from './botRoutePreload';
 
 const GroupChat = lazy(() =>
-  import('./BotGroupChatView').then((m) => ({ default: m.BotGroupChatView })),
+  loadBotGroupChatView().then((m) => ({ default: m.BotGroupChatView })),
 );
-const BotHome = lazy(() => import('./BotsHomeView').then((m) => ({ default: m.BotsHomeView })));
-const BotChat = lazy(() => import('./BotSessionView').then((m) => ({ default: m.BotSessionView })));
+const BotHome = lazy(() => loadBotsHomeView().then((m) => ({ default: m.BotsHomeView })));
+const BotChat = lazy(() => loadBotSessionView().then((m) => ({ default: m.BotSessionView })));
 const RemoteChat = lazy(() =>
-  import('./RemoteBotSessionView').then((m) => ({ default: m.RemoteBotSessionView })),
+  loadRemoteBotSessionView().then((m) => ({ default: m.RemoteBotSessionView })),
 );
 const rootMatch = { matches: [], outlet: null, isDataRoute: false };
 
-/** Each visible chat needs its own params and query (thread jumps, settings, etc.).
- * Only the focused pane navigates the window; background canonical-session redirects
- * resolve inside their own pane, including when restoring a saved layout. */
 export default function CompanionSplitPane({
   target,
   focused,
@@ -119,8 +122,6 @@ export default function CompanionSplitPane({
         setBackground(path);
         return;
       }
-      // Validated companion gates may follow the same companion to its new
-      // computer, including a completed arrival on this computer.
       const nextBotId = matchPath('/bots/remote/:deviceId/:id', nextTarget ?? '')?.params.id
         ?? matchPath('/bots/:id', nextTarget ?? '')?.params.id;
       if (!nextTarget || !nextBotId || nextBotId !== (remote?.id ?? botId)) return;

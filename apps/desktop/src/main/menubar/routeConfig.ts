@@ -1,29 +1,21 @@
-/**
- * Where the quota panel gets the routes it draws.
- *
- * The model-groups runtime depends on the quota overview (routes are picked by quota), so the
- * overview cannot import it back. The runtime registers its catalog refresh here instead; without
- * one (tests, a process that has no runtime) the stored config is read as it is.
- */
-
 import type { ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { onModelGroupsStoredChanged, readModelGroupsConfig } from '../model-groups/store.js';
 
-let refreshCatalog: (() => Promise<void>) | null = null;
+export interface MenubarRouteCatalogRefreshOptions {
+  remoteMaxAgeMs?: number;
+}
 
-/** Called by the model-groups runtime: brings merged providers up to date with the connections. */
-export function registerMenubarRouteCatalogRefresh(refresh: () => Promise<void>): void {
+let refreshCatalog: ((options: MenubarRouteCatalogRefreshOptions) => Promise<void>) | null = null;
+
+export function registerMenubarRouteCatalogRefresh(refresh: (options: MenubarRouteCatalogRefreshOptions) => Promise<void>): void {
   refreshCatalog = refresh;
 }
 
-/** Effective config: the user's routes plus the merged providers built from current connections. */
-export async function readMenubarRouteConfig(): Promise<ModelGroupsConfig> {
-  // A failed refresh keeps the last catalog; the routes it built are still the user's routes.
-  await refreshCatalog?.().catch(() => undefined);
+export async function readMenubarRouteConfig(options: MenubarRouteCatalogRefreshOptions = {}): Promise<ModelGroupsConfig> {
+  await refreshCatalog?.(options).catch(() => undefined);
   return readModelGroupsConfig();
 }
 
-/** Fires when the user edits routes, so an open panel follows without waiting for the next read. */
 export function onMenubarRouteConfigChanged(listener: () => void): () => void {
   return onModelGroupsStoredChanged(listener);
 }

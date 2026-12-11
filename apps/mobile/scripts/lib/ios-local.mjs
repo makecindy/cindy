@@ -1,6 +1,3 @@
-// 本机冷更(release-ios-local.mjs)的 helper —— 多为纯函数;涉及 IO 的
-// fetchBaselineBuildNumber 用可注入的 fetch 依赖,同样便于单测。
-
 /**
  * 从 release-ios.sh 的 stdout 解析安装链接。
  * 脚本会打印 `.../install/<childId>` 与 `itms-services://...`。
@@ -17,7 +14,6 @@ export function parseNpkgInstallLinks(stdout) {
   };
 }
 
-/** 语义化 buildNumber 比较(纯数字串按数值,带点按段)。a<b→-1 / a==b→0 / a>b→1。 */
 export function compareBuildNumbers(a, b) {
   const na = Number(a), nb = Number(b);
   if (Number.isFinite(na) && Number.isFinite(nb) && String(a).indexOf('.') < 0 && String(b).indexOf('.') < 0) {
@@ -34,11 +30,6 @@ export function compareBuildNumbers(a, b) {
   return 0;
 }
 
-/**
- * 校验版本号单调递增(相对上一条记录)。previous 为空(首发)则放行。
- * NPKG 靠 md5 去重、覆盖安装靠版本号递增,二者都要求单调。iOS/Android 共用,
- * 故文案不写死平台(iOS=app.json ios.buildNumber;Android=android-version.json versionCode)。
- */
 export function assertBuildNumberMonotonic(current, previous) {
   if (!current) throw new Error('缺少版本号(iOS: ios.buildNumber / Android: android-version.json versionCode)');
   if (previous == null || previous === '') return true;
@@ -58,8 +49,6 @@ export function assertBuildNumberMonotonic(current, previous) {
  * @returns {Promise<string | number | null>}
  */
 export async function fetchBaselineBuildNumber(url, fetchImpl = fetch) {
-  // release.json 是可变指针,CDN 边缘会缓存 bare URL:刚发完一版就读可能拿到旧(更低)buildNumber,
-  // 让单调校验对着陈旧值通过、放出装不上的包。加 ?t= cache-bust + no-cache(同 OTA 指针读取处理)。
   const bustedUrl = `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
   let res;
   try {
@@ -67,7 +56,7 @@ export async function fetchBaselineBuildNumber(url, fetchImpl = fetch) {
   } catch (err) {
     throw new Error(`读取冷更基线失败(网络错误 ${url}):${err?.message ?? err};无法确认 buildNumber 单调性,已中止(确认是首发/CDN 不可达可加 --skip-record 或人工核对)`);
   }
-  if (res.status === 404) return null;                       // 真·首发:无记录
+  if (res.status === 404) return null;
   if (!res.ok) {
     throw new Error(`读取冷更基线失败(HTTP ${res.status} ${url});fail-closed 中止(避免瞬时故障被当成首发)`);
   }
@@ -77,8 +66,6 @@ export async function fetchBaselineBuildNumber(url, fetchImpl = fetch) {
   } catch (err) {
     throw new Error(`冷更基线 JSON 解析失败(${url}):${err?.message ?? err};fail-closed 中止`);
   }
-  // 记录存在(200)但缺 buildNumber = 损坏/不完整记录:也 fail-closed,否则会被当成"首发"
-  // 而跳过 buildNumber 单调校验(buildReleaseRecord 总会写 buildNumber,缺失即异常)。
   const buildNumber = record?.buildNumber;
   if (buildNumber == null || buildNumber === '') {
     throw new Error(`冷更基线记录存在但缺 buildNumber(${url});记录可能损坏/不完整,fail-closed 中止(确认无误可加 --skip-record 或人工核对)`);
@@ -132,7 +119,6 @@ export function replaceBuildNumberInAppJson(rawText, nextBuildNumber) {
   return String(rawText).replace(/("buildNumber"\s*:\s*")[^"]*(")/, `$1${nextBuildNumber}$2`);
 }
 
-/** xcodebuild -exportArchive 支持的分发方式;缺省 development 与旧发布线一致(产物交发布方重签)。 */
 export const IOS_EXPORT_METHODS = Object.freeze(['development', 'ad-hoc', 'enterprise', 'app-store']);
 
 /**
@@ -174,8 +160,6 @@ export function resolveIosSigningEnv(regionConfig) {
     );
   }
   const isSha1 = /^[0-9A-Fa-f]{40}$/.test(identity);
-  // 完整证书通用名固定形如 "<类型>: <名字> (<ID>)",末尾括号 ID 必须在:只查冒号会放过
-  // "Apple Development: Jane Doe" 这类掐掉 ID 的部分名——它同样是模糊匹配,钉不住。
   const isFullName = /^.+: .+ \([A-Z0-9]{4,}\)$/.test(identity);
   if (!isSha1 && !isFullName) {
     throw new Error(
@@ -185,7 +169,6 @@ export function resolveIosSigningEnv(regionConfig) {
   return { teamId, profileName, identity, profilePath, exportMethod };
 }
 
-/** plist <string> 值的 XML 转义(证书名等来自配置的外部输入,防意外特殊字符产出坏 plist)。 */
 function escapePlistString(value) {
   return String(value)
     .replace(/&/g, '&amp;')
@@ -195,13 +178,6 @@ function escapePlistString(value) {
     .replace(/'/g, '&apos;');
 }
 
-/**
- * 生成 xcodebuild -exportArchive 用的 ExportOptions.plist(development 方法 + 手动签名)。
- * signingCertificate:钉死 export 阶段用的签名证书。打包机钥匙串里常存在多张
- * "Apple Development" 证书,manual 签名不钉证书时 xcodebuild 会自选,可能挑到
- * 不在 profile 里的那张导致 EXPORT FAILED。传该区域自己的 iosSigning.signIdentity
- * (与 archive 的 CODE_SIGN_IDENTITY 同一张);不传时输出与旧版完全一致。
- */
 export function buildExportOptionsPlist({ teamId, bundleId, profileName, signingCertificate, method = 'development' }) {
   if (!teamId || !bundleId || !profileName) {
     throw new Error('buildExportOptionsPlist requires teamId / bundleId / profileName');
@@ -235,12 +211,6 @@ export function buildExportOptionsPlist({ teamId, bundleId, profileName, signing
 `;
 }
 
-/**
- * 把 archive 里的 dSYM 打成一个 zip 放到 .ipa 旁边,返回 zip 路径;archive 没带符号时返回 null。
- * archive 建在临时目录里,不另留这一份,线上崩溃日志里 App 自身的调用帧就只剩地址,
- * Xcode Organizer 无法还原成函数名(Apple 不替未上传符号的包做符号化)。
- * `zip(fromDir, toFile)` 与 `fs` 由调用方注入,本函数不直接起进程。
- */
 export function archiveIosSymbols({ archivePath, ipaPath, zip, fs }) {
   if (!archivePath || !ipaPath) throw new Error('archiveIosSymbols requires archivePath / ipaPath');
   const dsymDir = `${String(archivePath).replace(/\/+$/, '')}/dSYMs`;
@@ -251,7 +221,6 @@ export function archiveIosSymbols({ archivePath, ipaPath, zip, fs }) {
   return zipPath;
 }
 
-/** 组装写入 CDN 的整包版本记录(/latest 返回体)。 */
 export function buildReleaseRecord({ version, buildNumber, runtimeVersion, installUrl, itmsUrl, releaseNotes, minVersion }) {
   if (!runtimeVersion) throw new Error('buildReleaseRecord requires runtimeVersion');
   if (!installUrl && !itmsUrl) throw new Error('buildReleaseRecord requires installUrl or itmsUrl');
@@ -267,10 +236,6 @@ export function buildReleaseRecord({ version, buildNumber, runtimeVersion, insta
   return record;
 }
 
-/**
- * 地区 App Store 数字 ID → 网页地址 + 直接拉起 App Store 的 deep link。
- * release.json 同时保留两个字段以兼容现有客户端契约；客户端优先打开 itmsUrl。
- */
 export function buildAppStoreInstallLinks(appStoreId) {
   const id = String(appStoreId ?? '').trim();
   if (!/^\d+$/.test(id)) throw new Error('buildAppStoreInstallLinks requires numeric App Store ID');

@@ -6,6 +6,7 @@ import { MAX_FONT_SIZE_MULTIPLIER } from '@/components/AppText';
 import { useReadingMultiplier } from '@/theme/ReadingScaleContext';
 import { useWindowFontScale } from '@/platform/windowDimension';
 import { lineHeight, useTheme } from '@/theme';
+import { useWallpaper, wallpaperTableSurface } from '@/theme/wallpaper';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { useChatPathInteraction } from './ChatPathChipSpan';
 import { useOpenMailLink } from './MailLinkSpan';
@@ -32,7 +33,6 @@ export interface TableDocumentListScope {
 export const TableDocumentListContext = createContext<TableDocumentListScope | null>(null);
 export const TableDocumentRowContext = createContext<{ key: string; visible: boolean; pin: TableDocumentListScope['pin'] } | null>(null);
 
-/** Adds only the table carrier's viewport/selection rules to the existing list. */
 export function useTableDocumentList(scope: unknown) {
   const visibility = useMemo(() => new MessageListVisibility(), [scope]);
   const [selected, setSelected] = useState<{ scope: unknown; key: string; owner: string } | null>(null);
@@ -60,7 +60,6 @@ let nextDocument = 0;
 type Slot = { id: string; top: number; height: number };
 type LinkAction = { onPress?: () => void; onLongPress?: () => void };
 
-/** Android single-message text carrier. Its document has no network or URL bridge. */
 export function TableMessageDocument({ text, blocks, layout, streaming, selectable, codeCopyEnabled = true,
   documentKey, initialHeight, onOpenSessionLink, onReadyChange, onFailure }: {
   text: string; blocks: readonly MobileMarkdownBlock[]; layout: MessageContentLayout;
@@ -69,7 +68,12 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   onReadyChange?: (ready: boolean) => void;
   onFailure?: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
+  const tableSurface = useMemo(
+    () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
+    [wallpaper, colors, mode, paperAppearance],
+  );
   const { t } = useTranslation();
   const scale = Math.min(useWindowFontScale(), MAX_FONT_SIZE_MULTIPLIER) * useReadingMultiplier();
   const runtime = useContext(RichContentContext);
@@ -109,7 +113,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
     generation.current = { mounted, value: generation.current.value + 1 };
     loaded.current = false; settled.current = false;
   }
-  const layoutSignature = JSON.stringify([width, scale, layout, colors, codeCopyEnabled,
+  const layoutSignature = JSON.stringify([width, scale, layout, colors, tableSurface, codeCopyEnabled,
     selectable, streaming, Object.values(displayStates)]);
   const layoutVersion = useRef({ signature: '', version: 0 });
   if (layoutVersion.current.signature !== layoutSignature) {
@@ -121,7 +125,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
   current.current = { mounted, revision, contentId, heightKey, width };
   const isCurrentMount = () => generation.current.mounted && generation.current.value === mountGeneration;
   const payload: Document = { revision, html: content.html,
-    css: tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth) + content.tableStyles,
+    css: tableMessageCss(colors, scale, layout, StyleSheet.hairlineWidth, tableSurface) + content.tableStyles,
     selectable: selectable === true && !streaming, links: displayStates };
   const latestPayload = useRef(payload); latestPayload.current = payload;
   const sessionLinkTitles = useMarkdownSessionLinkTitles(text);
@@ -153,7 +157,7 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
       if (Number.isFinite(value.height) && value.height > 0 && Array.isArray(value.slots)) {
         setHeight(value.height); setSlots(value.slots);
       }
-    } catch { /* Cache misses do not create a new rendering path. */ }
+    } catch { }
   }, [runtime, heightKey]);
   const update = useCallback(() => {
     if (loaded.current && current.current.mounted) view.current?.injectJavaScript(tableMessageUpdateScript(latestPayload.current));
@@ -212,8 +216,6 @@ export function TableMessageDocument({ text, blocks, layout, streaming, selectab
             if (value.action === 'open') action?.onPress?.(); else action?.onLongPress?.();
             return;
           }
-          // Android quantizes WebView viewport pixels separately from Yoga dp.
-          // Revision still binds the current width; tolerate that one-pixel edge.
           if (Math.abs(Math.round(value.width) - now.width) > 1) return;
           const nextSlots = value.slots.filter(slot => content.copies.some(copy => copy.id === slot.id));
           setHeight(old => old === value.height ? old : value.height);

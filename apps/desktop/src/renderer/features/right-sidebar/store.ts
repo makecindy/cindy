@@ -1,21 +1,3 @@
-/**
- * RightSidebar Tab Store —— module-level singleton,per-sessionId 分片缓存 + IPC 集成。
- *
- * 设计要点:
- *  - cache 按 sessionId 分桶(Map<sessionId, TabBucket>),跨 session 互不串。
- *  - 首次访问某 sessionId 调用 `ensureHydrated(sessionId)` 触发 IPC list 拉取并 hydrate。
- *  - 操作(addTab / closeTab / setActiveTab / patchTabState / reorderTabs)走"乐观更新 cache
- *    + IPC 写"的模式:乐观本地改,IPC 写失败回滚 cache + rethrow。
- *  - 高频 patchTabState 走全局单飞队列:同 tab 等待中的写只保留最后一份,
- *    避免 webview 导航 / title / favicon 事件无界灌入 DB worker。
- *  - subscribe(listener) 接收 sessionId-aware 通知;消费方(RightSidebarShell)通过
- *    React 的 useSyncExternalStore 订阅当前 sessionId 的桶变化。
- *
- * 错误暴露走 caller 的 catch + console.error;Phase 7 收尾:添加失败由 Shell 按错误码 toast 统一暴露。
- *
- * 模块单例 → RightSidebar 整树 unmount/remount(session 切换时 MainLayout L553 条件渲染)也不丢数据。
- */
-
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { normalizePersistableFavicon } from '../../../shared/faviconPersistence';
@@ -36,9 +18,7 @@ import type { SidebarTabReturnSnapshot } from '../../../shared/sidebarTabWindow'
 
 const log = createLogger('rightSidebar.store');
 
-/** Bucket = 某个 session 的 tab 列表 + 激活 + hydrate 状态。 */
 export interface TabBucket {
-  /** false = 尚未从 IPC 加载,Shell 应渲染 placeholder。 */
   hydrated: boolean;
   tabs: TabState[];
   activeTabId: string | null;
@@ -53,48 +33,16 @@ const inflight = new Map<string, Promise<void>>();
 const singletonInflight = new Map<string, Promise<TabState>>();
 const listeners = new Set<Listener>();
 const memoryOnlySessions = new Set<string>();
-/**
- * Handoff snapshots survive the attached renderer's cache invalidation that
- * accompanies a detached → attached transition. They are renderer-local and
- * never persisted; a newer handoff for the same session replaces the old one.
- */
 const pendingHandoffBuckets = new Map<string, TabBucket>();
 const closeInterceptors = new Map<string, TabCloseInterceptor>();
 const patchRevisions = new Map<string, number>();
-/**
- * 正在关闭(乐观移除已生效、close IPC 在途)的 tabId。跨 renderer 刷新
- * (refreshSessionFromDb)在这段窗口里仍能从 DB 读到该行,不能把它重新加回 cache。
- */
 const closingTabIds = new Set<string>();
-/** 跨 renderer 变更广播的按会话合并计时器:弹出窗口里的 URL / title 连发不逐条重拉。 */
 const refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const REFRESH_DEBOUNCE_MS = 120;
 let tabsChangeSubscribed = false;
-/**
- * 进行中的 tab 创建(tabId → 该 tab 是否**落库成功**)。
- *
- * closeTab 必须等它落定再发 close:tab 是乐观插入的,持久化 IPC 还在途时 React
- * 已能 mount 它的 body(浏览器 tab 甚至已经加载完 OAuth callback 页并
- * `window.close()`)。此时 close 先到 main 会拿到 NOT_FOUND → closeTab 回滚到
- * "含这个 tab"的快照,随后 upsert 才落地 —— cache 和 DB 里都留下一个本该消失的
- * tab。手动关闭刚建的 tab 也是同一个竞态。
- *
- * 值是 boolean 而不是 void:创建**失败**时 DB 里从来没有这行(addTab 已把它从
- * cache 回滚掉),此时若照样发 close,必然 NOT_FOUND,而 closeTab 的回滚分支会把
- * 这个幽灵 tab 又写回 cache。所以 closeTab 要能区分"创建成功了"和"创建失败了"。
- */
 const pendingTabCreates = new Map<string, Promise<boolean>>();
-/**
- * per-session 关闭变更队列(sessionId → 队尾)。closeTab 的变更段在这里串行,
- * 保证任意两次关闭(用户手关 / ⌘W 连按 / closeAllTabs / agent close tab-op /
- * guest `window.close()` 自关)不会拿着彼此的旧 bucket 快照交错落盘。
- */
 const closeMutationQueues = new Map<string, Promise<void>>();
 
-/**
- * 把一次关闭变更排到该 session 队尾。链上只用于**排序**:前一个任务失败不能把
- * 后续关闭全部拖挂,所以链本身吞异常;调用方仍拿到自己那次的真实结果 / 异常。
- */
 function enqueueCloseMutation(sessionId: string, task: () => Promise<void>): Promise<void> {
   const prev = closeMutationQueues.get(sessionId) ?? Promise.resolve();
   const run = prev.then(task);
@@ -129,12 +77,6 @@ interface PendingTabStateWrite {
   reject: (err: unknown) => void;
 }
 
-/**
- * patchTabState 的有界持久化队列:
- * - 全局最多 1 个 right-sidebar upsert 在途,不给 DB worker 制造并发洪峰。
- * - 每个 tab 最多 1 个等待槽,后来的 state 覆盖旧 payload(last-write-wins)。
- * 因 session 最多 20 tabs,等待 payload 数量也天然有界。
- */
 const pendingStateWrites = new Map<string, PendingTabStateWrite>();
 const pendingStateWriteOrder: string[] = [];
 const activeStateWrites = new Map<string, PendingTabStateWrite>();
@@ -145,7 +87,6 @@ let cacheGeneration = 0;
 interface RightSidebarTabsListResult {
   tabs: Array<{ id: string; kind: string; state: unknown }>;
   activeTabId: string | null;
-  /** false = session is not present in this device's local sessions table. */
   persistable?: boolean;
 }
 
@@ -160,16 +101,6 @@ interface EnsureSingletonTabResult {
   persistable: boolean;
 }
 
-/**
- * cache miss 时 getBucket 返回的稳定单例。
- *
- * 必须是单例 reference,因为 RightSidebarShell 走 useSyncExternalStore 订阅当前
- * sessionId 的桶 —— React 用 Object.is 比较 snapshot,若 cache miss 每次返回新对象
- * 会触发无限重渲染(也会报警告)。
- *
- * 语义是"尚未加载,Shell 应渲染占位而非 EmptyState"。setBucket 的 cache miss base
- * 走 hydrated:true 的 inline 对象,不复用此常量(写操作 = 已接管 session 状态)。
- */
 const EMPTY_BUCKET: TabBucket = { hydrated: false, tabs: [], activeTabId: null };
 
 function notify(sessionId: string): void {
@@ -181,7 +112,6 @@ function ipcApi() {
 }
 
 function makeTabId(): string {
-  // Phase 2 简易 id;不引入 nanoid 依赖。冲突概率 ~10^-12,实际不可能。
   return `t_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
@@ -204,11 +134,6 @@ function isDbWorkerQueueOverloadedError(err: unknown): boolean {
   return err instanceof Error && err.message.includes('db worker RPC queue overloaded');
 }
 
-/** main 端 rightSidebarTabs 对不存在的行抛 `[NOT_FOUND] tab <id> not found`。
- *  经共享 helper 做结构化 code 比对(正则锚定 Electron 包装后的 code 位置),
- *  而不是裸 `message.includes('[NOT_FOUND]')`——后者会把 message 恰好含该
- *  字样的无关错误误判成"清理成功",让孤儿行清理被静默跳过。
- *  孤儿行清理用它区分"本来就没有"(=成功)与"清理没做成"(=必须重试/上抛)。 */
 function isTabRowMissingError(err: unknown): boolean {
   return extractIpcError(err)?.code === 'NOT_FOUND';
 }
@@ -217,14 +142,6 @@ function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * 孤儿行清理:删除一条"cache 已经不认、但 SQLite 可能仍有"的 tab 行。
- * closeTab 的创建失败分支与 addTab 的半失败回滚共用——两处的失败语义一致:
- *  - `[NOT_FOUND]` = 行本来就没有(或另一路径已删),清理成功;
- *  - 其它(DB worker 不可用/过载)= 清理没做成,按 overload 节奏有限重试;
- *    终失败 log.error 留痕并向上抛,调用方决定是传播还是旁路记录——静默吞掉
- *    等于让孤儿行在下次 hydrate / 重启时"幽灵复活"。
- */
 async function cleanupOrphanTabRow(
   sessionId: string,
   tabId: string,
@@ -310,8 +227,6 @@ async function drainStateWrites(): Promise<void> {
             item.resolve();
             continue;
           }
-          // 等待期间若同 tab 已有更新的 state 入队,由最新写负责最终持久化;
-          // 旧 promise 可直接完成,避免重试旧 payload 覆盖新状态。
           if (pendingStateWrites.has(key)) {
             item.resolve();
             continue;
@@ -333,7 +248,6 @@ async function drainStateWrites(): Promise<void> {
     }
   } finally {
     stateWritePumpRunning = false;
-    // finally 与新 enqueue 可能交错;若尾部又有写,重新启动 pump。
     if (pendingStateWriteOrder.length > 0) void drainStateWrites();
   }
 }
@@ -371,9 +285,6 @@ function enqueueTabStateWrite(
 
 async function settleTabStateWrites(sessionId: string, tabId: string): Promise<void> {
   const key = tabStateWriteKey(sessionId, tabId);
-  // 终止性不变量:调用方 closeTab 已先把 tab 移出 cache,patchTabState 找不到该
-  // tab 后只会 noop,所以不会再有新写进入这个 key。等待 active 与 pending
-  // 两代写全部落定后再 DELETE,避免队列中的 UPSERT 在 close 之后把 tab 行复活。
   while (true) {
     const writes = [
       activeStateWrites.get(key)?.promise,
@@ -386,8 +297,6 @@ async function settleTabStateWrites(sessionId: string, tabId: string): Promise<v
 
 async function settleCurrentSessionStateWrites(sessionId: string): Promise<void> {
   const prefix = `${sessionId}\0`;
-  // 只等待调用瞬间已经存在的旧 position 写。reorder 已先更新 cache,之后新入队的
-  // patch 会携带新 position,即使与 reorder IPC 交错也不会把顺序改回去。
   const writes = [
     ...[...activeStateWrites.entries()]
       .filter(([key]) => key.startsWith(prefix))
@@ -401,10 +310,6 @@ async function settleCurrentSessionStateWrites(sessionId: string): Promise<void>
 
 function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
   const current = cache.get(sessionId);
-  // cache miss + 写操作:用 hydrated:true 作 merge base —— 写入意味着我们已接管该
-  // session 状态,不再需要 ensureHydrated 回填。EMPTY_BUCKET 只用于 getBucket 的
-  // "尚未加载"语义,两条路径必须区分,否则 partial setBucket 会让 merged.hydrated
-  // 一直停在 false,Shell 永远渲染占位。
   const base: TabBucket = current ?? { hydrated: true, tabs: [], activeTabId: null };
   const merged: TabBucket = { ...base, ...next };
   cache.set(sessionId, merged);
@@ -412,18 +317,6 @@ function setBucket(sessionId: string, next: Partial<TabBucket>): TabBucket {
   return merged;
 }
 
-/**
- * per-session 的持久化边界。false = 纯内存模式,所有 IPC 写(以及 hydrate 的
- * list)都跳过。两类来源:
- *  - device-link 远程会话(getSessionDeviceId 命中):right_sidebar_tabs 表对
- *    sessions 表有 FK(ON DELETE CASCADE),远程会话的 sessionId 不在控制端
- *    本地 sessions 表,写入必撞 FOREIGN KEY 约束(真机实测:addTab reject →
- *    tab"一闪"加不上)。前置判定,连 list 都不发。
- *  - 运行时探测(memoryOnlySessions):hydrate 的 list 返回 persistable=false,
- *    或首次写撞 FK 错误后标记。
- * 内存模式不跨重启持久化——tab 布局属会话视图态,远程会话在控制端本就是
- * 镜像,重开重建可接受。
- */
 function shouldPersist(sessionId: string): boolean {
   return !memoryOnlySessions.has(sessionId) && !getSessionDeviceId(sessionId);
 }
@@ -440,15 +333,6 @@ function markMemoryOnlySession(sessionId: string): void {
   memoryOnlySessions.add(sessionId);
 }
 
-/**
- * Renderer-side preflight matching the main-process 16KB persistence guard.
- *
- * This must run before optimistic cache updates for both persisted and
- * memory-only sessions. If main rejects an oversized optimistic patch and the
- * plugin derives that patch from an unchanged external source (for example a
- * WebView favicon), rollback would notify React and immediately retrigger the
- * same patch forever.
- */
 function validateTabStateSize(state: unknown): void {
   let json: string | undefined;
   try {
@@ -456,7 +340,6 @@ function validateTabStateSize(state: unknown): void {
   } catch {
     throw createIpcError('INVALID_PARAMS', 'tab state must be JSON-serializable');
   }
-  // JSON.stringify 顶层 function / symbol 时不抛错而返回 undefined,同样不能持久化。
   if (typeof json !== 'string') {
     throw createIpcError('INVALID_PARAMS', 'tab state must be JSON-serializable');
   }
@@ -469,35 +352,20 @@ function validateTabStateSize(state: unknown): void {
   }
 }
 
-/**
- * hydrate 路径消毒:发布前已把超大 / blob: / 非白名单 favicon 持久化进 DB 的
- * 存量 tab,读回缓存时直接清洗。否则任何后续 patchState(哪怕只是 title 变更)
- * 都会把坏 favicon 重新并进 16KB 预检而持续被拒,复发更新循环。
- * web-browser 以外的 kind 没有 favicon 字段,原样透传。
- */
 function sanitizeHydratedTabState(kind: string, raw: unknown): unknown {
   if (kind !== 'web-browser' || !raw || typeof raw !== 'object') return raw;
   const state = raw as Record<string, unknown>;
   if (typeof state.favicon !== 'string') return raw;
   const normalized = normalizePersistableFavicon(state.favicon);
   if (normalized === state.favicon) return raw;
-  // normalized 为 null(不可持久化)时清成"无图标";为安全 URL 时做归一化。
   return { ...state, favicon: normalized };
 }
 
-/**
- * 当前快照(同步)。无 sessionId 或 cache miss 时返回 EMPTY_BUCKET 单例
- * (hydrated:false,语义 "尚未加载")。
- *
- * 返回 reference 必须稳定 —— Shell 走 useSyncExternalStore 订阅,React 用 Object.is
- * 比较 snapshot,cache miss 返回新对象会触发警告 / 无限重渲染。
- */
 export function getBucket(sessionId: string | null | undefined): TabBucket {
   if (!sessionId) return EMPTY_BUCKET;
   return cache.get(sessionId) ?? EMPTY_BUCKET;
 }
 
-/** Export the current renderer-owned tab bucket for a merge-back handoff. */
 export function getTabSnapshot(sessionId: string | null | undefined): RsbWindowTabSnapshot | null {
   if (!sessionId) return null;
   const bucket = cache.get(sessionId);
@@ -510,12 +378,6 @@ export function getTabSnapshot(sessionId: string | null | undefined): RsbWindowT
   };
 }
 
-/**
- * Import a non-persistable tab bucket received before the previous host is destroyed.
- *
- * `onlyTabIds`:页签独立窗口收到**后续**指派(搬入新页签)时,只把这些页签的数据并进现有桶,
- * 其它页签保持本窗口当前的内存态——整桶替换会把窗口里刚改的 URL / 刚新建的页签抹掉。
- */
 export function importTabSnapshot(
   snapshot: RsbWindowTabSnapshot,
   opts: { onlyTabIds?: ReadonlySet<string> } = {},
@@ -553,15 +415,10 @@ export function importTabSnapshot(
   setBucket(snapshot.sessionId, bucket);
 }
 
-/** 页签正在关闭(乐观移除已生效、close IPC 在途)。弹出窗口据此推迟「页签已消失」的上报。 */
 export function isTabClosing(tabId: string): boolean {
   return closingTabIds.has(tabId);
 }
 
-/**
- * 页签已在别的 renderer 里被关掉(弹出窗口关页签后 main 的 closed 通知):只丢本地副本并
- * 释放资源,不发 close IPC(数据库那一侧已由关掉它的一方处理;不可持久化会话本就没有)。
- */
 export function removeTabLocally(sessionId: string, tabId: string): void {
   const bucket = cache.get(sessionId);
   const tab = bucket?.tabs.find((candidate) => candidate.id === tabId);
@@ -572,7 +429,6 @@ export function removeTabLocally(sessionId: string, tabId: string): void {
   forgetClosedTab(sessionId, tabId, tab.kind);
 }
 
-/** 弹出窗口合并回侧边栏时交回的单页签内存态(仅不可持久化会话;其余返回 null)。 */
 export function getSingleTabSnapshot(
   sessionId: string | null | undefined,
   tabId: string,
@@ -585,11 +441,6 @@ export function getSingleTabSnapshot(
   return { sessionId, tab: { id: tab.id, kind: tab.kind, state: tab.state } };
 }
 
-/**
- * 页签从弹出窗口回到侧边栏(不可持久化会话):用交回的内存态覆盖本 renderer 里
- * 该页签的数据副本。页签在本 renderer 的桶里从未消失(弹出期间只是不投影),
- * 所以只做替换;桶未加载时无处可放,记日志丢弃(重开会话即重建)。
- */
 export function importReturnedTabState(snapshot: SidebarTabReturnSnapshot): void {
   const bucket = cache.get(snapshot.sessionId);
   if (!bucket?.hydrated) {
@@ -605,7 +456,6 @@ export function importReturnedTabState(snapshot: SidebarTabReturnSnapshot): void
     kind: snapshot.tab.kind as TabKindId,
     state: snapshot.tab.state,
   };
-  // 窗口里新建、主窗从未见过的页签(窗口崩溃时 main 带回快照):追加回桶里,不让它随窗口消失。
   if (idx < 0) {
     setBucket(snapshot.sessionId, { tabs: [...bucket.tabs, restored] });
     return;
@@ -625,19 +475,6 @@ function tabsEqual(a: readonly TabState[], b: readonly TabState[]): boolean {
   return true;
 }
 
-/**
- * 跨 renderer 刷新:另一个 renderer(弹出的单页签窗口 ↔ 主窗侧边栏)改动了该会话
- * 的页签持久化数据后,按 SQLite 合并本地桶。合并规则(唯一判据 isTabHostedHere):
- *   - 本 renderer **承载**的页签以本地为准(乐观更新与在途写不被对方的旧快照覆盖);
- *   - 非承载页签以 DB 为准:对方新增的加进来、对方关掉的拿掉、状态取 DB;
- *   - `forceTabIds` 里的页签无条件取 DB(页签刚从弹出窗口交回,状态镜像可能已把
- *     它标回「本地承载」,但本地副本是弹出前的旧值);
- *   - 本地有、DB 没有的页签:创建还在途的保留,其余视为已被对方(或会话删除)关掉,
- *     承载方顺带释放它的资源;正在关闭的页签不回加;
- *   - activeTabId 以本地为准,只有对方**新建并激活**的、且由本 renderer 承载的
- *     页签才接管激活位(弹出的文件浏览器里「在浏览器打开」→ 侧边栏新页签直接可见)。
- * 本 renderer 没加载过该会话时无需合并(下次 ensureHydrated 自然读到最新)。
- */
 export async function refreshSessionFromDb(
   sessionId: string,
   opts: { forceTabIds?: readonly string[] } = {},
@@ -723,7 +560,6 @@ function scheduleRefreshFromDb(sessionId: string): void {
   );
 }
 
-/** 惰性订阅 main 的页签变更广播(整个 renderer 只订一次;无桥环境静默)。 */
 function ensureTabsChangeSubscription(): void {
   if (tabsChangeSubscribed) return;
   const ipc = ipcApi();
@@ -740,13 +576,6 @@ function ensureTabsChangeSubscription(): void {
   }
 }
 
-/**
- * 宿主切换时清掉旧 renderer cache，并同步恢复 main 已转发到本 renderer 的快照。
- *
- * React 的父 effect(MainLayout)晚于子 effect(RightSidebarShell)执行；若只 clear cache
- * 再期待子组件重新触发 ensureHydrated，已挂载 Shell 不一定会再跑 hydration effect。
- * 这里在同一个同步步骤里消费 pending handoff，避免合并后永久停在 EMPTY_BUCKET。
- */
 export function resetCachesForHostTransition(): void {
   invalidateSessionCaches();
   for (const [sessionId, bucket] of pendingHandoffBuckets) {
@@ -755,12 +584,6 @@ export function resetCachesForHostTransition(): void {
   }
 }
 
-/**
- * 按 tabId 反查所属 sessionId(只扫已水合进本 renderer 的 bucket)。
- * guest 自关(window.close)路径用:pool 的 close 事件只带 tabId,要落到
- * closeTab(sessionId, tabId) 必须先找回归属。线性扫 cache —— bucket 数 =
- * 本 renderer 摸过的 session 数,量级个位到十位,无需索引。
- */
 export function findSessionIdByTabId(tabId: string): string | null {
   for (const [sessionId, bucket] of cache) {
     if (bucket.tabs.some((t) => t.id === tabId)) return sessionId;
@@ -768,7 +591,35 @@ export function findSessionIdByTabId(tabId: string): string | null {
   return null;
 }
 
-/** 首次访问 sessionId 触发 IPC list 拉取;后续命中 cache 即 noop。dedupe 并发请求。 */
+export async function readSessionTabs(sessionId: string): Promise<TabState[] | null> {
+  if (!sessionId) return null;
+  const cached = cache.get(sessionId);
+  if (cached?.hydrated) return cached.tabs;
+  const pending = pendingHandoffBuckets.get(sessionId);
+  if (pending) return pending.tabs;
+  const existingInflight = inflight.get(sessionId);
+  if (existingInflight) {
+    await existingInflight;
+    const hydrated = cache.get(sessionId);
+    if (hydrated?.hydrated) return hydrated.tabs;
+    const handoffAfter = pendingHandoffBuckets.get(sessionId);
+    if (handoffAfter) return handoffAfter.tabs;
+  }
+  const ipc = ipcApi();
+  if (!ipc || !shouldPersist(sessionId)) return null;
+  const result = (await ipc.list({ sessionId })) as RightSidebarTabsListResult;
+  const cachedAfter = cache.get(sessionId);
+  if (cachedAfter?.hydrated) return cachedAfter.tabs;
+  const handoffAfterList = pendingHandoffBuckets.get(sessionId);
+  if (handoffAfterList) return handoffAfterList.tabs;
+  if (result.persistable === false) return null;
+  return result.tabs.map((row) => ({
+    id: row.id,
+    kind: row.kind as TabKindId,
+    state: sanitizeHydratedTabState(row.kind, row.state),
+  }));
+}
+
 export async function ensureHydrated(sessionId: string): Promise<void> {
   if (!sessionId) return;
   ensureTabsChangeSubscription();
@@ -783,8 +634,6 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
   if (existing) return existing;
   const ipc = ipcApi();
   if (!ipc || !shouldPersist(sessionId)) {
-    // SSR / 测试 / preload 未就绪,或纯内存会话(device-link 远程)——
-    // 标记空 hydrated,防止 useEffect 无限重试;不发 list IPC。
     setBucket(sessionId, { hydrated: true, tabs: [], activeTabId: null });
     return;
   }
@@ -792,8 +641,6 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
   const promise = (async () => {
     try {
       const result = (await ipc.list({ sessionId })) as RightSidebarTabsListResult;
-      // 宿主迁移或 handoff 在 list IPC 期间发生时，本次结果属于旧宿主视图。
-      // 特别是 persistable:false 返回的空列表，不能覆盖 main 已转发的内存快照。
       if (generation !== cacheGeneration || pendingHandoffBuckets.has(sessionId)) return;
       if (result.persistable === false) {
         markMemoryOnlySession(sessionId);
@@ -814,24 +661,6 @@ export async function ensureHydrated(sessionId: string): Promise<void> {
   return promise;
 }
 
-/**
- * 新增 tab —— 走乐观本地添加 + IPC upsert + setActive,失败回滚 cache。
- *
- * `opts.onOptimisticAdd`:乐观 setBucket 之后、await IPC 之前**同步**回调新
- * tabId。给需要"在 React 能看到这个 tab 的同一 tick 内登记副标记"的调用方用
- * (如 popup 来源标记:等 addTab resolve 再登记的话,持久化 IPC 在途期间 React
- * 已可能 mount webview 并加载完 callback 页,window.close 事件会赶在登记前到达
- * 且不重发)。
- *
- * 不需要对称的"回滚回调":IPC 失败回滚时 store 自己走 `forgetClosedTab(id)` 把
- * 挂在这个 tabId 上的旁路记录(含 popup 标记)清掉 —— 与关闭路径同一个收尾函数。
- * 否则 DB / IPC 异常期间反复触发 popup,标记集合会随进程生命周期无界增长。
- *
- * `opts.activate === false`:追加 tab 但**不抢激活位**(cache 与 DB 的 active 都
- * 保持原样)。钉住面板的跨会话自动补挂用 —— 用户切到某会话时补挂的页签不该
- * 把他正看着的 tab 顶掉。默认 true 维持既有语义(用户手动加 tab = 看它)。
- * `opts.groupId`:新页签落在哪个页签组(缺省右侧组);乐观插入前就登记,首帧不闪组。
- */
 export async function addTab(
   sessionId: string,
   kind: TabKindId,
@@ -858,16 +687,11 @@ export async function addTab(
   try {
     opts?.onOptimisticAdd?.(id);
   } catch {
-    // 调用方回调抛错不该毒化 addTab 主流程。
   }
   let rowCommitted = false;
   try {
     const ipc = ipcApi();
     if (ipc && shouldPersist(sessionId)) {
-      // 同步登记 in-flight 创建(与乐观插入同一 tick),并发的 closeTab 才等得到。
-      // `rowCommitted` 只跟踪 **upsert 这一步**:upsert 成功但随后的 setActive 失败
-      // 时,DB 里已经有这一行了,关闭路径必须照常发 close 把它删掉,否则 addTab
-      // 回滚了 renderer cache,DB 里却留下一行孤儿 tab,下次 hydrate / 重启就冒出来。
       const create = (async () => {
         await ipc.upsert({ id, sessionId, kind, position, state: initialState });
         rowCommitted = true;
@@ -891,36 +715,18 @@ export async function addTab(
     }
     log.error('addTab IPC failed; rolling back cache', { sessionId, kind, err });
     setBucket(sessionId, { tabs: prev.tabs, activeTabId: prev.activeTabId });
-    // 这个 tab 从未存在过 —— `onOptimisticAdd` 里登记的旁路记录(popup 标记等)
-    // 必须跟着回滚,否则没有任何 closeTab 成功分支会来清它。
     forgetClosedTab(sessionId, id, kind);
-    // rowCommitted=true 说明 upsert 已成功、SQLite 有这一行,但 addTab 整体失败
-    // (通常是 setActive 抛错)。cache 已回滚且没有调用方会再发 closeTab —— 走共享
-    // 的孤儿行清理(与 closeTab 创建失败分支同款 cleanupOrphanTabRow):
-    // [NOT_FOUND] 即成功,瞬态失败按 overload 节奏重试,终失败 log.error 留痕。
-    // await 到清理尽力完成再抛原始 err(时序确定);清理自身的失败绝不掩盖
-    // 触发回滚的原始错误。
     if (rowCommitted) {
       try {
         await settleTabStateWrites(sessionId, id);
         await cleanupOrphanTabRow(sessionId, id, 'addTab rollback');
       } catch {
-        // 终失败已在 helper 内 log.error 留痕;继续抛原始 err。
       }
     }
     throw err;
   }
 }
 
-/**
- * 单例 kind helper —— bucket 内若已存在该 kind 的 tab 则 setActive,
- * 否则 addTab。返回最终 tab(新建或已有)。专门给 review 这种"每 session 至多 1 个"
- * 的 plugin 用,避免分散调用方手写"先 find 再 add"的判存语义。
- *
- * 不保证 bucket 已 hydrated:调用方应在 hydrated 后才调,否则可能在 IPC list
- * 完成前先 addTab,后到的 list 结果会跟乐观写的 tab 合并冲突。RightSidebarShell
- * 的 EmptyState 触发路径已经 hydrated(bucket.hydrated=true)。
- */
 export async function addOrFocusSingletonTab(
   sessionId: string,
   kind: TabKindId,
@@ -938,12 +744,6 @@ export async function addOrFocusSingletonTab(
   return addTab(sessionId, kind, initialState, opts);
 }
 
-/**
- * DB-authoritative singleton creation for kinds backed by a partial unique
- * index. Unlike addOrFocusSingletonTab this is safe across the attached and
- * detached renderer stores. It does not activate or patch the tab; the host
- * that wins main's routing decision performs those user-visible mutations.
- */
 export async function ensureSingletonTab(
   sessionId: string,
   kind: TabKindId,
@@ -1026,15 +826,6 @@ export function hasTabCloseInterceptor(tabId: string): boolean {
   return closeInterceptors.has(tabId);
 }
 
-/**
- * tab 已确定从 store 消失后的收尾:释放 browser pool entry,并清掉挂在 tabId
- * 上的所有旁路记录。Shell / session 临时卸载只把 wrapper 停回 parking,不能在
- * 那里释放 opener,否则 outlivesOpener:false 的原生 popup 会一起被 Chromium 关闭。
- *
- * 只在"真的没了"的分支调 —— close IPC 失败会回滚 cache(tab 还在),那时这些记录
- * 必须留着。popup 来源标记同理:所有关闭入口(用户手关 / closeAllTabs / agent
- * close tab-op / guest 自关)都汇聚到 closeTab,标记不会随某条路径泄漏。
- */
 function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): void {
   const key = tabStateWriteKey(sessionId, tabId);
   patchRevisions.delete(key);
@@ -1043,9 +834,6 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   if (kind === 'web-browser' || kind === 'file-browser') browserWebviewPool.release(tabId);
   unmarkPopupSpawnedTab(tabId);
   closeNativePopupForTab(tabId);
-  // 被弹出到独立窗口的页签在侧边栏里被关掉(agent close / 关闭全部 / 会话删除):
-  // 它的窗口没有内容可交回,直接销毁。弹出窗口自己承载的页签关闭时由
-  // SidebarTabWindowLayout 感知 bucket 变化后关窗,不走这里。
   if (!isSidebarTabWindow() && isTabPoppedOut(tabId)) {
     void window.electronAPI?.sidebarTabWindow?.closeForTab(tabId).catch((err) => {
       log.warn('close sidebar tab window for closed tab failed', { tabId, err });
@@ -1053,22 +841,6 @@ function forgetClosedTab(sessionId: string, tabId: string, kind: TabKindId): voi
   }
 }
 
-/**
- * 关 tab —— 优先激活右邻 → 左邻 → null。失败回滚。
- * plugin.onBeforeClose 给 plugin 释放 main 进程资源的机会(terminal 在这里 dispose PTY)。
- * 默认失败不阻断关闭流程;只有 plugin 明确返回 false 时才否决关闭。
- *
- * 并发纪律:**变更段按 session 串行**(见 closeMutationQueues)。关闭要跨越
- * 若干 await(创建落地 / state 写落地 / close IPC / setActive IPC),而回滚用的是
- * 进入变更段时的 bucket 快照 —— 同 session 两次关闭交错跑,后完成的那次会用旧
- * 快照把对方删掉的 tab 写回,或让 setActive 指向已删 tab 拿 NOT_FOUND 后把两次
- * 删除一起回滚(cache 与 DB 从此不一致)。触发场景不需要多罕见:OAuth popup 自关
- * 撞上用户手关另一个 tab、⌘W 连按、closeAll 与自关并行,都是。
- *
- * interceptor / onBeforeClose **不进**队列:它们可能弹确认框等用户很久,不该
- * 卡住同 session 其它 tab 的关闭;放在队列外也就不存在"拦截里再调 store"自锁的
- * 可能。它们只读 closing tab 自己的状态,不依赖 bucket 快照。
- */
 export async function closeTab(
   sessionId: string,
   tabId: string,
@@ -1077,8 +849,6 @@ export async function closeTab(
   const tab = getBucket(sessionId).tabs.find((t) => t.id === tabId);
   if (!tab) return;
 
-  // 先调 close interceptor / plugin onBeforeClose,后改 cache + IPC。
-  // 在 cache 改之前调,plugin 拿到的还是 closing tab 的稳定状态。
   const plugin = getTabKind(tab.kind);
   if (!opts.skipBeforeClose) {
     const interceptor = closeInterceptors.get(tabId);
@@ -1113,8 +883,6 @@ export async function closeTab(
 
   closingTabIds.add(tabId);
   const mutation = enqueueCloseMutation(sessionId, async () => {
-    // 队列内重取快照:排在前面的关闭可能已经动过这个 bucket(甚至已经关掉了本
-    // tab)。用旧快照算 nextTabs / 回滚基线正是并发出错的根源。
     const prev = getBucket(sessionId);
     const idx = prev.tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
@@ -1126,23 +894,8 @@ export async function closeTab(
     }
 
     setBucket(sessionId, { tabs: nextTabs, activeTabId: nextActiveId });
-    // 先等这个 tab 的创建落定(见 pendingTabCreates)—— 否则 close 可能跑在 INSERT
-    // 之前,拿 NOT_FOUND 把整次关闭回滚掉。
     const pendingCreate = pendingTabCreates.get(tabId);
     if (pendingCreate && !(await pendingCreate)) {
-      // 创建**连 upsert 都没成**:DB 里"通常"没有这行(addTab 已经把它从 cache
-      // 回滚掉)。绝不能走下面的正常分支 —— close 报 NOT_FOUND 会命中 catch 里的
-      // 回滚,把这个幽灵 tab 写回 cache。
-      // (upsert 成功、只是 setActive 失败的半失败情形返回 true,照常走下面的 close。)
-      //
-      // 但"通常"不等于"一定":state 写队列同样走 `ipc.upsert`(还带 overload 重试),
-      // 乐观插入后入队的某次 patch 可能反倒把这一行写进了 DB。所以先等 state 写落定,
-      // 再发一次清理 close 兜掉这种孤儿行。失败分两类:
-      //  - `[NOT_FOUND]` = "本来就没有",清理目标不存在即成功,吞掉;
-      //  - 其它(DB worker 不可用/过载)= **清理没做成**,孤儿行可能留在 SQLite,
-      //    吞掉会让它在下次 hydrate / 重启时复活。按 overload 节奏有限重试,
-      //    终失败向上抛(cache 里 tab 已被 addTab 回滚,本分支不碰 cache,
-      //    不存在"复活失败 tab"的问题)——调用方至少拿到真实结果与日志留痕。
       await settleTabStateWrites(sessionId, tabId);
       await cleanupOrphanTabRow(sessionId, tabId, 'closeTab');
       forgetClosedTab(sessionId, tabId, closingKind);
@@ -1153,34 +906,16 @@ export async function closeTab(
       const ipc = ipcApi();
       if (ipc && shouldPersist(sessionId)) {
         await ipc.close({ id: tabId });
-        // —— close 已落库:从这里起任何失败都不得进入下面的回滚分支(把已删的
-        // tab 插回 cache 会与 DB 反向分叉)。active 同步单独 catch 兜底。
-        // setActiveTarget:记录我们实际调用 ipc.setActive 时的目标值,供 activeErr catch 判断。
-        // 声明在 inner try 外、if 块内——JavaScript let 不跨 try/catch 块,必须在两者共同的
-        // 父作用域里声明才能被 catch 看到。
         let setActiveTarget: string | null | undefined;
         try {
-          // active 落库前重取一次 cache 现值:关闭队列只串行关闭之间的变更,
-          // 并发的 addTab / setActiveTab 可能已经把 active 换成别的 tab 并落库了 ——
-          // 拿关闭前算好的旧值去写会把它盖掉,DB 与 cache 分叉(下次 hydrate 恢复出
-          // 错的 active)。cache 是 renderer 侧的真相,直接对齐它即可收敛。
-          //
-          // detach/reattach 竞态防护:invalidateSessionCaches() 清掉旧 renderer 的
-          // bucket 时 hydrated 变 false。EMPTY_BUCKET.activeTabId = null;若照常
-          // setActive(null) 会把新 renderer 已接管会话的 active 标志清掉。
           const afterClose = getBucket(sessionId);
           if (afterClose.hydrated) {
             let activeNow = afterClose.activeTabId;
             if (activeNow !== prev.activeTabId) {
-              // 并发 addTab 可能刚把新 tab 设为 active 而它的 INSERT 还在途:直接
-              // setActive 会撞 [NOT_FOUND](main 端还会先清掉全 session 的 active 位)。
-              // 等它的创建落定;等待期间 active 可能又变,落定后重取现值。
               const pendingActive = activeNow ? pendingTabCreates.get(activeNow) : undefined;
               let cacheStillOwned = true;
               if (pendingActive) {
                 await pendingActive.catch(() => undefined);
-                // detach/reattach 竞态防护:await 期间 invalidateSessionCaches() 可能把
-                // bucket 设为 hydrated=false;再次确认 bucket 仍由本 renderer 持有。
                 cacheStillOwned = getBucket(sessionId).hydrated;
                 if (cacheStillOwned) {
                   activeNow = getBucket(sessionId).activeTabId;
@@ -1193,11 +928,6 @@ export async function closeTab(
             }
           }
         } catch (activeErr) {
-          // active 同步失败:tab 删除已成功落库,绝不能回滚。
-          // 清空 cache active 让下次用户点击时 setActiveTab 照常落库——
-          // 但只有 cache 仍指向我们尝试设置的 active 时才清,否则用户已切到
-          // 别的 tab 且该 tab 已成功落库,强清会让 setActiveTab 对那个 tab
-          // 多发一次 IPC,结果虽等价但语义上是"回退到无 active"的短暂漂移。
           log.warn(
             'closeTab: post-close setActive failed; clearing cache activeTabId for recovery',
             {
@@ -1218,29 +948,15 @@ export async function closeTab(
       }
       forgetClosedTab(sessionId, tabId, closingKind);
     } catch (err) {
-      // NOT_FOUND:行已被并发的 addTab rollback cleanup 或另一个 closeTab 删掉,
-      // cache 的乐观删除与 DB 已一致,不需要重新插回——回滚反而造成 cache/DB 分叉。
       if (isTabRowMissingError(err)) {
         forgetClosedTab(sessionId, tabId, closingKind);
         return;
       }
       log.error('closeTab IPC failed; rolling back cache', { sessionId, tabId, err });
-      // 精准回滚:只把被乐观删除的这个 tab 插回**当前** bucket,不整份恢复 prev
-      // 快照。close 队列只串行关闭之间的变更,addTab / setActiveTab 是有意留在
-      // 队列外的 —— close in-flight 期间它们可能已把新 tab 写进 cache 和 DB,
-      // 整快照回滚会把那些并发变更从 cache 抹掉(DB 里还在,重启 hydrate 后
-      // "幽灵复活",cache 与 DB 分叉)。
-      //
-      // detach/reattach 竞态防护:invalidateSessionCaches() 把 bucket 清为
-      // EMPTY_BUCKET(hydrated=false)。若此时仍回滚,setBucket 的 cache-miss
-      // base(hydrated:true)会重建 bucket,让老 renderer 重新"接管"新 renderer
-      // 已经接管的 session——只在 bucket 仍由本 renderer 持有时才回滚。
       const now = getBucket(sessionId);
       if (now.hydrated && !now.tabs.some((t) => t.id === tabId)) {
         const restored = [...now.tabs];
         restored.splice(Math.min(idx, restored.length), 0, prev.tabs[idx]);
-        // activeTabId:只有"原 active 就是被关的 tab,且当前 active 仍是关闭时选出
-        // 的替代者"才恢复回被关 tab;并发操作已把 active 指向别处时尊重现值。
         const activeTabId =
           prev.activeTabId === tabId && now.activeTabId === nextActiveId ? tabId : now.activeTabId;
         setBucket(sessionId, { tabs: restored, activeTabId });
@@ -1253,7 +969,6 @@ export async function closeTab(
   return mutation;
 }
 
-/** 关闭某个 session bucket 的全部 tab,逐个走 closeTab 以触发 plugin cleanup。 */
 export async function closeAllTabs(sessionId: string): Promise<void> {
   const tabIds = getBucket(sessionId).tabs.map((t) => t.id);
   for (const tabId of tabIds) {
@@ -1261,11 +976,8 @@ export async function closeAllTabs(sessionId: string): Promise<void> {
   }
 }
 
-/** 切换激活 tab —— 同 id 即 noop。失败回滚。 */
 export async function setActiveTab(sessionId: string, tabId: string | null, options?: { userInitiated?: boolean }): Promise<void> {
   const prev = getBucket(sessionId);
-  // 目标页签活在弹出的独立窗口里:侧边栏没有它的 body 可切,「激活它」= 把那扇
-  // 窗口叫到前台(用户点单例入口 / agent focus 都走这里)。
   if (tabId !== null && !isSidebarTabWindow() && isTabPoppedOut(tabId)) {
     const focus = window.electronAPI?.sidebarTabWindow?.focus;
     if (options) await focus?.(tabId, options);
@@ -1273,10 +985,6 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
     return;
   }
   if (tabId === prev.activeTabId) return;
-  // closeTab 已把关闭中的 tab 从 bucket 乐观移除:若此时用户点击该 tab(或
-  // 并发命令调 setActiveTab),activeTabId 会指向 tabs 里不存在的 id —— sidebar
-  // 无法渲染对应 body;close 落库后 DB 里也没有 active row。提前守门,拒绝激活
-  // 不在当前 bucket 里的 tab。
   if (tabId !== null && !prev.tabs.some((t) => t.id === tabId)) return;
   setBucket(sessionId, { activeTabId: tabId });
   try {
@@ -1293,7 +1001,6 @@ export async function setActiveTab(sessionId: string, tabId: string | null, opti
   }
 }
 
-/** patch 单个 tab 的 state(plugin 改 URL / 文件选中等用)。失败回滚。 */
 export function patchTabState(
   sessionId: string,
   tabId: string,
@@ -1307,9 +1014,6 @@ export function patchTabState(
   try {
     validateTabStateSize(newState);
   } catch (err) {
-    // patchTabState is intentionally promise-shaped. Keep validation failures
-    // asynchronous so effect callers can handle them with the existing catch
-    // path instead of throwing through React's commit phase.
     return Promise.reject(err);
   }
   const nextTabs = [...prev.tabs];
@@ -1335,7 +1039,6 @@ export function patchTabState(
   );
 }
 
-/** 重排序 tab,orderedIds 必须包含 same session 当前**全部** tab id。失败回滚。 */
 export async function reorderTabs(sessionId: string, orderedIds: string[]): Promise<void> {
   const prev = getBucket(sessionId);
   if (orderedIds.length !== prev.tabs.length) return;
@@ -1343,7 +1046,7 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
   const nextTabs: TabState[] = [];
   for (const id of orderedIds) {
     const t = map.get(id);
-    if (!t) return; // id 不在当前列表 —— 放弃 reorder
+    if (!t) return;
     nextTabs.push(t);
   }
   setBucket(sessionId, { tabs: nextTabs });
@@ -1362,25 +1065,15 @@ export async function reorderTabs(sessionId: string, orderedIds: string[]): Prom
   }
 }
 
-/**
- * 失效全部 session 桶缓存(保留 memoryOnlySessions 标记 —— 那是"该会话可否持久化"
- * 的事实,不随缓存失效而变)。侧边栏宿主窗口切换(内嵌 ↔ 独立子窗口)时调用:
- * 另一个 renderer 接管期间本 renderer 的缓存必然过期,下次 ensureHydrated 重新
- * 走 IPC list 拉真相。notify 所有已缓存的 sessionId,让挂着的 useSyncExternalStore
- * 立刻看到 EMPTY_BUCKET(hydrated:false)并触发重拉。
- */
 export function invalidateSessionCaches(): void {
   const sessionIds = [...cache.keys()];
   cacheGeneration += 1;
   cache.clear();
   inflight.clear();
   singletonInflight.clear();
-  // 宿主迁移不等于登出:已入队写仍应继续落库。这里不能像 _resetStore 一样
-  // resolve 后丢弃,否则新 renderer 会 hydrate 到旧 URL / title / reveal state。
   for (const sessionId of sessionIds) notify(sessionId);
 }
 
-/** 订阅任意 sessionId 的桶变化;listener 自行根据 sessionId 过滤。 */
 export function subscribe(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
@@ -1388,7 +1081,6 @@ export function subscribe(listener: Listener): () => void {
   };
 }
 
-/** 测试 / 登出清理。 */
 export function _resetStore(): void {
   cacheGeneration += 1;
   cache.clear();

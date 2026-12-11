@@ -113,8 +113,6 @@ describe('normalizeMathDelimiters — link destination 保护', () => {
 });
 
 describe('normalizeMathDelimiters — link label / GFM table / 正文转义方括号保护', () => {
-  // 生产入口 normalizeMathDelimiters: 链接标签与表格单元格里的 CommonMark 转义方括号
-  // `\[...\]` 曾被展开成 `\n\n$$\n...\n$$\n\n`, 炸碎表格、拆断链接并中断后续有序列表。
   it.each([
     [
       'inline link label 里的 \\[Schedule\\](含 cindy:// 深链)',
@@ -195,7 +193,7 @@ describe('normalizeMathDelimiters — 对抗性输入(ReDoS 回归,CodeQL js/pol
     const started = Date.now();
     const out = normalizeMathDelimiters(adversarial);
     expect(Date.now() - started).toBeLessThan(2000);
-    expect(out).toBe(adversarial); // 全部未闭合,原样返回
+    expect(out).toBe(adversarial);
   });
 
   it('大量反引号运行线性完成', () => {
@@ -258,9 +256,6 @@ describe('latexToUnicodeApproximation', () => {
     expect(latexToUnicodeApproximation('\\sqrt{a+b}')).toBe('√(a+b)');
   });
 
-  // Production fallback used by mobile RN Text (MessageRenderer.renderInline).
-  // Screenshot regression: nested radicals bypassed FRAC_RE; accents leaked
-  // command names. Existing coverage only exercised flat braced arguments.
   it.each([
     ['\\frac{2\\sqrt{3}}{3}\\pi = 3.63', '((2√3)/3)π = 3.63'],
     ['\\frac{1}{\\frac{a}{b}}', '1/(a/b)'],
@@ -299,9 +294,6 @@ describe('latexToUnicodeApproximation', () => {
     }
   });
 
-  // PR #7560 / Greptile 4391615793: the numerator must not be rendered
-  // speculatively when a denominator is absent. This exact input previously
-  // exceeded a 3s isolated reproduction budget (exponential repeated work).
   it('returns readable text for nested fractions with missing denominators', () => {
     const source = '\\frac{'.repeat(30) + 'x' + '}'.repeat(30);
     expect(latexToUnicodeApproximation(source)).toBe('frac'.repeat(30) + 'x');
@@ -312,11 +304,6 @@ describe('latexToUnicodeApproximation', () => {
     expect(latexToUnicodeApproximation('\\mathbf{A} \\sin x')).toBe('A sin x');
   });
 
-  // #9422: the mobile Text/share fallback must preserve symbols and argument
-  // scope. Existing style coverage only tested an isolated, braced wrapper;
-  // stripping it before command mapping merged \in + E into unknown \inE.
-  // Unit: exercise the production converter's visible text, including single
-  // tokens, nested wrappers and wrappers used as structural/script arguments.
   it.each([
     [String.raw`e\in\mathcal E`, 'e∈E'],
     [String.raw`e\in\mathcal{E}`, 'e∈E'],
@@ -443,23 +430,8 @@ describe('tokenizeInlineMath', () => {
   });
 });
 
-/*
- * 测试价值（fix 历史 → 性质）
- * - 生产入口与可观察结果：normalizeMathDelimiters 决定 Desktop / Mobile 聊天正文里哪些字符变成公式块；
- *   tokenizeInlineMath / latexToUnicodeApproximation 决定 Mobile 行内公式的可见文本。
- * - Bug 依据：b59490c088c（转义定界符被当公式）、d1180921e1b（链接标签 / 表格里的 `\[..\]` 被拆成
- *   display 块）、c398bf0b37d / f9b47da8a8d / e35262e7619（流式残缺输入、深嵌套、`\toString` 等原型键
- *   让分词抛错或吞字符）。
- * - 现有覆盖缺口：上方表驱动用例钉住具体样本；这里用随机 Markdown/LaTeX 片段陈述一般律：
- *   只改定界符不丢正文、保行数模式行数不变、结果幂等、受保护上下文原样、任意前缀不抛错。
- * - 回退验证（父版本换入后失败、同一反例在修复版本通过）：d1180921e1b ← `[\[Schedule\] Schedule][ref-1]`
- *   被拆成 display 块；b59490c088c ← `\\(\\)` 被当成行内公式；e35262e7619 ← `tokenizeInlineMath('\toString')`
- *   命中 Object.prototype 抛错。c398bf0b37d / f9b47da8a8d 的排版细节不在这些律里，未计入覆盖。
- * - tier：unit（纯函数，固定 seed）；单文件实测约 0.5 秒。
- */
 describe('properties from fix history', () => {
   const B = '\\';
-  // 反斜杠只以定界符形式出现，`strip` 才能无歧义地抹掉定界符（转义定界符另有一条性质）。
   const atom = fc.constantFrom(
     `${B}(`, `${B})`, `${B}[`, `${B}]`, '$', '`', '```', '[', ']', '(', ')', '|', '\n', ' ', '> ',
     'x', 'E=mc^2', '中文', '-', '*', '1. ', '| --- |', '](https://e.com)',
@@ -532,7 +504,6 @@ describe('properties from fix history', () => {
       { maxLength: 30 },
     )
     .map((parts) => parts.join(''));
-  // 流式深嵌套（f9b47da8a8d / c398bf0b37d：`\sqrt{` × 2000 曾栈溢出）。
   const deepTex = fc
     .tuple(
       fc.constantFrom(`${B}sqrt{`, `${B}frac{`, `${B}text{`, `${B}mathrm{`, '^{', '_{', '{'),

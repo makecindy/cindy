@@ -5,8 +5,17 @@ import { GithubConnectButton } from './GithubConnectButton';
 import { GithubAppCard } from './GithubAppCard';
 import type { GithubConnectionState } from '../../../shared/githubSetup';
 
-/** Account verification belongs to the trusted host, not the plugin webview. */
-export function GithubAccountCard({ onConnected, includeEvents = false, pluginSettings = false }: { pluginSettings?: boolean; onConnected(): void; includeEvents?: boolean }) {
+export function GithubAccountCard({
+  onConnected,
+  includeEvents = false,
+  pluginSettings = false,
+  organization,
+}: {
+  pluginSettings?: boolean;
+  onConnected(): void;
+  includeEvents?: boolean;
+  organization?: string;
+}) {
   const { t } = useTranslation();
   const [state, setState] = useState<GithubConnectionState>();
   const [busy, setBusy] = useState(false);
@@ -54,6 +63,7 @@ export function GithubAccountCard({ onConnected, includeEvents = false, pluginSe
       <div className="flex gap-2">
         {!includeEvents && <GithubConnectButton
           visible={state?.status === 'missing' || state?.status === 'auth'}
+          organization={organization}
           onConnected={() => {
             void refresh();
             onConnected();
@@ -68,6 +78,11 @@ export function GithubAccountCard({ onConnected, includeEvents = false, pluginSe
     </div>
   );
   return includeEvents ? <GithubAppCard pluginSettings={pluginSettings} account={state} accountBusy={busy} alternative={
-    <GithubConnectButton visible onConnected={() => { void refresh(); onConnected(); }} />
+    <GithubConnectButton
+      visible
+      initialAction={state?.status === 'connected' && state.source === 'gh-cli' ? 'refresh' : 'login'}
+      organization={organization}
+      onConnected={() => { void refresh(); onConnected(); }}
+    />
   }>{controls}</GithubAppCard> : controls;
 }

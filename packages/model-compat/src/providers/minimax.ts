@@ -1,6 +1,5 @@
 import { isPlainObject } from '../object';
 
-/** Cindy's existing MiniMax Responses contract; selected only by the host's actual route. */
 export function normalizeMiniMaxResponsesReasoning(body: Record<string, unknown>): Record<string, unknown> | null {
   const reasoning = body.reasoning;
   if (!isPlainObject(reasoning)) return null;
@@ -10,8 +9,6 @@ export function normalizeMiniMaxResponsesReasoning(body: Record<string, unknown>
   return next.effort !== reasoning.effort || 'summary' in reasoning ? { ...body, reasoning: next } : null;
 }
 
-/** Codex may replay an incremental tool catalog after switching to a model that
- * sends the full catalog in tools. Keep tool identities unique across both. */
 export function normalizeMiniMaxResponsesRequest(body: Record<string, unknown>): Record<string, unknown> | null {
   const reasoning = normalizeMiniMaxResponsesReasoning(body);
   if (!Array.isArray(body.input) || !body.input.some(item => isPlainObject(item) && item.type === 'additional_tools')) return reasoning;
@@ -41,8 +38,6 @@ export function normalizeMiniMaxResponsesRequest(body: Record<string, unknown>):
     return result;
   }
 
-  // The current top-level catalog owns its schemas. Of the inline updates,
-  // keep the newest declaration while retaining history-only tools and calls.
   if (Array.isArray(body.tools)) uniqueTools(body.tools);
   const input: unknown[] = [];
   let changed = false;
@@ -58,7 +53,6 @@ export function normalizeMiniMaxResponsesRequest(body: Record<string, unknown>):
       input.push(item);
     } else {
       changed = true;
-      // Keep the history item and its id even when every declaration moved.
       input.push({ ...item, tools });
     }
   }

@@ -11,25 +11,19 @@ export interface SessionRemovalIdentity {
 }
 
 export interface SessionRemovalAdvanceOptions {
-  /** Prefer staying within the Inbox Pending (`inbox-inbox`) queue first. */
   preferInboxPending?: boolean;
-  /** Allow selecting archived rows (e.g. deleting inside an archived-only list). */
   includeArchived?: boolean;
   returnToParent?: () => void;
   onNoNext?: () => void;
 }
 
 export interface SessionRemovalAdvanceHandle {
-  /** Switch in-place (or call `onNoNext`) after the removal succeeds. Idempotent one-shot. */
   commit: () => boolean;
-  /** Release any pending local-removal coordination when cancelled or failed. Idempotent. */
   cancel: () => void;
 }
 
 export interface VisibleHomeSessionSnapshot {
-  /** Visible pending items in `inbox-inbox` in display order. */
   inboxPendingItems: RemoteSessionListItem[];
-  /** Visible items across the sidebar in display order, deduped by identity. */
   visibleItems: RemoteSessionListItem[];
 }
 
@@ -47,11 +41,8 @@ export interface VisibleHomeSessionListInput {
 }
 
 export interface SidebarSessionRemovalBridge {
-  /** Registered by HomeSurface: reads the sidebar's current visible task order. */
   readSnapshot: ((options?: Pick<VisibleHomeSessionListInput, 'includeArchived' | 'excludedTarget'>) => VisibleHomeSessionSnapshot) | null;
-  /** Registered by HomeSurface: prepares priority-hold / worker target before switching to the next row. */
   prepareNextSelection: ((item: RemoteSessionListItem) => RemoteSessionListItem) | null;
-  /** Provided by SessionTaskLayout: snapshots before removal and returns a paired commit/cancel handle. */
   prepareAdvance: ((
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
@@ -86,10 +77,6 @@ export function isSameSessionRemovalTarget(
   return candidate.deviceId === target.deviceId;
 }
 
-/**
- * Mirrors desktop's `pickSessionIdAfterRemoval`: pick the next remaining item
- * after `anchorKey`, falling back to the nearest preceding item, else `null`.
- */
 export function pickSessionKeyAfterRemoval(
   orderedKeys: readonly string[],
   removedKeys: ReadonlySet<string>,
@@ -111,10 +98,6 @@ export function pickSessionKeyAfterRemoval(
   return null;
 }
 
-/**
- * Collect visible task rows from the sidebar's rendered Home sections in exact
- * display order, respecting collapsed groups, preview limits, and inbox buckets.
- */
 export function collectVisibleHomeSessionItems(
   input: VisibleHomeSessionListInput,
 ): VisibleHomeSessionSnapshot {
@@ -234,15 +217,6 @@ function pickNextFromQueue(
   return nextKey ? (available.get(nextKey) ?? null) : null;
 }
 
-/**
- * Pick the next task to display in dual-pane mode after `anchor` is archived,
- * completed, or deleted.
- *
- * When the action is Inbox Complete or `anchor` was inside Inbox Pending,
- * stay inside the Inbox Pending queue first (matching desktop `advanceInbox`),
- * and only fall back to other visible non-archived tasks once Inbox Pending
- * has no remaining items.
- */
 export function pickNextSessionAfterRemoval(
   before: VisibleHomeSessionSnapshot,
   live: VisibleHomeSessionSnapshot,

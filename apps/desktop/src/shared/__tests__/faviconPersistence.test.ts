@@ -13,7 +13,6 @@ describe('normalizePersistableFavicon', () => {
     expect(normalizePersistableFavicon('http://example.com/a.png')).toBe(
       'http://example.com/a.png',
     );
-    // 前后空白 / 裸域名补斜杠 / 控制字符前缀都被 URL 解析器归一化。
     expect(normalizePersistableFavicon('  https://example.com/f.ico  ')).toBe(
       'https://example.com/f.ico',
     );
@@ -51,7 +50,6 @@ describe('normalizePersistableFavicon', () => {
   it('rejects empty / unparsable candidates', () => {
     expect(normalizePersistableFavicon('')).toBeNull();
     expect(normalizePersistableFavicon('   ')).toBeNull();
-    // 相对路径没有 base,URL 解析直接失败。
     expect(normalizePersistableFavicon('favicon.ico')).toBeNull();
   });
 
@@ -64,7 +62,6 @@ describe('normalizePersistableFavicon', () => {
 describe('selectPersistableFavicon', () => {
   it('returns "" for an explicitly empty candidate list (page has no icon)', () => {
     expect(selectPersistableFavicon([])).toBe('');
-    // 全空白候选等同无图标 → 清掉旧图标。
     expect(selectPersistableFavicon(['', '   '])).toBe('');
   });
 

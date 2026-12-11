@@ -15,6 +15,11 @@ const catalog = [
 ] as unknown as ProviderView[];
 
 describe('providerDisplayNameById', () => {
+  it('labels the built-in Gemini image source without relabeling a Google API connection', () => {
+    const translate = (key: string) => key === 'settings.providers.imagesOnly' ? 'Images only' : t(key);
+    expect(providerDisplayName({ id: 'gemini', name: 'Google Gemini' }, translate)).toBe('Google Gemini · Images only');
+    expect(providerDisplayName({ id: 'google-api', name: 'Google Gemini API' }, translate)).toBe('Google Gemini API');
+  });
   it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])(
     'preserves the source computer name %s in selectors and usage history', (name) => {
       const provider = { id: 'xd', name } as ProviderView;
@@ -45,14 +50,12 @@ it('uses the renamed connection in both selector and history display', () => {
   expect(providerDisplayNameById('openai', [provider], t)).toBe('Personal ChatGPT');
 });
 
-// #15547, unit: a historical alias and a selectable standalone provider have the same saved name.
 it('distinguishes the saved pool alias from a standalone Claude provider', () => {
   const alias = { id: 'alias', name: 'Claude Max', subscriptionPoolAlias: true as const };
   expect(providerDisplayName(alias, t)).toBe('Claude Max · Account pool alias');
   expect(providerDisplayName({ id: 'standalone', name: alias.name }, t)).toBe('Claude Max');
 });
 
-// #15553, unit: the alias suffix must not hide an identity already in a generated name.
 it.each([true, false])('deduplicates generated account names and preserves custom labels (alias=%s)', alias => {
   const identity = 'long-synthetic-account-for-display-tests@example.invalid';
   const full = `Anthropic · ${identity}`;
@@ -63,13 +66,6 @@ it.each([true, false])('deduplicates generated account names and preserves custo
   }
 });
 
-// 测试价值
-// - 生产入口与可观察结果：providerAccountLabel 遇到自动生成单账号名配另一账号邮箱时，
-//   剥除旧邮箱返回 "品牌 · 当前邮箱"，避免模型选择器与明细出现两个邮箱并排。
-// - Bug／规则依据：docs/product-rules/model-groups.md §3.5（2026-12-05 去重规则）。
-// - 现有覆盖缺口：此前只测了「同名邮箱去重」，未测多账号池遗留旧邮箱配另一账号。
-// - 最小失败输入：label="OpenAI · sub1@huang.co", identity="dashhuang@gmail.com"。
-// - tier：unit（纯函数单测）。
 it('replaces stale auto-generated email suffixes instead of concatenating two emails', () => {
   expect(providerAccountLabel('OpenAI · sub1@huang.co', 'dashhuang@gmail.com', t))
     .toBe('OpenAI · dashhuang@gmail.com');

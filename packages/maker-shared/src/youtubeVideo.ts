@@ -1,4 +1,3 @@
-/** Public watch URLs are pages, not media bytes. Only known YouTube hosts become embeds. */
 export function youtubeVideo(source: string): { id: string; embed: string; watch: string; poster: string } | null {
   try {
     const url = new URL(source);

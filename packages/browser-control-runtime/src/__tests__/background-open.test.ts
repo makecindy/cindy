@@ -82,9 +82,6 @@ describe('background tab creation', () => {
       getProfileState: () => profileState,
     });
 
-    // Unit regression: real tab ops must propagate the CDP failure without an
-    // HTTP fallback. A numeric public address keeps the navigation guard real
-    // without external DNS (fake-IP DNS can block example.com before CDP).
     await expect(tabs.openTab('https://93.184.216.34', { background: true })).rejects.toBe(cdpError);
     expect(fetchSpy).not.toHaveBeenCalled();
   });

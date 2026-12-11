@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { placeTrayCard, TRAY_CARD_GAP } from '../trayCardPlacement';
 
-// User report on PR #11277 (2026-11-18): opened from an icon in the Windows overflow flyout,
-// the tray card's bottom covered the top of the icon, unlike Feishu's card. The card was placed
-// 10px from the icon's centre, inside a 32px cell. Entry: placeTrayCard, the one placement
-// windowsPanel.ts uses. Unit tier: pure geometry, no Electron. Minimal failing input: the first
-// row, a 32px overflow cell low on a 1080px screen.
 const area = { x: 0, y: 0, width: 1920, height: 1032 };
 const card = { width: 332, height: 660 };
 

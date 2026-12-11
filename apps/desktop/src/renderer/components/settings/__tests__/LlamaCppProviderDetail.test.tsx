@@ -184,7 +184,6 @@ describe('llama.cpp uses the Ollama detail flow', () => {
       within(card).getByRole('button', { name: 'settings.providers.local.downloadAdd' }),
     );
     const activeCard = screen.getByText('Test model').closest('article')!;
-    // Old running main/preload can still coexist with HMR renderer; never send pause to its cancel handler.
     expect(
       screen.queryByRole('button', { name: 'settings.providers.local.pauseDownload' }),
     ).toBeNull();

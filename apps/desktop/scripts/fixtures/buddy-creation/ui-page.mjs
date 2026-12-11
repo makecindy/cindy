@@ -28,7 +28,6 @@ export default {
     }
     await page.locator('button[type="submit"]').click();
     await page.waitForFunction(() => document.querySelector('button[type="submit"]')?.disabled);
-    // Wait until the real store has emitted the optimistic row, not only the local busy state.
     await page.waitForFunction(() => window.__buddyCreationPending === true);
     await ui.capture('creating');
     assert.equal(await page.getByRole('alert').count(), 0, 'Its own optimistic profile is not a duplicate');

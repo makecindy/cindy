@@ -1,8 +1,6 @@
 import { expect, it } from 'vitest';
 import { narrationHeadline } from './workPhaseHeadline';
 
-// 测试价值：节奏条卡片从说明或思考取出一行纯文本。最小输入 ***nested*** 在旧实现中仍带星号；
-// 覆盖同一转换的链接、代码字面量、破损语法和首行截断，防止去格式时误删有效字符。unit tier。
 it.each([
   ['**构建**在类型检查阶段失败，先定位 `config.ts`。\n\n第二段', '构建在类型检查阶段失败，先定位 config.ts。'],
   ['```sh\npnpm build\n```\n\n---\nThen [the log](https://example.com/log) says *why*.', 'Then the log says why.'],

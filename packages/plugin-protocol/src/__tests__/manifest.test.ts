@@ -16,6 +16,7 @@ import {
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
   GHOST_NETWORK_MAX_SECRETS,
+  GHOST_SUBSCRIBE_TOPICS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
@@ -42,8 +43,6 @@ const validManifest = {
   tools: [{ name: 'help', description: 'Help with Acme tasks' }],
 } as const;
 
-// Unit: explicit Node environment inheritance must survive both manifest schemas;
-// malformed opt-ins must not silently become capability declarations.
 it.each([2, 3])('validates Node environment inheritance in schema v%s', schemaVersion => {
   const base = { ...validManifest, schemaVersion, minCindyVersion: '0.1.0',
     slots: schemaVersion === 2 ? ['tool', 'node'] : undefined };
@@ -59,10 +58,6 @@ it.each([2, 3])('validates Node environment inheritance in schema v%s', schemaVe
   }
 });
 
-// 测试价值：validateGhostManifest 的主视图图标提示须在安装解析后保留，
-// 依据 plugin-security-and-authoring §6 的双解析器契约；既有 icon 用例未覆盖 preferredIcon。
-// 最小输入：mainView.preferredIcon='future-icon'；非字符串应忽略而保留兼容 icon。
-// tier=unit，纯内存解析，无新增资源。单文件实测耗时 0.424s。
 it.each([2, 3])('preserves preferred navigation icons and ignores malformed hints in schema v%s', schemaVersion => {
   const base = {
     schemaVersion, minCindyVersion: '0.1.61', id: 'icon-hint', name: 'Icon hint',
@@ -83,7 +78,6 @@ it.each([2, 3])('preserves preferred navigation icons and ignores malformed hint
 });
 
 describe('Ghost manifest contract', () => {
-  // Unit: the declared source survives parsing, and a URL-like path cannot become a release endpoint.
   it('validates new release declarations without breaking existing manifests', () => {
     const base = { ...validManifest, settingsHtml: 'settings.html' };
     expect(validateGhostManifest({ ...base, githubRelease: 'Example/Plugin' }))
@@ -96,8 +90,6 @@ describe('Ghost manifest contract', () => {
     expect(getGhostGithubReleaseRepository({ ...base, githubRelease: historical })).toBeUndefined();
   });
 
-  // 第23项：沿用已批准的 network.hosts 字段，以精确 origin 开放端口、内网和 WS。
-  // 旧域名语义不变；最小失败输入为 http://127.0.0.1:8080，tier=unit。
   it('validates exact network origins without accepting paths, credentials or wildcard origins', () => {
     for (const target of ['http://127.0.0.1:8080', 'https://api.example.com:8443', 'ws://localhost:9001', 'wss://stream.example.com', 'http://[::1]:8080']) {
       const result = validateGhostManifest({ ...validManifest, slots: ['tool', 'network'], network: { hosts: [target] } });
@@ -108,7 +100,6 @@ describe('Ghost manifest contract', () => {
     }
   });
 
-  // Unit: pre-feature stored declarations must not invalidate existing image capabilities.
   it.each([{}, [], ['rerank', 'rerank'], [42]])('ignores malformed historical model APIs %j only when stored', models => {
     const raw = { ...validManifest, slots: ['tool', 'cindy'], cindy: { image: ['generate'], models } };
     expect(validateGhostManifest(raw).ok).toBe(false);
@@ -117,16 +108,6 @@ describe('Ghost manifest contract', () => {
     expect(stored).toMatchObject({ ok: true, manifest: { cindy: { image: ['generate'] } } });
     if (stored.ok) expect(stored.manifest.cindy?.models).toEqual(models);
   });
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：validateGhostManifest / validateStoredGhostManifest 对 `fileOpener` 的
-   *   接受、拒绝与规范化结果；ghostFileOpenerMatches / ghostFileOpenerWithinCap 的命中与上限判定。
-   * - Bug／规则依据：plugin-security-and-authoring.md §1.2（v3 直接字段）、§4（宿主绝对路径只给声明
-   *   node 的插件）、§5（已存 Release 不因新校验失效）。
-   * - 现有覆盖缺口：新字段，此前作为未知字段原样保留。
-   * - 最小失败输入：没有 node 的 fileOpener；大写扩展名；已存 Release 里不合规的历史 fileOpener。
-   * - tier：unit（纯函数矩阵）。实测耗时：随本文件整体 < 1s。
-   */
   describe('fileOpener', () => {
     const node = { entry: 'worker.js', protocol: 'json-rpc-stdio' };
     const v3 = (extra: Record<string, unknown>) => ({ ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.145', slots: undefined, node, ...extra });
@@ -163,16 +144,6 @@ describe('Ghost manifest contract', () => {
     });
   });
 
-  /*
-   * 测试价值
-   * - 生产入口与可观察结果：validateGhostManifest / validateStoredGhostManifest 对 `harnesses` 的
-   *   接受、拒绝与规范化结果（作者打包、服务端上架与已存 Release 都读这一份）。
-   * - Bug／规则依据：plugin-security-and-authoring.md §1.2 / §5（v3 未知字段保留、存量不因新校验失效）；
-   *   docs/plans/acp-plugin-bridge.md「接口约定」的清单字段。
-   * - 现有覆盖缺口：新字段，此前作为未知字段原样保留。
-   * - 最小失败输入：entry 写成 node.entry 主入口；已存 Release 里不合规的历史 harnesses。
-   * - tier：unit（纯函数矩阵）。实测耗时：随本文件整体 < 1s。
-   */
   describe('harnesses', () => {
     const node = { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] };
     const harness = { id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'engine.js' };
@@ -184,6 +155,43 @@ describe('Ghost manifest contract', () => {
         { id: 'future', name: 'Future', protocol: 'acp/2', entry: 'engine.js' },
       ];
       expect(validateGhostManifest(v3({ harnesses: declared }))).toMatchObject({ ok: true, manifest: { harnesses: declared } });
+    });
+
+    it('parses static hostModelRouting on manifest harnesses, skips unknown protocols, and rejects malformed shapes', () => {
+      const valid = validateGhostManifest(v3({
+        harnesses: [
+          { ...harness, id: 'grok', hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] } },
+          { ...harness, id: 'future-only', hostModelRouting: { protocols: ['future-proto-v9'] } },
+          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'] } },
+        ],
+      }));
+      expect(valid.ok).toBe(true);
+      if (valid.ok) {
+        expect(valid.manifest.harnesses?.[0]?.hostModelRouting).toEqual({
+          protocols: ['openai-responses'],
+          providers: ['xai'],
+        });
+        expect(valid.manifest.harnesses?.[1]).not.toHaveProperty('hostModelRouting');
+        expect(valid.manifest.harnesses?.[2]).toMatchObject({
+          standaloneProvider: true,
+          hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'] },
+        });
+      }
+      expect(validateGhostManifest(v3({
+        harnesses: [{ ...harness, id: 'bad-empty', hostModelRouting: { protocols: [] } }],
+      })).ok).toBe(false);
+      expect(validateGhostManifest(v3({
+        harnesses: [{ ...harness, id: 'bad-slug', hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
+      })).ok).toBe(false);
+    });
+
+    it('separates a valid BYOK relay declaration from a historical malformed extension', () => {
+      const good = { ...harness, byokModelRelay: { protocol: 'anthropic-messages' } };
+      expect(validateGhostManifest(v3({ harnesses: [good] }))).toMatchObject({ ok: true, manifest: { harnesses: [good] } });
+      const old = v3({ harnesses: [{ ...harness, byokModelRelay: { protocol: 'openai-responses' } }] });
+      expect(validateGhostManifest(old).ok).toBe(false);
+      const stored = validateStoredGhostManifest(old);
+      expect(stored.ok && stored.manifest.harnesses).toEqual([harness]);
     });
 
     it.each([
@@ -218,16 +226,16 @@ describe('Ghost manifest contract', () => {
       expect(GHOST_HARNESS_GUEST_WORKSPACE_ARG).toBe('--cindy-guest-workspace');
       const parsed = parseGhostHarnessAvailability({
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
-          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes' },
-          { id: 'guest-without-remote', available: true, guestWorkspace: true },
-          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'remote-only', available: true, remoteWorkspace: true, guestWorkspace: 'yes', hostToolsOnly: 'yes' },
+          { id: 'guest-without-remote', available: true, guestWorkspace: true, hostToolsOnly: true },
+          { id: 'offline', available: false, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
         ],
       }, ['both', 'remote-only', 'guest-without-remote', 'offline']);
       expect(parsed).toEqual({
         ok: true,
         harnesses: [
-          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true },
+          { id: 'both', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true },
           { id: 'remote-only', available: true, remoteWorkspace: true },
           { id: 'guest-without-remote', available: true },
           { id: 'offline', available: false },
@@ -243,7 +251,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai', 'future-proto-v9'], providers: ['byok', 'xai'] },
           },
           {
             id: 'offline',
@@ -265,7 +273,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'], providers: ['byok', 'xai'] },
           },
           { id: 'offline', available: false },
           { id: 'future-only', available: true },
@@ -277,6 +285,11 @@ describe('Ghost manifest contract', () => {
       expect(parseGhostHarnessAvailability({
         harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
       }, ['grok']).ok).toBe(false);
+      for (const providers of [[], ['byok-00000000-0000-4000-8000-000000000001']]) {
+        expect(parseGhostHarnessAvailability({
+          harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['anthropic-messages'], providers } }],
+        }, ['grok']).ok).toBe(false);
+      }
     });
   });
 
@@ -289,8 +302,6 @@ describe('Ghost manifest contract', () => {
     const stored = validateStoredGhostManifest(historical);
     if (stored.ok) expect(stored.manifest.systemPrompt).toBeUndefined();
   });
-  // Runtime controls are on-demand entry points. Unlike message hooks, selecting
-  // one must not require a resident process (protocol contract, unit).
   it('accepts on-demand runtime controls without making message hooks non-resident', () => {
     const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
     const hooks = ['will-start-turn', 'will-model-request', 'will-compose-context', 'will-search-memory'];
@@ -299,9 +310,6 @@ describe('Ghost manifest contract', () => {
     expect(validateGhostManifest({ ...base, subscribe: { hooks: ['will-user-message'] } }).ok).toBe(false);
   });
 
-  // `subscribe.defaultOn` opts a pure optimisation plugin into applying to every task. It is accepted
-  // only with optimisation-only controls, so a provider can never become a default through it
-  // (plugin-security-and-authoring.md §5, protocol contract, unit).
   it('accepts defaultOn only with optimisation-only runtime controls and keeps it in the manifest', () => {
     const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
     const hooks = ['will-model-request', 'did-tool-result'];
@@ -311,9 +319,7 @@ describe('Ghost manifest contract', () => {
       { hooks, defaultOn: false }, { hooks, defaultOn: 'true' }, { defaultOn: true },
       { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
     ]) expect(validateGhostManifest({ ...base, subscribe }).ok).toBe(false);
-    // Declared on a Host that did not know it: still installs, and is not a default there.
     expect(validateGhostManifest({ ...base, subscribe: { hooks } })).toMatchObject({ ok: true, manifest: { subscribe: { hooks } } });
-    // Historical records from such a Host stay loadable; only the default-on capability is dropped.
     for (const subscribe of [
       { hooks, defaultOn: false }, { hooks, defaultOn: 'true' },
       { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
@@ -506,8 +512,6 @@ describe('Ghost manifest contract', () => {
     expect(result).toEqual({ ok: true, manifest: validManifest });
   });
 
-  // Unit regression for the production validator: the existing 16KB protocol cap must use
-  // UTF-8 bytes. Shape coverage missed Chinese schemas accepted by the old UTF-16 length check.
   it('enforces the tools parameters byte limit without rejecting the exact boundary', () => {
     const schema = (description: string) => ({ type: 'object', description });
     const utf8Bytes = (parameters: Record<string, unknown>) =>
@@ -592,11 +596,6 @@ describe('Ghost manifest contract', () => {
     }
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：validateGhostManifest 接受/拒绝 network.secrets 条数，安装与发布校验直接可见。
-  // - 规则依据：plugin-security-and-authoring §4/§6 的声明面边界与网络凭证预算。
-  // - 现有覆盖缺口：既有用例只覆盖 secret 字段形状，没有条数上限的边界。
-  // - 最小失败输入：第 7 条 secret；tier=unit，纯内存解析。
   it('accepts up to GHOST_NETWORK_MAX_SECRETS user secrets and rejects more', () => {
     const secrets = (count: number) => Array.from({ length: count }, (_, index) => ({
       key: `provider_key_${index}`,
@@ -980,8 +979,6 @@ describe('Ghost manifest contract', () => {
     });
   });
 
-  // 与 Desktop 镜像同一组 fixture:设备码端点只在声明时出现并固定在 tokenUrl 之后
-  // (市场能力上限按归一化 JSON 逐字比较),越白名单或与 broker 同用即拒。
   it('accepts the device authorization endpoint at a fixed position and rejects unsafe combinations', () => {
     const manifestWith = (oauth: Record<string, unknown>) => ({
       ...validManifest,
@@ -1020,6 +1017,24 @@ describe('Ghost manifest contract', () => {
     for (const bad of [
       { ...base, deviceAuthorizationUrl: 'https://evil.example.net/device' },
       { ...base, deviceAuthorizationUrl: 'https://accounts.example.com/device', tokenBroker: 'feishu', redirectPort: 53684 },
+    ]) {
+      expect(validateGhostManifest(manifestWith(bad)).ok, JSON.stringify(bad)).toBe(false);
+    }
+    const userScope = validateGhostManifest(
+      manifestWith({ ...base, scopeDelimiter: ',', scopeParam: 'user_scope' }),
+    );
+    expect(userScope.ok).toBe(true);
+    if (userScope.ok) {
+      expect(userScope.manifest.network?.secrets?.[0]?.oauth?.scopeParam).toBe('user_scope');
+    }
+    const defaultScope = validateGhostManifest(
+      manifestWith({ ...base, scopeParam: 'scope', extraAuthorizeParams: { user_scope: 'custom' } }),
+    );
+    expect(defaultScope.ok).toBe(true);
+    for (const bad of [
+      { ...base, scopeParam: 'bot_scope' },
+      { ...base, scopeParam: '' },
+      { ...base, scopeParam: 'user_scope', extraAuthorizeParams: { user_scope: 'search:read' } },
     ]) {
       expect(validateGhostManifest(manifestWith(bad)).ok, JSON.stringify(bad)).toBe(false);
     }
@@ -1401,7 +1416,6 @@ describe('Ghost manifest contract', () => {
     }
   });
 
-  // 跟对话的任务页:v3 直接声明保留;v2 必须与 task-view 槽成对;入口路径与 mainView 同一套安全约束。
   it('accepts direct v3 taskView, pairs v2 task-view, and rejects unsafe or missing entries', () => {
     const direct = {
       schemaVersion: 3,
@@ -1550,7 +1564,6 @@ describe('Ghost manifest contract', () => {
       ok: false,
       reason: expect.stringContaining('不能重复主入口'),
     });
-    // 大小写不敏感文件系统上的同名变体必须按同一个文件拒绝。
     expect(withNode({ entry: 'Index.js', protocol: 'mcp-stdio' })).toMatchObject({
       ok: false,
       reason: expect.stringContaining('不能与浏览器沙箱 entry'),
@@ -1923,7 +1936,6 @@ describe('Ghost manifest contract', () => {
       ok: false,
       reason: expect.stringContaining('未包含 "skill"'),
     });
-    // 合法声明原样收录
     const good = validateGhostManifest({
       ...base,
       skill: { items: goodItems },
@@ -1932,7 +1944,6 @@ describe('Ghost manifest contract', () => {
       ok: true,
       manifest: { skill: { items: goodItems } },
     });
-    // 已知字段校验形状；扩展字段保留但不改变技能安装范围。
     expect(validateGhostManifest({ ...base, skill: { items: [] } }).ok).toBe(false);
     expect(validateGhostManifest({ ...base, skill: {} }).ok).toBe(false);
     expect(validateGhostManifest({ ...base, skill: { items: goodItems, extra: 1 } }).ok).toBe(
@@ -1965,13 +1976,11 @@ describe('Ghost manifest contract', () => {
           items: [{ dir: 'skills/foo', name: 'foo', description: 'x', ...patch }],
         },
       });
-    // dir:必须是包内安全相对路径
     expect(item({ dir: '../evil' }).ok).toBe(false);
     expect(item({ dir: '/abs/path' }).ok).toBe(false);
     expect(item({ dir: 'skills\\foo' }).ok).toBe(false);
     expect(item({ dir: 'skills/./foo' }).ok).toBe(false);
     expect(item({ dir: '' }).ok).toBe(false);
-    // name:小写字母数字单连字符分段(链接名 <id>--<name> 的无歧义前提)
     expect(item({ name: 'foo-bar' }).ok).toBe(true);
     expect(item({ name: 'Foo' }).ok).toBe(false);
     expect(item({ name: '-foo' }).ok).toBe(false);
@@ -1980,13 +1989,11 @@ describe('Ghost manifest contract', () => {
     expect(item({ name: '' }).ok).toBe(false);
     expect(item({ name: 'a'.repeat(65) }).ok).toBe(false);
     expect(item({ name: 'a'.repeat(64) }).ok).toBe(true);
-    // description:1–1024 非空
     expect(item({ description: '' }).ok).toBe(false);
     expect(item({ description: '   ' }).ok).toBe(false);
     expect(item({ description: 'x'.repeat(1025) }).ok).toBe(false);
     expect(item({ description: 'x'.repeat(1024) }).ok).toBe(true);
     expect(item({ description: 42 }).ok).toBe(false);
-    // name/dir 大小写折叠去重(win32 文件系统折叠大小写)
     expect(
       validateGhostManifest({
         ...base,
@@ -2302,7 +2309,6 @@ describe('Ghost manifest contract', () => {
       if (!rejected.ok) expect(rejected.reason).toContain('仅停靠形态');
     }
 
-    // 四条边都是真实的页签组位置(与 Desktop 校验一致),野值仍拒。
     for (const side of ['left', 'right', 'top', 'bottom'] as const) {
       const ok = validateGhostManifest(withPanel({ position: side }));
       expect(ok.ok, side).toBe(true);
@@ -2421,7 +2427,6 @@ describe('agent.hiddenTasks declaration', () => {
   });
 });
 
-// Model favorites/recents access is standalone; a non-boolean value must not install (plugin-security §1.2).
 it('validates standalone agent.modelPreferences', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'prefs-test', name: 'Prefs', version: '1.0.0', entry: 'main.js' };
   const approved = validateGhostManifest({ ...base, agent: { modelPreferences: true } });
@@ -2430,9 +2435,6 @@ it('validates standalone agent.modelPreferences', () => {
   expect(validateGhostManifest({ ...base, agent: { modelPreferences: false } }).ok).toBe(false);
 });
 
-// Unit, protocol compatibility §3: validate the package's wire contract through
-// validateGhostManifest. Desktop's mirror does not cover this entry point;
-// e.g. checkSources: ['mail'] without checks: true must fail here as well.
 describe('agent source checks declaration', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'checks-test', name: 'Checks', version: '1.0.0', entry: 'main.js' };
 
@@ -2455,7 +2457,6 @@ describe('agent source checks declaration', () => {
   });
 });
 
-// New target access is not implied by the old plugin-owned tasks declaration.
 it('validates independent target access without dropping the tasks dependency', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'target-test', name: 'Targets', version: '1.0.0', entry: 'main.js' };
   const approved = validateGhostManifest({ ...base, agent: { tasks: true, targets: true } });
@@ -2466,7 +2467,6 @@ it('validates independent target access without dropping the tasks dependency', 
   expect(disabled.ok && disabled.manifest.agent).toEqual({ tasks: true });
 });
 
-// Read-only observation is standalone; a non-boolean value must not install.
 it('validates read-only observe access without a tasks dependency', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'observe-test', name: 'Observe', version: '1.0.0', entry: 'main.js' };
   const approved = validateGhostManifest({ ...base, agent: { observe: true } });
@@ -2475,7 +2475,6 @@ it('validates read-only observe access without a tasks dependency', () => {
   expect(validateGhostManifest({ ...base, agent: { observe: false } }).ok).toBe(false);
 });
 
-// Companion viewing is standalone; a non-boolean value must not install.
 it('validates companion viewing without a tasks dependency', () => {
   const base = { schemaVersion: 3, minCindyVersion: '0.1.0', id: 'companions-test', name: 'Companions', version: '1.0.0', entry: 'main.js' };
   const approved = validateGhostManifest({ ...base, agent: { companions: true } });
@@ -2502,9 +2501,6 @@ describe('package release notes', () => {
   });
 });
 
-// ui is a preserved v3 capability, not a change to existing tool declarations.
-// The old top-level extension tests cover preservation; these cases protect the new
-// page/reference/path/domain authority at the production validator. Tier: unit.
 describe('interactive page declarations', () => {
   const base = { ...validManifest, schemaVersion: 3, slots: undefined, minCindyVersion: '0.1.0',
     network: { hosts: ['api.example.com'] },
@@ -2513,9 +2509,65 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
-  // Unit: the manifest validator must accept an explicitly declared origin without
-  // granting another protocol, host or port. Existing domain-only tests did not
-  // cover the loopback HTTP/WS grant that was rejected by hostname-only matching.
+  it('recognizes the optional composer snapshot subscription on a v3 manifest', () => {
+    const subscribe = { topics: ['turn', 'composer-state'] };
+    const host = { capabilities: ['draft', 'context'] };
+    expect(GHOST_SUBSCRIBE_TOPICS).toContain('composer-state');
+    expect(validateGhostManifest({ ...base, subscribe, mcpApps: { ...base.mcpApps, host } }))
+      .toMatchObject({ ok: true, manifest: { subscribe, mcpApps: { host } } });
+  });
+
+  it('validates a page asset directory without hiding other approval changes', () => {
+    const page = base.mcpApps.ui.resources[0];
+    const manifest = (assetRoot: string, connectDomains = page.csp.connectDomains) => ({
+      ...base, mcpApps: { ui: { ...base.mcpApps.ui, resources: [{ ...page, assetRoot, csp: { connectDomains } }] } },
+    });
+    expect(validateGhostManifest(manifest('ui')).ok).toBe(true);
+    for (const invalid of ['.', '/ui', '../ui', 'other', 'ui/planner.html', '.private']) {
+      expect(validateGhostManifest(manifest(invalid)).ok).toBe(false);
+      expect(getPluginToolUi(manifest(invalid))?.resources[0]).toEqual(page);
+    }
+    expect(pluginUiPermissionsExpand(base, manifest('ui'))).toBe(false);
+    expect(pluginUiPermissionsExpand(manifest('ui', []), manifest('ui'))).toBe(true);
+    expect(getPluginToolUi(base)?.resources[0]).toEqual(page);
+  });
+  it('accepts per-page browser features without granting network or tool access', () => {
+    const ui = base.mcpApps.ui, page = ui.resources[0];
+    const bundled = (features: unknown) => ({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, browserFeatures: features }] } } });
+    for (const features of [[], ['worker'], ['wasm'], ['worker', 'wasm']]) {
+      expect(validateGhostManifest(bundled(features)).ok).toBe(true);
+      expect(pluginUiPermissionsExpand(base, bundled(features))).toBe(false);
+    }
+    for (const features of ['worker', ['all'], ['worker', 'worker'], null]) {
+      expect(validateGhostManifest(bundled(features)).ok).toBe(false);
+      expect(getPluginToolUi(bundled(features))?.resources[0]).toEqual(page);
+    }
+    const updated = bundled(['worker']);
+    expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, resources: [{ ...page, csp: {} }] } } }, updated)).toBe(true);
+    expect(pluginUiPermissionsExpand({ ...base, mcpApps: { ui: { ...ui, tools: {} } } }, updated)).toBe(true);
+  });
+  it('preserves stored pages and requires approval when reopening a local-only page to remote viewers', () => {
+    const ui = base.mcpApps.ui, page = ui.resources[0];
+    const manifest = (localOnly: unknown) => ({ ...base, mcpApps: { ui: {
+      ...ui, resources: [{ ...page, localOnly }],
+    } } });
+    for (const localOnly of [true, false]) {
+      expect(validateGhostManifest(manifest(localOnly))).toMatchObject({
+        ok: true, manifest: { mcpApps: { ui: { resources: [{ localOnly }] } } },
+      });
+    }
+    for (const invalid of ['true', null, 1]) {
+      expect(validateGhostManifest(manifest(invalid))).toMatchObject({
+        ok: false, reason: expect.stringContaining('mcpApps.ui.resources[0].localOnly'),
+      });
+      expect(getPluginToolUi(manifest(invalid))?.resources[0]).toEqual(page);
+    }
+    const local = manifest(true);
+    expect(pluginUiPermissionsExpand(base, local)).toBe(false);
+    expect(pluginUiPermissionsExpand(local, local)).toBe(false);
+    expect(pluginUiPermissionsExpand(local, base)).toBe(true);
+    expect(pluginUiPermissionsExpand(local, manifest(false))).toBe(true);
+  });
   it.each([
     { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
     { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },
@@ -2539,8 +2591,6 @@ describe('interactive page declarations', () => {
     if (result.ok) expect(getPluginToolUi(result.manifest)?.resources).toEqual([resource]);
     else expect(result.reason).toContain('页面域名必须在 network.hosts 内');
   });
-  // #11918, unit: a new declaration must be valid at install, while historical
-  // snapshots keep their original approval data and all valid page declarations.
   it.each(['240', NaN, Infinity, -Infinity, {}, null])('rejects an invalid initialHeight %s only for a new package', initialHeight => {
     const resource = base.mcpApps.ui.resources[0];
     const other = { uri: 'ui://other', file: 'ui/other.html', initialHeight: 180 };
@@ -2552,7 +2602,6 @@ describe('interactive page declarations', () => {
     expect(stored.manifest.mcpApps).toEqual(raw.mcpApps);
     expect(raw.mcpApps.ui.resources[0].initialHeight).toEqual(initialHeight);
   });
-  // Host button preference is presentation only, not a display-mode permission.
   it('preserves the optional Host fullscreen button preference without changing tools', () => {
     const resources = [{ ...base.mcpApps.ui.resources[0], hostFullscreenButton: false }];
     const result = validateGhostManifest({ ...base, mcpApps: { ui: { ...base.mcpApps.ui, resources } } });
@@ -2569,8 +2618,6 @@ describe('interactive page declarations', () => {
     expect(result.manifest.tools).toEqual(original.manifest.tools);
     expect(validateGhostManifest({ ...base, mcpApps: { ui: { resources: [], tools: { help: { visibility: ['app'] } } } } }).ok).toBe(true);
   });
-  // New host placements reference the same resource catalog. They must not
-  // require a dummy business tool or accept references outside that catalog.
   it('accepts a resource-only named view without changing existing tool declarations', () => {
     const mcpApps = { ui: { resources: base.mcpApps.ui.resources, tools: {} }, host: {
       views: [{ id: 'workspace', title: 'Workspace', resourceUri: 'ui://planner', scope: 'global' }],
@@ -2578,8 +2625,6 @@ describe('interactive page declarations', () => {
     } };
     expect(validateGhostManifest({ ...base, mcpApps })).toMatchObject({ ok: true, manifest: { mcpApps } });
   });
-  // Review P1, unit: authoring validates the opt-in while installed manifests
-  // and their existing authority can retain older unknown metadata.
   it('validates task-only document readiness without changing approval subjects', () => {
     const page = { id: 'page', title: 'Page', resourceUri: 'ui://planner', scope: 'task' as const };
     const view = { ...page, readyWhen: 'document-load' as const };
@@ -2600,8 +2645,6 @@ describe('interactive page declarations', () => {
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(host)).toContainEqual(expect.objectContaining({ key: 'contribution:help-menu' }));
   });
-  // UI opening: old unknown positions confer no authority; newly understood
-  // placements and provider input must be separately approved. Tier: unit.
   it('keeps all eight legacy subjects unchanged when old packages contain previously unknown provider metadata', () => {
     const positions = ['composer.toolbar', 'session.header', 'statusbar', 'message.actions', 'message.menu', 'turn.footer', 'message.body', 'tool.body'];
     const host = { views: [{ id: 'page', title: 'Page', resourceUri: 'ui://planner' }],
@@ -2612,8 +2655,6 @@ describe('interactive page declarations', () => {
       manifest: { mcpApps: { host: { contributions: historical.contributions } } } });
     expect(hostUiApprovalSubjects(historical)).toEqual(hostUiApprovalSubjects(host));
   });
-  // Unit, #9987: persisted unknown data must not revoke approved toolbar/command
-  // subjects. The metadata-only case above did not exercise newly strict fields.
   it.each([
     { settings: { vendor: true } },
     { settings: [{ id: 'invalid', title: 'Invalid', type: 'boolean', default: 'yes' }] },
@@ -2670,8 +2711,6 @@ describe('interactive page declarations', () => {
         contributions: [{ id: 'settings', title: 'Settings', position: 'settings.section', view: 'page' }] },
     ]) expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(false);
   });
-  // B: processing user-added files is separately approved; a sidebar section
-  // must reference a declared view, with no native list/layout registry (unit).
   it('approves attachment matching and a sidebar view as distinct contributions', () => {
     const host = { views: [{ id: 'section', title: 'Section', resourceUri: 'ui://planner' }], contributions: [
       { id: 'files', title: 'Parse files', position: 'composer.attachment', tool: 'help', accept: { extensions: ['.pdf'], mimeTypes: ['image/*'] } },
@@ -2701,13 +2740,18 @@ describe('interactive page declarations', () => {
     const popup = { ...host, contributions: [{ ...entry, presentation: 'popover' as const }] };
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host: popup } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(popup)).not.toEqual(hostUiApprovalSubjects(host));
+    const trailing = { ...popup, contributions: [
+      { ...popup.contributions[0], position: 'statusbar.trailing' },
+      { id: 'status', title: 'Ready', position: 'statusbar.trailing', kind: 'status' as const },
+    ] };
+    const raw = { ...base, mcpApps: { ...base.mcpApps, host: trailing } };
+    expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host: trailing } } });
+    expect(hostUiApprovalSubjects(trailing)).toContainEqual(expect.objectContaining({ key: 'contribution:status' }));
     for (const position of ['message.menu', 'message.body', 'tool.body'])
       expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
         host: { ...popup, contributions: [{ ...popup.contributions[0], position }] },
       } }).ok).toBe(false);
   });
-  // Unit: this presentation hint preserves the existing approval subject and
-  // cannot turn a global view or another position into a draft action.
   it('recognizes inline composer buttons without changing existing approval subjects', () => {
     const views = [{ id: 'board', title: 'Board', resourceUri: 'ui://planner', scope: 'task' as const }];
     const previous = { id: 'open', title: 'Open', position: 'composer.toolbar', view: 'board', presentation: 'popover' as const };
@@ -2770,7 +2814,6 @@ describe('interactive page declarations', () => {
       mcpApps: { ui: { resources: [], tools: Object.fromEntries(names.map((name) => [name, { visibility: ['app'] }])) } },
     }).ok).toBe(true);
 
-    // The UI map has its own count gate; check it directly since the manifest tools gate fires first.
     const over = [...names, 'extra'];
     const ui = (keys: string[]) => ({ resources: [], tools: Object.fromEntries(keys.map((name) => [name, { visibility: ['app'] }])) });
     const overTools = over.map((name) => ({ name }));
@@ -2803,8 +2846,6 @@ describe('interactive page declarations', () => {
   ])('rejects invalid page authority: %j', ui => {
     expect(validateGhostManifest({ ...base, mcpApps: { ui } }).ok).toBe(false);
   });
-  // Declared mcpApps extensions must survive normalization without becoming authority.
-  // Minimal inputs distinguish duplicate IDs, wrong URI scheme and inert standard metadata.
   it('preserves future extensions and standard resource metadata without granting them', () => {
     const resource = { ...base.mcpApps.ui.resources[0], domain: 'app.example.com', permissions: { camera: {} } };
     const mcpApps = { future: { enabled: true }, ui: { ...base.mcpApps.ui, resources: [resource] } };
@@ -2828,8 +2869,6 @@ describe('interactive page declarations', () => {
   });
 });
 
-// Unit: historical unknown mcpApps must stay inert; the strict authoring validator
-// already rejects these values, but capability checks previously accepted traversal.
 it.each(['../page.html', '/page.html', 'ui/../page.html', 'ui\\page.html', 'con.html'])(
   'does not grant any page authority for historical path %s', file => {
     const manifest = { schemaVersion: 3, tools: [{ name: 'help' }], network: { hosts: ['api.example.com'] },
@@ -2860,10 +2899,8 @@ it('keeps a liveScreen declaration as a granted capability only in v3', () => {
   expect(declared.ok && declared.manifest.liveScreen).toBe(true);
   const absent = validateGhostManifest(base);
   expect(absent.ok && absent.manifest).not.toHaveProperty('liveScreen');
-  // Without a node worker the declaration could never run: refuse it at install.
   const { node: _node, ...withoutNode } = base;
   expect(validateGhostManifest({ ...withoutNode, liveScreen: true }).ok).toBe(false);
-  // A task page may also serve tasks on another computer, only for a live screen plugin.
   const taskView = { html: 'task.html', remote: true };
   const remote = validateGhostManifest({ ...base, liveScreen: true, taskView });
   expect(remote.ok && remote.manifest.taskView).toEqual(taskView);
@@ -2886,9 +2923,6 @@ describe('tool approval declaration', () => {
   });
 });
 
-// Unit: the installed manifest must preserve the explicit startup declaration.
-// Approval tests cover tool policies but cannot distinguish an opted-in tool
-// from a legacy tool with no startup claim.
 it('retains tool startup opt-in while ignoring unknown values for installed packages', () => {
   const tools = [
     { name: 'find', description: 'Find an item', exposure: 'startup' },
@@ -2904,7 +2938,6 @@ it('retains tool startup opt-in while ignoring unknown values for installed pack
 });
 
 describe('readme declarations', () => {
-  // 作者契约(FORGE_GUIDE §2「详细介绍」):readme 规范化保留在 manifest 上,与已声明文件冲突时拒绝。
   it('keeps a valid readme map and rejects paths that collide with other declared files', () => {
     const readme = { en: 'README.md', 'zh-CN': 'README.zh-CN.md' };
     expect(validateGhostManifest({ ...validManifest, readme })).toMatchObject({

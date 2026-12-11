@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "正在自動重試",
+    "retryCurrentSource": "正在重試目前的來源",
+    "sourceSwitched": "已切換至其他來源",
+    "tryAnotherSource": "正在嘗試其他來源…",
+    "retryRecord": "自動重試",
+    "retrySucceeded": "自動重試成功",
+    "retryFailed": "自動重試未成功"
+  },
   "teammateProcess": {
     "retry": "重試",
     "empty": "本輪沒有可顯示的過程記錄",
@@ -63,6 +72,7 @@
       "searched": "搜尋",
       "fetched": "造訪",
       "used": "呼叫",
+      "waited": "等待",
       "updateTodos": "更新待辦",
       "listed": "列出",
       "inspect": "查閱內容",
@@ -225,6 +235,8 @@
     "retryIn": "{{seconds}} 秒後自動重試"
   },
   "subscriptionAccountError": {
+    "poolCooling": "此模型的訂閱帳號正在冷卻。請在冷卻結束後重試。",
+    "poolVerification": "請在執行任務的電腦上開啟模型供應商設定，完成訂閱帳號驗證後重試。",
     "unreachable": "暫時無法連上 Codex 帳號服務。",
     "rechecking": "暫時無法連上 Codex 帳號服務，將於 {{resetAt}} 自動重試。",
     "poolModelLimited": "目前模型的訂閱額度已達上限。可以先切換模型。",
@@ -238,6 +250,9 @@
     "licenseRequired": "此任務使用的 Google 帳號沒有這項服務的使用授權。公司或學校帳號請聯絡管理員指派授權；個人帳號請將 Antigravity 更新到最新版並重新登入，再重試。也可以在模型供應商設定中換用其他帳號。",
     "signingIn": "此任務使用的訂閱帳號正在登入，請完成登入後重試。",
     "unavailable": "此任務繫結的訂閱帳號無法用於本次請求。請在執行任務的電腦上檢查模型供應商中的帳號設定，或選擇其他模型來源。",
+    "providerGroupMemberPaused": "此任務分配的電腦已在所屬電腦組中暫停分配，且目前沒有可用替補。請檢查對應電腦組設定，或選擇其他模型來源。",
+    "providerGroupMemberRemoved": "此任務分配的電腦已從所屬電腦組中移出，且目前沒有可用替補。請檢查對應電腦組設定，或選擇其他模型來源。",
+    "providerGroupMemberUnavailable": "此任務分配的電腦在所屬電腦組中已暫停分配或不再可用。請檢查對應電腦組設定，或選擇其他模型來源。",
     "legacy": "此任務繫結的訂閱帳號暫不可用。請在執行任務的電腦上檢查該帳號的登入與用量狀態，或選擇其他模型來源。此任務不會自動換號。"
   }
 }

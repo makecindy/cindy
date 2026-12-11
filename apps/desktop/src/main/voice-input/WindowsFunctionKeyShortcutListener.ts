@@ -44,11 +44,6 @@ function supersededStart(): WindowsFunctionKeyListenerStartResult {
   return { ok: false, error: 'Function key listener start was superseded.', superseded: true };
 }
 
-/**
- * Owns the Windows low-level keyboard helper used for bare F1-F24 shortcuts.
- * The helper reports and suppresses only the configured key; tap/hold timing
- * stays in TypeScript so both desktop platforms share the same product semantics.
- */
 export class WindowsFunctionKeyShortcutListener {
   private child: ListenerProcess | null = null;
   private ready = false;
@@ -89,9 +84,6 @@ export class WindowsFunctionKeyShortcutListener {
     this.phaseController.reset();
     if (!code || !shouldRestart) return;
 
-    // Windows may drop the physical key-up while suspending or locking. The
-    // helper also owns the physical-press state, so reset the process itself
-    // rather than only clearing the TypeScript phase controller.
     this.restartAttempts = 0;
     this.clearRestartTimer();
     this.clearStableTimer();

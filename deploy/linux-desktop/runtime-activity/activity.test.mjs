@@ -78,8 +78,6 @@ test('missing future schedule time is not silently discarded', () => {
   assert.equal(nextScheduleWake([{status:'paused',manual:false},{status:'active',manual:true}]),null);
   assert.equal(nextScheduleWake([{status:'active',manual:false,nextFireAt:10},{status:'active',manual:false,nextFireAt:20}]),10);
 });
-// An automatic claim clears nextFireAt for the whole run: a legitimate busy
-// state, not an unknown one.
 test('a long automatic run stays known busy while its claimed wake is empty', async () => {
   const s = setup();
   s.sources.anySchedulerRunRunning = async () => true;
@@ -116,8 +114,6 @@ test('an executing schedule cannot hide an unrelated missing or malformed wake',
     assert.equal(observation.idle.nextWakeAtMs, s.state.now + 60_000);
   }
 });
-// Through the real scheduler adapter: without before/after snapshots, a finish
-// during listActive could lose claim evidence.
 test('scheduler snapshots retain automatic claims across the asynchronous schedule read', async () => {
   for (const direction of ['finishes', 'starts', 'manual']) {
     const pending = deferred();

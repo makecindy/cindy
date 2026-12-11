@@ -41,7 +41,7 @@ describe('unarchiveSessionAfterSend', () => {
     });
     const pending = unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
     await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
-    sessionMetaWriteGuard.begin('s1', ['status']); // 用户随后又归档/删除了这个任务
+    sessionMetaWriteGuard.begin('s1', ['status']);
     fail(new Error('HOST_REJECTED'));
     await pending;
     expect(statusOf('s1')).toBe('active');
@@ -67,7 +67,6 @@ describe('unarchiveSessionAfterSend', () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
     const reseed = vi.spyOn(remoteSessionStore, 'requestReseed');
     const invoke = vi.fn(async () => {
-      // 其他控制端的 status 推送在途期间到达,被本机在途写遮蔽。
       sessionPendingWrites.filterPatch('s1', { status: 'archived' }, { status: 'active' });
       return {};
     });
@@ -91,7 +90,7 @@ describe('unarchiveSessionAfterSend', () => {
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { failFirst = reject; }))
       .mockResolvedValue({});
     const first = unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
-    const second = unarchiveSessionAfterSend('s1', 'dev-1', invoke as never); // 缓存此刻已被乐观改成 active
+    const second = unarchiveSessionAfterSend('s1', 'dev-1', invoke as never);
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
     failFirst(new Error('HOST_REJECTED'));
     await Promise.all([first, second]);

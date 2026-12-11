@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// vibrancyConfig 走 main 统一 logger(规则 12:禁止裸 console),测试对 logger.warn 断言。
-// vi.hoisted 让 warnSpy 在 vi.mock 提升后仍可用(否则模块工厂里引用会命中 TDZ)。
 const { warnSpy } = vi.hoisted(() => ({ warnSpy: vi.fn() }));
 vi.mock('../logger.js', () => ({
   createLogger: () => ({
@@ -41,7 +39,6 @@ const MATERIAL_VALUES = [
 ] as const;
 
 describe('E4D resolveVibrancyConfig(familyId→vibrancy/backgroundColor 映射)', () => {
-  // Regression: an opaque in-app wallpaper used to leave the hidden native backdrop running.
   it.each(['darwin', 'win32', 'linux'])(
     'wallpaper coverage disables native material on %s',
     (platform) => {
@@ -187,7 +184,6 @@ describe('E4D resolveVibrancyConfig(familyId→vibrancy/backgroundColor 映射)'
       backgroundColor: 'rgba(5, 5, 5, 0.85)',
       backgroundMaterial: 'acrylic',
     });
-    // 走统一 logger.warn,不再是裸 console.warn;文案不再带 [main] 前缀(scope 由 logger 注入)
     expect(warnSpy).toHaveBeenCalledWith(
       "Invalid XDT_BACKDROP_MATERIAL 'glass', falling back to acrylic.",
     );
@@ -204,8 +200,6 @@ describe('E4D resolveVibrancyConfig(familyId→vibrancy/backgroundColor 映射)'
       backgroundColor: '#f8f8f6',
       backgroundMaterial: 'none',
     });
-    // Windows 11 21H2 has no Electron system backdrop: keep the opaque surface instead
-    // of a translucent Acrylic backing without its material.
     expect(
       resolveVibrancyConfig('cindy', false, 'win32', {
         getSystemVersion: () => '10.0.22000',
@@ -262,8 +256,6 @@ describe('E4D resolveVibrancyConfig(familyId→vibrancy/backgroundColor 映射)'
   });
 });
 
-// User decision 2026-11-08: None exposes the desktop for every theme. Existing
-// coverage tests only exercise theme defaults. Unit: clear -> blur -> artwork -> clear.
 it('keeps desktop blur per window and restores it after removing artwork', () => {
   const win = {} as BrowserWindow;
   const other = {} as BrowserWindow;
@@ -286,10 +278,6 @@ it('keeps desktop blur per window and restores it after removing artwork', () =>
   expect(resolveWindowVibrancyConfig(win, 'default', true, 'darwin').backgroundColor).toBe('#1f1f1e');
 });
 
-// Regression (2026-11-11, Windows 11 build 26200): the main window was created transparent and
-// carried Acrylic. Each time any desktop window was shown or hidden, DWM stopped drawing what was
-// behind it for a few frames and the sidebar flashed to a flat dark fill. Earlier tests only
-// covered the material and backing, never which kind of window carries them.
 describe('Windows transparent window vs system backdrop', () => {
   const win11 = { getSystemVersion: () => '10.0.22631' };
   const win10 = { getSystemVersion: () => '10.0.19045' };
@@ -326,9 +314,6 @@ describe('Windows transparent window vs system backdrop', () => {
     expect(fitWindowsBackdropToWindow(opaque, false, true, win11)).toBe(opaque);
   });
 
-  // Regression (2026-11-26, Windows 10 build 19045 + Komorebi 0.1.41): every Windows 10 window
-  // was created transparent, which strips WS_CAPTION / WS_THICKFRAME (style 0x14030000), so the
-  // tiling manager ignored Cindy. Earlier tests asserted that always-transparent behaviour.
   describe('without a system backdrop (Windows 10)', () => {
     const win10Default = resolveVibrancyConfig('cindy', true, 'win32', win10);
     const win10Clear = resolveVibrancyConfig('cindy', false, 'win32', { ...win10, desktopBlur: 0 });
@@ -342,7 +327,6 @@ describe('Windows transparent window vs system backdrop', () => {
       expect(resolveWindowsWindowTransparent(win10Default, undefined)).toBe(false);
       expect(resolveWindowsWindowTransparent(win10Default, false)).toBe(false);
       expect(resolveWindowsWindowTransparent(win10Default, true)).toBe(true);
-      // Desktop blur is unavailable here, so any desktop transparency is a clear desktop.
       expect(needsWindowsTransparentWindow(win10BlurRequested)).toBe(true);
       expect(resolveWindowsWindowTransparent(win10Clear, undefined)).toBe(true);
     });
@@ -370,11 +354,6 @@ describe('Windows transparent window vs system backdrop', () => {
   });
 });
 
-// Regression (#11670, macOS 27.2.1 + 4K HiDPI): creating every macOS BrowserWindow with
-// `transparent: true` forced NSWindow.backgroundColor to clearColor, causing ~7-10x higher
-// WindowServer GPU usage even for default CINDY vibrancy and opaque themes. Earlier tests only
-// covered vibrancyConfig outputs and Windows window transparency, never macOS window creation
-// or mid-session desktop-blur fallback on a regular window.
 describe('macOS transparent window vs system vibrancy (#11670)', () => {
   const hud = resolveVibrancyConfig('cindy', true, 'darwin');
   const opaque = resolveVibrancyConfig('eclipse', true, 'darwin');

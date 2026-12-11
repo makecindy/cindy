@@ -95,7 +95,6 @@ describe("move_session MCP", () => {
           await call({ session_id: "target", working_dir: null }),
         ).toMatchObject({ errorCode: "NO_SESSION_CONTEXT" });
         sessionId = "caller";
-        // Bot surface now includes project/session management.
         surface = "bot";
         expect(
           await call({ session_id: "target", working_dir: null }),

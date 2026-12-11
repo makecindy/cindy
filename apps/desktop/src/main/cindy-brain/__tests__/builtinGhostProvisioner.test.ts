@@ -44,12 +44,7 @@ afterEach(async () => {
   );
 });
 
-// #10296, unit: existing tests inject the store verdict and miss the root-only
-// production adapter. Use real legacy directories, receipts, registry and ledger;
-// assert unchanged bytes/approval/storage identity after restart and seed removal.
 describe('builtin provisioning physical market identity', () => {
-  // PR #10309 review, unit: the existing fixtures all had receipts. Exercise
-  // the real startup migration/provision/approval chain from a pre-receipt seed.
   async function legacySeed(enabled = true) {
     const root = fs.realpathSync.native(await makeTempDir());
     const repoRoot = path.join(root, 'installed');
@@ -216,8 +211,6 @@ describe('builtin provisioning physical market identity', () => {
     expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
   });
 
-  // Review #10309: bare organization + qualified root coexist. The old fixture
-  // only covered the reverse layout and missed both selection and mutation routing (unit).
   it.each(['update', 'reapprove', 'disable-carry', 'approval-failure', 'audience', 'orphan'])('targets only the coexisting root during %s', async action => {
     const fixture = await harness();
     const rootRelId = '_ns/_root/builtin-test';
@@ -277,8 +270,6 @@ describe('builtin provisioning physical market identity', () => {
       enabled: false, namespace: 'xd', namespaceState: 'confirmed', approval: { state: 'approved' } });
   });
 
-  // The new physical target is Host-only, never an authority to seed another
-  // namespace or plugin. Both publication and approval must reject it (unit).
   it.each(['_ns/xd/builtin-test', '_ns/_root/another-plugin'])('rejects mismatched bundled target %s', async installedRelId => {
     const fixture = await harness();
     const validated = validateGhostManifest(JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8')));
@@ -294,8 +285,6 @@ describe('builtin provisioning physical market identity', () => {
     expect(fs.readFileSync(path.join(fixture.installedDir, 'main.js'), 'utf8')).toBe('// market content');
   });
 
-  // An absent/uninstalled ledger is not positive root evidence. Exercise all
-  // destructive seed paths with the pre-namespace receipt and actual registry.
   it.each([
     ['absent', 'replace'], ['uninstalled', 'replace'],
     ['absent', 'audience'], ['uninstalled', 'audience'],
@@ -322,8 +311,6 @@ describe('builtin provisioning physical market identity', () => {
       fs.renameSync(fixture.seedDir, path.join(path.dirname(fixture.seedRoot), 'withdrawn-seed'));
     }
     const before = fixture.receipts.read(fixture.relId);
-    // Startup performs namespace migration before seed reconciliation. The
-    // same-name roster and an empty market sync must not first stamp root.
     await fixture.manager.reconcilePendingRootNamespaces(false);
     await fixture.manager.reconcilePendingRootNamespaces(true);
     const outcome = await provisionBuiltinGhosts(fixture.deps);
@@ -373,7 +360,6 @@ describe('builtin provisioning physical market identity', () => {
     fixture.manager.list();
     const seed = validateGhostManifest(JSON.parse(fs.readFileSync(path.join(fixture.seedDir, 'ghost.json'), 'utf8')));
     if (!seed.ok) throw new Error('bad seed fixture');
-    // Reproduce the released publisher, including its root receipt rewrite.
     await fixture.manager.runExclusiveMutation(async mutation => {
       await mutation.publishTrustedBundledSeed('builtin-test', fixture.seedDir, { disabled: true });
       await mutation.approveTrustedBundledInstall(seed.manifest, false, { sourceDir: fixture.seedDir });
@@ -720,7 +706,6 @@ describe('builtin seed source boundary', () => {
 });
 
 describe('fingerprintDirContent', () => {
-  /** 建链接;该环境无权限时返回 false 让调用方跳过(判定逻辑与其他平台同源)。 */
   async function tryLink(target: string, linkPath: string): Promise<boolean> {
     try {
       await fs.promises.symlink(
@@ -749,19 +734,11 @@ describe('fingerprintDirContent', () => {
     if (!(await tryLink(outside, path.join(installed, 'linked')))) return;
 
     const after = await fingerprintDirContent(installed);
-    // 类型状态独立于哈希:内容哈希不变(链接没有内容),但状态位翻过来。
     expect(after.hasNonRegularEntry).toBe(true);
     expect(after.hash).toBe(before.hash);
   });
 
   it('keeps type out of the hash so a sentinel-valued regular file stays distinguishable', async () => {
-    // **这是契约/文档用例,不是回归用例**:它无法表达修复前的状态(那时没有
-    // hasNonRegularEntry 字段,代码都编译不过),已实测在"sentinel 进哈希 + 有状态位"
-    // 的混合态下同样会绿。真正的回归点是本文件下面那条端到端用例
-    // (`re-seeds when a seed file was replaced by a link...`)—— 判据落在 provisioner
-    // 的决策上,才能在旧实现下变红。
-    // 这里只钉住契约:类型信息不掺进字节流,所以"内容恰为 sentinel 的普通文件"与
-    // "同名链接"始终可区分。
     const root = await makeTempDir();
     const withFile = path.join(root, 'with-file');
     const withLink = path.join(root, 'with-link');
@@ -777,7 +754,6 @@ describe('fingerprintDirContent', () => {
     const linkSide = await fingerprintDirContent(withLink);
     expect(fileSide.hasNonRegularEntry).toBe(false);
     expect(linkSide.hasNonRegularEntry).toBe(true);
-    // 即便两侧哈希相同也不会被误判为一致 —— 判定还要看类型状态。
     expect(
       fileSide.hash === linkSide.hash &&
         fileSide.hasNonRegularEntry === linkSide.hasNonRegularEntry,
@@ -785,8 +761,6 @@ describe('fingerprintDirContent', () => {
   });
 
   it('matches identical link-free directories under the v2 encoding', async () => {
-    // 同一套 v2 编码下，内容相同的普通目录必须得到相同指纹；这个用例不主张与旧版
-    // 摘要兼容（v2 framing 本来就会主动改变旧摘要）。
     const root = await makeTempDir();
     const a = path.join(root, 'a');
     const b = path.join(root, 'b');
@@ -805,10 +779,6 @@ describe('fingerprintDirContent', () => {
 
 describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', () => {
   it('re-seeds when a seed file was replaced by a link, even if its bytes could spoof a hash sentinel', async () => {
-    // 决定性用例:判定必须落在 provisioner 的**决策**上,而不是指纹结构上。
-    // 把非普通条目当 sentinel 喂进哈希的实现里,种子文件 `entry` 内容恰为该 sentinel
-    // 时,同名链接与它的摘要完全相等(已实测),于是安装目录被判成"逐字节一致"而跳过
-    // 重新播种 —— 目录永远修不回来,随后批准又必然失败,插件卡在不可用。
     const root = await makeTempDir();
     const seedRoot = path.join(root, 'seeds');
     const repoRoot = path.join(root, 'installed');
@@ -832,11 +802,9 @@ describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', (
     for (const dir of [seedDir, installedDir]) {
       await fs.promises.writeFile(path.join(dir, 'ghost.json'), manifest);
       await fs.promises.writeFile(path.join(dir, 'main.js'), '// brain');
-      // 内容刻意等于旧实现的 sentinel 字符串。
       await fs.promises.writeFile(path.join(dir, 'entry'), 'non-regular');
     }
 
-    // 安装侧把这个普通文件换成同名链接。
     await fs.promises.rm(path.join(installedDir, 'entry'));
     try {
       await fs.promises.symlink(
@@ -845,7 +813,7 @@ describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', (
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     } catch {
-      return; // 该环境建不了链接(无权限),跳过;判定逻辑与其他平台同源。
+      return;
     }
 
     const beforeReplace = vi.fn();
@@ -859,16 +827,12 @@ describe('builtinGhostProvisioner 安装目录被塞入链接时重新播种', (
     expect(outcome.updated.map((m) => m.id)).toContain('linked-seed');
     expect(beforeReplace).toHaveBeenCalledWith('linked-seed', 'linked-seed');
     expect(outcome.skipped).not.toContain('linked-seed');
-    // 重新播种后安装目录回到随包字节:链接消失,普通文件回来。
     expect((await fs.promises.lstat(path.join(installedDir, 'entry'))).isFile()).toBe(true);
   });
 });
 
 describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新播种', () => {
   it('re-seeds when a dot-named link was planted, even though dot entries stay out of the hash', async () => {
-    // 回归点:指纹跳过点开头条目(`.disabled` 是用户状态不是内容),上一版对它们
-    // 直接 continue —— 于是名为 `.x` 的链接既不进指纹也不翻类型状态位,安装目录被
-    // 塞进链接却判成"与种子逐字节相同"而跳过播种。现在类型判定排在点开头过滤之前。
     const root = await makeTempDir();
     const seedRoot = path.join(root, 'seeds');
     const repoRoot = path.join(root, 'installed');
@@ -892,7 +856,6 @@ describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新�
       await fs.promises.writeFile(path.join(dir, 'ghost.json'), manifest);
       await fs.promises.writeFile(path.join(dir, 'main.js'), '// brain');
     }
-    // 内容字节完全一致,唯一差别是安装侧多了一条点开头链接。
     try {
       await fs.promises.symlink(
         outside,
@@ -900,7 +863,7 @@ describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新�
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     } catch {
-      return; // 该环境建不了链接(无权限),跳过;判定逻辑与其他平台同源。
+      return;
     }
 
     const outcome = await provisionBuiltinGhosts({
@@ -911,7 +874,6 @@ describe('builtinGhostProvisioner 安装目录被塞入点开头链接时重新�
 
     expect(outcome.updated.map((m) => m.id)).toContain('dotlink');
     expect(outcome.skipped).not.toContain('dotlink');
-    // 重新播种后链接消失(点开头条目不随种子复制),下一轮启动即判一致、不再反复播种。
     expect(fs.existsSync(path.join(installedDir, '.sneaky'))).toBe(false);
   });
 });
@@ -1044,7 +1006,6 @@ describe('builtinGhostProvisioner locale validation', () => {
     });
 
     await fs.promises.writeFile(path.join(repoRoot, 'cindy-github', '.disabled'), '');
-    // level 看似正确但其余必填字段缺失：GhostManager 会把它判坏，播种器也必须自愈。
     await fs.promises.writeFile(trustPath, JSON.stringify({ level: 'cindy-official' }));
     const second = await provisionBuiltinGhosts({
       seedRootDirs: [seedRoot],
@@ -1067,14 +1028,6 @@ describe('builtinGhostProvisioner locale validation', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：provisionBuiltinGhosts 对同 id 商店安装的处理——已装字节是否被种子覆盖、
-//   写在哪个目录、seeded 台账是否摘除、孤儿回收是否删掉商店安装。
-// - 规则依据：种子与商店按版本取新、相同取商店（2026-11）；新布局商店安装位于 `_ns/_root/<id>`。
-// - 现有覆盖缺口：既有用例只覆盖旧布局 `<id>` 和不看版本的指纹覆盖。
-// - 最小失败输入：`_ns/_root/<id>` 已装商店 1.0.0、种子 1.0.0（旧逻辑当作未装并覆盖）；
-//   种子 2.0.0（旧逻辑在根目录另装一份、丢掉 `.disabled`）；种子消失的台账 id 有商店安装（旧逻辑删除）。
-// - tier：unit（临时目录 + 注入的商店事实）。
 describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
   async function setVersion(dir: string, version: string): Promise<void> {
     const file = path.join(dir, 'ghost.json');
@@ -1184,7 +1137,6 @@ describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
     expect(fs.existsSync(path.join(storeDir, 'ghost.json'))).toBe(true);
     expect(readSeeded(repoRoot)).toEqual(['other-seed']);
   });
-  // 补充依据：Codex review（#9078）——商店账本记录损坏时，lookup 抛错，孤儿回收不能把商店安装当种子删掉。
   it('商店账本读不了时本轮不删除种子已撤的台账 id，并保持可重试', async () => {
     const { seedRoot, repoRoot, storeDir } = await storeInstalledLayout('2.0.0');
     await provisionBuiltinGhosts({
@@ -1214,15 +1166,6 @@ describe('builtinGhostProvisioner 与同名商店安装按版本取新', () => {
   });
 });
 
-/* 测试价值（PR 2 性能报告 CN-PWJZ-9JN8 / CN-KYEH-YGRJ：打包态随包种子目录预计算，开发态保持实时与单次扫描去重）
- * - 生产入口与可观察结果：createTrustedBundledIdMatcher 在打包模式与开发模式下的 isTrusted() 与 createScanMatcher()
- *   返回值及真实文件系统扫描次数（readdirSync / lstatSync）。
- * - 规则依据：docs/dev-rules/plugin-security-and-authoring.md §3（随包 id 边界不扩大，非打包开发/测试环境及时感知种子变化）。
- * - 现有覆盖缺口：此前无 createTrustedBundledIdMatcher 边界测试，打包复用与开发现扫行为未覆盖。
- * - 最小失败输入：同一 seed root 连续查询多次（打包态 0 次重扫），随后切换 roots、模拟首次 EBUSY 或在开发态增删种子目录。
- * - tier：unit（临时目录，毫秒级）。
- * - 实测耗时：~2.6s（整个 builtinGhostProvisioner.test.ts 墙钟，本 describe < 50ms）。
- */
 describe('createTrustedBundledIdMatcher', () => {
   it('caches the seed id set per root list in packaged mode, keeps scan matcher lazy, and refreshes when roots change', async () => {
     const rootA = path.join(await makeTempDir(), 'seeds-a');
@@ -1236,7 +1179,6 @@ describe('createTrustedBundledIdMatcher', () => {
       isPackaged: () => true,
     });
 
-    // 打包态 createScanMatcher 保持惰性：无 root 插件时不触发任何目录扫描。
     const lazyReaddirSpy = vi.spyOn(fs, 'readdirSync');
     const lazyLstatSpy = vi.spyOn(fs, 'lstatSync');
     try {
@@ -1264,7 +1206,6 @@ describe('createTrustedBundledIdMatcher', () => {
       expect(readdirSpy).not.toHaveBeenCalled();
       expect(lstatSpy).not.toHaveBeenCalled();
 
-      // 种子根目录列表变化时立即按新根集合重算。
       roots = [rootB];
       expect(matcher.isTrusted('seed-alpha')).toBe(false);
       expect(matcher.isTrusted('seed-beta')).toBe(true);
@@ -1314,13 +1255,11 @@ describe('createTrustedBundledIdMatcher', () => {
     expect(matcher.isTrusted('seed-one')).toBe(true);
     expect(matcher.isTrusted('seed-two')).toBe(false);
 
-    // 开发态新增/删除种子目录对下一次 isTrusted 立即生效。
     await writeMinimalSeed(seedRoot, 'seed-two');
     expect(matcher.isTrusted('seed-two')).toBe(true);
     await fs.promises.rm(path.join(seedRoot, 'seed-one'), { recursive: true, force: true });
     expect(matcher.isTrusted('seed-one')).toBe(false);
 
-    // 单次扫描 matcher 在同一轮扫描中只扫一次种子目录。
     const readdirSpy = vi.spyOn(fs, 'readdirSync');
     try {
       const scanMatcher = matcher.createScanMatcher();

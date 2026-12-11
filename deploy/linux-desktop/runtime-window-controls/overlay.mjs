@@ -33,8 +33,6 @@ const cloudMainWindowControls = createCloudMainWindowControls({
       "        createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),\n        ...(process.platform === 'linux' && getInstanceConfig() ? [CLOUD_MAIN_WINDOW_ARGUMENT] : []),");
     code = once(code, "  mainWindow.on('close', (event) => {\n    if (isQuitting) return;",
       "  mainWindow.on('close', (event) => {\n    if (isQuitting) return;\n    if (cloudMainWindowControls.preventClose(event)) return;");
-    // The Dock restores a minimized window, so the minimize IPC stays unchanged.
-    // Blocked before the close-once branch too: on Linux it can quit the app.
     code = once(code, "  ipcMain.on('window-close', (event, once: unknown) => {\n    const win = BrowserWindow.fromWebContents(event.sender);",
       "  ipcMain.on('window-close', (event, once: unknown) => {\n    const win = BrowserWindow.fromWebContents(event.sender);\n    if (cloudMainWindowControls.blocksAction(win)) return;");
   } else if (relativePath === preload) {
@@ -42,8 +40,6 @@ const cloudMainWindowControls = createCloudMainWindowControls({
     code = once(code, '  platform: process.platform,',
       '  platform: process.platform,\n  cloudMainWindowControls: hasCloudMainWindowControls(process.argv, process.platform),');
   } else {
-    // Presentation hint supplied only by the managed main window's preload.
-    // Keep this contract local to the cloud build; no client API/type changes.
     code = once(code, '  const closingRef = useRef(false);', `  const closingRef = useRef(false);
   const managedMainWindow = (window.electronAPI as typeof window.electronAPI & {
     cloudMainWindowControls?: boolean;

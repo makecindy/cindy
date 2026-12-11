@@ -20,11 +20,6 @@ export interface RunProjectArchiveInput {
   onCompleted?: (succeededCount: number) => void;
 }
 
-/**
- * Shared mobile workflow for whole-project archive / unarchive (`local-db:sessions:project-archive`).
- * Previews eligible & skipped tasks on the controlled host, prompts native confirmation,
- * applies sequentially, and patches `remoteSessionStore` immediately.
- */
 export function useProjectArchiveAction() {
   const { t } = useTranslation();
   const { invoke } = useDeviceLink();

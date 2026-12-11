@@ -178,8 +178,6 @@ describe("WecomIM routing and ownership", () => {
     expect(received.map((event) => event.text)).toEqual(["hello"]);
   });
 
-  // 2026-11-24 主人裁决「群成员也能提问」: 个人 bot 只在宿主允许的群里放行其他成员, 带真实的
-  // 非主人标记(此前一律标成主人); 私聊仍只认主人。最小失败输入: 允许的群、不允许的群、陌生私聊各一条。
   it("admits other members only in host-allowed groups and marks them as non-owners", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");
@@ -238,6 +236,80 @@ describe("WecomIM routing and ownership", () => {
     });
   });
 
+  it.each(["sendText", "sendMarkdownText"] as const)("stops %s after the caller is revoked between chunks", async (send) => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    let revoked = false;
+    client.sendMessage.mockImplementationOnce(async () => {
+      revoked = true;
+      return {};
+    });
+    await im.init();
+    try {
+      await expect(im[send]("owner", "line\n".repeat(5000), {
+        assertCurrent: () => { if (revoked) throw new Error("CALLER_CHANGED"); },
+      })).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: new Error("CALLER_CHANGED") });
+      expect(client.sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it.each(["none", "active", "passive"] as const)("preserves WeCom delivery after %s acknowledgement", async (acknowledged) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const error = new Error("request failed");
+    if (acknowledged === "active") client.sendMessage.mockResolvedValueOnce({});
+    client.sendMessage.mockRejectedValueOnce(error);
+    await im.init();
+    try {
+      if (acknowledged === "passive") {
+        client.emit("message.text", message({ id: "trigger", sender: "owner", text: "request" }));
+        await flush();
+      }
+      const result = im.sendMarkdownText("owner", "line\n".repeat(5000));
+      if (acknowledged === "none") {
+        await expect(result).rejects.toBe(error);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "DELIVERY_UNKNOWN", cause: error });
+      }
+      expect(client.replyStream).toHaveBeenCalledTimes(acknowledged === "passive" ? 1 : 0);
+      expect(client.sendMessage).toHaveBeenCalledTimes(acknowledged === "active" ? 2 : 1);
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("blocks attachment delivery when the caller changes during upload", async () => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const mediaDir = join(tmpdir(), randomUUID());
+    const file = join(mediaDir, "report.txt");
+    let revoked = false;
+    client.uploadMedia.mockImplementationOnce(async () => {
+      revoked = true;
+      return { media_id: "media-1" };
+    });
+    try {
+      await mkdir(mediaDir);
+      await writeFile(file, "attachment");
+      await im.init();
+      await expect(im.sendFile("owner", file, "report.txt", {
+        usePendingFrame: false,
+        deliveryCurrent: () => !revoked,
+      })).resolves.toEqual({ ok: false, reason: "SEND_FAIL" });
+      expect(client.uploadMedia).toHaveBeenCalledOnce();
+      expect(client.sendMediaMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+
   it("starts a passive stream before the turn and finalizes the same stream", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");
@@ -293,6 +365,56 @@ describe("WecomIM routing and ownership", () => {
     if (passive) expect(client.replyStream).toHaveBeenLastCalledWith(frame, expect.any(String), ' ', true);
     else expect(client.replyStream).not.toHaveBeenCalled();
     await im.dispose();
+  });
+
+  it('delivers a background conclusion without taking the adjacent inbound reply frame', async () => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    try {
+      await im.init();
+      const frame = message({ id: 'next', sender: 'owner', text: 'new question' });
+      client.emit('message.text', frame);
+      await flush();
+      const stream = await im.startStreamingText('owner', undefined, { activeOnly: true });
+      await stream.finalize('background conclusion');
+      expect(client.replyStream).not.toHaveBeenCalled();
+      expect(client.sendMessage).toHaveBeenCalledTimes(1);
+      await im.beginReply('owner');
+      expect(client.replyStream).toHaveBeenCalledWith(frame, expect.any(String), ' ', false);
+    } finally { await im.dispose(); }
+  });
+
+  it('stops a recovered final when the connection changes between the text and its attachment', async () => {
+    const { host, secrets } = createHost();
+    secrets.set('wecom-owner-user-id', 'owner');
+    const original = new FakeClient();
+    const replacement = new FakeClient();
+    let client = original;
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const mediaDir = join(tmpdir(), 'cindy-wecom-recovery-' + randomUUID());
+    const path = join(mediaDir, 'result.png');
+    await mkdir(mediaDir);
+    try {
+      await writeFile(path, 'test');
+      await im.init();
+      original.sendMessage.mockImplementationOnce(async () => {
+        client = replacement;
+        await im.init();
+        return {};
+      });
+      const stream = await im.startStreamingText('owner', undefined, { activeOnly: true });
+      stream.addExtraImageAbsPath?.(path);
+      await stream.finalize('finished');
+      expect(original.sendMessage).toHaveBeenCalledTimes(1);
+      expect(replacement.uploadMedia).not.toHaveBeenCalled();
+      expect(replacement.sendMediaMessage).not.toHaveBeenCalled();
+      expect(replacement.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(mediaDir, { recursive: true, force: true });
+    }
   });
 
   it("keeps later inbound frames available while terminal attachments use active send", async () => {
@@ -1552,7 +1674,6 @@ describe("WecomIM routing and ownership", () => {
       progressMessageId: stream!.messageId,
     });
 
-    // Final reply reuses the same streamId with finish=true
     const finishedCall = client.replyStream.mock.calls.find((call) => call[3] === true);
     expect(finishedCall).toBeDefined();
     expect(finishedCall![1]).toBe(stream!.messageId);
@@ -1560,7 +1681,6 @@ describe("WecomIM routing and ownership", () => {
     expect(client.sendMessage).not.toHaveBeenCalled();
   });
 
-  // Unit regression for PR #15698: a resumed stream used to consume the pending input of the next turn.
   it("leaves the next input frame for its own turn when a stream resumes", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");
@@ -1611,7 +1731,6 @@ describe("WecomIM routing and ownership", () => {
     await im.dispose();
   });
 
-  // Unit regression for PR #15698: text answers can update a question without a button callback.
   it("sends the updated question as markdown and rejects a retired card action", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");
@@ -1643,13 +1762,14 @@ describe("WecomIM routing and ownership", () => {
     expect(onAction).not.toHaveBeenCalled();
   });
 
-  // PR #15698: a group approval's private destination and source must survive the final update.
   it("keeps group approval context in the owner DM card and Markdown receipt", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");
     const client = new FakeClient();
     const im = new WecomIM(host, { clientFactory: () => client as never });
     await im.init();
+    expect(im.routesOwnerDmCard(encodeWecomGroupLane("group-1"))).toBe(true);
+    expect(im.routesOwnerDmCard("owner-1")).toBe(false);
     const body = "From group-1: review the deployment";
     const note = "A group task needs your approval";
     const { messageId } = await im.sendInteractiveCard(
@@ -1693,7 +1813,6 @@ describe("WecomIM routing and ownership", () => {
     expect(client.sendMessage).toHaveBeenCalledTimes(1);
     const sentCard = (client.sendMessage.mock.calls[0] as unknown as [string, { template_card: { task_id: string; button_list: Array<{ key: string }> } }])[1].template_card;
 
-    // Unauthorized actor click is ignored
     client.emit("event.template_card_event", {
       headers: { req_id: "req-unauth" },
       body: {
@@ -1708,7 +1827,6 @@ describe("WecomIM routing and ownership", () => {
     });
     expect(actions).toHaveLength(0);
 
-    // Owner clicks Next Page button -> updates card in place without dispatching business action
     const nextPageKey = sentCard.button_list[sentCard.button_list.length - 1]!.key;
     client.emit("event.template_card_event", {
       headers: { req_id: "req-page-1" },
@@ -1727,7 +1845,6 @@ describe("WecomIM routing and ownership", () => {
     });
     expect(actions).toHaveLength(0);
 
-    // Owner clicks option on page 2 -> dispatches business action & updateInteractiveCard updates in place
     const page2Card = (client.updateTemplateCard.mock.calls[0] as unknown as [unknown, { button_list: Array<{ key: string }> }])[1];
     client.emit("event.template_card_event", {
       headers: { req_id: "req-pick" },
@@ -1817,7 +1934,6 @@ describe("WecomIM routing and ownership", () => {
       );
     });
 
-    // Enter chat triggers replyWelcome
     client.emit("event.enter_chat", {
       headers: { req_id: "req-enter-1" },
       body: {
@@ -1829,7 +1945,6 @@ describe("WecomIM routing and ownership", () => {
       expect(client.replyWelcome).toHaveBeenCalledTimes(1);
     });
 
-    // Dispose sends offline lifecycle notice
     await im.dispose();
     expect(client.sendMessage).toHaveBeenCalledTimes(2);
   });

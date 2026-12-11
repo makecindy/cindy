@@ -1,4 +1,3 @@
-/** Public ExtensionAPI calls, included in the existing Cindy bridge only. */
 export const PI_NATIVE_TOOL_CATALOG_SOURCE = String.raw`
 async function callCindyNativeToolCatalog(pi: any, method: string, args: unknown[]): Promise<unknown> {
   switch (method) {

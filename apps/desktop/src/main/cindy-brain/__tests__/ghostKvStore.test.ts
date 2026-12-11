@@ -13,10 +13,6 @@ import {
   type GhostKvStore,
 } from '../ghostKvStore.js';
 
-/**
- * 纯 Node + tmpdir(规范 23:测试路径一律 os.tmpdir(),收尾清理),
- * 不 mock electron——rootDir 经工厂注入正是为此。
- */
 describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
   let root: string;
   let store: GhostKvStore;
@@ -38,11 +34,9 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
     store.write('demo', { theme: 'dark', count: 3 });
     expect(store.read('demo')).toEqual({ theme: 'dark', count: 3 });
     store.write('demo', { theme: 'light' });
-    expect(store.read('demo')).toEqual({ theme: 'light' }); // count 不残留
+    expect(store.read('demo')).toEqual({ theme: 'light' });
   });
 
-  // Registered fields use this same write entry even through /kv. Unit: reject
-  // an invalid field before changing the stored object or sending a notification.
   it('validates registered settings on the original KV write before publishing', () => {
     const changed = vi.fn();
     const registered = createGhostKvStore({ getRootDir: () => root,
@@ -94,8 +88,8 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
     store.write('demo', { workspace: 'team-x' });
     expect(store.readStrict('demo')).toEqual({ workspace: 'team-x' });
     fs.writeFileSync(path.join(root, 'demo.json'), '{broken', 'utf8');
-    expect(() => store.readStrict('demo')).toThrow(); // 「查询失败」≠「未配置」
-    expect(store.read('demo')).toEqual({}); // 宽松口径不受影响
+    expect(() => store.readStrict('demo')).toThrow();
+    expect(store.read('demo')).toEqual({});
   });
 
   it('写入非 plain object(数组/null/标量)抛 INVALID_VALUE', () => {
@@ -108,7 +102,6 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
   });
 
   it('64KB 边界:恰好到上限过,超 1 字节抛 TOO_LARGE', () => {
-    // {"k":"<padding>"} 的包装开销 8 字节:{"k":""} → 恰好压线的 padding。
     const wrapOverhead = Buffer.byteLength(JSON.stringify({ k: '' }), 'utf8');
     const fit = { k: 'x'.repeat(GHOST_KV_MAX_BYTES - wrapOverhead) };
     expect(Buffer.byteLength(JSON.stringify(fit), 'utf8')).toBe(GHOST_KV_MAX_BYTES);
@@ -131,7 +124,7 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
     store.remove('demo');
     expect(fs.existsSync(path.join(root, 'demo.json'))).toBe(false);
     expect(store.read('demo')).toEqual({});
-    expect(() => store.remove('demo')).not.toThrow(); // 二次删不抛
+    expect(() => store.remove('demo')).not.toThrow();
     expect(() => store.remove('never-written')).not.toThrow();
   });
 
@@ -163,7 +156,6 @@ describe('cindy-brain · ghostKvStore(意识自定义参数持久化)', () => {
       expect(store.read(bad), bad).toEqual({});
       expect(() => store.remove(bad), bad).not.toThrow();
     }
-    // 穿越尝试没有在 root 之外留下任何文件
     expect(fs.readdirSync(root)).toEqual([]);
   });
 

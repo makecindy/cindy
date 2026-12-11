@@ -1,11 +1,3 @@
-/**
- * Opt-in, read-only live integration experiment, not a unit test.
- * Production entry: BrowserToolRegistry -> registerBrowserTools -> real runtime.
- * Evidence gap: prior Google Play runs needed a second observation after every
- * click. Compare that path with explicit readiness + extraction, split/recipe.
- * All selectors/fields come from a separately inspected plan, never credentials.
- * Only attach to the already-authorized Cindy browser; never start/stop Chrome.
- */
 import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import os from 'node:os';
@@ -39,11 +31,8 @@ const report = {
   scope: '真实页面生产工具调用；不含模型推理和宿主 MCP 往返；配方只在实验进程内注册',
 };
 const checksOf = (step) => [...new Set([step.readyText, ...(step.checks ?? [])])];
-// Use supported locator + URL conditions. The pilot exposed that wait.fn with
-// a function-source string is truthy in the installed Playwright version.
 const readySelector = (step) => '#main-content' + checksOf(step).map((text) => `:has-text(${JSON.stringify(text)})`).join('');
 try {
-  // Vite expands the production import.meta.glob catalog. No mocked recipe loader.
   vite = await createServer({ root: sourceRoot, configFile: false, appType: 'custom',
     optimizeDeps: { noDiscovery: true, include: [], entries: [] },
     server: { middlewareMode: true, watch: null }, logLevel: 'error' });
@@ -121,7 +110,6 @@ try {
     report.runs.push(active);
     await call({ action: 'navigate', url: plan.startUrl }, false);
     await wait({ expectedPath: new URL(plan.startUrl).pathname, readyText: plan.startReadyText }, false);
-    // Registry/catalog initialization is measured as setup, not hidden in the first recipe.
     await call({ action: 'siteguide' }, false);
     const started = performance.now();
     let observed = await snapshot();
@@ -137,8 +125,6 @@ try {
         const ready = () => new URL(observed.data.url).pathname === step.expectedPath && checksOf(step).every((t) => observed.data.snapshot.includes(t));
         if (!ready()) {
           active.staleObservations++;
-          // Same explicit readiness predicate in every arm; snapshot arm still
-          // incurs the premature read that the experiment is investigating.
           await wait(step);
           observed = await completeSnapshot(await snapshot(), call);
         }
@@ -225,7 +211,6 @@ try {
   if (active) active.ok = false;
   console.error(report.error);
 } finally {
-  // Disconnect only this client; leave Chrome and its login intact.
   await disconnect?.({ cdpUrl });
   await vite?.close();
   await fs.rm(tempRoot, { recursive: true, force: true });

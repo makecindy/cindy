@@ -1,14 +1,3 @@
-/**
- * DeviceConnectionIndicator & NewDeviceArrivalNotice
- * ---------------------------------------------------------------------------
- * 取代旧版聊天输入框上方宽大的 ControlledBanner：
- *  1. DeviceConnectionIndicator：22px 极紧凑状态胶囊（语义圆点 + 在线设备数），
- *     嵌入左下角用户胶囊（窄轨在头像下方，侧栏完全隐藏时在顶栏右端）；点击直接打开
- *     DeviceStatusModal，悬停展示在线设备数与当前连入本机的设备名。
- *  2. NewDeviceArrivalNotice：仅在有未知新设备首次上线/连入时，在左下角锚定弹出一次
- *     轻量确认卡（侧栏隐藏时退回右下角），点「查看设备」或「知道了」后永久记入已见基线。
- */
-
 import { useMemo, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
@@ -74,7 +63,6 @@ export function useRemoteDeviceSummary(): RemoteDeviceSummary {
 }
 
 interface DeviceConnectionIndicatorProps {
-  /** sidebar: 左下角用户胶囊内; rail: 窄轨头像下; header: 侧栏完全收起时的顶栏右端。 */
   variant: 'sidebar' | 'rail' | 'header';
   className?: string;
 }
@@ -176,7 +164,6 @@ export function DeviceConnectionIndicator({
 }
 
 interface NewDeviceArrivalNoticeProps {
-  /** 左侧栏当前是否展开可见，用于决定提醒卡锚定在左下角还是退回右下角。 */
   sidebarVisible: boolean;
 }
 

@@ -1,14 +1,3 @@
-/**
- * messagesListImportSideEffects.test.ts — #318 A3。
- * ------------------------------------------------------------------------------------
- * 验证 `local-db:messages:list` 只为旧版导入的任务（codex-/claude- 前缀）运行一次存量接入：
- *   - 普通任务 → 不接入;
- *   - 旧导入任务 → 打开前接入这一条;
- *   - device-link 分页仍跳过;
- *   - 接入失败 → 被吞并(warn),不冒泡。
- * 既覆盖可注入纯函数 `runMessagesListImportSideEffects`,也通过真实 handler + 真实
- * `runDeviceLinkInvokeContext`(AsyncLocalStorage)做一次集成断言。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -143,9 +132,6 @@ describe('local-db:messages:list × import side-effects (integration)', () => {
     expect(Array.isArray(rows)).toBe(true);
   });
 
-  // The history view reads through the shared reader (localHistoryViewReader.ts); its first read takes the
-  // import only through the port the desktop binds (importBeforeList). Unbound, an imported task's first
-  // history page would open without its history.
   it('device-link 旧 Codex 导入任务的历史视图首页 → 接入这一条', async () => {
     createDb('codex-s1');
     registerMessageIpc();

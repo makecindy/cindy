@@ -3,7 +3,6 @@ import { getColdStartScope, getColdStartValue, LAST_SESSION_WINDOW_MS, putColdSt
 type Source = 'link' | 'push' | 'share';
 type Route = { deviceId: string; sessionId: string };
 
-/** One navigation lifetime for a native process, independent of screen mounts. */
 export function createSessionResume() {
   const checked = new Set<Source>();
   const listeners = new Set<() => void>();
@@ -41,7 +40,6 @@ export function createSessionResume() {
     visitedTask = true;
     finished = true;
     const scope = getColdStartScope();
-    // Do not renew a restored record until its original target is confirmed.
     if (!scope || isRestoringSession(deviceId, sessionId)) return;
     restoring = null;
     const viewedAt = Date.now();

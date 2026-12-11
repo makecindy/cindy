@@ -1,7 +1,3 @@
-/** 手动集成验证：pnpm --filter @cindy/device-link-relay run interop:nginx。
- * Docker 内运行真实 Nginx、CLI、中转、TLS/WS/媒体；不连接用户服务器，不读取本机凭证。
- * 容器与构建目录仅属于本次验证，结束时精确清理。证书只在容器的临时文件系统生成。
- */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -34,7 +30,6 @@ async function retry<T>(check: () => Promise<T>, accepted: (value: T) => boolean
       last = String(value).slice(0, 120);
     } catch (error) {
       last = String(error);
-      /* Nginx graceful reload */
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -100,7 +95,6 @@ async function inside() {
   });
   let nginx = startNginx();
   const restartFixture = async () => {
-    // 仅重建本容器内独立用例的初始监听布局；被测生产部署始终只发送 HUP。
     await new Promise<void>((resolve) => { nginx.once('exit', () => resolve()); nginx.kill('SIGQUIT'); });
     nginx = startNginx();
   };
@@ -223,7 +217,6 @@ async function inside() {
     });
     const initialReloaded = trackReload('initial TLS workers replaced');
     cli('activate');
-    // 首个新 worker 能响应时，旧 worker 可能尚在退出；后续写请求须等旧证书监听停止接收。
     await initialReloaded();
     await retry(
       () => get('/api/device-link/relay/info'),
@@ -308,7 +301,6 @@ async function inside() {
     await relay.close();
     relay = undefined;
     challenge = undefined;
-    // 已有可信 HTTPS 时：保留原证书管理，中转自动改为回环 HTTP。
     fs.writeFileSync('/tmp/website-tls/cert.pem', material.cert);
     fs.writeFileSync('/tmp/website-tls/key.pem', material.key);
     command('nginx', ['-t']);
@@ -531,8 +523,6 @@ async function docker() {
       '/usr/sbin',
       '/opt/cindy-test',
     ]);
-    // 不在测试中访问软件源或安装系统包；从官方镜像复制工具及其依赖，使用独立 musl 搜索路径。
-    // 这些文件全部在本次容器内，不修改宿主环境；三个镜像缓存后可完全离线复跑。
     const stage = (image: string, binary: string, name: string) => {
       const source = command('docker', ['create', '--label', 'cindy-test=nginx-interop', image]).trim();
       sources.push(source);

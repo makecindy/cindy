@@ -1,5 +1,3 @@
-/** Cloud login only: window chrome, read-only appearance and scoped login actions. */
-
 import { contextBridge, ipcRenderer } from 'electron';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
@@ -15,8 +13,6 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
-// This window is created hidden. Capture the initial main broadcast before the
-// lazy renderer entry loads, then replay it to late/HMR subscribers.
 let windowHidden = true;
 onPayload<boolean>('window-hidden-change', (hidden) => {
   windowHidden = hidden;
@@ -81,11 +77,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.send('theme:apply-vibrancy', { familyId, isDark });
     },
   },
-  // macOS 原生全屏时红绿灯会隐藏；授权窗口自己的标题栏据此撤销左侧让位。
   onFullscreenChange: fanOutFullscreenChange,
   getFullscreenState: (): Promise<boolean> => ipcRenderer.invoke('get-fullscreen-state'),
-  // 授权窗口是独立 renderer，localStorage 默认是空的。没有这条主进程线索时，
-  // 首启亮色门会把已登录用户的暗色主题锁成浅色。
   authHasPersistedSessionHintSync: (): boolean =>
     ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
   acceptPrivacyConsent: () => ipcRenderer.invoke('analytics:consent-accept'),

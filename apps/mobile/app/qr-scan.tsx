@@ -1,10 +1,3 @@
-/**
- * 扫码登录（App 内扫码）。只有一个方向：电脑已登录，在「远程控制 Cindy」弹窗里显示二维码；
- * 手机在登录页「还没有 Cindy 账号」里点「扫码登录」，扫这张码认领，回到登录页等电脑允许
- * （电脑是另一个版本时，是否切换也在登录页询问）。
- *
- * 二维码是带 cindy_login 参数的官网下载页链接；不是 Cindy 登录码的一律提示后继续识别。
- */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -26,7 +19,6 @@ import { goBackGuarded } from '@/utils/backGuard';
 
 const QrCameraScanner = lazy(() => import('@/auth/QrCameraScanner'));
 
-/** 认错码后的提示停留时间，之后恢复识别。 */
 const RESCAN_DELAY_MS = 1_500;
 
 export default function QrScanScreen() {
@@ -58,7 +50,6 @@ export default function QrScanScreen() {
       return;
     }
     setMessage(null);
-    // 认领、版本切换询问与等待允许都在登录页进行；失败也在登录页显示。
     void auth.dispatchLoginAction({ type: 'qr-claim', payload });
     leave();
   }, [auth, leave, t]);
@@ -91,21 +82,18 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.surfaceElevated,
     borderRadius: radius.container,
   },
-  // 扫码说明:15/20 500 textPrimary。
   hint: {
     color: colors.textPrimary,
     fontSize: typeScale.bodySmall,
     fontWeight: fontWeight.medium,
     lineHeight: lineHeight.bodySmall,
   },
-  // 说明 / 提示:13/18 400 textSecondary。
   note: {
     color: colors.textSecondary,
     fontSize: typeScale.footnote,
     fontWeight: fontWeight.regular,
     lineHeight: lineHeight.caption,
   },
-  // 失败说明:13/18 400 errorText(黑白系)。
   error: {
     color: colors.errorText,
     fontSize: typeScale.footnote,

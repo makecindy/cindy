@@ -24,11 +24,6 @@ interface VoiceOfflineAsrCardProps {
   onAlwaysLocalChange: (alwaysLocal: boolean) => void;
 }
 
-/**
- * Offline voice input: one switch downloads Cindy's on-device model and lets
- * dictation fall back to it when the cloud is unreachable; a second switch
- * keeps all recognition on this computer. Users never pick model files.
- */
 export function VoiceOfflineAsrCard({
   enabled,
   alwaysLocal,
@@ -55,7 +50,6 @@ export function VoiceOfflineAsrCard({
 
   const toggle = (next: boolean): void => {
     onEnabledChange(next);
-    // The model is fetched the first time the user turns offline input on.
     if (next && status && (status.modelState === 'missing' || status.modelState === 'failed')) {
       downloadModel();
     }
@@ -166,7 +160,6 @@ function ModelRow({ status, onDownload }: { status: VoiceLocalAsrStatus; onDownl
   );
 }
 
-/** Main pushes every change (download progress, completion); this seeds the first value. */
 function useVoiceLocalAsrStatus(): {
   status: VoiceLocalAsrStatus | null;
   setStatus: (status: VoiceLocalAsrStatus) => void;

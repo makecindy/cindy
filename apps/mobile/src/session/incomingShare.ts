@@ -1,11 +1,3 @@
-/**
- * 系统分享（iOS Share Extension / Android 分享面板）→ 任务/伙伴的内容信箱。
- *
- * 原生分享入口把收到的文件复制进应用私有的共享目录，并在主 App 激活后提供本地
- * payload。根导航把 payload 放进这个进程内信箱；用户选择的目标编辑器领取后复用现有
- * MobileLocalAttachmentUpload 管线。原生 payload 在领取成功前不清，避免登录/导航
- * 期间丢文件。
- */
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type { ResolvedSharePayload, SharePayload } from 'expo-sharing';
 import { sha256 } from '@noble/hashes/sha256';
@@ -61,11 +53,7 @@ const pendingBatches: IncomingShareBatch[] = [];
 const listeners = new Set<() => void>();
 let unsubscribeOwner: (() => void) | undefined;
 let rejectedNativeSnapshots = new WeakMap<IncomingShareNative, string | null>();
-// Retain completion IDs only for reads that can still return an older snapshot.
-// A later share with the same legacy content-derived ID remains eligible.
 const pendingNativeReads = new Set<Set<string>>();
-// Durable JS fallback ledger so cancelled/abandoned/expired shares never loop across
-// restarts even on older native binaries or when a non-blocking clear hits lock contention.
 const dismissedNativeIds = new Map<string, number>();
 const dismissedLegacyIds = new Map<string, number>();
 const legacyFirstSeenAt = new Map<string, number>();
@@ -73,7 +61,6 @@ let ledgerHydrated = false;
 let ledgerHydrating: Promise<void> | null = null;
 let ledgerPersistChain: Promise<void> = Promise.resolve();
 
-// Legacy IDs are content-derived. Store a digest in the ledger instead of share contents.
 function ledgerKey(id: string): string {
   return id.startsWith('[') ? bytesToHex(sha256(id)) : id;
 }
@@ -106,7 +93,6 @@ function persistIncomingShareLedger(): void {
     .catch(() => undefined);
 }
 
-/** Load durable dismissal & legacy-TTL records once before reading native shares. */
 export async function hydrateIncomingShareLedger(): Promise<void> {
   if (ledgerHydrated) return;
   if (ledgerHydrating) return ledgerHydrating;
@@ -140,7 +126,6 @@ export async function hydrateIncomingShareLedger(): Promise<void> {
         if (migrated) persistIncomingShareLedger();
       }
     } catch {
-      // Storage unavailable (e.g. unit test or fresh install): keep in-memory ledger active.
     } finally {
       ledgerHydrated = true;
       ledgerHydrating = null;
@@ -159,7 +144,6 @@ export async function deleteIncomingSharedFiles(uris: readonly string[]): Promis
   const FileSystem = await import('expo-file-system/legacy');
   await Promise.all(targets.map((uri) => (
     FileSystem.deleteAsync(
-      // Each native input owns one UUID directory; converted images are files.
       uri.match(/^(file:\/\/.*\/cindy-share-[\da-f-]{36})\/[^/]+$/i)?.[1] ?? uri,
       { idempotent: true },
     ).catch(() => undefined)
@@ -171,7 +155,6 @@ function acknowledgeBatch(batch: IncomingShareBatch): boolean {
     (batch.discard ?? batch.acknowledge)();
     return true;
   } catch {
-    // Older native binaries may not expose the App Group.
     return false;
   }
 }
@@ -187,7 +170,6 @@ function canRetainShareOwner(
     || (!!restored && owner.accountKey === restored.accountKey && owner.generation === restored.generation);
 }
 
-/** Only unclaimed shares wait for a reversible switch; other auth listeners still cancel immediately. */
 function observeIncomingShareOwner(
   listener: (previous: MobileAuthOwnerGeneration, current: MobileAuthOwnerGeneration,
     restored?: MobileAuthOwnerGeneration) => void,
@@ -197,7 +179,6 @@ function observeIncomingShareOwner(
   const changed = () => {
     const current = getMobileAuthOwner();
     if (current.switching) { switching = true; return; }
-    // An observer installed mid-switch has no known source account: fail closed.
     const restored = switching && !previous.switching && previous.accountKey === current.accountKey
       ? previous : undefined;
     listener(previous, current, restored);
@@ -222,7 +203,6 @@ function updateIncomingShareOwner(
     void deleteIncomingSharedFiles(batch.payloads.filter(isFilePayload).map((payload) => payload.contentUri ?? payload.value))
       .catch(() => undefined);
   }
-  // New snapshots also wake the focused consumer after a rollback/first login.
   for (let index = 0; index < pendingBatches.length; index += 1) {
     const batch = pendingBatches[index]!;
     if (batch.owner !== owner) pendingBatches[index] = { ...batch, owner };
@@ -273,11 +253,9 @@ function discardNativeShare(native: IncomingShareNative, raw: SharePayload[], id
     : undefined;
   if (native.discardSharedPayloads) native.discardSharedPayloads(raw);
   else native.clearSharedPayloads(raw);
-  // Clear the clock only once the old snapshot is cleared or replaced.
   if (observedId !== undefined) forgetShareFirstSeen(observedId);
 }
 
-/** Also clear a native payload not yet observed by the JS mailbox on logout/switch. */
 export function watchIncomingShareAccount(
   native: IncomingShareNative,
   previous = getMobileAuthOwner(),
@@ -291,13 +269,9 @@ export function watchIncomingShareAccount(
         rejectedNativeSnapshots.delete(native);
         void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
       } catch {
-        // Also fence older binaries, or a failure to persist the native tombstone.
-        // null means the slot was unreadable: its first readable batch must clear.
         rejectedNativeSnapshots.set(native, raw ? nativeSnapshotKey(native, raw) : null);
         if (raw === undefined) {
-          // Persist without touching the unavailable App Group. A fresh process
-          // must reject its first readable slot before the new owner can see it.
-          try { native.rejectUnreadableSharedPayloads?.(); } catch { /* Keep the in-process fence too. */ }
+          try { native.rejectUnreadableSharedPayloads?.(); } catch { }
         }
       }
     }
@@ -305,8 +279,6 @@ export function watchIncomingShareAccount(
 }
 
 function refreshCurrentBatch(): void {
-  // Surface newest unassigned batches first so a stuck destination or failed
-  // cancellation on an older batch never deadlocks future shares.
   const unassigned: IncomingShareBatch[] = [];
   for (let index = pendingBatches.length - 1; index >= 0; index -= 1) {
     if (!pendingBatches[index]!.destination) unassigned.push(pendingBatches[index]!);
@@ -402,7 +374,6 @@ export function stageIncomingShareBatch(
   return batch;
 }
 
-/** Only the destination explicitly chosen by the user may claim this batch. */
 export function selectIncomingShareDestination(id: string, destination: string, newSessionDevice?: NewSessionDeviceOption): boolean {
   const index = pendingBatches.findIndex((batch) => batch.id === id);
   if (index < 0) return false;
@@ -430,10 +401,6 @@ export function incomingShareGroupDestination(deviceId: string, groupId: string)
   return JSON.stringify([deviceId, 'bot-group', groupId]);
 }
 
-/**
- * Removes a single item from a staged share batch before navigation.
- * Removing the final item discards the whole batch through its native tombstone.
- */
 export function removeIncomingSharePayload(id: string, payloadIndex: number): boolean {
   if (getMobileAuthOwner().switching) return false;
   const index = pendingBatches.findIndex((batch) => batch.id === id);
@@ -472,8 +439,6 @@ export function consumeIncomingShareBatch(id: string): boolean {
   if (index < 0) return false;
   const consumed = pendingBatches[index]!;
   if (!consumed.owner.accountKey || !isMobileAuthOwnerCurrent(consumed.owner)) return false;
-  // Do not expose a removable attachment until consumption is durable. On failure
-  // keep the mailbox entry so focusing the screen again can retry the handoff.
   try {
     consumed.acknowledge();
   } catch (error) {
@@ -523,7 +488,6 @@ function removeAndDiscardBatch(index: number): boolean {
   return true;
 }
 
-/** Cancelling the chooser durably discards an unassigned share, never the source app's files. */
 export function discardIncomingShareBatch(id: string): boolean {
   if (getMobileAuthOwner().switching) return false;
   const index = pendingBatches.findIndex((item) => item.id === id);
@@ -533,7 +497,6 @@ export function discardIncomingShareBatch(id: string): boolean {
   return removeAndDiscardBatch(index);
 }
 
-/** Leaving or switching away from an unready composer durably discards its unclaimed assigned share. */
 export function abandonIncomingShareBatch(
   id: string,
   expectedPayloads?: IncomingShareBatch['payloads'],
@@ -553,14 +516,12 @@ function expireIncomingShareBatch(id: string): boolean {
   return removeAndDiscardBatch(index);
 }
 
-/** Leaving the chooser cancels the active share durably and never traps navigation. */
 export function leaveIncomingShareChooser(cancelBatchId: string | null, leave: () => void): void {
   try { if (cancelBatchId) discardIncomingShareBatch(cancelBatchId); }
-  catch { /* Navigation must never be trapped. */ }
+  catch { }
   leave();
 }
 
-/** Raw local files need no asynchronous resolver; the uploader stats their size. */
 export function receiveIncomingShare(native: IncomingShareNative): void | Promise<void> {
   const owner = getMobileAuthOwner();
   if (owner.switching) return;
@@ -578,8 +539,6 @@ export function receiveIncomingShare(native: IncomingShareNative): void | Promis
     return (async () => {
       try {
         const raw = await native.getSharedPayloadsAsync!();
-        // A slow native read must not assign the previous account's share to the
-        // account that became active while it was waiting. Its observer owns cleanup.
         receive(raw, completed);
       } finally { pendingNativeReads.delete(completed); }
     })();
@@ -604,12 +563,8 @@ function invalidateCancelledIncomingShareBatch(id: string, raw: readonly SharePa
 
 function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[], completed?: ReadonlySet<string>): void {
   const nativeId = native.getSharedPayloadId?.(raw);
-  // A read captured before handoff can arrive after the editor owns the files.
-  // Check before either cancellation branch can discard or reclaim the snapshot.
   if (nativeId !== undefined && completed?.has(nativeId)) return;
   const cancelled = !!native.isCancelledSharedPayloads?.(raw);
-  // A read can hide a rejected or unusable snapshot while cleanup is still pending.
-  // Do not release cancellation or account fences based on such a read.
   if (raw.length === 0 && !cancelled && native.isConfirmedEmptyShareRead?.(raw) === false) return;
   if (rejectedNativeSnapshots.has(native)) {
     const rejected = rejectedNativeSnapshots.get(native);
@@ -623,7 +578,6 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
       }
       return;
     }
-    // A different snapshot (or a durably empty slot) cannot expose old content.
     rejectedNativeSnapshots.delete(native);
   }
   if (cancelled) {
@@ -659,7 +613,7 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
       persistIncomingShareLedger();
     }
     if (dismissedNativeIds.has(key)) {
-      try { discardNativeShare(native, raw); } catch { /* Ledger keeps fencing it. */ }
+      try { discardNativeShare(native, raw); } catch { }
       void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
       return;
     }
@@ -670,13 +624,11 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
         dismissedLegacyIds.delete(key);
         persistIncomingShareLedger();
       } catch {
-        // Retry clearing on a later foreground without showing the cancelled share again.
       }
       void deleteIncomingSharedFiles(raw.filter(isFilePayload).map((payload) => payload.value)).catch(() => undefined);
       return;
     }
     if (dismissedLegacyIds.size > 0) {
-      // A different legacy snapshot arrived; old failed-cancel markers no longer apply.
       dismissedLegacyIds.clear();
       persistIncomingShareLedger();
     }
@@ -707,7 +659,6 @@ function receiveNativePayloads(native: IncomingShareNative, raw: SharePayload[],
   }
   if (ledgerChanged) persistIncomingShareLedger();
   stageIncomingShareBatch(resolveIncomingSharePayloads(raw), () => {
-    // Native compares the captured bytes and clears under the writer's lock.
     native.clearSharedPayloads(raw);
   }, id, {
     discard: () => discardNativeShare(native, raw, id),
@@ -768,8 +719,6 @@ export function selectIncomingShareUploadCandidates(
       && payload.contentSize > 0
       ? payload.contentSize
       : 0;
-    // Convert known raster encodings only. Vector/source images such as SVG or
-    // PSD remain original files rather than failing UIKit's raster decoder.
     const imageExtension = extractRemoteFileExt(name).replace(/^\./, '');
     const convertibleImage = isImage && (!imageExtension || ['heic', 'heif', 'tif', 'tiff', 'bmp'].includes(imageExtension));
     if (category === 'file' && convertibleImage) {

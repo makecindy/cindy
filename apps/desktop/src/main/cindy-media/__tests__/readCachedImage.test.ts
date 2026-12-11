@@ -26,7 +26,6 @@ it.each(['ENOENT', 'EACCES', 'EIO', 'invalid-url'])(
       const error = await readCachedImage({ url }, { readBlob: read, readLegacy: read }).catch(
         (e) => e,
       );
-      // Electron serializes Error.message, losing custom properties.
       const serialized = new Error(
         `Error invoking remote method 'image-cache:read-base64': Error: ${error.message}`,
       );

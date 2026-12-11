@@ -6,7 +6,6 @@ type Form = { questions: AskUserQuestionItem[]; fields: Field[] };
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
-/** The ordinary, non-secret MCP form subset supported by Codex's native editor. */
 export function parseMcpElicitationForm(schema: unknown, message: string): Form | undefined {
   const root = record(schema);
   const properties = record(root?.properties);
@@ -18,7 +17,6 @@ export function parseMcpElicitationForm(schema: unknown, message: string): Form 
     const property = record(raw);
     if (!property || property.writeOnly === true || property.format === 'password' || property.isSecret === true) return undefined;
     if (property.type !== 'string' && property.type !== 'boolean') return undefined;
-    // Do not silently accept validation keywords the editor cannot enforce.
     const supported = ['type', 'title', 'description', 'default', 'enum', 'enumNames', 'oneOf', 'minLength', 'maxLength', 'writeOnly', 'isSecret'];
     if (Object.keys(property).some((key) => !supported.includes(key))) return undefined;
     if (property.type === 'boolean' && ['enum', 'oneOf', 'minLength', 'maxLength'].some((key) => key in property)) return undefined;

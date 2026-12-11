@@ -124,9 +124,6 @@ describe('scanPiCustomizations', () => {
   });
 
   it('prefers a top-level skill over a nested namespace skill with the same name', async () => {
-    // `.agents/skills/foo` 与 `.agents/skills/bar/foo` 同名很常见。按目录名排序时
-    // `bar` 在前，嵌套项会被下游 mergeCommands（保留靠前者）选中，面板显示嵌套项的
-    // 描述与详情路径，共享投影 / 远程扫描 / `/learn` 却选直接项。
     const root = tempRoot();
     const repo = path.join(root, 'repo');
     mkdirSync(path.join(repo, '.git'), { recursive: true });
@@ -348,10 +345,6 @@ describe('scanPiCustomizations', () => {
     ].sort());
   });
 
-  // Unit regression (PR #14866 review, engineering-conventions §8.7): a deeply nested
-  // project working directory generates one `.agents/skills` candidate per ancestor up to
-  // the repo root. Candidate canonicalization must stay within the 4-lane filesystem
-  // concurrency budget instead of fanning out all realpath calls in one Promise.all.
   it('bounds concurrent realpath calls to at most 4 across deeply nested ancestor skill directories', async () => {
     const root = tempRoot();
     const repo = path.join(root, 'repo');
@@ -373,8 +366,6 @@ describe('scanPiCustomizations', () => {
       totalRealpathCalls += 1;
       if (inFlight > maxInFlight) maxInFlight = inFlight;
       try {
-        // Yield across two microtask turns without timers so any unbounded Promise.all
-        // immediately exposes its full fan-out in `maxInFlight`.
         await new Promise<void>((resolve) => queueMicrotask(resolve));
         await new Promise<void>((resolve) => queueMicrotask(resolve));
         return await origRealpath(target, options as never);

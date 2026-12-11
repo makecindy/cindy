@@ -1,4 +1,3 @@
-/** Owner-local task housekeeping. No message content crosses this protocol. */
 export const TASK_MANAGEMENT_CHANNEL = 'task-management:request';
 export const TASK_MANAGEMENT_CHANGED = 'task-management:changed';
 export const TASK_ARCHIVE_NOTICE = 'task-management:archived';
@@ -25,7 +24,6 @@ export type TaskArchiveKeepReason =
 export interface TaskArchivePreview {
   candidateCount: number;
   keptCount: number;
-  /** Aggregate counts only; task identities and content stay in the host. */
   lastCheckAt: number | null;
 }
 export interface TaskArchiveNotice {

@@ -21,10 +21,6 @@ function makeSource(width: number, height: number): AvatarSource {
 
 const DATA_URL = 'data:image/jpeg;base64,AAAA';
 
-/**
- * 替身:`<img>` 只报告(已转正的)尺寸、不解码像素;createImageBitmap 按传入的
- * resize 选项产出对应尺寸的位图并记录调用,用来断言解码次数与目标尺寸。
- */
 function stubDecoder(natural: { width: number; height: number } | 'error') {
   URL.createObjectURL = vi.fn(() => 'blob:avatar-probe');
   URL.revokeObjectURL = vi.fn();
@@ -53,7 +49,6 @@ function stubDecoder(natural: { width: number; height: number } | 'error') {
   return { createImageBitmapMock, created };
 }
 
-/** 记录 drawImage 调用的最小 2D context 替身,getImageData 返回指定 alpha。 */
 function stubCanvas(alpha: number) {
   const drawImage = vi.fn();
   const getImageData = vi.fn((_x: number, _y: number, w: number, h: number) => {
@@ -151,7 +146,6 @@ describe('avatarCropImage', () => {
     const { sx, sy, sw, sh } = avatarCropDrawRect(crop);
     expect(drawImage).toHaveBeenCalledTimes(1);
     expect(drawImage).toHaveBeenCalledWith(source.bitmap, sx, sy, sw, sh, 0, 0, out, out);
-    // 透明判定读的是导出画布本身。
     expect(getImageData).toHaveBeenCalledWith(0, 0, out, out);
     expect(toBlob).toHaveBeenCalledWith(expect.any(Function), 'image/jpeg', 0.92);
     expect(result.mimeType).toBe('image/jpeg');

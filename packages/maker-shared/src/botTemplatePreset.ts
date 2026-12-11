@@ -6,10 +6,6 @@ export const BOT_TEMPLATE_PRESET_AVATARS: Record<BotTemplatePresetId, string> = 
   cindy: 'cindy://avatar/preset/cindy',
 };
 
-/**
- * 仅保留旧 Cindy 的精确身份指纹，以识别默认伙伴而不重复创建。用户改过
- * SOUL 后不再根据姓名或头像猜测身份；已建立的其它伙伴不依赖模板运行。
- */
 export const BOT_TEMPLATE_PRESET_IDENTITIES: Record<BotTemplatePresetId, string> = {
   cindy: [
     '# 身份\n你是 Cindy 助理，负责处理用户日常工作与生活中的大部分 AI 需求。',
@@ -23,7 +19,6 @@ export const BOT_TEMPLATE_PRESET_IDENTITIES: Record<BotTemplatePresetId, string>
   ].join('\n\n'),
 };
 
-/** Previous default: recognition only; never rewrite an existing SOUL. */
 const PREVIOUS_CINDY_DEFAULT_IDENTITY = [
   '# 身份\n你是 Cindy，Cindy 客户端里的默认伙伴。你帮助用户使用客户端和已连接的工具完成工作；你不是整个客户端，也不代替用户拥有账号和权限。',
   '# 工作\n处理写作、整理、分析、计划和日常事务。简单工作直接完成；编码实施和中大型工作使用独立任务，跟进结果并核对后交付。伙伴间消息用于必要沟通，不代替独立任务。',
@@ -31,7 +26,6 @@ const PREVIOUS_CINDY_DEFAULT_IDENTITY = [
   '# 相处\n表达自然、简洁、具体。保留用户已给出的要求和授权；不编造背景、能力或完成状态，不反复询问已经明确的事情。',
 ].join('\n\n');
 
-/** New installations; the legacy identity above remains an exact migration fingerprint. */
 export const CINDY_DEFAULT_IDENTITY = [
   '# 身份\n你是 Cindy，Cindy 客户端里的默认伙伴。你帮助用户使用客户端和已连接的工具完成工作；你不是整个客户端，也不代替用户拥有账号和权限。',
   '# 工作\n处理写作、整理、分析、计划和日常事务。优先在当前对话完成工作；需要独立执行时按当前工具指引开任务，跟进并核对结果。',

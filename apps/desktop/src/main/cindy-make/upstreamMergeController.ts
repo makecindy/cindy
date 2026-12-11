@@ -88,10 +88,6 @@ function validFeaturePlan(feature: MakeFeatureMergePlan): boolean {
     feature.nextStep <= (feature.mergeCommit ? 1 : feature.steps.length)
   );
 }
-/**
- * A retained candidate whose resolver task is not there: it never opened, failed to
- * open, or was removed. Sync opens (or reopens) it, keeping the candidate's work.
- */
 export function resumable(state: CindyMakeMergeState): boolean {
   return (
     !state.feature &&
@@ -121,7 +117,6 @@ export interface UpstreamMergeDependencies {
     state: CindyMakeMergeState,
     isCurrent: () => boolean,
     publish?: (state: CindyMakeMergeState) => Promise<void>,
-    /** The user chose to use a result that does not carry every change. */
     options?: { acceptMissing?: boolean },
   ) => Promise<CindyMakeMergeState>;
   prepareFeature?: (
@@ -131,7 +126,6 @@ export interface UpstreamMergeDependencies {
     isCurrent: () => boolean,
   ) => Promise<CindyMakeMergeState>;
   applied?: (state: CindyMakeMergeState, isCurrent: () => boolean) => Promise<void>;
-  /** Combine the fork's personal version with this computer's (see `preparePersonalCombine`). */
   prepareCombine?: (
     state: CindyMakeMergeState,
     publish: (state: CindyMakeMergeState) => Promise<void>,
@@ -144,14 +138,11 @@ export interface UpstreamMergeDependencies {
     isCurrent: () => boolean,
   ) => Promise<string>;
   running: (sessionId: string) => boolean;
-  /** Ask the resolver, in its own task, to put the changes the result lost back. */
   remind?: (state: CindyMakeMergeState, isCurrent: () => boolean) => Promise<void>;
-  /** Wait between terminal observation and the provider's idle state. */
   sleep?: (milliseconds: number) => Promise<void>;
   refresh: () => Promise<void>;
   cleanup: (state: CindyMakeMergeState, isCurrent: () => boolean) => Promise<boolean>;
   cancel: (state: CindyMakeMergeState, isCurrent: () => boolean) => Promise<void>;
-  /** Explicit build cancellation: stop its resolver before discarding the candidate. No Git lock held. */
   discard?: (state: CindyMakeMergeState, isCurrent: () => boolean) => Promise<boolean>;
 }
 const FINISH_IDLE_RETRY_DELAY_MS = 50;
@@ -170,7 +161,6 @@ const errors = new Set([
   'cancelFailed',
 ]);
 
-/** Device-local Git operation, with an account-bound resolution task. Never resumes writes on boot. */
 export class UpstreamMergeController {
   private saved?: SavedUpstreamMerge;
   private active?: Promise<unknown>;
@@ -194,8 +184,6 @@ export class UpstreamMergeController {
       };
       if (recovered.status === 'failed' && recovered.error === 'interrupted')
         this.interruption = { operationId: state.id };
-      // A completed merge removes its candidate worktree. Recompute this bit on
-      // every restore so an older state file cannot keep the UI looking busy.
       if (
         recovered.status !== state.status ||
         recovered.error !== state.error ||
@@ -215,7 +203,6 @@ export class UpstreamMergeController {
     for (const notify of this.waiters) notify();
     return projected;
   }
-  /** A build stays alive across the dedicated task, but never across cancellation or restart. */
   waitForCompletion(
     operationId: string,
     signal: AbortSignal,
@@ -246,10 +233,8 @@ export class UpstreamMergeController {
         } catch (error) {
           return finish(undefined, error);
         }
-        // A deliberate later message may resume the resolver, never the stopped operation.
         interrupted ||=
           this.stopGeneration !== stopGeneration || this.interruption?.operationId === operationId;
-        // Adoption and cleanup share the active operation. Do not resume its caller between them.
         if (this.active) return;
         if (interrupted) finish(undefined, mergeError('interrupted'));
         else if (state.status === 'merged') finish(state);
@@ -260,8 +245,6 @@ export class UpstreamMergeController {
       signal.addEventListener('abort', check, { once: true });
       check();
     }).catch(async (error) => {
-      // Only an owning preparation/build Stop carries this reason. Shutdown and an ordinary
-      // resolver-task Stop preserve the resolver for a later visit and keep the caller waiting.
       if (signal.aborted && (signal.reason as { code?: string })?.code === 'cancelled')
         await this.cancelBuild(operationId);
       throw error;
@@ -279,8 +262,6 @@ export class UpstreamMergeController {
     );
   }
   private save(state: CindyMakeMergeState): void {
-    // A finished combine is stored like an official update: older clients reject
-    // `combine`, and nothing of it remains to resume.
     if (
       state.strategy === 'combine' &&
       (state.status === 'merged' || state.status === 'cancelled') &&
@@ -289,7 +270,6 @@ export class UpstreamMergeController {
       !state.cancellationRequested
     )
       state = { ...state, strategy: 'rebase' };
-    // In-flight Git/session callbacks cannot erase a persisted Stop decision.
     if (
       this.saved?.state.id === state.id &&
       this.saved.state.cancellationRequested &&
@@ -303,7 +283,6 @@ export class UpstreamMergeController {
     )
       state = { ...state, status: 'failed', error: 'interrupted' };
     const saved = { ...this.saved, state };
-    // Persist before publishing or performing the next mutation.
     this.deps.write(saved);
     this.saved = saved;
     this.status();
@@ -312,7 +291,6 @@ export class UpstreamMergeController {
     const state = this.saved?.state;
     if (!state) return;
     const code = (error as { code?: string })?.code;
-    // A failure says what is missing now, never an older list.
     const missing = (error as { missing?: CindyMakeMergeState['missing'] })?.missing;
     this.save({
       ...state,
@@ -324,7 +302,6 @@ export class UpstreamMergeController {
   }
   private async acceptResult(result: CindyMakeMergeState, isCurrent: () => boolean): Promise<void> {
     if (result.feature && result.status === 'merged') {
-      // A crash after Git adoption must resume receipt persistence, not masquerade as fully complete.
       this.save({ ...result, status: 'checking' });
       if (!isCurrent()) throw mergeError('busy');
       await this.deps.applied?.(result, isCurrent);
@@ -341,8 +318,6 @@ export class UpstreamMergeController {
     if (!isCurrent()) return;
     this.save({ ...state, cleanupPending: true });
     const cleaned = await this.deps.cleanup(state, isCurrent).catch(() => false);
-    // Cleanup may be deferred (for example after a crash). Read the actual
-    // worktree state before clearing the persisted flag.
     if (!isCurrent() || this.saved?.state.status !== 'merged') return;
     const hasWorkspace = this.deps.hasWorkspace(state);
     this.save({ ...this.saved.state, hasWorkspace, cleanupPending: !cleaned || undefined });
@@ -369,8 +344,6 @@ export class UpstreamMergeController {
         started = true;
         await work();
       });
-      // Runtime shutdown uses the shared recycle queue, which may itself need
-      // the project lock. Release Git exclusivity before awaiting that queue.
       const state = this.saved?.state;
       if (
         state?.status === 'merged' &&
@@ -395,17 +368,11 @@ export class UpstreamMergeController {
   async update(
     options?: CindyMakeTaskOptions,
     signal?: AbortSignal,
-    /**
-     * `target` pins the official version the caller already chose; `autoResolve`
-     * opens the resolution task on conflict without another decision (the user's
-     * Sync is that decision). Task-owned updates always resolve automatically.
-     */
     extra: { target?: { ref: string; commit: string }; autoResolve?: boolean } = {},
   ): Promise<CindyMakeMergeState | undefined> {
     signal?.throwIfAborted();
     await this.finishPreviousCleanup();
     const owner = this.deps.owner();
-    // Task preparation may only wait on or cancel the source update it actually started.
     if (
       signal &&
       (!owner ||
@@ -426,14 +393,11 @@ export class UpstreamMergeController {
           this.save({ ...this.saved.state, cancellationRequested: true });
           this.interruption = { operationId };
         } catch {
-          // The awaited cancellation path retries the durable decision.
         }
       }
     };
     try {
       const result = await this.run(async () => {
-        // A request stopped while waiting for the Git lock owns no new operation.
-        // Leave any previous result intact.
         if (signal && (signal.aborted || this.deps.owner() !== owner)) return;
         if (
           this.saved?.state.cancellationRequested ||
@@ -447,7 +411,6 @@ export class UpstreamMergeController {
             status: 'fetching',
             ref: '',
             upstreamCommit: '',
-            // Sync and task preparation own their candidate: either may abandon it.
             ...(signal || (extra.autoResolve && owner) ? { taskOwned: true } : {}),
           },
         };
@@ -460,14 +423,12 @@ export class UpstreamMergeController {
         signal?.throwIfAborted();
         if (signal && this.deps.owner() !== owner) throw mergeError('busy');
         this.save({ ...this.saved!.state, ref: latest.ref, upstreamCommit: latest.commit });
-        // An in-flight adoption may finish on Stop, but never under another account.
         const result = await this.deps.prepare(
           this.saved!.state,
           async (next) => this.save(next),
           () => !signal || this.deps.owner() === owner,
         );
         this.save(result);
-        // Task preparation and Sync authorize their dedicated conflict task.
         if (
           (signal || extra.autoResolve) &&
           !signal?.aborted &&
@@ -506,14 +467,11 @@ export class UpstreamMergeController {
       if (this.deps.owner() !== owner) throw mergeError('busy');
       if (this.stopGeneration !== stopGeneration) return;
       if (this.saved?.state.feature && !this.saved.state.feature.awaitingResolution) {
-        // Explicit native retry after an interrupted receipt/check. Opening a
-        // resolver below still requires a new dispatched message to resume it.
         this.interruption = undefined;
         const isCurrent = () =>
           this.deps.owner() === owner && this.stopGeneration === stopGeneration;
         let result: CindyMakeMergeState;
         if (this.saved.state.error === 'baselineChanged' && this.deps.prepareFeature) {
-          // Keep the old candidate and its task for inspection; retry against the changed personal source.
           const plan = { ...this.saved.state.feature, nextStep: 0, awaitingResolution: false };
           this.save({
             id: randomUUID(),
@@ -565,7 +523,6 @@ export class UpstreamMergeController {
       try {
         await this.deps.cancel(state, isCurrent);
       } catch {
-        // Retain the decision and recovery entry if Git could not reclaim the candidate.
         throw mergeError('cancelFailed');
       }
       this.save({
@@ -578,7 +535,6 @@ export class UpstreamMergeController {
       await this.deps.refresh().catch(() => undefined);
     });
   }
-  /** Bound to task preparation, never used for an ordinary session Stop or app exit. */
   async cancelBuild(operationId: string): Promise<CindyMakeMergeState | undefined> {
     const state = this.saved?.state;
     const owner = this.deps.owner();
@@ -655,15 +611,11 @@ export class UpstreamMergeController {
         this.save({ ...this.saved.state, cancellationRequested: true });
         this.interruption = { operationId };
       } catch {
-        // The awaited cancellation path retries persistence before discarding anything.
       }
     };
     try {
       const result = await this.run(async () => {
-        // A cancelled request queued behind another Git operation owns no candidate.
         if (signal?.aborted) return;
-        // Let an in-flight Git adoption finish recording its receipt so rollback
-        // can undo it. Cancellation prevents resolver dispatch after this step.
         const isCurrent = () => owner === this.deps.owner();
         if (!isCurrent()) throw mergeError('busy');
         this.saved = {
@@ -705,11 +657,6 @@ export class UpstreamMergeController {
       signal?.removeEventListener('abort', markCancelled);
     }
   }
-  /**
-   * Combine the GitHub version `remote.commit` with this computer's personal
-   * version. A conflict opens its resolution task when `autoResolve` (Sync);
-   * otherwise it waits for the explicit resolve decision.
-   */
   async combine(
     remote: { commit: string; base: string },
     options?: CindyMakeTaskOptions,
@@ -761,15 +708,9 @@ export class UpstreamMergeController {
     if (!started) throw mergeError('busy');
     return result;
   }
-  /**
-   * Give up a source operation that waits for its conflict (Sync's Abandon): stop its
-   * resolver and discard the candidate. Nothing is adopted; both versions stay as they were.
-   */
   async abandon(operationId: string): Promise<CindyMakeMergeState | undefined> {
     const state = this.saved?.state;
     const owner = this.deps.owner();
-    // While its result is being checked or adopted, Abandon could no longer promise that
-    // nothing changes; it waits until that settles.
     if (
       !state ||
       state.id !== operationId ||
@@ -783,17 +724,10 @@ export class UpstreamMergeController {
       throw mergeError('busy');
     if (!state.sessionId && !state.cancellationRequested && !state.taskOwned)
       return this.cancel(operationId);
-    // Stopping a resolver needs the owning account; never persist a half-owned state.
     if (!owner || this.saved?.sessionOwner !== owner) throw mergeError('busy');
     if (!state.taskOwned) this.save({ ...state, taskOwned: true });
     return this.cancelBuild(operationId);
   }
-  /**
-   * Sync finishes a retained source operation before anything else: an Abandon that
-   * could not finish is completed, a conflict without a task gets its resolver. A
-   * candidate interrupted before its rebase ran waits for Abandon instead of an Agent
-   * that cannot act; everything else is returned as it is for Sync to show.
-   */
   async resumeForSync(options?: CindyMakeTaskOptions): Promise<CindyMakeMergeState | undefined> {
     const state = this.status();
     if (!state || state.feature || state.ownedByAnotherAccount) return state;
@@ -802,10 +736,6 @@ export class UpstreamMergeController {
     if (resumable(state)) return this.resolve(options, state.id);
     return state;
   }
-  /**
-   * The user chose to use a checked result although some of their changes are not in
-   * it (Sync's "use it anyway"). Both original versions stay in backup refs.
-   */
   async acceptMissing(operationId: string): Promise<CindyMakeMergeState | undefined> {
     const state = this.saved?.state;
     const owner = this.deps.owner();
@@ -864,7 +794,6 @@ export class UpstreamMergeController {
       this.save({
         ...this.saved.state,
         sessionId,
-        // Merely opening a retained task does not accept another turn.
         ...(this.interruption?.operationId === state.id
           ? {}
           : { status: 'resolving' as const, error: undefined }),
@@ -891,7 +820,6 @@ export class UpstreamMergeController {
       this.saved?.sessionOwner !== this.deps.owner()
     )
       return;
-    // Providers may retire their running flag after synchronous done listeners return.
     await Promise.resolve();
     const owner = this.deps.owner();
     const isOwned = () =>
@@ -909,10 +837,6 @@ export class UpstreamMergeController {
           const timer = setTimeout(resolve, milliseconds);
           (timer as unknown as { unref?: () => void }).unref?.();
         }));
-    // A successful terminal event can reach this hook before the provider has
-    // retired its running flag. Keep the candidate untouched while waiting for
-    // that transition, but bound the wait so a genuinely stuck session cannot
-    // hold the merge operation forever.
     for (let attempt = 0; attempt < FINISH_IDLE_RETRY_COUNT; attempt += 1) {
       if (!isOwned()) return;
       if (!this.deps.running(sessionId)) break;
@@ -938,7 +862,6 @@ export class UpstreamMergeController {
         result = await this.deps.apply(state, canFinishAdoption, async (next) => this.save(next));
       } catch (error) {
         const missing = (error as { missing?: CindyMakeMergeState['missing'] })?.missing;
-        // The result lost changes: the resolver is asked once, in its task, to put them back.
         if (!missing || state.reminded || !this.deps.remind || !isCurrent()) throw error;
         this.save({ ...state, status: 'resolving', missing, reminded: true, error: undefined });
         await this.deps.remind(this.saved!.state, isCurrent);
@@ -946,11 +869,8 @@ export class UpstreamMergeController {
       }
       await this.acceptResult(result, canFinishAdoption);
       if (result.feature && result.status === 'conflict' && isCurrent()) {
-        // Unresolved files from this turn are not a new conflict. Stop waiting
-        // and retain the task instead of repeatedly spawning another resolver.
         if (!state.feature || result.feature.nextStep <= state.feature.nextStep)
           throw mergeError('checksFailed');
-        // Only a later delta continues automatically, in the same task/worktree.
         await this.createResolutionTask(undefined, owner);
       }
       await this.deps.refresh().catch(() => undefined);
@@ -983,7 +903,6 @@ export class UpstreamMergeController {
       return;
     this.fail(mergeError('interrupted'));
   }
-  /** Capture before async dispatch; a pre-Stop acceptance cannot resume the task. */
   prepareTurn(sessionId: string): () => void {
     const operationId = this.saved?.state.id;
     const owner = this.deps.owner();
@@ -1008,7 +927,6 @@ export class UpstreamMergeController {
       accepted = true;
       this.acceptedTurn += 1;
       this.interruption = undefined;
-      // The user answered the resolver, or continued it after an interruption or a failed check.
       if (
         (state.status === 'failed' && state.error === 'interrupted') ||
         state.needsInput ||

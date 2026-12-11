@@ -2,9 +2,11 @@ import { parseSessionDeepLinkUrl } from './sessionLinks';
 
 export interface MobileBotStartedTask {
   sessionId: string;
-  /** Title from the receipt; the live title wins when known. */
   title: string | null;
   created: boolean;
+  orcaDispatch?: true;
+  orcaWorkerRef?: true;
+  orcaWorkerId?: string;
 }
 
 export type MobileLinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
@@ -38,7 +40,6 @@ function readReceiptObject(value: unknown): Record<string, unknown> | null {
           const found = readReceiptObject(JSON.parse(candidate));
           if (found) return found;
         } catch {
-          // ignore non-JSON lines
         }
       }
       return null;
@@ -61,7 +62,6 @@ function readReceiptObject(value: unknown): Record<string, unknown> | null {
 }
 
 export function startedTaskFromTool(toolName: string, input: unknown, content: string): MobileBotStartedTask | null {
-  // A truncated wrapper loses the inner tool name; require the send receipt's wake kind.
   const projected = toolName.endsWith('call_tool') && input == null;
   if (!projected && !isSendToSessionTool(toolName, input)) return null;
   const receipt = readReceiptObject(content);
@@ -89,7 +89,7 @@ export function botStartedTasksEqual(
   for (let index = 0; index < a.length; index += 1) {
     const left = a[index]!;
     const right = b[index]!;
-    if (left.sessionId !== right.sessionId || left.title !== right.title || left.created !== right.created) {
+    if (left.sessionId !== right.sessionId || left.title !== right.title || left.created !== right.created || left.orcaDispatch !== right.orcaDispatch || left.orcaWorkerRef !== right.orcaWorkerRef || left.orcaWorkerId !== right.orcaWorkerId) {
       return false;
     }
   }

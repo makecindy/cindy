@@ -1,13 +1,3 @@
-/**
- * How full a quota is, for every surface that colors one: the macOS menu bar panel, the
- * iPhone widgets, the Desktop usage card, chip and model picker, and the mobile model picker
- * and session menu. One rule, so a window never reads yellow in one place and red in another.
- *
- * Judged on what is left in the window a surface shows: 30% or less is `warn` (yellow), 10% or
- * less is `crit` (red). A provider's own verdict can only raise the level: a warning is at least
- * `warn`, an exceeded or rejected limit is `crit`.
- */
-
 export type QuotaLevel = 'normal' | 'warn' | 'crit';
 
 export const QUOTA_WARN_REMAINING_PERCENT = 30;
@@ -26,11 +16,6 @@ export function quotaLevelFromUsed(usedPercent: number): QuotaLevel {
   return Number.isFinite(usedPercent) ? quotaLevelFromRemaining(100 - usedPercent) : 'normal';
 }
 
-/**
- * A provider's severity string ("warning", "allowed_warning", "exceeded", "rejected",
- * "critical"…) as a level. Anything other than empty or "normal" is at least a warning, so a
- * new upstream value is never shown as normal.
- */
 export function quotaLevelFromSeverity(severity: string | null | undefined): QuotaLevel {
   const value = severity?.trim().toLowerCase() ?? '';
   if (!value || value === 'normal') return 'normal';
@@ -42,15 +27,8 @@ export function strongerQuotaLevel(...levels: QuotaLevel[]): QuotaLevel {
   return levels.reduce<QuotaLevel>((max, level) => (RANK[level] > RANK[max] ? level : max), 'normal');
 }
 
-/**
- * Reset-time color on the tube surfaces (Mac panel, iPhone widgets): a window longer than a day
- * that will not be used up at the current pace, so what is left goes to waste at the reset. It is
- * independent of the liquid color: a yellow tube can still reset with a quarter unused.
- * A day or less to go is yellow, six hours or less is red (owner decision 2026-10-31).
- */
 export const QUOTA_RESET_WARN_MS = 24 * 60 * 60_000;
 export const QUOTA_RESET_CRIT_MS = 6 * 60 * 60_000;
-/** Shorter windows (the 5-hour session) always reset within the warning span, so they never color. */
 export const QUOTA_RESET_MIN_WINDOW_MS = 24 * 60 * 60_000;
 
 export function resetTimeLevel(leftMs: number, unusedAtReset: boolean): QuotaLevel {
@@ -60,20 +38,8 @@ export function resetTimeLevel(leftMs: number, unusedAtReset: boolean): QuotaLev
   return 'normal';
 }
 
-/**
- * Quota is only "expiring unused" when at least this many percentage points would still be left at
- * the reset at the current pace. Less than that is as good as used up: a nearly empty account is
- * not worth a reminder to hurry (owner decisions 2026-12-01 and 2026-12-04, when an 8% tube kept
- * showing a red countdown and an expiring pill on the menu bar).
- */
 export const QUOTA_EXPIRING_MIN_UNUSED_PERCENT = 10;
 
-/**
- * Whether a window will still have a worthwhile amount left at its reset at the current pace: what
- * was used over the elapsed part, extended to the reset, leaves at least
- * `QUOTA_EXPIRING_MIN_UNUSED_PERCENT` points. Every "expiring" signal reads this one rule: the
- * reset-time color, the menu bar pill, the phone widgets and the model picker.
- */
 export function willLeaveQuotaUnused(window: {
   usedPercent: number;
   windowMs: number;

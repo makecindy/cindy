@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
-import { Profiler, act, createElement, useEffect, type ReactNode } from 'react';
+import { Profiler, act, createElement, useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CindyMakeSessionGate, SESSION_ENTRY_LOOKUP_TIMEOUT_MS } from '@/session/CindyMakeSessionGate';
 import type { NewSessionCreationTask } from '@/session/newSessionCreation';
 import type { MainWindowAction } from '@/components/MobilePrimitives';
+import { createDurableOutbox, isPendingHostDialogueCreation, type DurableOutboxRecord, type DurableOutboxStore } from '@/session/durableOutbox';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { useConfirmedCreationCancellation } from '@/session/useConfirmedCreationCancellation';
+import { usePendingOutboxActions } from '@/session/usePendingSendActions';
+import { buildOutboxItem } from '@/session/sessionOutbox';
+import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
+import { deferred } from './fixtures/newSession';
 
 const state = vi.hoisted(() => ({
   cachedCompanion: false,
@@ -25,6 +32,9 @@ const state = vi.hoisted(() => ({
   accountGeneration: 1,
   task: null as NewSessionCreationTask | null,
   pendingDialogueCreation: false,
+  pendingRecords: [] as DurableOutboxRecord[],
+  outbox: null as DurableOutboxStore | null,
+  confirm: null as (() => void) | null,
   router: { canGoBack: vi.fn(() => true), back: vi.fn(), replace: vi.fn() },
   screenOptions: [] as Array<Record<string, unknown>>,
 }));
@@ -36,12 +46,29 @@ vi.mock('@/session/useCachedSessionHistory', () => ({
 vi.mock('@/device-link/remoteResourceCache', () => ({ forgetRemoteResource: vi.fn() }));
 vi.mock('@/session/newSessionCreation', () => ({
   useNewSessionCreationTask: () => state.task,
-  usePendingHostDialogueCreation: () => state.pendingDialogueCreation,
+  usePendingHostDialogueCreation: (sessionId: string, deviceId: string) => useSyncExternalStore(state.outbox!.subscribe,
+    () => state.pendingDialogueCreation || [...state.pendingRecords, ...state.outbox!.getSnapshot()].some(record =>
+      record.accountId === getMobileAuthOwner().accountKey && record.deviceId === deviceId
+      && record.item.sessionId === sessionId && isPendingHostDialogueCreation(record))),
+}));
+vi.mock('@/session/mobileDurableOutbox', () => ({
+  mobileDurableOutbox: {
+    getSnapshot: () => state.outbox!.getSnapshot(),
+    subscribe: (callback: () => void) => state.outbox!.subscribe(callback),
+    update: (...args: Parameters<DurableOutboxStore['update']>) => state.outbox!.update(...args),
+  },
+  getCurrentMobileOutboxRecords: () => state.outbox!.getSnapshot().filter(record =>
+    record.accountId === getMobileAuthOwner().accountKey && !record.cleanupOutcome),
+  isDurableOutboxCreationHeld: () => false,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({ default: { t: (key: string) => key, language: 'en' } }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (error: Error) => error.message }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('react-native', () => ({
+  Alert: { alert: (_title: string, _body: string, buttons: Array<{ onPress?: () => void }>) => {
+    state.confirm = buttons[1]?.onPress ?? null;
+  } },
   View: ({ children }: { children?: ReactNode }) => createElement('div', {}, children),
   ScrollView: ({ children }: { children?: ReactNode }) => createElement('div', {}, children),
   AppState: {
@@ -72,7 +99,8 @@ vi.mock('@/session/remoteSessionStore', () => ({
   useRemoteSessionDetail: (deviceId: string, sessionId: string) =>
     state.sessions.find(session => session.id === sessionId && session.deviceLinkDeviceId === deviceId),
 }));
-vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: state.accountGeneration }) }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: state.accountGeneration,
+  user: { id: getMobileAuthOwner().accountId } }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   openLink: state.openLink,
   unsubscribe: state.unsubscribe,
@@ -97,7 +125,7 @@ let root: Root;
 let container: HTMLDivElement;
 const reactActEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let originalActEnvironment: boolean | undefined;
-beforeEach(() => {
+beforeEach(async () => {
   originalActEnvironment = reactActEnvironment.IS_REACT_ACT_ENVIRONMENT;
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
   state.sessions = []; state.cachedCompanion = false; state.cachedHistory = false;
@@ -115,6 +143,15 @@ beforeEach(() => {
   state.accountGeneration = 1;
   state.task = null;
   state.pendingDialogueCreation = false;
+  state.pendingRecords = [];
+  state.confirm = null;
+  setMobileAuthOwner('alice', 'global');
+  const data = new Map<string, string>();
+  state.outbox = createDurableOutbox({
+    getAllKeys: async () => [...data.keys()], getItem: async key => data.get(key) ?? null,
+    setItem: async (key, value) => { data.set(key, value); }, removeItem: async key => { data.delete(key); },
+  });
+  await state.outbox.activate(getMobileAuthOwner().accountKey);
   state.router.canGoBack.mockReset().mockReturnValue(true);
   state.router.back.mockReset();
   state.router.replace.mockReset();
@@ -147,10 +184,91 @@ describe('mobile Cindy Make links', () => {
       permissionMode: 'auto', workingDir: '', providerId: 'openai', fastMode: false, firstMessage: 'Keep my draft' },
   });
 
-  // Cold notification regression: the gate used to read before relay startup and
-  // permanently fail on a transient peer/metadata error. Existing tests only
-  // covered a ready relay and retries after a new connection epoch. Unit tier.
-  // Cached notification entry must paint history before its computer reconnects; unit tier.
+  const cancellationRecord = (): DurableOutboxRecord => ({
+    version: 1, accountId: getMobileAuthOwner().accountKey, deviceId: 'device-a', createdAt: 1, state: 'failed', uploads: [],
+    item: buildOutboxItem({ clientId: 'first-message', sessionId: 'new-task', text: 'Keep my draft',
+      permissionModeAtSend: 'auto', readyAttachments: [], claimedUploads: [] }),
+    creation: { deviceName: 'PC', draft: failedCreation().draft, needsHostCreation: true,
+      planModeArm: false, restorePermissionMode: null, hostCreateStarted: true },
+  });
+  function CancellationContent({ entry }: { entry: 'detail' | 'failure-card' }) {
+    const alive = useRef<string | null>('new-task');
+    const actions = usePendingOutboxActions({ deviceId: 'device-a', deviceName: 'PC', sessionId: 'new-task',
+      router: { push: vi.fn() }, outboxSessionAliveRef: alive, setError: vi.fn(),
+      setQueueSelectedClientId: vi.fn(), t: ((key: string) => key) as never });
+    return <button data-testid="cancelCreation" onClick={() => entry === 'detail'
+      ? actions.deleteConfirmedSession('first-message', vi.fn()) : actions.removeOutboxItem('first-message')}>Cancel creation</button>;
+  }
+  function CancellationRoute({ entry, sessionId = 'new-task', deviceId = 'device-a', leave }: {
+    entry: 'detail' | 'failure-card'; sessionId?: string; deviceId?: string; leave(): void;
+  }) {
+    useConfirmedCreationCancellation(sessionId, deviceId, () => state.focused, leave);
+    return <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId} ownsSessionSubscription>
+      <CancellationContent entry={entry} />
+    </CindyMakeSessionGate>;
+  }
+
+  it.each(['detail', 'failure-card'] as const)('preserves %s content until host confirmation and consumes confirmation after the gate closes', async entry => {
+    await state.outbox!.add(cancellationRecord());
+    const leave = vi.fn();
+    const mount = () => act(async () => root.render(<CancellationRoute entry={entry} leave={leave} />));
+    await mount();
+    await click('cancelCreation');
+    if (entry === 'failure-card') {
+      expect(state.confirm).not.toBeNull();
+      await act(async () => state.confirm!());
+    }
+    expect(state.outbox!.getSnapshot()[0]).toMatchObject({ state: 'confirming', cancelRequested: true });
+    expect(state.outbox!.getSnapshot()[0].creation?.needsHostCreation).toBeUndefined();
+    expect(container.textContent).toContain('Cancel creation');
+    expect(leave).not.toHaveBeenCalled();
+    const ack = deferred<boolean>();
+    const requested = deferred<void>();
+    const delivery = createDurableOutboxDelivery({
+      store: state.outbox!, isCurrent: () => true, canRun: () => true,
+      cancelUncreatedSession: async () => { requested.resolve(); return ack.promise; },
+      session: vi.fn(), prepare: vi.fn(), upload: vi.fn(), enqueue: vi.fn(), projection: vi.fn(),
+      cancel: vi.fn(), history: vi.fn(), bindProjection: vi.fn(), cleanup: vi.fn(), discardUploads: vi.fn(),
+      retryable: () => false, describe: String, confirmationMessage: '', clearedMessage: '',
+    });
+    let sending!: Promise<void>;
+    await act(async () => { sending = delivery.run(); await requested.promise; });
+    expect(container.textContent).toContain('Cancel creation');
+    expect(leave).not.toHaveBeenCalled();
+    await act(async () => { ack.resolve(true); await sending; });
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(state.outbox!.getSnapshot()).toEqual([]);
+    expect(container.textContent).not.toContain('Cancel creation');
+    await mount();
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['session', 'device', 'account', 'blur', 'unmount'] as const)('does not navigate on late confirmation after %s changes', async change => {
+    const record = { ...cancellationRecord(), state: 'confirming' as const, cancelRequested: true };
+    await state.outbox!.add(record);
+    const leave = vi.fn();
+    await act(async () => root.render(<CancellationRoute entry="detail" leave={leave} />));
+    await act(async () => {
+      if (change === 'account') setMobileAuthOwner('bob', 'global');
+      if (change === 'blur') state.focused = false;
+      root.render(change === 'unmount' ? null : <CancellationRoute entry="detail" leave={leave}
+        sessionId={change === 'session' ? 'another-task' : 'new-task'} deviceId={change === 'device' ? 'another-device' : 'device-a'} />);
+    });
+    await act(async () => { await state.outbox!.update(state.outbox!.getSnapshot()[0], { cleanupOutcome: 'cancelled' }); });
+    expect(leave).not.toHaveBeenCalled();
+  });
+
+  it.each(['confirming', 'failed'] as const)('keeps cancellation content mounted while host cleanup is %s', async status => {
+    const record = cancellationRecord();
+    state.pendingRecords = [{
+      ...record, state: status, cancelRequested: true,
+      creation: { ...record.creation!, needsHostCreation: undefined },
+    }];
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+  });
+
   it.each(['missing', 'ACCESS_REVOKED'])('mounts a saved companion chat during startup, then removes it on %s', async rejection => {
     state.cachedCompanion = true;
     state.status = 'stopped';
@@ -179,11 +297,9 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Even after lookup times out while offline, the cached task stays mounted.
     await act(async () => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
     expect(container.textContent).toBe('Composer');
 
-    // Coming online verifies metadata in the background without unmounting the task.
     state.presence = true;
     state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'desktop' });
     await renderGate();
@@ -238,7 +354,6 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Plugin pages must still match their physical deviceLinkDeviceId rather than canonicalDeviceId.
     state.sessions = [{ id: 'page-task', deviceLinkDeviceId: 'stale-shard', canonicalDeviceId: 'device-a', source: 'plugin-page' }];
     state.maker.getSession.mockReturnValue(new Promise(() => {}));
     await act(async () => root.render(
@@ -529,10 +644,6 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
   });
 
-  // Real-device offline-send regression: after a transient offline creation failure hands
-  // recovery from the live task to the durable outbox, the gate previously unmounted the
-  // chat screen, called getSession on reconnect before createMissingDialogue completed, and
-  // locked blockedScope on NOT_FOUND. Existing tests only covered an in-memory task; unit tier.
   it('keeps the task mounted while durable outbox owns pending dialogue creation across reconnect', async () => {
     state.task = { ...failedCreation(), status: 'running' };
     state.pendingDialogueCreation = true;
@@ -541,13 +652,11 @@ describe('mobile Cindy Make links', () => {
     await renderGate();
     expect(container.textContent).toBe('Composer');
 
-    // Transient offline error dismisses the live task; durable outbox still owns creation.
     state.task = null;
     await renderGate();
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Relay reconnects before createMissingDialogue finishes: must not race getSession/NOT_FOUND.
     state.status = 'online';
     state.connectionEpoch += 1;
     state.maker.getSession.mockRejectedValue(Object.assign(new Error('[NOT_FOUND]'), { code: 'NOT_FOUND' }));
@@ -555,7 +664,6 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
     expect(state.maker.getSession).not.toHaveBeenCalled();
 
-    // Once createMissingDialogue patches source: null and clears needsHostCreation, stay mounted cleanly.
     state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'device-a', source: null as unknown as string }];
     state.pendingDialogueCreation = false;
     await renderGate();
@@ -734,7 +842,6 @@ describe('mobile Cindy Make links', () => {
   });
 });
 
-// Unrelated home refreshes must not schedule this conversation's entry gate.
 it('ignores unrelated task updates while still enforcing own source changes', () => {
   state.sessions = [{ id: 'current', deviceLinkDeviceId: 'device-a', source: 'desktop' }];
   const commit = vi.fn();

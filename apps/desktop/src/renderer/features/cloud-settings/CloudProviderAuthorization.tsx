@@ -56,7 +56,6 @@ export function CloudProviderAuthorization(props: CloudAuthorizationProps) {
       className="flex min-h-0 flex-col gap-[14px]"
       aria-label={t('settings.providers.title')}
     >
-      {/* The page title of the local providers page. A failed read shows its own reload, below. */}
       <SettingsPageHeader
         title={t('settings.providers.title')}
         description={t('cloudSettings.authScope', { name })}
@@ -66,8 +65,6 @@ export function CloudProviderAuthorization(props: CloudAuthorizationProps) {
           {t(`cloudSettings.${failure}`)}
         </p>
       )}
-      {/* The client's one notice for a model list it cannot update; while reading,
-          nothing. */}
       {readFailure && (
         <LocalModelCatalogNotice
           failure={{ reason: 'catalog-unavailable' }}
@@ -132,7 +129,6 @@ export function CloudProviderAuthorization(props: CloudAuthorizationProps) {
                             key={action.id}
                             variant="secondary"
                             size="md"
-                            // While an unknown result is read back, only this button spins.
                             loading={ownsOperation && checking}
                             disabled={
                               buttonDisabled ||
@@ -230,7 +226,6 @@ export function CloudProviderAuthorization(props: CloudAuthorizationProps) {
           </div>
         </SettingsCard>
       )}
-      {/* Nothing to sign in to, and no 「添加供应商」 on this list (as RemoteBotSettings). */}
       {!loading && !failure && !items.length && (
         <p className="py-3 text-13 text-[var(--text-secondary)]">{t('bots.remoteSettings.unsupported')}</p>
       )}

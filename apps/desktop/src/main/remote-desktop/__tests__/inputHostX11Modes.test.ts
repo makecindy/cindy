@@ -1,8 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { LinuxX11Modes as LinuxX11ModesClass } from '../linuxX11Modes';
 
-// Review P1 (#13931): Electron display bounds are divided by scaleFactor, while
-// RandR works in X11 pixels. The display-mode entry points must convert first.
 const h = vi.hoisted(() => ({
   read: vi.fn<LinuxX11ModesClass['read']>(async () => []),
   set: vi.fn<LinuxX11ModesClass['set']>(async () => {}),
@@ -102,11 +100,6 @@ it('resolves mixed-DPI X11 display modes via RandR absolute physical bounds and 
   }
 });
 
-// 依据：Codex P2 (#14379) — label 不是 RandR 接口名的混合缩放三屏布局中，将 2560x1440@1x 临时切到 1920x1080 后，
-// 两块非主屏无法再用尺寸/主屏唯一对应，恢复时必须直接复用切换前记录的 RandR 输出身份，恢复成功后清掉该身份。
-// 覆盖缺口：已有单测仅覆盖切换前唯一对应，未覆盖切换后拓扑变模糊时的恢复与清理。
-// 最小失败输入：3840x2160@2x 主屏 + 2560x1440@1x 非主屏 + 1920x1080@1x 非主屏（label 非接口名），将 2560 屏切到 1920x1080 后恢复。
-// tier: unit。
 it('restores a mixed-DPI X11 display via its pre-switch RandR output identity when switching makes two non-primary displays ambiguous, then clears the saved identity', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   const savedDisplays = h.displays;
@@ -161,7 +154,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
     const beforeSwitch = vi.fn();
     await setDesktopDisplayMode('2', String(0x52), beforeSwitch, false, true);
     expect(dp2Mode).toBe('0x52');
-    // Post-switch topology has two identical non-primary 1920x1080@1x displays -> x11ModeTarget is ambiguous.
     await expect(readDesktopDisplayModes('2')).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
 
     const beforeRestore = vi.fn();
@@ -173,8 +165,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
       ['--output', 'DP-2', '--mode', '0x51'],
     ]);
 
-    // After restore succeeds, the saved identity must be cleared: if topology becomes ambiguous
-    // again without a new temporary switch, restoring must fail closed rather than reusing stale state.
     dp2Mode = '0x52';
     h.displays[1].bounds = { x: 1920, y: 0, width: 1920, height: 1080 };
     await expect(setDesktopDisplayMode('2', String(0x51), vi.fn(), true)).rejects.toThrow(
@@ -187,11 +177,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
   }
 });
 
-// 依据：Codex P2 (#14379) — 同一会话内连续多次临时切换必须保留第一次切换前的原始模式；
-// 若 X11 server 已被替换（sameDisplay() 为 false），恢复时必须丢弃过期身份并 fail-closed。
-// 覆盖缺口：主 3 屏测试只测单次切换后立即恢复，未覆盖连续切换与 X server 替换失效边界。
-// 最小失败输入：2560x1440 -> 1600x900 -> 1920x1080 后恢复 2560x1440；以及切换后 sameDisplay 变 false 再恢复。
-// tier: unit。
 it('preserves the first original mode across consecutive switches and drops the saved identity if the X11 server changes', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   const savedDisplays = h.displays;
@@ -263,7 +248,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
       ['--output', 'DP-2', '--mode', '0x51'],
     ]);
 
-    // Switch again, then simulate an X11 server replacement: restore must drop stale identity and fail closed.
     await setDesktopDisplayMode('2', String(0x52), vi.fn(), false, true);
     serverAlive = false;
     await expect(setDesktopDisplayMode('2', String(0x51), vi.fn(), true)).rejects.toThrow(
@@ -276,12 +260,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
   }
 });
 
-// 依据：#14379 评审 PRRT_kwDOTgdRUs6966X1 — 非 temporary 永久模式切换不应登记或污染后续会话的恢复输出记录；
-// 否则永久切换（2560x1440 -> 1600x900）后再做临时切换（1600x900 -> 1920x1080）时，恢复 1600x900 会因旧记录
-// 仍保留 2560x1440 而退回重新匹配并在双 1920x1080 非主屏下失败，导致后续连接持续受阻。
-// 覆盖缺口：已有单测仅测临时切换与连续临时切换，未覆盖「永久切换 -> 临时切换 -> 恢复 -> 再次连接」完整链路。
-// 最小失败输入：主屏 3840x2160@2x + 非主屏 2560x1440@1x + 非主屏 1920x1080@1x，永久切 1600x900 后临时切 1920x1080 再断开重连。
-// tier: unit。
 it('does not let a permanent X11 mode switch pollute a later temporary switch restore record or block subsequent connections', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   const savedDisplays = h.displays;
@@ -397,7 +375,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
     },
   });
   try {
-    // Session 1: permanent resolution switch 2560x1440 (0x51) -> 1600x900 (0x53).
     const first = (await controller.request('phone', {
       op: 'start',
       displayId: '2',
@@ -411,8 +388,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
     });
     expect(dp2Mode).toBe('0x53');
 
-    // Session 2: temporary resolution switch 1600x900 (0x53) -> 1920x1080 (0x52) creates
-    // two identical 1920x1080@1x non-primary displays. Stopping must restore 1600x900 cleanly.
     const second = (await controller.request('phone', {
       op: 'start',
       displayId: '2',
@@ -427,7 +402,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
     expect(dp2Mode).toBe('0x52');
     await controller.request('phone', { op: 'stop', lease: second.lease });
 
-    // Session 3: must not be blocked by a failed restoration; display 2 returns to 1600x900.
     const third = (await controller.request('phone', {
       op: 'start',
       displayId: '2',
@@ -446,12 +420,6 @@ HDMI-1 connected 1920x1080+6400+0 (0x60) normal
   }
 });
 
-// 依据：#14379 评审 PRRT_kwDOTgdRUs6-hmjk — X11 模式切换等待与租约尺寸必须与 Electron display.size 同处 DIP 逻辑坐标域；
-// 否则 2x 混合缩放屏（3840x2160@2x -> 2560x1440@2x）在 Electron 报 1280x720 DIP 时 waitForDisplayRestore 会一直等待物理像素尺寸
-// 而超时结束会话，且恢复阶段因等 3840x2160 而清不掉 originalResolution、阻塞后续连接；同缩放 1x 行为保持不变。
-// 覆盖缺口：已有单测仅测 1x 非主屏切换，未验证 2x 混合缩放屏的 DIP 模式换算、切换等待与恢复闭环。
-// 最小失败输入：3840x2160@2x（1920x1080 DIP）+ 1920x1080@1x 混合缩放布局，把 2x 屏临时切到 2560x1440@2x（1280x720 DIP）再恢复。
-// tier: unit。
 it('converts scaled X11 display modes to Electron DIP so mixed-DPI 2x switch and restore complete without timeout while keeping 1x unchanged', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   const savedDisplays = h.displays;
@@ -551,7 +519,6 @@ HDMI-1 connected 1920x1080+${dp1.w}+0 (0x60) normal
     },
   });
   try {
-    // 2x display modes are reported in Electron DIP; 1x display modes stay exact physical == DIP.
     await expect(readDesktopDisplayModes('1')).resolves.toEqual([
       { id: String(0x41), width: 1920, height: 1080, current: true, native: true },
       { id: String(0x42), width: 1280, height: 720, current: false, native: false },
@@ -561,7 +528,6 @@ HDMI-1 connected 1920x1080+${dp1.w}+0 (0x60) normal
       { id: String(0x62), width: 1280, height: 720, current: false, native: false },
     ]);
 
-    // Temporary switch 3840x2160@2x -> 2560x1440@2x: waitForDisplayRestore matches 1280x720 DIP.
     const first = (await controller.request('phone', {
       op: 'start',
       displayId: '1',
@@ -577,7 +543,6 @@ HDMI-1 connected 1920x1080+${dp1.w}+0 (0x60) normal
     expect(switched.display).toMatchObject({ id: '1', width: 1280, height: 720 });
     expect(controller.displayGeometryMatches('1', 1280, 720)).toBe(true);
 
-    // Stop restores 3840x2160@2x (1920x1080 DIP); originalResolution clears and next start succeeds.
     await controller.request('phone', { op: 'stop', lease: first.lease });
     const next = (await controller.request('phone', {
       op: 'start',
@@ -591,7 +556,6 @@ HDMI-1 connected 1920x1080+${dp1.w}+0 (0x60) normal
     ]);
     await controller.request('phone', { op: 'stop', lease: next.lease });
 
-    // Uniform 1x layout keeps exact physical pixel dimensions unchanged.
     h.displays = [
       {
         id: 2,

@@ -1,18 +1,6 @@
-/**
- * useRelativeTime
- * ---------------------------------------------------------------------------
- * Hook for the message-actions bar. Renders an ISO timestamp as a smart
- * relative-time string (just now / N minutes ago / N hours ago / N days ago /
- * MM-DD HH:mm / YYYY-MM-DD HH:mm) per the V1.2 product spec.
- *
- * Refresh policy: compute once on mount + tick every 30s **only while the
- * message is hovered**. Unhovered messages keep their initial render and
- * never own a timer — verified by spec ("性能验收：消息列表渲染数百条时，
- * 未 hover 的消息不创建任何 timer").
- */
-
-import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+
+import { useMinuteClock } from './useMinuteClock';
 
 const ONE_MINUTE = 60_000;
 const ONE_HOUR = 60 * ONE_MINUTE;
@@ -35,7 +23,6 @@ function tr(
   return value && value !== key ? value : fallback;
 }
 
-/** Format the relative-time text per V1.2 spec. Exported for unit tests. */
 export function formatRelative(createdAtMs: number, nowMs: number, t?: TFunc): string {
   const delta = nowMs - createdAtMs;
 
@@ -67,7 +54,6 @@ export function formatRelative(createdAtMs: number, nowMs: number, t?: TFunc): s
     : `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`;
 }
 
-/** Absolute timestamp shown as native browser tooltip on the <time> element. */
 export function formatAbsolute(createdAt: string | undefined): string {
   if (!createdAt) return '';
   const ms = new Date(createdAt).getTime();
@@ -77,50 +63,12 @@ export function formatAbsolute(createdAt: string | undefined): string {
 }
 
 interface Options {
-  /** Only ticks while hovered === true. Toggling false clears the timer. */
   hovered: boolean;
-  /** Tick interval in ms; defaults to 30s per V1.2 spec. Override for tests. */
-  tickMs?: number;
 }
 
-/**
- * Returns the relative-time string for `createdAt`. Empty string if the input
- * is missing or unparseable (defensive — older messages from before the field
- * existed render without a timestamp rather than crashing).
- */
-export function useRelativeTime(
-  createdAt: string | undefined,
-  { hovered, tickMs = 30_000 }: Options,
-): string {
-  const { t, i18n } = useTranslation();
-  const [text, setText] = useState(() => {
-    if (!createdAt) return '';
-    const ms = new Date(createdAt).getTime();
-    if (Number.isNaN(ms)) return '';
-    return formatRelative(ms, Date.now(), t);
-  });
-
-  useEffect(() => {
-    if (!createdAt) {
-      setText('');
-      return;
-    }
-    const ms = new Date(createdAt).getTime();
-    if (Number.isNaN(ms)) {
-      setText('');
-      return;
-    }
-
-    // Recompute once whenever hover toggles on so a long-unhovered message
-    // shows the current value the moment it becomes visible.
-    setText(formatRelative(ms, Date.now(), t));
-
-    if (!hovered) return;
-    const id = setInterval(() => {
-      setText(formatRelative(ms, Date.now(), t));
-    }, tickMs);
-    return () => clearInterval(id);
-  }, [createdAt, hovered, tickMs, t, i18n.language]);
-
-  return text;
+export function useRelativeTime(createdAt: string | undefined, { hovered }: Options): string {
+  const { t } = useTranslation();
+  const ms = createdAt ? Date.parse(createdAt) : NaN;
+  useMinuteClock(hovered && Number.isFinite(ms));
+  return Number.isFinite(ms) ? formatRelative(ms, Date.now(), t) : '';
 }

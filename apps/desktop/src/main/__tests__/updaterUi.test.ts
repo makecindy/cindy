@@ -94,8 +94,6 @@ function createUi(language = 'en-US') {
 }
 
 describe('updater failure retry UI', () => {
-  // Unit: the rendered updater previously showed Chinese regardless of language.
-  // Existing retry tests did not cover phase/progress copy or diagnostic preservation.
   it('localizes progress and failures while preserving native diagnostics', async () => {
     const ui = createUi('fr-CA');
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -109,8 +107,6 @@ describe('updater failure retry UI', () => {
     ui.status({ phase: 'failed', error: 'processes_running', can_retry: true });
     expect(ui.elements.get('error-details')!.hidden).toBe(true);
     expect(ui.elements.get('btn-retry')!.hidden).toBe(false);
-    // Main added classical Chinese while this patch was being prepared. Preserve
-    // its retry copy without indexing an absent standalone phase catalog.
     for (const [locale, retry] of [['zh-Hant-x-lzh', '再試'], ['zh-Hans-x-lzh', '再试']]) {
       const classical = createUi(locale);
       expect(classical.elements.get('title')!.textContent).toBe('Cindy 更新');

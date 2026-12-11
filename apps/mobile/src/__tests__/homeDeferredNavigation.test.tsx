@@ -48,8 +48,6 @@ it('dispatches a retained drawer destination once after closing, with ordinary p
   expect(handle).toHaveBeenCalledTimes(2);
 });
 
-// Integration: the Home opt-in dispatches the retained route after hiding;
-// ordinary message links must continue to push the same URL normally.
 it('reuses a group only for Home navigation and preserves ordinary link behavior', () => {
   const href = { pathname: '/companions/groups/[groupId]' as const, params: { deviceId: 'mac', groupId: 'group' } };
   const stack = { stale: false, type: 'stack', key: 'root', index: 2, routeNames: ['index', 'companions/groups/[groupId]', 'sessions/[sessionId]'], routes: [
@@ -73,8 +71,6 @@ it('reuses a group only for Home navigation and preserves ordinary link behavior
   expect(state.push).toHaveBeenCalledExactlyOnceWith(href);
 });
 
-// Component regression: a sidebar group selection used normal native PUSH/POP,
-// so the whole conversation slid in. Existing tests only checked the route key.
 it('commits instant native options before a cold group switch and restores ordinary links after completion', () => {
   const frames: FrameRequestCallback[] = [];
   vi.useFakeTimers();
@@ -92,7 +88,7 @@ it('commits instant native options before a cold group switch and restores ordin
     act(() => { push(group); push(group); });
     expect(transition!.instant).toBe(true);
     expect(state.push).not.toHaveBeenCalled();
-    act(() => transition!.finish()); // An older route's completion cannot cancel the queued selection.
+    act(() => transition!.finish());
     expect(transition!.instant).toBe(true);
     act(() => frames.shift()!(0));
     expect(state.push).toHaveBeenCalledExactlyOnceWith({ ...group, params: { ...group.params, taskListEntry: 'sidebar' } });
@@ -142,7 +138,6 @@ it('accepts the next peer after the navigation state commit without waiting for 
     const second = { pathname: '/companions/cloud/[actorId]' as const, params: { actorId: 'second' } };
     act(() => push(first));
     act(() => frames.shift()!(0));
-    // Root Stack's `state` event: animation:none may never emit transitionEnd.
     act(() => transition!.finish());
     act(() => push(second));
     act(() => frames.shift()!(1));
@@ -163,8 +158,6 @@ it.each(['/sessions/[sessionId]', '/companions/cloud/[actorId]', '/companions/gr
     expect(instant).not.toHaveBeenCalled();
   });
 
-// Regression: JS `state` finished before native PUSH mounted the teammate. The
-// transient flag was already false, so floating group -> teammate slid in again.
 const destinations = [
   { pathname: '/sessions/[sessionId]', params: { deviceId: 'mac', sessionId: 'task' } },
   { pathname: '/sessions/[sessionId]', params: { deviceId: 'mac', sessionId: 'peer', resourceId: 'peer', resourceKind: 'bot', resourceCollectionId: 'teammates' } },
@@ -189,7 +182,6 @@ it.each(destinations)('keeps sidebar entry motion after early state completion: 
     expect(transition!.instant).toBe(false);
     const dispatched = state.push.mock.calls[0][0];
     expect(taskListScreenAnimation(dispatched.params, transition!.instant)).toBe('none');
-    // The final task after an asynchronous resource resolution must preserve entry motion.
     const resolved = inheritTaskListEntry({ pathname: '/sessions/[sessionId]', params: { sessionId: 'resolved', deviceId: 'mac' } }, dispatched.params) as { params: object };
     expect(resolved.params).toEqual({ sessionId: 'resolved', deviceId: 'mac', taskListEntry: 'sidebar' });
     expect(taskListScreenAnimation(resolved.params)).toBe('none');
@@ -205,9 +197,6 @@ it.each(destinations)('keeps single-column native entry: $pathname $params', hre
   expect(taskListScreenAnimation(state.push.mock.calls[0][0].params)).toBe('default');
 });
 
-// Integration: the public entry now owns drawer exit scheduling; earlier tests
-// manually ran the action after hiding and could miss a dispatch before close.
-// Minimal case: choose a group, hide Home, then finish drawer exit (no real timer).
 it('waits for drawer exit, then dispatches once using the live route owner', () => {
   const queued: Array<() => void> = [];
   function List() { push = useTaskListNavigation({ sidebar: true, runNavigation: action => queued.push(action) }); return null; }

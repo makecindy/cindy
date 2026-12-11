@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Automatischer Wiederholungsversuch",
+    "retryCurrentSource": "Erneuter Versuch mit der aktuellen Quelle",
+    "sourceSwitched": "Quelle gewechselt",
+    "tryAnotherSource": "Eine andere Quelle wird versucht…",
+    "retryRecord": "Automatischer Neuversuch",
+    "retrySucceeded": "Automatischer Wiederholungsversuch erfolgreich",
+    "retryFailed": "Automatischer Wiederholungsversuch fehlgeschlagen"
+  },
   "imageDelivery": {
     "stored": "Bild übertragen",
     "failed": "Bildübertragung fehlgeschlagen. Versuche erneut, das vorhandene Bild zu übertragen.",
@@ -25,6 +34,7 @@
       "searched": "Durchsucht",
       "fetched": "Abgerufen",
       "used": "Verwendet",
+      "waited": "Gewartet",
       "updateTodos": "To-dos aktualisiert",
       "listed": "Aufgelistet",
       "inspect": "Inhalt prüfen",
@@ -225,6 +235,8 @@
     "retryIn": "Automatischer Versuch in {{seconds}} s"
   },
   "subscriptionAccountError": {
+    "poolCooling": "Die Konten für dieses Modell befinden sich in einer Wartezeit. Versuche es danach erneut.",
+    "poolVerification": "Öffne auf dem Computer, auf dem die Aufgabe läuft, die Modellanbieter-Einstellungen. Schließe die Kontoverifizierung ab und versuche es erneut.",
     "unreachable": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar.",
     "rechecking": "Der Codex-Kontodienst ist vorübergehend nicht erreichbar. Neuer Versuch um {{resetAt}}.",
     "poolModelLimited": "Das Nutzungslimit des Abos für dieses Modell ist erreicht. Sie können das Modell wechseln.",
@@ -238,6 +250,9 @@
     "licenseRequired": "Das Google-Konto dieser Aufgabe hat keine Lizenz für diesen Dienst. Bei einem Arbeits- oder Schulkonto bitte deinen Administrator, dir eine Lizenz zuzuweisen. Bei einem privaten Konto aktualisiere Antigravity auf die neueste Version, melde dich erneut an und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
     "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
     "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
+    "providerGroupMemberPaused": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+    "providerGroupMemberRemoved": "Der dieser Aufgabe zugewiesene Computer wurde aus seiner Computergruppe entfernt, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+    "providerGroupMemberUnavailable": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert oder nicht mehr verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
     "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
   }
 }

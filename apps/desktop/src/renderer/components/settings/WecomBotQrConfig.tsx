@@ -14,11 +14,8 @@ export function WecomBotQrConfig({
   onConnected,
   onSwitchToManual,
 }: {
-  /** 伙伴页传入自己的 IPC; 设置页不传，走个人 bot 的扫码通道。 */
   transport?: WecomBotRegistrationTransport;
-  /** 授权并建连完成（伙伴页据此刷新连接列表并关闭弹窗）。 */
   onConnected?: () => void;
-  /** 可选切换回手动填写 Bot ID / Secret 的入口。 */
   onSwitchToManual?: () => void;
 }) {
   const { t } = useTranslation();

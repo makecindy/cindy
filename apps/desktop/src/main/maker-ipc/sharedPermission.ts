@@ -1,12 +1,9 @@
 import type { InteractionDecision } from '@cindy/maker-core';
 
-/** One execution decision, with any number of channel/Desktop presentations. */
 export interface SharedPermission {
   readonly result: Promise<InteractionDecision>;
   readonly decision: InteractionDecision | undefined;
-  /** Submit an answer; the Host may hold it while execution is paused. */
   decide(decision: InteractionDecision): boolean;
-  /** Host execution boundary: publish the final decision, including cancellation. */
   settle(decision: InteractionDecision): boolean;
 }
 
@@ -32,7 +29,6 @@ export function createSharedPermission(): SharedPermission {
   };
 }
 
-/** Hold the first answer while execution is paused. Cancellation still uses settle. */
 export function guardSharedPermissionAnswer(
   shared: SharedPermission,
   pending: { deferredDecision?: InteractionDecision },

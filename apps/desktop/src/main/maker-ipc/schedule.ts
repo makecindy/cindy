@@ -1,46 +1,10 @@
-/**
- * apps/desktop/src/main/maker-ipc/schedule.ts
- *
- * maker:schedule:* IPC handler 注册 + Scheduler → renderer 事件桥接。
- *
- * ── 设计 ────────────────────────────────────────────────────────────────
- *
- * 1. 写入路径**全部走 scheduler 实例方法**(create/update/pause/resume/delete/runNow)。
- *    严禁绕过去直插 storage —— Scheduler.activeSchedules Map 只在 create() 时填充,
- *    绕过 IPC 直插 storage 的 row 不会被 runtime pickup(必须重启 desktop 才看见)。
- *
- * 2. 错误模式:throwIpcError(code, msg) 抛带 code 的 Error,与 fork.ts:22-30 同范式,
- *    不允许裸 throw。
- *
- * 3. scheduler.on listener 共用一个 `MAKER_PUSH.SCHEDULE_EVENT` channel,renderer 按
- *    payload.type ('fired'|'completed'|'failed'|'changed'|'ready'|...) 分支。
- *
- * ── 启动模型 (重构: 解决 cold-start race) ───────────────────────────────
- *
- * 老问题: scheduler 真正 ready 晚于 maker IPC 注册时机(依赖 user login → localDb
- * ensureReady → attemptStartScheduler),renderer mount useSchedules 命中
- * "No handler registered" 错误,且 hook 没有 retry → UI 永久卡死。
- *
- * 新模型: 借鉴 gRPC Health Checking Protocol "eager registration + readiness
- * signal" + K8s Readiness Probe:
- *   - `registerScheduleHandlers()` 在 boot 早期一次性挂全部 ipcMain.handle;
- *     handler 内部 `withScheduler(...)` 等真实 scheduler 实例,无超时上限 IPC 30s。
- *   - `attachSchedulerEventListeners(scheduler, storage)` 在 attemptStartScheduler
- *     拿到 scheduler 后调,挂 scheduler.on(...) + setSchedulerReady + 最后 broadcast
- *     'ready' 让 renderer schedulesStore 在切账号 relogin 路径下后台预热 cache。
- *   - `resetSchedulerReady()` 在 auth:logout 调,清掉 holder;下一次 IPC await 重新
- *     pending,直到 relogin 后的 setSchedulerReady 喂入**新实例**。
- *
- * Readiness 用 mutable holder + drainable resolvers 而非单 promise — 单 promise 会
- * 被首次 resolve 锁死值,切账号后所有 handler 拿到 stopped 旧 scheduler 实例,等于
- * 把多账号污染风险换层皮。
- */
-
+import { createSchedulePreRunCommands } from './schedulePreRunCommandsCore.js';
 import path from 'node:path';
+import { isIpcError } from '../../shared/ipc-errors.js';
 
 import { ipcMain, BrowserWindow, app } from 'electron';
 
-import type { AgentKind, EngineKind, Maker } from '@cindy/maker-core';
+import type { Maker } from '@cindy/maker-core';
 import type {
   Scheduler,
   Schedule,
@@ -62,13 +26,16 @@ import {
   executePreRunHook,
 } from '../scheduler-host/pre-run-hook.js';
 import {
-  HookScriptUtilityModelError,
-  installHookScript,
-  remapMissingPluginSkillProjection,
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
+import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
+import {
+  authorizeSavedCindyGroupSchedule,
+  type GroupServiceGetter,
+} from '../scheduler-host/cindyGroupDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
-import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
+import { desktopScriptGhostResolverRuntime } from '../scheduler-host/script-capability-ghosts.desktop.js';
+import { getActiveOwnerPluginSkillProjection } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -78,19 +45,14 @@ import {
 } from '../device-link/broadcast-tap.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
-import type { ScheduleWebhookHost } from '../scheduler-host/webhook/index.js';
+import { createWebhookManagementCore } from './webhookManagementCore.js';
 import { isTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
-import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import { createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
-import {
-  resolveBoundSessionGenerationRoute,
-  shouldResolveBoundSessionGenerationRoute,
-} from './scheduleGenerationRoute.js';
-
+import { createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
+import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 export {
   normalizeLegacyDeviceLinkIntervalClear,
   normalizeLegacyDeviceLinkModelSelection,
@@ -103,14 +65,7 @@ const operationEvents = {
   warn: (message: string) => log.warn(message),
 };
 
-/** Refuses only plugin-engine tasks; every other engine keeps its existing path unchanged. */
-function runsOnBuiltinEngine<T extends { agentKind: EngineKind }>(value: T): value is T & { agentKind: AgentKind } {
-  return !isPluginEngineTask(value);
-}
-
 function broadcast(channel: string, payload: unknown): void {
-  // device-link tap:schedule:event 在 PUSH_FORWARD_ALLOWLIST,补 tap 才会真正转发给控制端,
-  // 否则远程自动化「能操作但状态不回流」(列表/角标停在旧值)。
   tapWindowBroadcast(channel, payload);
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
@@ -122,11 +77,6 @@ function broadcast(channel: string, payload: unknown): void {
   }
 }
 
-/**
- * 旧版远端桌面 / 旧版手机在周期任务 skipped 时不读 skipped 事件上的排期时间戳,只认 changed 刷新列表下次时间。
- * 在源端按 scheduleId 做有界合并(10s 静默 / 30s 封顶),只向 device-link tap 发一条合并后的 changed,
- * 不广播给本机 BrowserWindow、也不触发本机 ScheduleWebhookHost / 用量对账;若期间已有真实 changed 或切账号则取消。
- */
 const REMOTE_SKIPPED_CHANGED_QUIET_MS = 10_000;
 const REMOTE_SKIPPED_CHANGED_MAX_WAIT_MS = 30_000;
 const pendingRemoteSkippedChanged = new Map<
@@ -192,15 +142,11 @@ function broadcastSchedulerEvent(event: SchedulerEvent): void {
   }
 }
 
-/** 非 Scheduler 引擎写入 run 衍生数据后，通知各端重新读取该任务。 */
 export function broadcastSchedulerChanged(scheduleId: string): void {
   if (!scheduleId) return;
   broadcastSchedulerEvent({ type: 'changed', scheduleId });
 }
 
-// ── Scheduler readiness holder ────────────────────────────────────────────
-// Mutable holder + drainable resolvers,支持 logout → login 循环切账号,每次都
-// resolve 新 Scheduler 实例。30s 超时兜底,防止 scheduler 启动卡死时 IPC 永久 hang。
 const READINESS_TIMEOUT_MS = 30_000;
 
 interface SchedulerDeps {
@@ -211,11 +157,6 @@ interface SchedulerDeps {
 let _current: SchedulerDeps | null = null;
 let _pending: Array<(v: SchedulerDeps) => void> = [];
 
-/**
- * 由 attachSchedulerEventListeners 在 scheduler 真正 ready 后调。
- * 第一次调:resolve 所有 pending await;后续调(切账号 relogin):覆盖 _current,
- * 之后 await 直接拿新实例。
- */
 export function setSchedulerReady(scheduler: Scheduler, storage: DrizzleScheduleStorage): void {
   _current = { scheduler, storage };
   const resolvers = _pending;
@@ -223,12 +164,6 @@ export function setSchedulerReady(scheduler: Scheduler, storage: DrizzleSchedule
   resolvers.forEach((r) => r(_current!));
 }
 
-/**
- * 由 bootstrap auth:logout handler 在 resetScheduler() 之后调。
- * 不 reject _pending — 让在途 IPC 继续等下次 setSchedulerReady,30s 超时兜底。
- * reject 会让 renderer 立刻拿到 "scheduler not ready" 错误;而 logout → login 通常
- * < 30s,用户切账号期间打开自动化页应当看到 loading 而非错误。
- */
 export function resetSchedulerReady(): void {
   _current = null;
   clearCoalescedRemoteSkippedChanges();
@@ -239,11 +174,6 @@ function awaitReady(): Promise<SchedulerDeps> {
   return new Promise((r) => _pending.push(r));
 }
 
-/**
- * Testing 入口:把 holder 完全清零(_current = null + _pending = [])。
- * 仅 vitest 用,不要在 production 代码里 import。resetSchedulerReady() 与之不同 —
- * 后者是生产逻辑,故意不清 _pending(留给在途 IPC 等下一次 setReady)。
- */
 export function __resetReadinessForTest(): void {
   _current = null;
   _pending = [];
@@ -263,13 +193,10 @@ export async function awaitReadyWithTimeout(): Promise<SchedulerDeps> {
       }),
     ]);
   } finally {
-    // 防 timer 堆积:scheduler 已 resolve 时若不 clear,setTimeout 仍会 30s 后 fire,
-    // reject 被 race 忽略但 timer 句柄不释放,高频 IPC 下 N 个并发 = N 个 timer。
     if (timer) clearTimeout(timer);
   }
 }
 
-/** Join the existing bounded scheduler gate without carrying a call into another owner. */
 export async function awaitAccountSchedulerReady(): Promise<void> {
   const scope = activeOwnerScopeKey();
   if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'account is changing');
@@ -283,11 +210,6 @@ export async function awaitAccountSchedulerReady(): Promise<void> {
   }
 }
 
-/**
- * Handler 通用 wrapper:等 scheduler ready,再跑业务 cb,捕获业务异常 rewrap 成
- * IPC error。readiness 失败和业务失败分两层 try/catch,避免 readiness timeout
- * 被 rewrapSchedulerError 的 message 嗅探误判成 INVALID_PARAMS。
- */
 async function withScheduler<T>(cb: (deps: SchedulerDeps) => Promise<T>): Promise<T> {
   let deps: SchedulerDeps;
   try {
@@ -305,19 +227,28 @@ async function withScheduler<T>(cb: (deps: SchedulerDeps) => Promise<T>): Promis
   }
 }
 
-/**
- * Pause as the Automations page does. Also clears the automation's unread results: pausing
- * means the owner no longer cares about the current batch. Shared with the teammate settings pages.
- */
 export async function pauseScheduleClearingUnread(scheduleId: string): Promise<Schedule> {
   return pauseSchedule(withScheduler, operationEvents, scheduleId);
 }
 
-/** The scheduler calls of the teammate settings pages; the same instance the Automations page uses. */
+let scheduleOperations: ReturnType<typeof createScheduleOperations> | null = null;
+let restoreMovedSchedule: ((input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1]) => Promise<Schedule>) | null = null;
+function scheduleOperation<K extends typeof MAKER_INVOKE.SCHEDULE_CREATE | typeof MAKER_INVOKE.SCHEDULE_DELETE>(key: K) {
+  if (!scheduleOperations) throwIpcError('INTERNAL', 'schedule handlers are not registered');
+  return scheduleOperations[key];
+}
+
 export const scheduleHostAccess = {
   list: () => withScheduler(({ scheduler }) => scheduler.list()),
   inflight: (scheduleId: string) => withScheduler(({ scheduler }) => Promise.resolve(scheduler.getInflightCount(scheduleId))),
   resume: (scheduleId: string) => withScheduler(({ scheduler }) => scheduler.resume(scheduleId)),
+  create: (input: CreateScheduleInput) =>
+    scheduleOperation(MAKER_INVOKE.SCHEDULE_CREATE)(input) as Promise<Schedule>,
+  restoreMoved: (input: CreateScheduleInput, move: Parameters<Scheduler['restoreMovedSchedule']>[1]) => {
+    if (!restoreMovedSchedule) throwIpcError('INTERNAL', 'schedule handlers are not registered');
+    return restoreMovedSchedule(input, move);
+  },
+  delete: (scheduleId: string) => scheduleOperation(MAKER_INVOKE.SCHEDULE_DELETE)(scheduleId),
 };
 
 function listAllTemplates(): ScheduleTemplate[] {
@@ -362,16 +293,11 @@ function buildCreateScheduleInput(
   };
 }
 
-/**
- * boot 早期一次性挂全部 maker:schedule:* IPC handler。
- *
- * 调用时机:跟 registerMakerIpc 同期(maker 实例 ready 之前都可以,handler 内部
- * 会 await scheduler ready)。**只调一次**,无需 removeHandler 防重 — 这是相对
- * 老 registerMakerScheduleIpc 的关键差异:老 API 在 logout → login 时被重复
- * 调用,因此需要每次先 removeHandler;新 API handler 不依赖 scheduler 实例闭包,
- * scheduler 切换通过 setSchedulerReady 喂入,handler 本身永远不需要重注册。
- */
-export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
+export function registerScheduleHandlers(
+  getMaker?: () => Maker | null,
+  getGroupService: GroupServiceGetter = () => null,
+  listGroupRooms: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'] = async () => [],
+): void {
   log.info('registering maker:schedule:* IPC handlers (boot-eager, awaiting readiness)');
 
   const resolveSessionWorkDir = async (sessionId: string): Promise<string | undefined> => {
@@ -396,175 +322,96 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     },
   };
 
-  for (const [channel, handler] of Object.entries(createScheduleOperations({
-    withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps, ...operationEvents,
-  }))) {
-    ipcMain.handle(channel, (_event, ...args: unknown[]) => Reflect.apply(handler, undefined, args));
+  const scheduleContext = { withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps };
+  scheduleOperations = createScheduleOperations({ ...scheduleContext, ...operationEvents });
+  const moveContext = { ...scheduleContext, captureRequestGuard: captureScheduledOwnerGuard };
+  restoreMovedSchedule = (input, move) => createSchedule(moveContext, input, move);
+  for (const [channel, handler] of Object.entries(scheduleOperations)) {
+    ipcMain.handle(channel, async (_event, ...args: unknown[]) => {
+      const run = () => Reflect.apply(handler, undefined, args);
+      if (channel === MAKER_INVOKE.SCHEDULE_CREATE && !isDeviceLinkInvoke() && isTrustedAppRendererEvent(_event)) {
+        const owner = captureDataOwnerBroadcastScope();
+        const saved = await run() as Schedule;
+        if (saved && isDataOwnerBroadcastScopeCurrent(owner)) {
+          if (saved.targetSessionId) await authorizeSavedSchedule(saved, 'desktop');
+          if (saved.groupDelivery || saved.targetSessionId) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
+        }
+        return saved;
+      }
+      if (channel === MAKER_INVOKE.SCHEDULE_UPDATE && !isDeviceLinkInvoke()) {
+        const started = performance.now();
+        try {
+          const patch = args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
+          const requestedGroupDelivery =
+            patch && Object.prototype.hasOwnProperty.call(patch, 'groupDelivery') && patch.groupDelivery;
+          const owner = requestedGroupDelivery && isTrustedAppRendererEvent(_event)
+            ? captureDataOwnerBroadcastScope() : undefined;
+          const saved = await run() as Schedule;
+          if (saved && owner && isDataOwnerBroadcastScopeCurrent(owner)) {
+            await authorizeSavedCindyGroupSchedule(saved, 'desktop', getGroupService);
+          }
+          log.info(channel, { outcome: 'resolved', durationMs: Math.round(performance.now() - started) });
+          return saved;
+        } catch (error) {
+          log.warn(channel, { outcome: 'rejected', durationMs: Math.round(performance.now() - started),
+            code: isIpcError(error) ? error.code : 'UNKNOWN' });
+          throw error;
+        }
+      }
+      return run();
+    });
   }
 
-  // 表单「AI 生成」:按用户自然语言描述生成前置检查脚本(utility model 单次生成,
-  // 带供应商回退链),落盘后返回可直接填入的命令。修改流传 currentCommand,
-  // 生成器识别出旧脚本路径时覆写同一文件(命令不变)。
-  // 与 MCP schedule_set_pre_run_hook 共用同一统一安装通道 installHookScript
-  // (落盘路径规范 + 落盘即自测),返回的 test 让 UI 直接回显自测结果。
-  // 绑定会话(heartbeat)任务的表单没有 workingDir(hideWorkspaceFields),真实
-  // 运行 cwd 是绑定会话的 meta.workDir —— 测试 / AI 生成必须用同一目录,否则
-  // repo-relative 检查在弹窗里给出与生产运行相反的误导结果。renderer 只传
-  // targetSessionId,解析在 main 用代码完成(规则 9)。
-  const resolveHookWorkingDir = async (body: Record<string, unknown>): Promise<string | undefined> => {
-    const explicit =
-      typeof body.workingDir === 'string' && body.workingDir.trim() ? body.workingDir : undefined;
-    if (explicit) return explicit;
-    const targetSessionId =
-      typeof body.targetSessionId === 'string' && body.targetSessionId.trim()
-        ? body.targetSessionId.trim()
-        : undefined;
-    if (!targetSessionId) return undefined;
-    try {
-      return await resolveSessionWorkDir(targetSessionId);
-    } catch {
-      return undefined;
-    }
-  };
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK, async (event, payload: unknown) => {
-    const body = requireObject(payload, 'payload');
-    const description = requireString(body.description, 'description');
-    // The script helper uses direct utility HTTP calls. Never interpret a remote
-    // provider id as a local credential (including a coincidentally identical id).
-    const unsupportedRemoteGeneration = (providerId: unknown, model: unknown, agentKind: unknown) => ({
-      ok: false as const, reason: 'no_candidate' as const,
-      attempts: [{ providerId: typeof providerId === 'string' ? providerId : '',
-        model: typeof model === 'string' ? model : '',
-        transport: agentKind === 'codex' ? 'codex-responses' as const : 'litellm-chat-completions' as const,
-        status: 'skipped' as const, reason: 'unsupported_transport' as const }],
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_FEISHU_DELIVERY, async (_event, id: unknown, token?: unknown) => {
+    if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(_event)) throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
+    const owner = captureDataOwnerBroadcastScope();
+    return withScheduler(async ({ scheduler }) => {
+      const schedule = await scheduler.get(requireString(id, 'id'));
+      if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('INVALID_PARAMS', 'Account changed.');
+      if (token !== undefined) {
+        await confirmFeishuDelivery(schedule, requireString(token, 'token'));
+        broadcastSchedulerChanged(schedule.id);
+      }
+      return feishuDeliveryPreview(schedule);
     });
-    if (body.modelAgentDeviceId) return unsupportedRemoteGeneration(body.providerId, body.model, body.agentKind);
-    const maker = getMaker?.();
-    if (!maker) throwIpcError('INTERNAL', 'maker not ready for hook script generation');
-    const workingDir = await resolveHookWorkingDir(body);
-    const requestedAgentKind: AgentKind | undefined = body.agentKind === 'codex'
-      || body.agentKind === 'claude-code'
-      || body.agentKind === 'pi'
-      ? body.agentKind
-      : undefined;
-    const targetSessionId = typeof body.targetSessionId === 'string' && body.targetSessionId.trim()
-      ? body.targetSessionId.trim()
-      : undefined;
-    let providerId = typeof body.providerId === 'string' ? body.providerId : undefined;
-    let agentKind: AgentKind | undefined = requestedAgentKind;
-    let model = typeof body.model === 'string' ? body.model : undefined;
-    if (targetSessionId && shouldResolveBoundSessionGenerationRoute({
-      targetSessionId,
-      resolveBoundSessionRoute: body.resolveBoundSessionRoute === true,
-    })) {
-      // Explicit local choices resolve only against the host catalog. The bound
-      // task still supplies cwd, but its remote model/provider must not leak in.
-      const explicitLocal = body.modelAgentDeviceId === '';
-      const session = explicitLocal
-        ? requestedAgentKind ? { agentKind: requestedAgentKind, model: model ?? '', agentDeviceId: null } : null
-        : await maker.getSessionMeta(targetSessionId).catch(() => null);
-      if (session?.agentDeviceId) return unsupportedRemoteGeneration(providerId, model ?? session.model, session.agentKind);
-      // A plugin-engine task has no catalog route for utility generation, and
-      // schedules do not run on plugin engines (docs/plans/acp-plugin-bridge.md).
-      // Fail closed with no candidate instead of guessing a built-in transport.
-      if (session && !runsOnBuiltinEngine(session)) return { ok: false as const, reason: 'no_candidate' as const, attempts: [] };
-      // Bound-session fallback must use the same live connection snapshot as
-      // the provider picker. Never turn an unconnected built-in provider into
-      // a routable candidate just because it exists in the catalog.
+  });
+
+  const groupDeliveryUi = createScheduleGroupDeliveryWindowOperations({
+    withScheduler, getService: getGroupService, listRooms: listGroupRooms,
+    broadcast: broadcastSchedulerEvent,
+  });
+  for (const [channel, handler] of Object.entries(groupDeliveryUi)) {
+    ipcMain.handle(channel, async (event, ...args: unknown[]) => {
+      if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(event)) {
+        throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
+      }
+      return Reflect.apply(handler, undefined, args);
+    });
+  }
+
+  const preRun = createSchedulePreRunCommands<Parameters<typeof isTrustedAppRendererEvent>[0]>({
+    getMaker: () => getMaker?.(), resolveSessionWorkDir, getSessionProvider,
+    async listProviders(event) {
       const { getDesktopProviderService } = await import('../maker-host/createDesktopProviderService.js');
       const trustedCaller = isDeviceLinkInvoke() || isTrustedAppRendererEvent(event);
-      const providers = await getDesktopProviderService().listProviders({
+      return getDesktopProviderService().listProviders({
         allowSideEffects: trustedCaller,
         waitForDiscovery: trustedCaller,
         getCatalog: getActiveCatalog,
       });
-      const route = resolveBoundSessionGenerationRoute({
-        session,
-        sessionProviderId: explicitLocal ? undefined : getSessionProvider(targetSessionId),
-        requestedProviderId: providerId,
-        requestedModel: model,
-        providers,
-      });
-      if (!route) {
-        return {
-          ok: false as const,
-          reason: 'no_candidate' as const,
-          attempts: [{
-            providerId: explicitLocal ? providerId ?? '' : getSessionProvider(targetSessionId) ?? targetSessionId,
-            model: session?.model?.trim() ?? '',
-            transport: session?.agentKind === 'codex' ? 'codex-responses' as const : 'litellm-chat-completions' as const,
-            status: 'skipped' as const,
-            reason: 'model_unavailable' as const,
-          }],
-        };
-      }
-      providerId = route.providerId;
-      agentKind = route.agentKind;
-      model = route.model;
-    }
-    try {
-      const installed = await installHookScript(
-        {
-          maker,
-          fallbackDir: path.join(app.getPath('userData'), 'schedule-hooks'),
-          logger: log,
-        },
-        {
-          description,
-          scheduleName: typeof body.scheduleName === 'string' ? body.scheduleName : undefined,
-          workingDir,
-          currentCommand: typeof body.currentCommand === 'string' ? body.currentCommand : undefined,
-          providerId,
-          agentKind,
-          model,
-        },
-      );
-      return { ok: true as const, ...installed };
-    } catch (err) {
-      if (err instanceof Error && 'code' in err && err.code === 'HOOK_NODE_REQUIRED') {
-        throwIpcError('INTERNAL', 'HOOK_NODE_REQUIRED');
-      }
-      if (err instanceof HookScriptUtilityModelError) return err.failure;
-      throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
-    }
+    },
+    fallbackDir: () => path.join(app.getPath('userData'), 'schedule-hooks'),
+    logger: log, pluginSkillProjection: getActiveOwnerPluginSkillProjection, executePreRunHook,
   });
-
-  // 表单「测试运行」:立即执行一次前置检查脚本并回显结果(exit code / stdout /
-  // stderr / 耗时 / 放行判定)。不依赖 scheduler 实例、不落任何记录 —— 纯诊断。
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK, async (_e, payload: unknown) => {
-    const body = requireObject(payload, 'payload');
-    const command = requireString(body.command, 'command');
-    const timeoutMs =
-      typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
-        ? body.timeoutMs
-        : undefined;
-    // 绑定会话任务:workingDir 空时按 targetSessionId 解析会话目录(与生产运行一致)
-    const workingDir = await resolveHookWorkingDir(body);
-    const effectiveCommand = remapMissingPluginSkillProjection(
-      command,
-      getActiveOwnerPluginSkillProjection(),
-    );
-    return executePreRunHook({
-      command: effectiveCommand,
-      timeoutMs,
-      cwd: workingDir,
-      stdinPayload: {
-        event: 'schedule-pre-run',
-        scheduleId: 'test',
-        scheduleName: typeof body.scheduleName === 'string' ? body.scheduleName : 'test',
-        runId: 'test',
-        firedAt: Date.now(),
-        workingDir,
-      },
-    });
-  });
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK, preRun.generate);
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK, (_event, payload) => preRun.test(payload));
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_COST_SUMMARIES, async () => []);
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_TEMPLATES, async () => {
-    // Templates 不依赖 scheduler 实例,但走 withScheduler 让 readiness window
-    // 内的调用也排队等(与其他 schedule IPC 行为一致,避免协议表面不一)。
     return withScheduler(async () => listAllTemplates());
   });
 
@@ -589,7 +436,6 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
         paramValues,
         template.parameters,
       );
-      // overrides 可带 preRunHook:与普通创建走同一套路径稳定化与语法校验。
       const normalized = await stabilizePreRunHookForCreate(
         buildCreateScheduleInput(template, prompt, overrides),
         hookPathDeps,
@@ -598,82 +444,18 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
     });
   });
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, async (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      await getScheduleWebhookHost()?.refreshStatus();
-      return schedule ? getScheduleWebhookHost()?.status(schedule) ?? null : null;
-    });
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RECEIVER, async () => scheduleWebhookReceiver());
-
-  const manageWebhooks = async <T>(run: (host: ScheduleWebhookHost) => Promise<T>): Promise<T> => {
-    const host = getScheduleWebhookHost();
-    if (!host) throwIpcError('INTERNAL', 'WEBHOOK_MANAGEMENT_UNAVAILABLE');
-    try {
-      return await run(host);
-    } catch (error) {
-      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-      const message = error instanceof Error ? error.message : '';
-      const known = ['WEBHOOK_ENDPOINT_LIMIT', 'WEBHOOK_ENDPOINT_RELEASED', 'WEBHOOK_ACCOUNT_REQUIRED',
-        'WEBHOOK_MANAGEMENT_UNAVAILABLE', 'WEBHOOK_ACCOUNT_CHANGED'];
-      throwIpcError('INTERNAL', typeof code === 'string' && known.includes(code) ? code
-        : known.includes(message) ? message : 'WEBHOOK_MANAGEMENT_FAILED');
-    }
-  };
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ACCOUNT, () => manageWebhooks((host) => host.accountOverview()));
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RELEASE, (_e, id: unknown) => {
-    const endpointId = requireString(id, 'id');
-    if (!/^whk_[A-Za-z0-9_-]{1,128}$/.test(endpointId)) throwIpcError('INVALID_PARAMS', 'Invalid endpoint id');
-    return manageWebhooks((host) => host.releaseEndpoint(endpointId));
-  });
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RESTORE, (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
-      return manageWebhooks((host) => host.restoreEndpoint(schedule));
-    });
-  });
-
-  /** 地址和密钥只在任务所在电脑管理；两个通道都不在 Device Link 白名单内。 */
-  const withWebhookHost = <T>(id: unknown, run: (host: ScheduleWebhookHost, schedule: Schedule) => Promise<T>) => {
-    const scheduleId = requireString(id, 'id');
-    if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'Webhook endpoints can only be managed on the computer running this schedule');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      if (!schedule) throwIpcError('NOT_FOUND', `Schedule not found: ${scheduleId}`);
-      const host = getScheduleWebhookHost();
-      if (!host) throwIpcError('INTERNAL', 'Schedule webhooks are not running');
-      try {
-        return await run(host, schedule);
-      } catch (error) {
-        // 用户能修正的错误带上稳定的错误码，界面据此提示。
-        const message = error instanceof Error ? error.message : String(error);
-        if (message === 'WEBHOOK_SECRET_INVALID' || message === 'WEBHOOK_UNSIGNED') throwIpcError('INVALID_PARAMS', message);
-        throw error;
-      }
-    });
-  };
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_SET_SECRET, async (_e, id: unknown, secret: unknown) => {
-    if (secret !== undefined && typeof secret !== 'string') throwIpcError('INVALID_PARAMS', 'secret must be a string');
-    return withWebhookHost(id, (host, schedule) => host.setSecret(schedule, secret === undefined ? undefined : secret.trim()));
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, async (_e, id: unknown) =>
-    withWebhookHost(id, (host, schedule) => host.rotateUrl(schedule)));
+  const webhooks = createWebhookManagementCore({ withScheduler, getScheduleWebhookHost, scheduleWebhookReceiver, isDeviceLinkInvoke });
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, (_e, id) => webhooks.status(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RECEIVER, () => webhooks.receiver());
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ACCOUNT, () => webhooks.account());
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RELEASE, (_e, id) => webhooks.release(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RESTORE, (_e, id) => webhooks.restore(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_SET_SECRET, (_e, id, secret) => webhooks.setSecret(id, secret));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, (_e, id) => webhooks.rotateUrl(id));
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_SCRIPT_CAPABILITY_STATUS, async () => {
-    // 查询型 handler(规则 13 例外):探测失败不该挡住表单——返回空列表,
-    // renderer 视为"未知",不标警示也不报错。
     try {
-      const ghosts = getGhostManager()
-        .list()
-        .map((g) => ({ id: g.manifest.id, name: g.manifest.name, enabled: g.enabled }));
-      return { statuses: resolveScriptCapabilityStatuses(ghosts) };
+      return { statuses: resolveScriptCapabilityStatuses(desktopScriptGhostResolverRuntime) };
     } catch (err) {
       log.warn(`script capability status probe failed (non-fatal): ${String(err)}`);
       return { statuses: [] };
@@ -683,31 +465,14 @@ export function registerScheduleHandlers(getMaker?: () => Maker | null): void {
   log.info('maker:schedule:* IPC handlers registered');
 }
 
-/**
- * attemptStartScheduler 拿到新 Scheduler 实例后调一次。
- *
- * 关键时序(spec worker 锦上添花 #7):必须**最后**调 broadcast('ready'),让
- * renderer schedulesStore 收到 ready 时,main 端的 5 个 scheduler.on listener
- * 已全连上,接下来的 'changed' / 'fired' / ... 不会漏接。
- *
- * setSchedulerReady 同时 resolve 此前所有在途 IPC 的 awaitReady promise — handler
- * 立刻拿到新实例继续业务。
- */
 export function attachSchedulerEventListeners(
   scheduler: Scheduler,
   storage: DrizzleScheduleStorage,
 ): void {
-  // 单一 channel 多事件类型:renderer 按 event.type 分支
   subscribeSchedulerEvents(scheduler, broadcastSchedulerEvent);
 
-  // 必须在 .on 全挂完之后调:setSchedulerReady 会立即 resolve 在途 await,
-  // 之后业务 IPC 跑起来可能触发 changed/fired,listener 漏挂会丢事件。
   setSchedulerReady(scheduler, storage);
 
-  // 必须最后:'ready' 是 store 后台预热信号(切账号 relogin 场景),收到时
-  // 期待事件通道已全连上。冷启动场景下,store ensure() 已经在 awaitReady,
-  // setSchedulerReady 一调 list() 就返回真数据,'ready' 不重复触发预热
-  // (store 用 wasReset flag 区分)。
   broadcast(MAKER_PUSH.SCHEDULE_EVENT, { type: 'ready' });
 
   log.info('scheduler ready: listeners attached + ready broadcast sent');

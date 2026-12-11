@@ -229,11 +229,6 @@ const NativeAutomationRow = memo(function NativeAutomationRow({
   );
 });
 
-/**
- * iOS-native automations directory: system `insetGrouped` List, native segmented status
- * Picker, native pull-down computer Menu, native row Toggle switches, leading/trailing
- * SwipeActions (Run Now / Delete), system pull-to-refresh, and ContentUnavailableView.
- */
 export function AutomationsDirectoryView({
   wide,
   targets,

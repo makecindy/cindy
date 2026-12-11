@@ -8,7 +8,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 
 afterEach(cleanup);
 
-/** 点遮罩:mousedown 必须被 preventDefault(保住焦点),且不触发任何关闭回调。 */
 function pressScrim(): boolean {
   const scrim = screen.getByTestId('ghost-card-scrim');
   const down = createEvent.mouseDown(scrim);
@@ -46,9 +45,6 @@ it('prompt panel keeps typed text when the scrim is clicked and closes only via 
   expect(onSubmit).toHaveBeenCalledTimes(1);
 });
 
-// 回归测试（PR #15600 P1）：MessageStream 滚动容器加 contain: size layout style 后，
-// BlockingScrim 与输入面板必须一并 portal 到 document.body，既保证 fixed inset-0 覆盖全窗口、
-// 又保证面板（z-50）与遮罩（z-page-top）同在根层叠上下文且跟随锚点滚动更新视口坐标。
 it('portals scrim and prompt panel to document.body outside a contained ancestor and tracks anchor viewport coords on scroll', () => {
   let anchorTop = 240;
   let anchorLeft = 360;
@@ -90,7 +86,6 @@ it('portals scrim and prompt panel to document.body outside a contained ancestor
     expect(panel.style.top).toBe('240px');
     expect(panel.style.left).toBe('360px');
 
-    // 消息区滚动后，固定定位面板同步跟随锚点最新视口坐标。
     anchorTop = 180;
     anchorLeft = 340;
     fireEvent.scroll(contained);

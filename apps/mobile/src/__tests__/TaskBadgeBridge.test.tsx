@@ -3,8 +3,6 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-// Unit/React: Android has no ActivityKit. Exercise the actual mounted bridge,
-// REST/push writer; minimum failure is a filtered Home overwriting account totals.
 const h = vi.hoisted(() => ({
   badge: vi.fn(async (_count: number) => true),
   native: {} as { setTaskBadgeIdentity?: (...args: string[]) => Promise<void>; applyTaskBadge?: (summary: string) => Promise<boolean> },
@@ -58,7 +56,6 @@ it('updates Android from global REST/push totals and refreshes on foreground wit
     expect(h.fetch).toHaveBeenCalledTimes(1);
     h.enabled = true;
     h.fetch.mockResolvedValue(summary('3', 0));
-    // A launcher may decline badge support; the bridge still runs and cleans up.
     h.badge.mockResolvedValueOnce(false);
     await act(async () => h.stateListeners.forEach(fn => fn('active')));
     expect(h.badge).toHaveBeenLastCalledWith(0);

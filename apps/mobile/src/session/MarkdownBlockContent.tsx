@@ -11,9 +11,6 @@ function shallowEqual(left: object, right: object): boolean {
 
 function sameBlock(left: MobileMarkdownBlock, right: MobileMarkdownBlock): boolean {
   if (left === right) return true;
-  // Android's bounded text runs clone oversized blocks on each grouping pass.
-  // Compare their flat inline data so unchanged chunks also keep their spans.
-  // Non-text blocks stay on the parser identity fast path (no deep table walk).
   if (!('inlines' in left) || !('inlines' in right)) return false;
   const { inlines: leftInlines, ...leftFields } = left;
   const { inlines: rightInlines, ...rightFields } = right;
@@ -22,11 +19,6 @@ function sameBlock(left: MobileMarkdownBlock, right: MobileMarkdownBlock): boole
     && leftInlines.every((inline, index) => shallowEqual(inline, rightInlines[index]));
 }
 
-/**
- * Keep immutable parser blocks as React update boundaries. This component adds
- * no native view: text-run blocks remain children of the SAME selectable text
- * view, so selection can still span paragraphs and list items.
- */
 export const MarkdownBlockContent = memo(function MarkdownBlockContent({
   block,
   leadingGap = false,

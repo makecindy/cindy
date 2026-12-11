@@ -1,44 +1,18 @@
 import { ROW_SELECTED_ANIMATION_PREFIX, THEME_DECOR_GLIDER, THEME_DECOR_GLIDING } from './decorations';
 
-/**
- * Selection glide for theme decorations, opted into by `row.selected.glideMs`.
- *
- * When the selected row changes inside one pane (the sidebar or the settings
- * navigation), a row-sized overlay carrying the selected ornament slides from
- * the previous row to the new one, runs slightly past it and settles. Only the
- * overlay's `transform` animates; it is clipped to the list's visible area and
- * removed on landing, while the landing row's own ornament stays hidden until
- * then. A previous row scrolled out of view makes the overlay enter from that
- * edge. If the list scrolls (for example to reveal the new row) the overlay
- * follows; it lands at once if the row leaves view, the window resizes or the
- * window is hidden.
- *
- * Nothing is installed unless the active theme opts in, and each glide checks
- * both the system and the theme reduced-motion switches first. With a theme
- * that opts in: one observer of the selected-state attribute, one row
- * measurement on pointer or navigation-key input inside a pane, and a few
- * measurements per selection change.
- */
-
 const PANE = '[data-theme-decor-pane]';
 const ROW = '[data-theme-decor="row"]';
 const STATE = 'data-theme-decor-state';
 const SELECTED = `${ROW}[${STATE}="selected"]`;
-/** A remembered starting row older than this belongs to an earlier interaction. */
 const ORIGIN_TTL_MS = 1000;
-/** A row scrolled out of view starts flush with that list edge, and at least this far from its target. */
 const ENTRY_OFFSET_PX = 14;
-/** Fraction of the glide spent travelling; the rest settles back from the overshoot. */
 const TRAVEL = 2 / 3;
 const OVERSHOOT_PX = 5;
 const BOW_PX = 4;
 const STRETCH_PX = 3;
 const STEPS = 24;
-/** Sizes within this ratio morph; otherwise the overlay keeps the target size so 9-slice corners never stretch. */
 const SIMILAR_SIZE = 1.25;
-/** Lands the overlay even if the animation never reports finishing. */
 const LANDING_GRACE_MS = 60;
-/** Keys that can move a selection; typing elsewhere in a pane never measures. */
 const NAVIGATION_KEYS = new Set(['Enter', ' ', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
 
 export interface GlideBox {
@@ -53,25 +27,15 @@ function borderBox(element: Element): GlideBox {
   return { left, top, width, height };
 }
 
-/** A row's ornament is positioned in its padding box; inline boxes report no client size. */
 function paddingBox(element: Element): GlideBox {
   const box = borderBox(element);
   if (!(element instanceof HTMLElement) || !element.clientWidth) return box;
   return { left: box.left + element.clientLeft, top: box.top + element.clientTop, width: element.clientWidth, height: element.clientHeight };
 }
 
-/** Rounds float noise (such as sin(π)) to a clean zero so transforms never read `-0.00px`. */
 const px = (value: number) => `${(Math.abs(value) < 0.005 ? 0 : value).toFixed(2)}px`;
 const similar = (a: number, b: number) => a <= b * SIMILAR_SIZE && b <= a * SIMILAR_SIZE;
 
-/**
- * Transform keyframes that carry a box positioned at `to` from `from`'s center:
- * an ease-out approach that runs past the target along the travel direction, a
- * slight sideways bow, and a small stretch along the motion, then a settle.
- * Similar sizes morph; very different rows (a pinned card and a list row) fly
- * at the target size. Sampled once per glide so the compositor only interpolates
- * transforms.
- */
 export function glideKeyframes(from: GlideBox, to: GlideBox): Keyframe[] {
   const fromWidth = similar(from.width, to.width) ? from.width : to.width;
   const fromHeight = similar(from.height, to.height) ? from.height : to.height;
@@ -82,7 +46,6 @@ export function glideKeyframes(from: GlideBox, to: GlideBox): Keyframe[] {
   const uy = distance ? dy / distance : 0;
   const overshoot = Math.min(OVERSHOOT_PX, distance * 0.1);
   const bow = Math.min(BOW_PX, distance * 0.08);
-  // Short hops stay rigid; anything past a row height gets the full give.
   const give = Math.min(1, distance / 32) * STRETCH_PX;
   const frames: Keyframe[] = [];
   for (let i = 0; i <= STEPS; i++) {
@@ -97,7 +60,6 @@ export function glideKeyframes(from: GlideBox, to: GlideBox): Keyframe[] {
     const height = fromHeight + (to.height - fromHeight) * approach + along * (Math.abs(uy) - Math.abs(ux) / 2);
     const cx = -dx * (1 - approach) + ux * overshoot * past - uy * bow * arc;
     const cy = -dy * (1 - approach) + uy * overshoot * past + ux * bow * arc;
-    // The box scales about its top-left corner; shift so the center follows the path.
     const tx = cx + (to.width - width) / 2;
     const ty = cy + (to.height - height) / 2;
     frames.push({
@@ -107,7 +69,6 @@ export function glideKeyframes(from: GlideBox, to: GlideBox): Keyframe[] {
   return frames;
 }
 
-/** Short hops take a little less than the theme's duration; long jumps take all of it. */
 export function glideDuration(glideMs: number, distance: number): number {
   return Math.round(Math.min(glideMs, glideMs * 0.75 + distance * 0.25));
 }
@@ -118,12 +79,10 @@ function motionAllowed(): boolean {
     && window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
 }
 
-/** The vertical span of `row` not hidden by the window or any clipping ancestor. */
 function visibleSpan(row: Element): { top: number; bottom: number } {
   let top = 0;
   let bottom = window.innerHeight;
   for (let node = row.parentElement; node && node !== document.body; node = node.parentElement) {
-    // A clipped axis forces the other to clip too, so overflow-y alone tells.
     if (getComputedStyle(node).overflowY === 'visible') continue;
     const inner = node.getBoundingClientRect().top + node.clientTop;
     top = Math.max(top, inner);
@@ -136,7 +95,6 @@ function inView(box: GlideBox, span: { top: number; bottom: number }): boolean {
   return span.bottom > span.top && box.top < span.bottom && box.top + box.height > span.top;
 }
 
-/** The color the row is heading to; a `transition-colors` row still reports its old color right after the commit. */
 function settledColor(row: Element): string {
   if (typeof row.getAnimations === 'function' && typeof CSSTransition !== 'undefined') {
     for (const animation of row.getAnimations()) {
@@ -148,7 +106,6 @@ function settledColor(row: Element): string {
   return getComputedStyle(row).color;
 }
 
-/** The row's own draw-in or fade ran while hidden; show its final state on landing. */
 function settleRowOrnament(row: Element): void {
   if (typeof row.getAnimations !== 'function' || typeof CSSAnimation === 'undefined') return;
   for (const animation of row.getAnimations({ subtree: true })) {
@@ -156,10 +113,6 @@ function settleRowOrnament(row: Element): void {
   }
 }
 
-/**
- * The row the selection went to. A pinned task selects its card and its list
- * copy; prefer the row the user acted on, then the focused one, then the first.
- */
 function pickRow(rows: Element[], intent: Element | null): Element | undefined {
   const focused = document.activeElement;
   return rows.find(row => intent && (row === intent || row.contains(intent) || intent.contains(row)))
@@ -177,11 +130,9 @@ interface Flight {
 }
 
 function startRowGlide(glideMs: number): () => void {
-  // `before` lists the rows selected at input time, so a row mounted already selected can be told apart.
   const origins = new WeakMap<Element, { box: GlideBox; at: number; intent: Element | null; before: Element[] }>();
   let flight: Flight | null = null;
 
-  /** Positions the clip over the visible list and the glider at the row, by measurement. */
   const place = (clip: HTMLElement, glider: HTMLElement, pane: Element, to: GlideBox, span: { top: number; bottom: number }) => {
     const paneBox = borderBox(pane);
     const current = clip.getBoundingClientRect();
@@ -211,9 +162,6 @@ function startRowGlide(glideMs: number): () => void {
     document.removeEventListener('visibilitychange', land);
   };
 
-  // Opening a task scrolls its message list in the same frame; only scrolling that moves the
-  // pane's rows matters. The overlay follows the row (a list may scroll it into view) and
-  // lands if it leaves view.
   function onScroll(event: Event) {
     if (!flight) return;
     const source = event.target;
@@ -242,11 +190,9 @@ function startRowGlide(glideMs: number): () => void {
     const clip = document.createElement('div');
     clip.setAttribute('aria-hidden', 'true');
     clip.style.cssText = 'position:absolute;left:0;top:0;overflow:hidden;pointer-events:none;z-index:2';
-    // Token-less ornaments draw in `currentColor`; use the color the landing row settles on.
     clip.style.color = settledColor(row);
     const glider = document.createElement('div');
     glider.setAttribute(THEME_DECOR_GLIDER, '');
-    // A row that clips its ornament (rounded cards) clips the overlay the same way.
     if (rowStyle.overflowY !== 'visible') {
       glider.style.overflow = 'hidden';
       glider.style.borderRadius = rowStyle.borderRadius;
@@ -262,7 +208,6 @@ function startRowGlide(glideMs: number): () => void {
     flight = current;
     animation.onfinish = land;
     animation.oncancel = land;
-    // The fallback counts from the first animated frame, so a busy commit cannot cut the glide short.
     Promise.resolve(animation.ready).then(() => {
       if (flight === current) current.timer = window.setTimeout(land, duration + LANDING_GRACE_MS);
     }, () => {});
@@ -271,8 +216,6 @@ function startRowGlide(glideMs: number): () => void {
     document.addEventListener('visibilitychange', land);
   };
 
-  // Measure before the input changes the list: a click may re-sort or unmount the old row,
-  // and a click during a glide continues from where the overlay is.
   const remember = (event: Event) => {
     if (event instanceof KeyboardEvent && (event.isComposing || !NAVIGATION_KEYS.has(event.key))) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -307,8 +250,6 @@ function startRowGlide(glideMs: number): () => void {
       const remembered = origins.get(pane);
       const origin = remembered && now - remembered.at <= ORIGIN_TTL_MS ? remembered : undefined;
       origins.delete(pane);
-      // A row mounted already selected sends no attribute record; only input tells it from rows
-      // that were selected before (another nav entry), which must never become the target.
       const before = origin?.before;
       const candidates = gained.get(pane)
         ?? (before ? [...pane.querySelectorAll(SELECTED)].filter(row => !before.includes(row)) : []);
@@ -338,7 +279,6 @@ function startRowGlide(glideMs: number): () => void {
 
 let active: { glideMs: number; stop: () => void } | null = null;
 
-/** Starts, retunes or stops the glide for the theme being applied. */
 export function setThemeRowGlide(glideMs: number | undefined): void {
   if ((active?.glideMs ?? 0) === (glideMs ?? 0)) return;
   active?.stop();

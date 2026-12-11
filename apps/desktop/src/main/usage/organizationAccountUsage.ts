@@ -5,7 +5,6 @@ import {
   type ClaudeAccountUsageSnapshot,
 } from './organizationAccountUsageCore.js';
 
-/** Model Access is the only quota source; null means unavailable. */
 export async function readOrganizationAccountUsage(): Promise<ClaudeAccountUsageSnapshot | 'unlimited' | null> {
   try {
     const data = await serverApiFetch<unknown>('/api/model-access/quota', {

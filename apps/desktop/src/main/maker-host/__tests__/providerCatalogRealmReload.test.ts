@@ -57,14 +57,11 @@ const h = vi.hoisted(() => ({
   codexModelRefresh: vi.fn<() => Promise<void>>(async () => undefined),
   poolRead: vi.fn<() => Promise<void>>(async () => undefined),
   legacyLoggedIn: new Set<string>(),
-  /** `${kind}:${accountId}` -> provider the account belongs to (placement.ts); absent = built-in. */
   placement: {} as Record<string, string>,
   restoreLegacy: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => false),
   copyAccountOverrides: vi.fn(),
-  /** Providers Cindy created for subscription accounts, and the providers whose accounts were read. */
   created: {} as Record<string, { kind: 'openai' | 'anthropic'; name: string; account: string }>,
   refreshed: new Set<string>(),
-  /** Error that subscription pool reads reject with after recording the read. */
   poolRefreshError: null as Error | null,
   openAiSiblingHealthy: false,
   retainedProviderId: 'openai',
@@ -91,7 +88,6 @@ vi.mock('../../subscription-accounts/store.js', async (importOriginal) => {
 vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../subscription-accounts/placement.js')>();
   const owner = (kind: string, accountId: string) => h.placement[`${kind}:${accountId}`] ?? kind;
-  // A legacy connection is merged while its account belongs to another provider (no created ones here).
   const merged = (providerId: string) => {
     const accountId = h.pool?.legacyCodexAccounts?.[providerId] ?? h.created[providerId]?.account;
     return accountId && owner('openai', accountId) !== providerId
@@ -113,8 +109,6 @@ vi.mock('../../subscription-accounts/placement.js', async (importOriginal) => {
       if (h.placementError) throw h.placementError;
       return h.actualPlacement ? actual.readCreatedSubscriptionProvidersIfReadable() : h.created;
     },
-    // Same-module lexical calls in the actual resolver do not see the fixture's
-    // exported readCreatedSubscriptionProviders replacement above.
     resolveSubscriptionPoolProvider: (id: string | null | undefined) =>
       !h.actualPlacement && id && h.created[id]
         ? { kind: h.created[id].kind, providerId: id, ownAccount: h.created[id].account, created: true }
@@ -125,7 +119,6 @@ vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../subscription-accounts/runtime.js')>();
   return {
     ...actual,
-    // A created provider is connected once its own accounts were read (the built-ins follow the pool).
     hasConnectedSubscriptionPool: (id: string, options?: { includeBoundAccounts?: boolean; includeLastConfirmed?: boolean }) =>
       id === 'openai' && h.retainedProviderId === id && h.retainedOpenAiModels ? h.openAiSiblingHealthy || options?.includeLastConfirmed === true : h.poolConnectionByProvider[id]
       ? h.poolConnectionByProvider[id][options?.includeBoundAccounts ? 'bound' : 'serving']
@@ -134,7 +127,6 @@ vi.mock('../../subscription-accounts/runtime.js', async (importOriginal) => {
         : Boolean(id === 'anthropic' ? h.claudePool && !h.claudePool.disconnected : h.pool && !h.pool.disconnected)),
     hasUnavailableSubscriptionPoolAccount: (id: string) => id === h.retainedProviderId && h.retainedOpenAiModels !== null && !h.cachelessReadSucceeded,
     lastConfirmedSubscriptionModelsAt: (id: string) => id === h.retainedProviderId && h.retainedOpenAiModels ? 123 : undefined,
-    // No real CLI homes here: a read only records which provider was read.
     refreshSubscriptionPool: async (id: string) => {
       await h.poolRead();
       h.refreshed.add(id);
@@ -319,7 +311,6 @@ vi.mock('../model-discovery/anthropic.js', () => ({
   loadAnthropicModelsFromDiskCache: async () => undefined,
   refreshAnthropicModelsFromHttp: async () => undefined,
 }));
-// Host and Desktop share the same asynchronous DB result; no database or credential IO here.
 vi.mock('../customProviderHeaderService.js', () => ({
   createCustomProviderHeaderService: () => ({ listCustomProvidersWithSecureHeaders: () => h.customProviderRead() }),
 }));
@@ -409,10 +400,6 @@ function activeMarker(): string | undefined {
 }
 
 describe('provider catalog realm reload', () => {
-  // G7, unit. Real desktop provider-list wiring: earlier tests held only the Claude
-  // model probe, leaving account/read, Codex model/list and picker preflight uncovered.
-  // A single pending upstream read must leave all concurrent directory readers usable;
-  // draining it must make the next snapshot see the newly discovered models.
   it.each([
     { kind: 'openai', stage: 'account', picker: false },
     { kind: 'openai', stage: 'models', picker: false },
@@ -450,7 +437,6 @@ describe('provider catalog realm reload', () => {
       allowSideEffects: false, waitForDiscovery: true,
       ...(picker ? { picker: { scope: 'available' as const } } : {}),
     }).then(rows => { completed++; return rows; }));
-    // The same confirmed snapshot also keeps trusted warm-page reads fast.
     reads.push(service.listProviders({ allowSideEffects: true }).then(rows => { completed++; return rows; }));
     try {
       await vi.waitFor(() => expect(completed).toBe(66));
@@ -479,9 +465,6 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
-  // G7, unit: a failed account read must not be amplified by guest retries, and an
-  // old owner's completed account read must not start model discovery as the next owner.
-  // Existing realm cases guard catalog downloads, not these chained pool probes.
   it('backs off failed pool reads and retires old-owner discovery before its next phase', async () => {
     const previousOwner = h.owner;
     h.owner = 'g7-backoff';
@@ -519,8 +502,6 @@ describe('provider catalog realm reload', () => {
       h.owner = previousOwner;
     }
   });
-  // Unit: all task/provider consumers share this reader. A pending Claude SDK query
-  // must not hold Codex/API/remote catalog reads; only explicit discovery waits for it.
   it('keeps ordinary provider reads responsive while Claude discovery is pending', async () => {
     h.claudePool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
     let finish!: (value: boolean) => void;
@@ -546,10 +527,6 @@ describe('provider catalog realm reload', () => {
     }
     expect(explicitDone).toBe(true);
   });
-  // Unit regression: a pool-only model passes remote admission but the first
-  // inference request reads the empty default-account catalog and returns 403.
-  // Earlier coverage stops at admission. Exercise the live outbound guard too,
-  // including revoked permission and removed membership, without real CLI state.
   it('uses pooled membership for hosted inference after remote admission', async () => {
     const previous = getActiveCatalog();
     const model = { id: 'pool-inference-only', name: 'Pool inference only', contextWindow: 100_000,
@@ -579,8 +556,6 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
-  // #10405, unit: merging A(a1,a2) into B must not remove a2-only m2 from a saved
-  // schedule's strict route resolver. Picker/guest membership still cannot borrow B's m3.
   it.each(['healthy', 'origin-signed-out', 'bound-paused', 'builtin-signed-out', 'builtin-disconnected'] as const)(
     'keeps a merged provider historical account model available only to full routing (%s)', async state => {
     const previous = getActiveCatalog();
@@ -638,8 +613,6 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
-  // #10405, unit: provider-list models must come from that provider's accounts. The
-  // previous fixtures had just one pool, so copying the global OpenAI union looked correct.
   it('keeps discovered models inside the created or legacy provider that owns the account', async () => {
     const previous = getActiveCatalog();
     const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
@@ -670,7 +643,6 @@ describe('provider catalog realm reload', () => {
       expect(models('openai-sub-a')).toEqual(['model-a']);
       expect(models('openai-sub-b')).toEqual(['model-b']);
       expect(models('legacy-target')).toEqual(['legacy-native', 'model-legacy']);
-      // A normal account placed here can also have a successful cacheless contraction.
       h.retainedProviderId = legacy.id;
       h.cachelessReadSucceeded = true;
       h.retainedOpenAiModels = [model('retained-legacy')];
@@ -718,8 +690,6 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
-  // #10405, unit: a legacy connection whose original login is signed out can still
-  // run with a healthy account merged into it. Listing must refresh that target pool.
   it('refreshes legacy target pools and uses their aggregate connection state', async () => {
     const previous = getActiveCatalog();
     h.pool = { strategy: 'expiring', accounts: ['imported', 'second'].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
@@ -748,8 +718,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // #10405, unit: owner reset and a failed next-owner DB read must remove account-derived
-  // provider names too. Previous owner-reset coverage only injected custom configurations.
   it.each(['owner-reset', 'read-failure'] as const)('clears created subscription providers on %s', async reason => {
     const previous = getActiveCatalog();
     setSubscriptionPoolProviders([{ id: 'owner-a-sub', kind: 'openai', name: 'Owner A account' }]);
@@ -766,9 +734,6 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
-  // PR #11754, unit. Automatic draft and IM routing consume the same provider
-  // rows as the UI. The smallest failing input is one retained model plus a
-  // healthy alternative, including a currently healthy sibling in the same pool.
   it.each([false, true])('keeps retained models out of routing when a sibling is healthy=%s', async siblingHealthy => {
     const previous = getActiveCatalog();
     const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
@@ -821,10 +786,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // Review regression (2026-11-13, subscription-account-pools.md 合并与拿出由用户决定): a created
-  // provider counts as connected from reading its own accounts, but listing providers read only the
-  // built-in pool, so a created GPT provider stayed out of the new-task picker until its settings
-  // page was opened. Real provider list wiring; account reads are stood in by `h.refreshed`.
   it('reads created subscription providers with the built-in one when listing providers', async () => {
     const previous = getActiveCatalog();
     const providerId = 'openai-sub-fixture';
@@ -886,9 +847,6 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
-  // Unit regression: a revoked default login cleared the supplier catalog even
-  // after the pool selected a healthy second account. Existing coverage only
-  // projected legacy connection aliases, not ordinary pool accounts.
   it('keeps healthy pooled membership at guest and Pi startup after default auth invalidation', async () => {
     const previous = getActiveCatalog();
     const model = (id: string): import('@cindy/model-providers').CatalogModel => ({
@@ -905,8 +863,6 @@ describe('provider catalog realm reload', () => {
         expect(guestProviderModelIds(views, 'openai', 'codex')).toContain('healthy-model');
         expect(guestProviderModelIds(views, 'openai', 'codex')).not.toContain('default-only');
       }
-      // #10327 late P1: the picker/guest catalog was pooled but the actual Pi
-      // startup resolver still read the invalid default account. No real CLI/IO.
       h.customProviderRead.mockResolvedValue([]);
       for (const purpose of ['startup', 'live-refresh', 'preview'] as const) {
         const native = await resolvePiNativeProviders({ workingDir: process.cwd(),
@@ -917,7 +873,6 @@ describe('provider catalog realm reload', () => {
           models: expect.arrayContaining([expect.objectContaining({ id: 'chatgpt/healthy-model', wireId: 'healthy-model' })]),
         });
       }
-      // A separately named pool must use only its own account membership.
       setSubscriptionPoolProviders([{ id: 'openai-secondary', kind: 'openai', name: 'Second pool' }]);
       h.poolModelsByProvider = { 'openai-secondary': [model('secondary-only')] };
       const named = await resolvePiNativeProviders({ workingDir: process.cwd(),
@@ -972,9 +927,6 @@ describe('provider catalog realm reload', () => {
     const openai = input.providers.find(provider => provider.id === 'openai')!;
     const model = (id: string) => ({ id, name: id, contextWindow: 100_000, efforts: [], defaultEffort: null });
     openai.models.codex = [model('base-fixture')];
-    // The projection accepts native Codex imports independently of auth.method;
-    // only the canonical OAuth provider applies the legacy-profile filter. This
-    // input exposes a filter-before-projection implementation leaking the alias.
     input.providers.push({ ...openai, id: 'legacy-order-fixture',
       auth: { method: 'apiKey', native: 'codex' },
       models: { codex: [model('gpt-order[1m]'), model('imported-order-fixture')] },
@@ -998,10 +950,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // Test value: main caf1429fc9/a11646d4cb/78efab80b8 changed placement and
-  // historical routing; the old OpenAI-only projection loses placed account models.
-  // Unit: real Desktop binding + Host selectable binding + shared routing core,
-  // with deterministic store ports, no CLI discovery or native homes.
   it.each([false, true])('projects placed, merged, lent and paused accounts with routing=%s', (routing) => {
     const input = structuredClone(getActiveCatalog());
     const openai = input.providers.find(provider => provider.id === 'openai')!;
@@ -1037,7 +985,6 @@ describe('provider catalog realm reload', () => {
       const projected = projectSubscriptionPoolCatalog(input, ports, routing);
       expect(ids(projected, 'openai-created')).toEqual(routing ? ['created-base', 'merged-only', 'paused-only'] : ['created-base', 'merged-only']);
       expect(ids(projected, 'borrower')).toEqual(['borrower-base', 'lent-only']);
-      // Pi startup uses full routing, but the picker still excludes bound-only models.
       expect(ids(host.getRoutingCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only', 'paused-only']);
       expect(ids(host.getSelectableCatalog(), 'openai-created')).toEqual(['created-base', 'merged-only']);
       expect(host.getSelectableCatalog()).toEqual(getDesktopSelectableCatalog());
@@ -1063,7 +1010,6 @@ describe('provider catalog realm reload', () => {
         codexAccountState: () => ({ authenticated: false }) });
       const hostIds = host.getSelectableCatalog().providers.find(p => p.id === 'openai')!.models.codex!.map(m => m.id);
       const desktop = routing ? getDesktopProviderService({ allowSideEffects: false }).listProviders({ catalog: input, snapshotOnly: true }) : null;
-      // The binding's default=false path also uses the discovered account list.
       expect(getDesktopSelectableCatalog().providers.find(p => p.id === 'openai')!.models.codex!.map(m => m.id)).toEqual(['pool-discovered']);
       expect(hostIds).toEqual(['host-snapshot']);
       expect(host.getSelectableCatalog().providers.find(p => p.id === 'openai-discovery-created')!.models.codex!.map(m => m.id)).toEqual(['created-snapshot']);
@@ -1076,9 +1022,6 @@ describe('provider catalog realm reload', () => {
     } finally { read.mockRestore(); h.poolModels = null; h.pool = null; h.created = {}; h.poolConnectionByProvider = {}; }
   });
 
-  // Test value: a created provider must reach the catalog at both production
-  // read boundaries, while unreadable placement and stale reads preserve isolation.
-  // Unit: one unique temp profile, real placement-file reader, no vault/network.
   it('publishes the same placement file through Desktop and Host and preserves unreadable bytes', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-placement-parity-'));
     const previousOwner = h.owner;
@@ -1101,7 +1044,6 @@ describe('provider catalog realm reload', () => {
       await fsp.writeFile(file, '{unreadable-placement');
       publish.mockClear();
       await refreshCustomProvidersIntoCatalog(); await config.list();
-      // Publication preserves the current list; other readers keep default-empty semantics.
       expect(publish).not.toHaveBeenCalled();
       expect(getActiveCatalog().providers.some(p => p.id === 'openai-sub-1234abcd')).toBe(true);
       expect(await fsp.readFile(file, 'utf8')).toBe('{unreadable-placement');
@@ -1119,8 +1061,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // Unit: production remote-use resolver over the real placement file. External edits may
-  // lag by one minute, but repeated checks must not slide that window; two images suffice.
   it('bounds cached remote account membership to one minute after an external replacement', async () => {
     let at = 1_000_000;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => at);
@@ -1139,7 +1079,7 @@ describe('provider catalog realm reload', () => {
       expect(remoteAccessProviderId(provider)).toBe('openai');
       await fsp.writeFile(`${file}.replacement`, image(provider));
       await fsp.rename(`${file}.replacement`, file);
-      expect(accountProviderId('openai', 'default')).toBe('openai'); // Ordinary cached view.
+      expect(accountProviderId('openai', 'default')).toBe('openai');
       expect(remoteAccessProviderId(provider)).toBe('openai');
       at += 59_999;
       expect(remoteAccessProviderId(provider)).toBe('openai');
@@ -1153,8 +1093,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // Unit: real owner-scoped placement file through both launchers. Publication
-  // must distinguish missing/valid-empty from unreadable without sharing old-owner state.
   it.each(['valid-empty', 'missing', 'cold-and-new-owner'] as const)('publishes %s placement consistently in both launchers', async state => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-placement-states-'));
     const previousOwner = h.owner;
@@ -1199,10 +1137,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // 2026-11-18 user decision (subscription-account-pools.md 升级不再自动拆分), unit: the 11-14 split
-  // moved the only usable account out of a built-in provider and broke the provider groups and shares
-  // that named it (2026-11-17 field report). Real catalog refresh + placement file; minimal input:
-  // default + one unplaced account must stay in the built-in provider across refreshes.
   it('keeps an old pooled account in its built-in provider on catalog refresh', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-pooled-account-restore-'));
     const previous = getActiveCatalog();
@@ -1273,11 +1207,6 @@ describe('provider catalog realm reload', () => {
     } finally { publish.mockRestore(); await config.close(); h.owner = previousOwner; h.created = {}; setCustomProviders([]); h.customProviderRead.mockReset(); }
   });
 
-  // A connection merged into OpenAI (since 2026-11-13 only when the user chose it) keeps its model
-  // membership under the canonical supplier through the real loader/view wiring. Regression: the
-  // picker was covered but explicit/lazy full-catalog reads used by scheduled admission dropped
-  // imported-only models and rejected the saved route. Every catalog refresh offers only native
-  // Codex connections to the restore of upgrade-merged accounts (subscription-account-pools.md).
   it('projects merged model membership under OpenAI while retaining compatibility routes', async () => {
     const previous = getActiveCatalog();
     h.pool = { strategy: 'expiring', accounts: [{ id: 'imported', paused: false, limit: 4, weight: 1 }],
@@ -1316,7 +1245,6 @@ describe('provider catalog realm reload', () => {
         expect(() => resolveScheduledModelSelection({ ...selection, model: 'api-fixture' }, views))
           .toThrow('MODEL_SELECTION_UNAVAILABLE');
       }
-      // Projection must not mutate the raw catalog or retain membership after pause/sign-out.
       expect(getActiveCatalog().providers.find(provider => provider.id === 'openai')?.models.codex?.some(model => model.id === selection.model)).not.toBe(true);
       for (const unavailable of ['paused', 'signed-out', 'disconnected'] as const) {
         h.pool.accounts[0].paused = unavailable === 'paused';
@@ -1328,8 +1256,6 @@ describe('provider catalog realm reload', () => {
           expect(() => resolveScheduledModelSelection(selection, views)).toThrow('MODEL_SELECTION_UNAVAILABLE');
         }
       }
-      // Restored to its own connection (the upgrade merge undone): the connection is an ordinary
-      // visible provider again and OpenAI no longer borrows its models or schedules its account.
       h.pool.accounts[0].paused = false;
       h.pool.disconnected = false;
       h.legacyLoggedIn.add('legacy-imported');
@@ -1349,8 +1275,6 @@ describe('provider catalog realm reload', () => {
       setActiveCatalog(previous);
     }
   });
-  // Unit: the real Desktop provider-list projection must distinguish retained historical
-  // membership from current group ownership. Merge/split/remerge the same connection in a temp profile.
   it('projects an extracted API key like a new standalone connection without discarding its membership identity', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-api-standalone-'));
     const previousOwner = h.owner;
@@ -1386,9 +1310,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // Unit: a destination may become a merged native alias after the probe, before
-  // the account-management lock is acquired. Exercise the real canonical writer
-  // with a temporary owner and prove that it cannot place a Key behind the alias.
   it('refuses a stale merged native destination at the canonical membership writer', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-merge-destination-'));
     const previousOwner = h.owner;
@@ -1416,8 +1337,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // Unit: real provider-list wiring must retain channel readiness after hiding a
-  // standalone model, otherwise the user's OFF switch becomes impossible to re-enable.
   it.each(['evaluation', 'rerank'] as const)('keeps hidden %s models manageable but excludes them from calls', async mode => {
     const previous = getActiveCatalog();
     const previousModels = activeCatalogForHostParity.getXdGatewayModels();
@@ -1440,9 +1359,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // #6768 unit regression: a hidden TTS route needs channel readiness in the
-  // actual provider-list wiring before its management switch can be used.
-  // Renderer tests inject that snapshot and could not catch missing Main wiring.
   it('projects admitted hidden speech routes as manageable and clears readiness when their key is removed', async () => {
     const previous = getActiveCatalog();
     const provider = buildUserProvider({ id: 'speech-review', name: 'Speech review', runtimes: {
@@ -1943,14 +1859,12 @@ describe('provider catalog realm reload', () => {
 
     h.endpoint = 'https://model.global.example';
     const globalReload = reloadActiveCatalogForEndpointChange();
-    // Endpoint activation must synchronously remove the CN catalog before any await.
     expect(activeMarker()).not.toBe('catalog-cn-initial');
     expect(h.loads[1]?.source).toMatchObject({
       baseUrl: 'https://model.global.example',
     });
     expect(h.loads[1]?.source.fallbackBaseUrl).toBeUndefined();
 
-    // A quick switch back to CN supersedes the still-pending Global request.
     h.endpoint = 'https://model.cn.example';
     const cnReload = reloadActiveCatalogForEndpointChange();
     h.loads[1]!.resolve(catalogNamed('catalog-global-stale'));
@@ -1977,7 +1891,6 @@ describe('provider catalog realm reload', () => {
     h.endpoint = 'https://model.cn-fallback.example';
     const fallbackReload = reloadActiveCatalogForEndpointChange();
 
-    // The endpoint-switch window uses bundled data, but it cannot advertise Global XD media.
     const waitingXd = getDesktopSelectableCatalog().providers.find(
       (provider) => provider.id === 'xd',
     );
@@ -2042,7 +1955,6 @@ describe('provider catalog realm reload', () => {
         ?.videoModels?.map((model) => model.id),
     ).toEqual(['xai/grok-imagine-video', 'xai/grok-imagine-video-1.5']);
 
-    // Restore the baseline expected by the following realm-race tests.
     h.endpoint = 'https://model.cn.example';
     const reset = reloadActiveCatalogForEndpointChange();
     h.loads.at(-1)!.resolve(catalogNamed('catalog-cn-latest'));
@@ -2371,8 +2283,6 @@ describe('provider catalog realm reload', () => {
     };
 
     try {
-      // 同一时刻仅 ISO 表示不同：Registry 关系仍为 same；完整 Catalog 快照不同则
-      // 原子安装 incoming，但不应误报同 revision 冲突。
       await refreshWith('equivalent-z', '2026-08-02T02:00:00.000Z');
       expect(activeMarker()).toBe('equivalent-z');
       expect(getActiveCatalog().modelRegistry?.updatedAt).toBe('2026-08-02T02:00:00.000Z');
@@ -2401,8 +2311,6 @@ describe('provider catalog realm reload', () => {
       events.push(revision);
     });
     try {
-      // 更高 updatedAt:xai 清单 + registry 单次 swap → 恰 1 次 markChanged(旧实现是
-      // 2 个 setter + wrapper 广播 = 3 次可观测通知,本用例是 3→1 收敛的回归门)。
       const next = structuredClone(catalogNamed('catalog-plane-v3', '2026-07-31T15:00:00.000Z'));
       const refresh = refreshActiveCatalogFromSource();
       await Promise.resolve();
@@ -2410,14 +2318,12 @@ describe('provider catalog realm reload', () => {
       await refresh;
       expect(events).toHaveLength(1);
 
-      // 同 updatedAt 同 digest → 纯 no-op,零 revision 零广播。
       const noop = refreshActiveCatalogFromSource();
       await Promise.resolve();
       h.refreshLoads.at(-1)!.resolve({ catalog: structuredClone(next), source: 'remote' });
       await noop;
       expect(events).toHaveLength(1);
 
-      // 同 updatedAt 异 digest = 非法重发 → 拒收保当前快照,零 revision。
       const mutated = structuredClone(next);
       mutated.modelRegistry!.models = mutated.modelRegistry!.models.slice(1);
       const rejected = refreshActiveCatalogFromSource();
@@ -2493,12 +2399,10 @@ describe('provider catalog realm reload', () => {
     try {
       h.owner = 'outgoing-owner';
       h.imageKeys.set(outgoingHasKey ? h.owner : 'local-owner', 'fixture-image-key');
-      // enterLocalMode invalidates caches before committing the next owner.
       getProviderSecretStore().invalidateCaches();
       expectMode(outgoingHasKey);
       h.owner = 'local-owner';
       const reload = reloadActiveCatalogForEndpointChange();
-      // Correct the projection synchronously, even if background discovery fails.
       expectMode(!outgoingHasKey);
       await reload;
       expectMode(!outgoingHasKey);
@@ -2534,8 +2438,6 @@ describe('provider catalog realm reload', () => {
     }
   });
 
-  // Unit regression for the garbled international Model Studio template name: the existing
-  // non-200 case never emits bytes. Split one UTF-8 character across response events.
   it('preserves catalog names when network chunks split a UTF-8 character', async () => {
     if (!h.catalogIo) {
       const loading = ensureActiveCatalogLoaded();
@@ -2578,13 +2480,6 @@ describe('provider catalog realm reload', () => {
     expect(request.abort).toHaveBeenCalledTimes(1);
   });
 
-  // Unit regression (v0.1.147 Windows log, 2026-11-26): splash check-environment awaits
-  // ensureActiveCatalogLoaded. With a Claude subscription pool, its startup warm-up read
-  // ran while the signed-out → cloud owner boundary committed and threw
-  // `Subscription account owner changed`, so splash showed 环境初始化失败 until Retry.
-  // Earlier cases never let the pool read fail during the first load.
-  // Minimal input: pool present + pool read rejects with the owner-boundary error.
-  // Last in this describe because it restarts the process-wide first load.
   it('finishes the startup catalog load when the Claude pool read hits an owner boundary', async () => {
     __testing.resetStartupCatalogLoad();
     h.claudePool = { strategy: 'expiring', accounts: [{ id: 'second', paused: false, limit: 4, weight: 1 }] };
@@ -2596,7 +2491,6 @@ describe('provider catalog realm reload', () => {
       h.loads.at(-1)!.resolve(BUNDLED_CATALOG);
       await expect(startup).resolves.toBeDefined();
       expect(h.refreshed.has('anthropic')).toBe(true);
-      // Startup is complete: no Retry-driven second load is needed.
       await ensureActiveCatalogLoaded();
       expect(h.loads).toHaveLength(loadsBefore + 1);
     } finally {
@@ -2607,7 +2501,6 @@ describe('provider catalog realm reload', () => {
   });
 });
 
-// Preserve the existing test owner/path contract after storage ports were extracted.
 vi.mock('../../ownerContext.js', () => ({
   activeDataOwnerId: () => h.owner,
   ownerGeneration: () => 0,

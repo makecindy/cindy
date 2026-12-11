@@ -8,7 +8,6 @@ import type {
   InteractionRequest,
 } from '../../types/events.js';
 
-/** In-process receipt on the winning channel decision. App/IPC decisions cannot recreate it. */
 export interface AsyncQuestionChannelReply {
   origin: SendOrigin;
   onDispatching(): (() => void) | undefined;
@@ -53,7 +52,6 @@ function attachmentSubmissionIdentity(attachments?: readonly AskUserQuestionImag
   );
 }
 
-/** Session-owned questions outlive provider turns; each question is independently answerable. */
 export class AsyncUserQuestions {
   private readonly pending = new Map<string, PendingQuestion>();
   private sendTail: Promise<void> = Promise.resolve();
@@ -63,7 +61,6 @@ export class AsyncUserQuestions {
     isActive(generation: number): boolean;
     isLateAnswer(generation: number): boolean;
     resolve(request: InteractionRequest): Promise<InteractionDecision>;
-    /** `text` goes to the model; `displayText` is the same answer as people read it. */
     deliver(
       text: string,
       signal: AbortSignal,
@@ -93,7 +90,6 @@ export class AsyncUserQuestions {
     return { request_id: batchId, questions: receipts, pending_count: this.pending.size };
   }
 
-  /** Admit an explicit UI answer before consuming its card. Failed admission is retryable. */
   async submit(requestId: string, decision: InteractionDecision, channelReply?: AsyncQuestionChannelReply): Promise<boolean> {
     const entry = this.pending.get(requestId);
     if (!entry || entry.abort.signal.aborted || decision.kind !== 'ask_user_question') return false;
@@ -112,7 +108,6 @@ export class AsyncUserQuestions {
       const answers = { ...decision.answers };
       entry.submission = this.sendTail.then(async () => {
         if (entry.abort.signal.aborted) throw new Error('Question was dismissed');
-        // Retry identity must survive a turn ending after an uncertain receipt.
         if (entry.deliveryMessage?.submissionKey !== submissionKey) {
           const autoReviewText = formatAsyncQuestionReplyDisplay([entry.question], answers);
           entry.deliveryMessage = {
@@ -156,7 +151,6 @@ export class AsyncUserQuestions {
     return [...new Set(requestIds)].map((requestId) => {
       const entry = this.pending.get(requestId);
       if (!entry) return { request_id: requestId, status: 'not_pending' as const };
-      // An explicit answer already being admitted wins over model cleanup.
       if (entry.submission || entry.answered || entry.delivered) {
         return { request_id: requestId, status: 'answer_in_flight' as const };
       }

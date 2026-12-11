@@ -1,6 +1,3 @@
-// Unit: production handoff admissions; no live process or input. Regressions
-// cover a call during freeze, disconnect after dispatch, cancellation, and an
-// owner change while draining. Existing HTTP tests cannot distinguish replay.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
@@ -122,8 +119,6 @@ test('same-process reconnect preserves a freeze and cannot admit a different pro
   gate.close();
 });
 
-// Closing an old task must neither wait for a window nor clean a replacement's
-// unrelated native session. Exercise the same dispatch/cleanup gate as tools.
 test('session cleanup stays with its executor across window replacement', async () => {
   const gate = createPlatformClientHandoff({ assertCurrent() {} });
   const calls = [];
@@ -141,8 +136,6 @@ test('session cleanup stays with its executor across window replacement', async 
   gate.close();
 });
 
-// A transport may settle after cancellation. Never accept that late success,
-// even if its executor ignored the abort signal; already sent work is not replayed.
 test('cancelled in-flight calls cannot return a late successful result', async () => {
   const gate = createPlatformClientHandoff({ assertCurrent() {} });
   const abort = new AbortController();
@@ -156,8 +149,6 @@ test('cancelled in-flight calls cannot return a late successful result', async (
   gate.close();
 });
 
-// Cancellation also wins when attach has already woken the waiter but its
-// continuation has not run. Neither event ordering may dispatch stale input.
 for (const wakeFirst of [false, true]) test(`abort wins queued dispatch (wake first: ${wakeFirst})`, async () => {
   const gate = createPlatformClientHandoff({ assertCurrent() {} });
   const abort = new AbortController();

@@ -1,11 +1,3 @@
-/**
- * LanguageSection — Settings 页"显示语言"区块。
- *
- * 语言选项使用单个下拉菜单，避免未来增加语言后设置卡片被横向选项撑开。
- * 文言（及以后其它古典版本）在菜单里只占一项；选中后同一张卡片下方多出一行，
- * 选择字形（简体 / 繁體）与 AI 作答的输出风格。
- */
-
 import { useTranslation } from 'react-i18next';
 import type { ClassicalReplyStyleId } from '@cindy/maker-shared/classical-reply';
 import { classicalStyleOptions, languageSettings } from './LanguageSection.settings-search';
@@ -18,11 +10,8 @@ import { useLocale } from '@/hooks/useLocale';
 import type { LocalePreference } from '@/i18n';
 import { isClassicalLocale, type ClassicalLocale } from '../../../shared/locale';
 
-/** The menu's single entry for the classical editions. */
 const CLASSICAL_OPTION = 'classical';
 type LanguageOption = LocalePreference | typeof CLASSICAL_OPTION;
-
-// 「跟随系统」优先,英语作为第一个显式语言,其余语言按支持列表顺序排列;古典版本合为一项放最后。
 
 export function LanguageSection() {
   const { locale, effectiveLocale, setLocale, classicalStyle, setClassicalStyle } = useLocale();
@@ -37,10 +26,6 @@ export function LanguageSection() {
   );
 }
 
-/**
- * The section body for a given preference. The cloud instance settings page renders it
- * for the instance's language; without a style handler the classical style picker is hidden.
- */
 export function LanguageSectionView({
   locale,
   effectiveLocale,
@@ -53,14 +38,11 @@ export function LanguageSectionView({
 }: {
   locale: LocalePreference;
   effectiveLocale?: string;
-  /** Local saves report whether they persisted; a cloud target reports its own failures. */
   onChange(next: LocalePreference): boolean | void | Promise<boolean | void>;
   classicalStyle?: ClassicalReplyStyleId;
   onClassicalStyleChange?(next: ClassicalReplyStyleId): void;
   disabled?: boolean;
-  /** Languages the target can save; the menu offers only these. */
   locales?: readonly LocalePreference[];
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -79,7 +61,6 @@ export function LanguageSectionView({
       return;
     }
     if (classical) return;
-    // First switch keeps the script the user already reads.
     void saveLanguage(effectiveLocale === 'zh-TW' ? 'zh-Hant-x-lzh' : 'zh-Hans-x-lzh');
   };
 

@@ -20,8 +20,6 @@ function session(id: string, deviceId: string, name: string): MobileHomeSessionL
 }
 
 describe('shared tasks in the mobile Home', () => {
-  // #7237 / unit: real Home scope projection; existing shared
-  // filtering coverage had only one named computer, missing duplicate fallbacks.
   it('distinguishes two unnamed computer scopes while preserving selection IDs', () => {
     const home = buildMobileHomePresentation({ selectedDeviceId: 'host-b', devices: [
       { deviceId: 'host-b', name: 'host-b', canOpen: true },
@@ -150,8 +148,6 @@ describe('shared Home group', () => {
   });
 });
 
-// Shared role identity and filtering run above through the production presentation.
-// Check the production row's accessibility projection rather than crown/layout strings.
 describe('shared role accessibility', () => {
   it.each(['owned', 'joined', undefined] as const)('announces ownership only for role %s', (sharedRole) => {
     const source = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');

@@ -1,7 +1,6 @@
 import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
 import type { RoutingDescriptor } from '@cindy/model-providers';
 
-/** Check image grants and bind JSON/multipart requests to the selected deployment. */
 export function createCodexImageModelRewrite(
   binding: RoutingDescriptor['imageModel'],
   allowsModel?: (model: string) => boolean | Promise<boolean>,

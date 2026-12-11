@@ -1,12 +1,3 @@
-/**
- * In-page host for tab-form Ghost panels, owned exclusively by the Plugin page.
- *
- * Inputs: the installed Ghost whose panel is open plus a close callback.
- * Outputs: the sandboxed panel body beside the catalog; unmounting on route
- * leave is the "面板收束" contract (panels never persist outside the Plugin page).
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { Puzzle, X } from 'lucide-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,12 +9,6 @@ import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
-/**
- * 面板收束(设计定稿):插件小侧边只从插件页进入,同一时刻至多一个,
- * 离开插件页(本组件随路由卸载)即关闭,不在右侧栏页签体系里常驻。
- * 面板体(webview 供片/主题注入/崩溃接管)与停靠形态共用 ghostPanelBody,
- * 沙箱边界零变化。
- */
 export function GhostPagePanelHost({
   ghost,
   onClose,

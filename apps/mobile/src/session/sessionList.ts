@@ -19,7 +19,6 @@ export * from '@cindy/maker-shared/session-list';
 
 type ListTranslator = (key: string, values?: Record<string, string | number>) => string;
 
-/** Status, count and time labels repeat across rows and list rebuilds. */
 export function createSessionListTranslator(): ListTranslator {
   return memoizedTranslation;
 }

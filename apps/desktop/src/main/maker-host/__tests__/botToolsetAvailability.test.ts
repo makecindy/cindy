@@ -31,14 +31,14 @@ describe('Bot toolset provider availability', () => {
     for (const agentKind of ['codex', 'pi'] as const) {
       expect(isBotToolsetProviderAvailable(providers, {
         botId: 'bot-1', agentKind, workingDir: tsDir, toolsetId: 'lsp',
-      })).toBe(false); // The real provider rejects the shared bridge's empty workdir.
+      })).toBe(false);
       expect(isBotToolsetProviderAvailable(providers, {
         botId: 'bot-1', agentKind, workingDir: tsDir, toolsetId: 'memory',
       })).toBe(true);
     }
     vi.stubEnv('LIZI_LSP_DISABLED', '1');
     expect(available('lsp')).toBe(false);
-    expect(available('memory')).toBe(true); // Bot Memory is independent of global Memory.
+    expect(available('memory')).toBe(true);
     expect(available('missing')).toBe(false);
   });
 

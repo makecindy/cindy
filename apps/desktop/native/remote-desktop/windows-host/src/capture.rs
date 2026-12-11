@@ -88,7 +88,6 @@ struct FrameEncoder {
     jpeg_end: usize,
 }
 
-// The memory DC and its selected DIB belong to one bound desktop and monitor.
 struct CaptureSurface {
     target: HDC,
     dib: HBITMAP,
@@ -221,8 +220,6 @@ impl Capture {
         }
         let [x, y, width, height] = self.rect;
         unsafe {
-            // Verify the requested region remains exactly one physical monitor.
-            // A geometry change invalidates capture instead of sampling another screen.
             let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL);
             let mut info: MONITORINFO = mem::zeroed();
             info.cbSize = mem::size_of::<MONITORINFO>() as u32;
@@ -239,9 +236,6 @@ impl Capture {
                 self.clear_cache();
                 self.monitor = monitor;
             }
-            // The negotiated path is also the normal video source. Do not force
-            // it through the legacy 1280px compatibility-preview ceiling.
-            // After a high-detail overflow, later frames reuse the kept edge.
             let (w, h) = scale_size(
                 width,
                 height,
@@ -281,7 +275,6 @@ impl Capture {
                 SRCCOPY | CAPTUREBLT,
             );
             ReleaseDC(ptr::null_mut(), source);
-            // The cursor is not necessarily included in the screen DC.
             let mut cursor: CURSORINFO = mem::zeroed();
             cursor.cbSize = mem::size_of::<CURSORINFO>() as u32;
             if !self.overlay
@@ -313,8 +306,6 @@ impl Capture {
             if GdiFlush() == 0 || ok == 0 {
                 return Err(error());
             }
-            // GDI has finished writing. The selected 32-bit top-down DIB owns this
-            // contiguous allocation until its CaptureSurface is dropped.
             let data = std::slice::from_raw_parts(surface.pixels.as_ptr(), (w * h * 4) as usize);
             self.encoder
                 .update(data, w, h, self.overlay, &mut self.budget)?;

@@ -4,8 +4,6 @@ import { ProviderOpenerContext } from '../../../src/renderer/components/settings
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupCandidate, ModelGroupsConfig, ModelGroupSelection } from '../../../src/shared/modelGroups';
 
-// A busy setup reported from the field (2026-11-28): two other computers of the user's own, shares from two people,
-// a plugin engine that exists in three places, and two routes with the same name. Most sources are not on this computer.
 const provider = (id: string, name: string, agent: 'codex' | 'claude-code', models: [string, string][], extra: Record<string, unknown> = {}) => ({
   id, name, source: 'builtin', agents: [agent], auth: { method: 'api-key' }, connected: true, routing: { [agent]: {} }, remoteInvocationEnabled: true,
   models: { [agent]: models.map(([modelId, modelName], sortOrder) => ({ id: modelId, name: modelName, group: 'g', sortOrder, contextWindow: 400000 })) },
@@ -48,7 +46,6 @@ const USED: Record<string, number | undefined> = { 'mbp:agy': 69, ':openai': 90,
 
 void mountPage({
   host: (ctx) => {
-    // `accounts`: the same setup when this computer's own OpenAI also holds two accounts and its Anthropic holds two.
     const accounts = ctx.data.accounts === true;
     const local = [
       provider('openai', 'OpenAI', 'codex', GPT, accounts ? { subscriptionAccountPool: 'openai', subscriptionAccountKeys: ['a', 'b'] } : {}),

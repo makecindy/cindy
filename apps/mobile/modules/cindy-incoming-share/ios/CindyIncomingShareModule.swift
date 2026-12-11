@@ -1,6 +1,24 @@
 import ExpoModulesCore
+import UIKit
 
 public final class CindyIncomingShareModule: Module {
+  private final class LockOperationLifetime: Sendable {
+    private let lock = NSLock()
+    private nonisolated(unsafe) var expired = false
+
+    func expire() {
+      lock.lock()
+      expired = true
+      lock.unlock()
+    }
+
+    func check() throws {
+      lock.lock()
+      defer { lock.unlock() }
+      if expired { throw POSIXError(.ECANCELED) }
+    }
+  }
+
   private var group: String {
     get throws {
       guard let value = Bundle.main.object(forInfoDictionaryKey: "ExpoShareIntoAppGroupId") as? String
@@ -9,25 +27,40 @@ public final class CindyIncomingShareModule: Module {
     }
   }
 
+  private func withBackgroundLockGuard<T>(
+    wait: Bool, retryTimeoutMs: Int = 0, _ operation: (IncomingShareSlot.Storage) throws -> T
+  ) throws -> T {
+    let group = try self.group
+    let lifetime = LockOperationLifetime()
+    let task = UIApplication.shared.beginBackgroundTask(withName: "CindyIncomingShareLock") {
+      lifetime.expire()
+    }
+    guard task != .invalid else { throw POSIXError(.ECANCELED) }
+    defer { UIApplication.shared.endBackgroundTask(task) }
+    return try IncomingShareSlot.withStorage(
+      group: group, wait: wait, retryTimeoutMs: retryTimeoutMs, checkCancellation: lifetime.check, operation
+    )
+  }
+
   public func definition() -> ModuleDefinition {
     Name("CindyIncomingShare")
     let read = { (wait: Bool) throws -> String? in
-      try IncomingShareSlot.withStorage(group: self.group, wait: wait) { storage in
-        try IncomingShareSlot.read(storage.snapshot()) {
+      try self.withBackgroundLockGuard(wait: wait) { storage in
+        IncomingShareSlot.read(try storage.snapshot()) {
           try storage.clear($0)
         }.flatMap { String(data: $0, encoding: .utf8) }
       }
     }
     let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")
     let clear = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
-      try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+      try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
         try storage.clear(Data(expected.utf8))
       }
     }
     let discard = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
       let bytes = Data(expected.utf8)
       return try IncomingShareSlot.discard(bytes) { expected in
-        try IncomingShareSlot.withStorage(group: self.group, wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+        try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
           try storage.clear(expected)
         }
       }
@@ -35,14 +68,12 @@ public final class CindyIncomingShareModule: Module {
     let completeDiscard = { (expected: String) throws -> Bool in
       let bytes = Data(expected.utf8)
       return try IncomingShareSlot.completeDiscard(bytes) { expected in
-        try IncomingShareSlot.withStorage(group: self.group, wait: true, retryTimeoutMs: 0) { storage in
+        try self.withBackgroundLockGuard(wait: true) { storage in
           guard IncomingShareSlot.isRejected(expected) else { return false }
           return try storage.clear(expected)
         }
       }
     }
-    // Foreground receipt and fallback acknowledgements can wait on the writer off
-    // the JS/UI thread. Synchronous entries remain for atomic fences and old JS bundles.
     Function("readSnapshot") { () throws -> String? in try read(false) }
     AsyncFunction("readSnapshotAsync") { () throws -> String? in try read(true) }
       .runOnQueue(ioQueue)
@@ -50,7 +81,6 @@ public final class CindyIncomingShareModule: Module {
     AsyncFunction("clearSnapshotAsync") { (expected: String) throws -> Bool in try clear(expected, true, 0) }
       .runOnQueue(ioQueue)
     Function("rejectUnreadableSnapshot") { () throws -> Void in
-      // Deliberately independent of self.group / App Group locks and I/O.
       try IncomingShareSlot.rejectUnreadable()
     }
     Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }

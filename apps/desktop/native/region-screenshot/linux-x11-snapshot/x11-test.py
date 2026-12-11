@@ -179,7 +179,6 @@ def main():
         return 2
     binary = sys.argv[1]
 
-    # 1. Verify Wayland rejection before opening X11.
     wayland_env = dict(os.environ, WAYLAND_DISPLAY="wayland-0")
     res = subprocess.run([binary], env=wayland_env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
     assert res.returncode != 0, f"expected non-zero exit under WAYLAND_DISPLAY, got {res.returncode}"
@@ -198,13 +197,6 @@ def main():
     a_wm_type_dock = lib.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_DOCK", 0)
     a_gtk_extents = lib.XInternAtom(dpy, b"_GTK_FRAME_EXTENTS", 0)
 
-    # Create 5 windows:
-    # - back_win: [50, 50, 550, 450], pid=1111 (listens for ButtonPress/Release)
-    # - front_win: [200, 150, 500, 350], pid=2222, with CSD extents [10, 10, 5, 5] -> visible [210, 155, 490, 345]
-    # - overlay_win: [0, 0, 1280, 800], pid=3333 (simulates Cindy overlay)
-    # - hidden_win: [700, 10, 990, 300], _NET_WM_STATE_HIDDEN (must be excluded; placed
-    #   outside back_win because bare Xvfb has no WM to unmap hidden windows)
-    # - dock_win: [0, 0, 1280, 32], _NET_WM_WINDOW_TYPE_DOCK (must be excluded)
     back_win = lib.XCreateSimpleWindow(dpy, root, 50, 50, 500, 400, 0, 0, 0)
     front_win = lib.XCreateSimpleWindow(dpy, root, 200, 150, 300, 200, 0, 0, 0)
     overlay_win = lib.XCreateSimpleWindow(dpy, root, 0, 0, 1280, 800, 0, 0, 0)
@@ -221,12 +213,8 @@ def main():
     set_ulong_prop(lib, dpy, dock_win, a_wm_pid, XA_CARDINAL, [5555])
     set_ulong_prop(lib, dpy, dock_win, a_wm_type, XA_ATOM, [a_wm_type_dock])
 
-    # Map back_win, front_win, hidden_win, dock_win (NOT overlay_win during scroll test so XTest reaches back_win!).
-    # Note: keep overlay_win mapped ONLY for window-at/windows exclusion test, then unmap before XTest scroll
-    # (in real Electron, setIgnoreMouseEvents(true) sets an empty XFixes input shape on the overlay).
     for w in (back_win, front_win, overlay_win, hidden_win, dock_win):
         lib.XMapWindow(dpy, w)
-    # EWMH stacking is bottom-to-top: back -> hidden -> dock -> front -> overlay.
     set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win, overlay_win])
     lib.XSync(dpy, 0)
 
@@ -237,7 +225,6 @@ def main():
         stderr=subprocess.PIPE,
     )
     try:
-        # 2. Test `windows`: front-to-back order, CSD trimming, hidden & dock filtered.
         resp = send_req(proc, {"id": 1, "op": "windows"})
         assert resp["id"] == 1
         wins = resp["windows"]
@@ -245,27 +232,22 @@ def main():
         assert wins[1] == {"hwnd": front_win, "pid": 2222, "rect": [210, 155, 490, 345]}, wins[1]
         assert wins[2] == {"hwnd": back_win, "pid": 1111, "rect": [50, 50, 550, 450]}, wins[2]
 
-        # 3. Test `window-at`: exclusion skips overlay, overlap hits front, non-overlap hits back.
         r2 = send_req(proc, {"id": 2, "op": "window-at", "x": 250, "y": 200, "exclude": [overlay_win]})
         assert r2 == {"id": 2, "hwnd": front_win}, r2
         r3 = send_req(proc, {"id": 3, "op": "window-at", "x": 100, "y": 100, "exclude": [overlay_win]})
         assert r3 == {"id": 3, "hwnd": back_win}, r3
-        # Unexcluded overlay acts as occluder.
         r4 = send_req(proc, {"id": 4, "op": "window-at", "x": 100, "y": 100, "exclude": []})
         assert r4 == {"id": 4, "hwnd": overlay_win}, r4
 
-        # 4. Test `scroll-target`.
         r5 = send_req(proc, {"id": 5, "op": "scroll-target", "x": 100, "y": 100, "exclude": [overlay_win]})
         assert r5 == {"id": 5, "hwnd": back_win, "pid": 1111}, r5
 
-        # Remove overlay window before live XTest wheel test so X server routes button-5 to back_win.
         lib.XDestroyWindow(dpy, overlay_win)
         set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win])
         lib.XWarpPointer(dpy, 0, root, 0, 0, 0, 0, 700, 600)
         lib.XSync(dpy, 0)
         drain_button5(lib, dpy, back_win)
 
-        # 5. Test `scroll` delivery: delta=-80 -> 2 wheel clicks at (100, 100) + pointer restored to (700, 600).
         r6 = send_req(proc, {"id": 6, "op": "scroll", "hwnd": back_win, "pid": 1111, "x": 100, "y": 100, "delta": -80})
         assert r6 == {"id": 6, "ok": True}, r6
         time.sleep(0.05)
@@ -275,7 +257,6 @@ def main():
         px, py = query_pointer(lib, dpy, root)
         assert (px, py) == (700, 600), f"pointer not restored: {(px, py)}"
 
-        # 6. Test `scroll` fail-closed when occluded by front_win, wrong pid, or out-of-bounds delta.
         r7 = send_req(proc, {"id": 7, "op": "scroll", "hwnd": back_win, "pid": 1111, "x": 250, "y": 200, "delta": -40})
         assert r7 == {"id": 7, "ok": False}, r7
         r8 = send_req(proc, {"id": 8, "op": "scroll", "hwnd": back_win, "pid": 9999, "x": 100, "y": 100, "delta": -40})
@@ -287,14 +268,11 @@ def main():
         presses2, _ = drain_button5(lib, dpy, back_win)
         assert presses2 == [], f"rejected scroll must not deliver events, got {presses2}"
 
-        # 7. Test `elements` and unknown op.
         r11 = send_req(proc, {"id": 11, "op": "elements", "hwnd": back_win, "x": 100, "y": 100})
         assert r11 == {"id": 11, "rects": []}, r11
         r12 = send_req(proc, {"id": 12, "op": "unknown-thing"})
         assert r12 == {"id": 12, "error": "unknown-op"}, r12
 
-        # 8. Review (#14401): real X11 input-target check must reject scrolling when
-        # occluded by a Dock or a non-EWMH override-redirect popup menu.
         dock_cover = lib.XCreateSimpleWindow(dpy, root, 60, 60, 120, 120, 0, 0, 0)
         lib.XSelectInput(dpy, dock_cover, ButtonPressMask | ButtonReleaseMask)
         set_ulong_prop(lib, dpy, dock_cover, a_wm_pid, XA_CARDINAL, [7777])
@@ -303,10 +281,8 @@ def main():
         set_ulong_prop(lib, dpy, root, a_stacking, XA_WINDOW, [back_win, hidden_win, dock_win, front_win, dock_cover])
         lib.XSync(dpy, 0)
         try:
-            # Dock must still be excluded from snap candidates.
             r_dock_wins = send_req(proc, {"id": 13, "op": "windows"})
             assert dock_cover not in [w["hwnd"] for w in r_dock_wins["windows"]], r_dock_wins
-            # Dock covering (100, 100) must block scroll-target and scroll with zero wheel events.
             r_dock_st = send_req(proc, {"id": 14, "op": "scroll-target", "x": 100, "y": 100})
             assert r_dock_st == {"id": 14, "ok": False}, r_dock_st
             r_dock_sc = send_req(proc, {"id": 15, "op": "scroll", "hwnd": back_win, "pid": 1111, "x": 100, "y": 100, "delta": -40})
@@ -326,7 +302,6 @@ def main():
         lib.XChangeWindowAttributes(dpy, popup_menu, CWOverrideRedirect, ctypes.byref(swa))
         lib.XSelectInput(dpy, popup_menu, ButtonPressMask | ButtonReleaseMask)
         lib.XMapWindow(dpy, popup_menu)
-        # Deliberately NOT added to _NET_CLIENT_LIST_STACKING (like real menus/popups).
         lib.XSync(dpy, 0)
         try:
             r_pop_wa = send_req(proc, {"id": 16, "op": "window-at", "x": 100, "y": 100})
@@ -343,9 +318,6 @@ def main():
             lib.XDestroyWindow(dpy, popup_menu)
             lib.XSync(dpy, 0)
 
-        # 9. Review (#14401): SSD WM-decorated windows must include WM titlebar & borders
-        # in the snap rect (via _NET_FRAME_EXTENTS or reparented outer frame) while keeping
-        # client XID/PID for identity and restricting scroll to the client area.
         a_net_frame_extents = lib.XInternAtom(dpy, b"_NET_FRAME_EXTENTS", 0)
         behind_ssd = lib.XCreateSimpleWindow(dpy, root, 580, 80, 400, 320, 0, 0, 0)
         set_ulong_prop(lib, dpy, behind_ssd, a_wm_pid, XA_CARDINAL, [8800])
@@ -355,7 +327,6 @@ def main():
         set_ulong_prop(lib, dpy, ssd_client, a_wm_pid, XA_CARDINAL, [8801])
         set_ulong_prop(lib, dpy, ssd_client, a_net_frame_extents, XA_CARDINAL, [4, 4, 30, 4])
 
-        # Second SSD window reparented without _NET_FRAME_EXTENTS (tests outer frame geometry fallback).
         ssd_frame2 = lib.XCreateSimpleWindow(dpy, root, 950, 100, 200, 180, 0, 0, 0)
         ssd_client2 = lib.XCreateSimpleWindow(dpy, ssd_frame2, 2, 24, 196, 154, 0, 0, 0)
         set_ulong_prop(lib, dpy, ssd_client2, a_wm_pid, XA_CARDINAL, [8802])
@@ -372,15 +343,12 @@ def main():
             by_hwnd = {w["hwnd"]: w for w in r_ssd_wins["windows"]}
             assert by_hwnd[ssd_client] == {"hwnd": ssd_client, "pid": 8801, "rect": [600, 100, 920, 360]}, by_hwnd.get(ssd_client)
             assert by_hwnd[ssd_client2] == {"hwnd": ssd_client2, "pid": 8802, "rect": [950, 100, 1150, 280]}, by_hwnd.get(ssd_client2)
-            # Hovering the WM titlebar (700, 112) must snap to ssd_client, NOT behind_ssd.
             r_tb_wa = send_req(proc, {"id": 20, "op": "window-at", "x": 700, "y": 112})
             assert r_tb_wa == {"id": 20, "hwnd": ssd_client}, r_tb_wa
-            # Scrolling on the WM titlebar must fail closed (outside client area).
             r_tb_st = send_req(proc, {"id": 21, "op": "scroll-target", "x": 700, "y": 112})
             assert r_tb_st == {"id": 21, "ok": False}, r_tb_st
             r_tb_sc = send_req(proc, {"id": 22, "op": "scroll", "hwnd": ssd_client, "pid": 8801, "x": 700, "y": 112, "delta": -40})
             assert r_tb_sc == {"id": 22, "ok": False}, r_tb_sc
-            # Scrolling inside the client area (700, 200) must succeed and deliver button-5 to ssd_client.
             r_cl_st = send_req(proc, {"id": 23, "op": "scroll-target", "x": 700, "y": 200})
             assert r_cl_st == {"id": 23, "hwnd": ssd_client, "pid": 8801}, r_cl_st
             drain_button5(lib, dpy, ssd_client)
@@ -394,10 +362,6 @@ def main():
                 lib.XDestroyWindow(dpy, w)
             lib.XSync(dpy, 0)
 
-        # 10. Review (#14401): an excluded overlay is skipped at its own level. Its
-        # dedicated WM frame is skipped as a whole, but a shared container (virtual
-        # root) holding both the overlay and the source client must still reach the
-        # client underneath instead of dropping the whole container.
         shared = lib.XCreateSimpleWindow(dpy, root, 0, 400, 600, 400, 0, 0, 0)
         shared_client = lib.XCreateSimpleWindow(dpy, shared, 50, 50, 300, 250, 0, 0, 0)
         set_ulong_prop(lib, dpy, shared_client, a_wm_pid, XA_CARDINAL, [9901])
@@ -423,9 +387,6 @@ def main():
                 lib.XDestroyWindow(dpy, w)
             lib.XSync(dpy, 0)
 
-        # 11. Review (#14401): two SSD clients inside one virtual root keep their own
-        # decoration frames. Hovering A's titlebar must snap to A; the shared virtual
-        # root must not be treated as both clients' frame.
         vroot = lib.XCreateSimpleWindow(dpy, root, 0, 460, 1280, 340, 0, 0, 0)
         vframe_a = lib.XCreateSimpleWindow(dpy, vroot, 50, 10, 300, 250, 0, 0, 0)
         vclient_a = lib.XCreateSimpleWindow(dpy, vframe_a, 4, 30, 292, 216, 0, 0, 0)

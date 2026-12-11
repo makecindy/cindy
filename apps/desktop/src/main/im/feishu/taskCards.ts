@@ -18,11 +18,9 @@ export interface CardRoute {
   scopeId: string;
   bindingId: string;
   respondent: string;
-  /** Verified by the personal connection or the current official binding. */
   ownerOpenId?: string;
   group: boolean;
   conversation: string;
-  /** Identifies a bound companion even when the task is its canonical session. */
   companion: string | null;
   companionGeneration?: number;
 }
@@ -38,7 +36,6 @@ export interface CardRecord extends CardEntity {
 }
 export interface CardCaller {
   route: CardRoute; requestId: string;
-  /** Present only for an active personal group turn triggered by a non-owner. */
   groupMemberOpenId?: string;
   assertCurrent(): void;
   apply(state: CardRecord, req: FeishuCardRequest, save: () => Promise<void>): Promise<void>;
@@ -47,7 +44,6 @@ export interface CardInput {
   op: 'create' | 'update' | 'stream' | 'close'; operationId: string; cardId?: string; revision?: number;
   card?: FeishuCard; text?: string; expiresAt?: number; streaming?: boolean; audience?: FeishuCardAudience;
 }
-// Transport failures and partial operations must keep their recovery reservation.
 export class CardUpdateRefused extends Error {}
 function definitelyRefused(error: unknown) {
   return error instanceof CardUpdateRefused ||
@@ -150,7 +146,6 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
       started = true;
       await caller.apply(record, req, save);
     } catch (error) {
-      // A rejection of a retry cannot establish what happened to its earlier attempt.
       if (req.op === 'update' && !retrying && (!started || definitelyRefused(error))) {
         delete record.pending;
         await save();
@@ -180,7 +175,8 @@ export function bindFeishuCardInput(fn: DeliverCardInput) {
 type Incoming = Pick<FeishuCardSubmission, 'cardId' | 'action' | 'revision' | 'actorOpenId' | 'submissionId'> & { fields: Record<string, unknown>; formButton?: number };
 type ReceiptOutcome<S extends FeishuCardReceipt['status']> = Pick<Extract<FeishuCardReceipt, { status: S }>, 'status' | 'reason'>;
 export async function receiveTaskCard(event: Incoming, authorized: (row: CardRecord) => boolean,
-  after?: (row: CardRecord, save: () => Promise<void>) => Promise<void>): Promise<ReceiptOutcome<'accepted'> | ReceiptOutcome<'rejected'>> {
+  after?: (row: CardRecord, save: () => Promise<void>) => Promise<void>,
+  movedAway?: (row: CardRecord) => Promise<void>): Promise<ReceiptOutcome<'accepted'> | ReceiptOutcome<'rejected'>> {
   const owner = cardOwner();
   const reject = (reason: ReceiptOutcome<'rejected'>['reason']) => ({ status: 'rejected' as const, reason });
   if (!/^[0-9a-f]{48}$/.test(event.cardId)) return reject('invalid');
@@ -235,9 +231,14 @@ export async function receiveTaskCard(event: Incoming, authorized: (row: CardRec
         { cardId: row.cardId, inputDigest: cardInputDigest(clientId, text) });
     } catch (error) {
       if (error instanceof Error && error.message === 'CARD_HOME_MOVED') {
-        // A verified handoff invalidates this card permanently, even if the companion later returns.
         row.expiresAt = Date.now();
         await save();
+        return reject('revoked');
+      }
+      if (error instanceof Error && error.message.startsWith('TASK_MOVED:')) {
+        row.expiresAt = Date.now();
+        await save();
+        await movedAway?.(row).catch(() => undefined);
         return reject('revoked');
       }
       throw error;
@@ -255,8 +256,6 @@ export async function receiveTaskCard(event: Incoming, authorized: (row: CardRec
   });
 }
 
-// Reopen undelivered personal inputs on reconnect. The hook server owns replay on the official lane.
-// Async directory iteration bounds memory and keeps the main thread available.
 export async function recoverPersonalTaskCards(current: (row: CardRecord) => boolean,
   patch: (row: CardRecord, save: () => Promise<void>) => Promise<void>) {
   const owner = cardOwner();

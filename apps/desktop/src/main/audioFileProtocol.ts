@@ -1,51 +1,5 @@
 import { parseRangeHeader } from './httpRange.js';
 export { parseRangeHeader, type RangeParseResult } from './httpRange.js';
-/**
- * audioFileProtocol.ts
- * ---------------------------------------------------------------------------
- * Registers the `xdt-audio://` custom protocol used by the renderer to play
- * arbitrary local audio files via standard `<audio src>` requests.
- *
- * Why a custom protocol (not file://):
- *   Same as localFileProtocol — the renderer is loaded from http(s)/file://
- *   and chromium blocks cross-scheme `<audio src="file://...">` loads.
- *
- * Why a separate scheme from xdt-file://:
- *   xdt-file:// is image-only by whitelist; mixing audio in would muddy the
- *   "what does this URL render as" mental model and complicate debugging.
- *
- * URL shape: `xdt-audio://local/?path=<percent-encoded-absolute-path>`
- *   - host fixed to `local` so url.host parsing is stable across platforms
- *   - path lives in the query string to dodge Windows-vs-POSIX pathname
- *     normalization weirdness across protocol url parsers
- *
- * Range request handling: chromium <audio> issues `Range: bytes=0-` on first
- * fetch and seeks with subsequent ranges. parseRangeHeader returns a tagged
- * union so the handler can dispatch 206 / 416 / 200 distinctly:
- *   - { kind: 'range', start, end } → 206 with the requested slice
- *   - { kind: 'unsatisfiable' }     → 416 (start >= totalSize, etc.)
- *   - null                          → 200 full body (header absent or malformed)
- *
- * Safety model (mirrors localFileProtocol — no base dir, no escape concept):
- *   1. URL.host MUST be 'local' (else 403)
- *   2. path MUST be absolute (POSIX `/` or Windows drive letter; else 403)
- *   3. extension MUST be in AUDIO_EXT_WHITELIST, case-insensitive (else 415)
- *   4. realpath'd target must NOT fall inside a sensitive directory
- *      (getSensitiveMediaBlocklist, shared with xdt-file / device-link media
- *      fetch; else 403) — realpath runs BEFORE the check so a whitelisted-ext
- *      symlink escaping into a credential/browser-profile dir is caught, and
- *      stat/readFile use the realpath (closes the check→open TOCTOU window)
- *   5. file MUST exist as a regular file (dir / ELOOP / ENOENT → 404)
- *
- * Intentionally diverges from localFileProtocol's `normalize === resolve`
- * anti-`..` check: on absolute paths `..` collapses harmlessly, and the
- * extension whitelist + isFile() check already cover the attack surface.
- *
- * Two-step registration mirrors imageProtocol / localFileProtocol:
- *   1. audioFileSchemePrivilege — collected by bootstrap-electron.ts into the
- *      single registerSchemesAsPrivileged() call (before app.whenReady())
- *   2. registerAudioFileProtocolHandler() — after app.whenReady()
- */
 
 import { protocol, type CustomScheme } from 'electron';
 import * as fs from 'node:fs/promises';
@@ -78,7 +32,6 @@ const MIME_BY_EXT: Record<string, string> = {
 
 const WIN_ABS_RE = /^[A-Za-z]:[\\/]/;
 
-/** Privilege entry for the one-shot registerSchemesAsPrivileged in bootstrap. */
 export const audioFileSchemePrivilege: CustomScheme = {
   scheme: SCHEME,
   privileges: {
@@ -97,9 +50,6 @@ export function registerAudioFileProtocolHandler(): void {
       const url = new URL(request.url);
       if (url.host !== 'local') return new Response(null, { status: 403 });
 
-      // URLSearchParams.get already percent-decodes the value; calling
-      // decodeURIComponent again would corrupt filenames containing a literal
-      // `%` (e.g. `100% done.mp3` → URIError → 500).
       const decodedPath = url.searchParams.get('path');
       if (!decodedPath) return new Response(null, { status: 400 });
 
@@ -113,19 +63,10 @@ export function registerAudioFileProtocolHandler(): void {
         return new Response(null, { status: 415 });
       }
 
-      // Sensitive-directory confinement, same boundary as xdt-file /
-      // device-link media fetch. Literal (lexical) blocklist FIRST — before
-      // realpath — so a sensitive requested path is denied deterministically
-      // even if realpath then fails with EACCES/EPERM.
       if (!isPathAllowedAgainst(resolved, getSensitiveMediaBlocklist())) {
         log.warn(`[xdt-audio] blocked sensitive path: ${resolved}`);
         return new Response(null, { status: 403 });
       }
-      // Then realpath and re-check: catches a symlink escape whose lexical
-      // form looked innocent; serve from the realpath (closes the check→open
-      // TOCTOU window). Inner catch mirrors localFileProtocol so a
-      // missing/broken target (ENOENT/ENOTDIR) → 404 and a permission failure
-      // (EACCES/EPERM) → 403, instead of leaking a 500 via the outer catch.
       let realPath: string;
       try {
         realPath = await fs.realpath(resolved);
@@ -199,7 +140,6 @@ export function registerAudioFileProtocolHandler(): void {
       if (code === 'ENOENT' || code === 'ELOOP') {
         return new Response(null, { status: 404 });
       }
-      // Windows surfaces permission denial as EPERM more often than EACCES.
       if (code === 'EACCES' || code === 'EPERM') {
         return new Response(null, { status: 403 });
       }

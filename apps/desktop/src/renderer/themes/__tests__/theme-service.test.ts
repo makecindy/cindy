@@ -23,9 +23,6 @@ describe('ThemeService native control color scheme', () => {
     expect(document.documentElement.style.colorScheme).toBe('light');
   });
 
-  // PR #10019 / governance §4: old local themes may reference this public ID
-  // from shadow-menu. Existing color-scheme coverage did not test missing aliases.
-  // Minimal unit input: a theme overriding shadow-menu with the legacy variable.
   it.each([defaultLight, defaultDark])('preserves legacy shadow references in $type themes', base => {
     const theme = { ...base, colors: { ...base.colors, 'shadow-menu': 'var(--shadow-chip-raised)' } };
     const expected = base.type === 'light'
@@ -41,13 +38,6 @@ describe('ThemeService native control color scheme', () => {
   });
 });
 
-/**
- * Package decorations reach the page only through the sheet applyTheme writes.
- * New capability, no earlier coverage. Unit, jsdom, real serializer: the rules
- * must stay behind the stable hooks, gate motion on both reduced-motion
- * switches, keep editable text on the palette highlight, and leave nothing
- * behind after switching to a theme without decorations.
- */
 describe('ThemeService package decorations', () => {
   afterEach(() => {
     document.getElementById('theme-vars')?.remove();
@@ -61,8 +51,6 @@ describe('ThemeService package decorations', () => {
     const viewBox: [number, number, number, number] = [0, 0, 40, 40];
     const paths = ['M2 2 L38 2 L38 38 L2 38 Z'];
     themeService.applyTheme({ ...defaultLight, id: 'paper-local', decorations: {
-      // `accent` holds HSL channels, not a color: the art must fall back.
-      // `chat-input-border` is an alias of `border-default` (#d7d7d4 in light).
       row: { hover: { viewBox, paths, placement: 'underline', color: 'accent', revealMs: 120 },
         selected: { viewBox, paths, placement: 'frame', slice: 12, color: 'chat-input-border', fadeMs: 70, fadeFrom: 0.4 } },
       composer: { rest: { viewBox, paths, slice: 12, color: 'chat-input-border' } },
@@ -76,14 +64,12 @@ describe('ThemeService package decorations', () => {
     const selected = rule('[data-theme-decor="row"][data-theme-decor-state="selected"]::after');
     expect(selected).toContain('background-color:var(--chat-input-border)');
     expect(selected).toMatch(/-webkit-mask-box-image:url\("data:image\/svg\+xml,[^"]+"\) 12 \/ 12px stretch/);
-    // Every animation sits behind the system and theme reduced-motion gates.
     const animated = css.split('\n').filter(line => line.includes('animation:'));
     expect(animated).toHaveLength(2);
     for (const line of animated) {
       expect(line.startsWith('@media (prefers-reduced-motion:no-preference){:root:not([data-cindy-reduced-motion="true"]) ')).toBe(true);
     }
     expect(animated[1]).toContain('cindy-decor-row-selected-fade 70ms');
-    // border-image cannot read CSS variables, so the alias chain is resolved into the art.
     for (const composer of [rule('[data-theme-decor="composer"]'), rule('[data-theme-decor="composer"]:focus-within')]) {
       expect(composer).toContain(encodeURIComponent('stroke="#d7d7d4"'));
       expect(composer).toContain(' 12 / 12px / 0px stretch');
@@ -96,8 +82,6 @@ describe('ThemeService package decorations', () => {
     expect(document.getElementById('theme-decorations')?.textContent).toBe('');
   });
 
-  // Palette values come from user and package themes; only a validated color
-  // may be baked into composer art. Minimal hostile input: CSS-breaking values.
   it('never bakes a non-color palette value into composer art', () => {
     const viewBox: [number, number, number, number] = [0, 0, 40, 40];
     themeService.applyTheme({ ...defaultLight, id: 'hostile-local',

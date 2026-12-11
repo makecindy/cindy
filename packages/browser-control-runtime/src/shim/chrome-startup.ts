@@ -2,11 +2,9 @@ import type { ChildProcess } from 'node:child_process';
 
 const STDERR_DRAIN_TIMEOUT_MS = 250;
 
-/** Keep process errors local while startup waits on preferences or CDP. */
 export function monitorChromeStartup(proc: ChildProcess, wrapped = false) {
   const { promise: failure, reject } = Promise.withResolvers<never>();
   let rejectFailure: ((error: Error) => void) | undefined = reject;
-  // A process can fail between waits; never leave that rejection unobserved.
   void failure.catch(() => {});
   const onError = (error: Error) => rejectFailure?.(error);
   const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
@@ -36,8 +34,6 @@ export function monitorChromeStartup(proc: ChildProcess, wrapped = false) {
     },
     async drainStderr() {
       const stderr = proc.stderr;
-      // A spawn ENOENT has no process or diagnostic pipe to wait for.
-      // Live-process errors also must not wait for a future process exit.
       if (
         proc.pid == null || (proc.exitCode == null && proc.signalCode == null) ||
         !stderr || stderr.readableEnded || stderr.destroyed
@@ -81,8 +77,6 @@ export function monitorChromeStartup(proc: ChildProcess, wrapped = false) {
       proc.off('exit', onExit);
       proc.stderr?.off('data', onStderr);
       stderrChunks.length = 0;
-      // Errors from later kill()/IPC failures must not become uncaught errors.
-      // Keep the now-inert error listener only until the process closes.
     },
   };
 }

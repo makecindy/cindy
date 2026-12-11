@@ -5,7 +5,6 @@ import { readDeviceProviderViews } from '../remote-agent/controller/deviceCatalo
 
 export { readRemoteProviderRoute as readImRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 
-/** Automatic routes are resolved only from the execution host's authorized, visible catalog. */
 export async function readImRemoteAutomaticDefaults<T extends ImDefaultSettings>(
   settings: T,
   options: {
@@ -32,7 +31,6 @@ export async function readImRemoteAutomaticDefaults<T extends ImDefaultSettings>
   };
 }
 
-/** 权限档也取执行端能力，发起电脑可能没有安装该引擎。 */
 export async function readImRemotePermissionModes(
   agentDeviceId: string,
   agentKind: AgentKind,

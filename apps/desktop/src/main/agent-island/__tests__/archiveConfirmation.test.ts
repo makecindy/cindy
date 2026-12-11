@@ -18,8 +18,6 @@ vi.mock('../../scheduler-host/index.desktop.js', () => ({ getScheduleStorageIfIn
 vi.mock('../../device-link/index.js', () => ({ remoteInvoke: h.invoke, getSelfDeviceId: h.selfDeviceId }));
 vi.mock('../../localDb/orcaTeamStore.js', () => ({ listWorkersByLead: h.workers }));
 
-// Production archive preflight entry. Existing renderer preflight tests cannot
-// protect a native main-process entry from bypassing dirty/schedule confirmation.
 describe('island archive confirmation (unit)', () => {
   beforeEach(() => {
     h.preview.mockReset().mockResolvedValue({ hasWorktree: false, dirty: false });
@@ -59,14 +57,13 @@ describe('island archive confirmation (unit)', () => {
     expect(h.confirm.mock.calls[0][0].detail).not.toContain('dirtyWorktreeWarning');
   });
 
-  it('archives cleanly for orphan REBASE_HEAD and uses honest warnings for git-operation, timed-out, and check-failed', async () => {
+  it('archives cleanly for orphan REBASE_HEAD and uses honest warnings for git-operation and check-failed', async () => {
     h.preview.mockResolvedValueOnce({ hasWorktree: true, dirty: false, state: 'clean', orphanRebaseHead: true });
     expect(await confirmIslandArchive('s1', null)).toBe(true);
     expect(h.confirm).not.toHaveBeenCalled();
 
     for (const [state, expectedKey] of [
       ['git-operation', 'gitOperationWorktreeWarning'],
-      ['timed-out', 'timedOutWorktreeWarning'],
       ['check-failed', 'unknownWorktreeWarning'],
     ] as const) {
       h.confirm.mockClear();
@@ -76,6 +73,20 @@ describe('island archive confirmation (unit)', () => {
       expect(h.confirm.mock.calls[0][0].detail).toContain(expectedKey);
       expect(h.confirm.mock.calls[0][0].detail).not.toContain('dirtyWorktreeWarning');
     }
+  });
+
+  it('archives a timed-out worktree check without a prompt because recycling snapshots the work', async () => {
+    h.preview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'timed-out' });
+    expect(await confirmIslandArchive('s1', null)).toBe(true);
+    expect(h.confirm).not.toHaveBeenCalled();
+
+    h.preview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, state: 'timed-out' });
+    h.list.mockResolvedValue([{ targetSessionId: 's1', status: 'active', name: 'Nightly' }]);
+    h.confirm.mockResolvedValue({ response: 0 });
+    expect(await confirmIslandArchive('s1', null)).toBe(true);
+    expect(h.confirm).toHaveBeenCalledOnce();
+    expect(h.confirm.mock.calls[0][0].detail).toContain('Nightly');
+    expect(h.confirm.mock.calls[0][0].detail).not.toMatch(/WorktreeWarning/);
   });
 
   it('fails closed as unknown for contradictory dirty+clean, missing dirty, or unrecognized state payloads', async () => {

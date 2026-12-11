@@ -188,8 +188,6 @@ describe('Gateway media billing', () => {
     );
   });
 
-// Unit: token estimates are a fallback; an explicit stable Gateway bill remains authoritative.
-// Existing tests only exercised header billing and could not detect estimate-overrides-actual.
 it('prefers exact Gateway billing over a supplied token estimate', async () => {
   const record = await prepareGatewayMediaBilling({ model: 'example-rerank', estimatedBilling: () => ({ amount: 1, currency: 'USD' }) });
   await record(response({ cost: 0.25 }));

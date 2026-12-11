@@ -1,14 +1,3 @@
-/**
- * 词典对等同步驱动的传输策略。
- *
- * 这一层不碰合并语义(那在 voice-input-core 里),只回答三个问题:什么时候发、
- * 发给谁、收到什么才处理。盯住的边界:
- *  - 关掉同步开关后,桌面 CRDT 通道彻底静默(既不发也不合并);
- *  - 手机只读投影不受「允许被控」限制;开关关闭时只在手机上线或开关切换时
- *    推一次空投影清缓存,本地学习/编辑不再持续推空表;
- *  - 认不出的帧结构直接忽略,坏帧不能污染本机词典。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addManualEntry,
@@ -40,7 +29,6 @@ vi.mock('../VoiceInputDataStore.js', () => ({
 }));
 
 const syncState = { version: 1 as const, records: {}, suppressed: {} };
-/** 让个别用例把状态换成超大对象,验证帧上限把关。 */
 const stateOverride: { value: unknown } = { value: null };
 const defaultMaterializedEntry = {
   id: 'dict-sync-cindy',
@@ -115,7 +103,6 @@ describe('设备平台判定', () => {
     expect(isDesktopPlatform('darwin')).toBe(true);
     expect(isDesktopPlatform('win32')).toBe(true);
     expect(isDesktopPlatform('linux')).toBe(true);
-    // 手机在后台不维持 WebSocket,收不到 push —— 它走主动拉取。
     expect(isDesktopPlatform('ios')).toBe(false);
     expect(isDesktopPlatform('android')).toBe(false);
     expect(isDesktopPlatform(undefined)).toBe(false);
@@ -125,8 +112,6 @@ describe('设备平台判定', () => {
 describe('对端准入判定', () => {
   const desktop = { online: true, platform: 'darwin', revoked: false };
 
-  // Agent-Net App routing: existing tests only excluded mobile platforms. Unit:
-  // the production predicate shared by online, incoming and broadcast paths.
   it.each([undefined, 'cindy', 'cindy-friend', 'other-app'])('only exchanges dictionary state with Cindy (app=%s)', app => {
     expect(shouldExchangeDictionaryWith({ ...desktop, app })).toBe(app === undefined || app === 'cindy');
   });
@@ -141,7 +126,6 @@ describe('对端准入判定', () => {
 
   it('离线设备不发:relay 不暂存离线消息', () => {
     expect(shouldExchangeDictionaryWith({ ...desktop, online: false })).toBe(false);
-    // 离线 + 已撤销也要挡住,不能靠某一个条件兜底。
     expect(shouldExchangeDictionaryWith({ online: false, platform: 'darwin', revoked: true })).toBe(false);
   });
 
@@ -155,8 +139,6 @@ describe('出站', () => {
   it('对端桌面上线时立即单发一次当前状态,并索取回发', () => {
     handleDesktopPeerOnline('peer-1');
     expect(sendState).toHaveBeenCalledTimes(1);
-    // requestReply:对端离线期间本机可能已落后于它,而它合并后若发现自己是超集
-    // 就不会主动回发 —— 必须显式索取,否则要等到它下次编辑或半小时兜底。
     expect(sendState).toHaveBeenCalledWith('peer-1', {
       frameVersion: 1,
       state: syncState,
@@ -177,7 +159,6 @@ describe('出站', () => {
     sendState.mockImplementationOnce(() => {
       throw new Error('relay offline');
     });
-    // 合并引入新信息 → 回发;这里借回发路径触发一次广播语义的失败隔离。
     handleIncomingDictionaryState('peer-1', { frameVersion: 1, state: syncState });
     expect(() => handleDesktopPeerOnline('peer-2')).not.toThrow();
   });
@@ -267,9 +248,6 @@ describe('入站', () => {
 
 describe('回发协商', () => {
   it('对端索取回发时,即使本次合并没有引入新信息也要回', () => {
-    // 场景:A 关掉同步期间 B 学了新词,A 重新打开并广播自己的陈旧状态。B 合并后
-    // 发现自己已是超集(changed=false),若不看 requestReply 就不会回发,A 永远
-    // 追不上 —— 直到 B 下次编辑或半小时兜底。
     mergeRemoteDictionaryState.mockReturnValue(false);
     handleIncomingDictionaryState('peer-1', {
       frameVersion: 1,
@@ -292,8 +270,6 @@ describe('回发协商', () => {
 
 describe('帧大小上限', () => {
   it('状态超过 relay 单帧上限时不发送,并留下明确日志', () => {
-    // relay 拒收超限帧且 sendEnvelope 会抛;不自己把关的话,词典一旦长到越线,
-    // 此后每次广播都抛异常,同步会永久静默停摆。
     const huge: Record<string, unknown> = {};
     const filler = 'x'.repeat(2_000);
     for (let index = 0; index < 2_000; index += 1) huge[`term-${index}`] = filler;
@@ -316,7 +292,6 @@ describe('手机只读投影', () => {
     expect(projection.entries).toEqual([
       { text: 'Cindy', frequency: 2, aliases: [{ text: 'sindy', count: 1 }] },
     ]);
-    // 除了词条、发出时间和版本向量,不该漏出节点 id、化身、墓碑等同步内部结构。
     expect(Object.keys(projection).sort()).toEqual(['entries']);
   });
 
@@ -332,7 +307,6 @@ describe('手机只读投影', () => {
     const second = addManualEntry(first.state, first.clock, { text: 'Orca', nowMs: 9_000 });
     stateOverride.value = second.state;
     const after = readDictionaryProjectionForMobile().stateVector!;
-    // 向量对合并单调:后一份必须包含前一份,否则手机会一直停在旧快照上。
     expect(versionVectorDominates(after, before!)).toBe(true);
     expect(versionVectorDominates(before!, after)).toBe(false);
   });

@@ -83,7 +83,6 @@ it('rejects untrusted local invocations and drops untrusted ipcMain.on events wi
   h.remote = false;
   h.trusted = false;
   expect(() => h.handle.get(MODEL_FAVORITES_GET)!({})).toThrow('untrusted');
-  // 回归：单向 ipcMain.on 收到非可信或销毁期事件时不得抛 uncaughtException，且不产生副作用。
   const untrustedHost = { id: 99, once: vi.fn(), isDestroyed: () => false, send: vi.fn() };
   expect(() => h.on.get(FAVORITE_HOST_READY)!({ sender: untrustedHost })).not.toThrow();
   expect(untrustedHost.once).not.toHaveBeenCalled();
@@ -94,7 +93,6 @@ it('rejects untrusted local invocations and drops untrusted ipcMain.on events wi
     ),
   ).not.toThrow();
   expect(broadcast).not.toHaveBeenCalled();
-  // 未受信任的 reply 不得 settle 在途请求，且不抛错
   h.trusted = true;
   h.remote = true;
   const pendingRead = h.handle.get(MODEL_FAVORITES_GET)!({});
@@ -130,9 +128,6 @@ it.each([true, false])('codes host rejection or malformed reply (rejected=%s)', 
   await checked;
 });
 
-// Plugin /model-preferences (agent.modelPreferences) reuses this bridge instead of a second store:
-// reads ask the same host for recents too, mutations wait for its persisted reply, device-link GET
-// never asks for recents, and a malformed recents reply is not delivered.
 it('serves main-side plugin reads with recents and mutations through the same host', async () => {
   const recent = { providerId: 'account', modelId: 'model', agent: 'codex', effort: 'high' };
   const read = readHostModelPreferences();

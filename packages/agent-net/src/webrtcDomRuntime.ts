@@ -17,11 +17,8 @@ const MAX_BUFFERED_BYTES = 256 * 1024;
 const LOW_WATER_BUFFERED_BYTES = 64 * 1024;
 
 export interface DomAgentNetRtcRuntimeOptions {
-  /** Optional peer-connection traffic observer (e.g. Electron capture process traffic stats). */
   observe?: (pc: RTCPeerConnection) => () => void;
-  /** Optional dynamic ICE loader (e.g. browser calling `/proxy/turn-credentials`). */
   loadIceServers?: () => Promise<readonly AgentNetIceServer[]>;
-  /** Maximum time to wait for full ICE candidate gathering before returning SDP. Default 3_000 ms. */
   gatherTimeoutMs?: number;
 }
 
@@ -55,14 +52,6 @@ async function detectSelectedRoute(pc: RTCPeerConnection): Promise<AgentNetRtcRo
   }
 }
 
-/**
- * Shared DOM `RTCPeerConnection` datagram runtime for both browsers (`runcindy.com`)
- * and Electron's isolated data-only capture process.
- *
- * Uses an unordered, unreliable binary RTCDataChannel (`{ ordered: false, maxRetransmits: 0 }`)
- * so Agent-Net's own reliable UDP core handles retransmissions and congestion control without
- * SCTP head-of-line blocking.
- */
 export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOptions = {}): AgentNetRtcRuntime {
   const gatherTimeoutMs = options.gatherTimeoutMs ?? DEFAULT_GATHER_TIMEOUT_MS;
   return {
@@ -84,11 +73,11 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
           clearTimeout(disconnectTimer);
           disconnectTimer = undefined;
         }
-        try { detachIceListener?.(); } catch { /* ignore */ }
+        try { detachIceListener?.(); } catch { }
         detachIceListener = undefined;
-        try { dc?.close(); } catch { /* ignore */ }
+        try { dc?.close(); } catch { }
         dc = undefined;
-        try { closePeer ? closePeer() : pc?.close(); } catch { /* ignore */ }
+        try { closePeer ? closePeer() : pc?.close(); } catch { }
         pc = undefined;
         closePeer = undefined;
         events.closed(reason);
@@ -102,7 +91,7 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
           channel.ordered ||
           channel.maxRetransmits !== 0
         ) {
-          try { channel.close(); } catch { /* ignore */ }
+          try { channel.close(); } catch { }
           return;
         }
         dc = channel;
@@ -119,7 +108,6 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
             if (closed || dc !== channel) return;
             lastRoute = route;
             events.open({ route });
-            // Observe mid-session ICE candidate-pair changes (e.g. direct <-> TURN) without renegotiating.
             const iceTransport = (peer as { sctp?: { transport?: { iceTransport?: EventTarget } } })
               .sctp?.transport?.iceTransport;
             if (iceTransport && typeof iceTransport.addEventListener === 'function') {

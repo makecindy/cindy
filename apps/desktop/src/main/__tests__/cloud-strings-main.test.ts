@@ -6,7 +6,6 @@ import enCommon from '../../renderer/i18n/locales/en/common.json';
 import enCloud from '../../renderer/i18n/locales/en/cloud.json';
 import zhCNCloud from '../../renderer/i18n/locales/zh-CN/cloud.json';
 
-// Native surfaces (the cloud sign-in window's title) read cloud copy in the main process.
 describe('main-process cloud strings', () => {
   const i18n = createMainI18n(() => ['en']);
   const key = 'cloudSettings.onboarding.initialize';

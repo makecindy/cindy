@@ -1,13 +1,3 @@
-/**
- * useCloudComputers —— 「我的设备」云主机状态读取、受控轮询与操作编排。
- * ---------------------------------------------------------------------------
- * - 仅在组织账号登录时按需拉取一次 `/api/model-access/personal/cloud-computer/requests`。
- * - 静默不轮询：仅当有云主机处于开机/关机/重启/开通/重装/删除过渡态，或存在未过期的
- *   reconnect 窗口，且当前窗口可见时，才每 10 秒轮询一次。
- * - 按账号与 dataOwnerGeneration 隔离结果，切换账号 / 登出后绝不残留旧数据。
- * - 幂等电源操作：同一 `(computerId, action, revision)` 在 revision 变更前复用同一个 operationId。
- */
-
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useOptionalAuthUser, useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import {
@@ -16,6 +6,7 @@ import {
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { extractIpcError } from '@/utils/ipcError';
 import { recordKnownCloudDeviceIds } from '@/features/remote-device/deviceIconStore';
 import {
   hasActiveReconnectWindow,
@@ -34,8 +25,6 @@ interface CachedCloudComputers {
   maxComputers: number;
 }
 
-// 按 deviceLink bridge 引用与账号归属隔离的云主机缓存（stale-while-revalidate），
-// 避免弹窗开关（Dialog.Portal 卸载重建）或弹窗↔设置页切换时云主机卡片先闪空再重拉。
 let cloudComputersCacheByApi = new WeakMap<object, CachedCloudComputers>();
 subscribeDataOwnerGeneration(() => {
   cloudComputersCacheByApi = new WeakMap<object, CachedCloudComputers>();
@@ -54,13 +43,15 @@ function writeCloudComputersCache(api: object, entry: CachedCloudComputers): voi
 
 type PendingPower = { action: CloudComputerPowerAction; revision: number; afterRead: number };
 
+type CloudComputerWriteError = 'ACCOUNT_REAUTH_REQUIRED' | 'PRECONDITION_FAILED' | 'PERMISSION_DENIED' | 'RESULT_UNKNOWN' | 'FAILED';
+
 export type CloudComputerPowerOutcome =
   | { ok: true }
-  | { ok: false; code: 'STATE_CHANGED' | 'PERMISSION_DENIED' | 'FAILED' };
+  | { ok: false; code: 'STATE_CHANGED' | CloudComputerWriteError };
 
 export type CloudComputerReconnectOutcome =
   | { ok: true; expiresAt: string }
-  | { ok: false; code: 'UNAVAILABLE' | 'PERMISSION_DENIED' | 'FAILED' };
+  | { ok: false; code: 'UNAVAILABLE' | CloudComputerWriteError };
 
 export interface UseCloudComputersState {
   supported: boolean;
@@ -78,11 +69,19 @@ export interface UseCloudComputersState {
   requestReconnect: (machine: CloudComputerMachine) => Promise<CloudComputerReconnectOutcome>;
 }
 
-function classifyError(error: unknown): 'STATE_CHANGED' | 'PERMISSION_DENIED' | 'FAILED' {
-  const message = error instanceof Error ? error.message : String(error);
-  if (message.includes('[PRECONDITION_FAILED]')) return 'STATE_CHANGED';
-  if (message.includes('[PERMISSION_DENIED]')) return 'PERMISSION_DENIED';
-  return 'FAILED';
+function classifyError(error: unknown): 'STATE_CHANGED' | CloudComputerWriteError {
+  const code = extractIpcError(error)?.code;
+  switch (code) {
+    case 'CLOUD_COMPUTER_STATE_CHANGED':
+      return 'STATE_CHANGED';
+    case 'ACCOUNT_REAUTH_REQUIRED':
+    case 'PRECONDITION_FAILED':
+    case 'PERMISSION_DENIED':
+    case 'RESULT_UNKNOWN':
+      return code;
+    default:
+      return 'FAILED';
+  }
 }
 
 function createOperationId(): string {
@@ -272,7 +271,6 @@ export function useCloudComputers(options: {
     );
   }, [currentMachines, pendingPower]);
 
-  // Trigger an immediate refresh when a reconnecting machine comes back online on Device Link.
   useEffect(() => {
     const nextOnline = onlineDeviceIds ?? new Set<string>();
     const prevOnline = prevOnlineRef.current;
@@ -291,7 +289,6 @@ export function useCloudComputers(options: {
     }
   }, [currentMachines, onlineDeviceIds, refresh]);
 
-  // Controlled polling: 0 timers when idle or hidden.
   useEffect(() => {
     if (!member || !org || !needsPolling) return;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -358,7 +355,10 @@ export function useCloudComputers(options: {
         return { ok: true };
       } catch (error) {
         const code = classifyError(error);
-        if (code === 'STATE_CHANGED') {
+        if (code === 'RESULT_UNKNOWN' && ownerRef.current === targetOwner) {
+          void refresh(true);
+        }
+        if (code === 'STATE_CHANGED' && ownerRef.current === targetOwner) {
           operationIdsRef.current.delete(opKey);
           void refresh();
         }
@@ -400,10 +400,13 @@ export function useCloudComputers(options: {
       } catch (error) {
         const code = classifyError(error);
         if (code === 'STATE_CHANGED') {
-          void refresh();
+          if (ownerRef.current === targetOwner) void refresh();
           return { ok: false, code: 'UNAVAILABLE' };
         }
-        return { ok: false, code: code === 'PERMISSION_DENIED' ? 'PERMISSION_DENIED' : 'FAILED' };
+        if (code === 'RESULT_UNKNOWN' && ownerRef.current === targetOwner) {
+          void refresh(true);
+        }
+        return { ok: false, code };
       }
     },
     [refresh],

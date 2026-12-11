@@ -78,7 +78,6 @@ function gitSafetyWire(): GitSafetyWire {
   };
 }
 
-/** Registry family `maker-core-settings`. */
 export function makerCoreSettingsIpcBindings(deps: MakerCoreSettingsDeps): Record<string, HostIpcBinding> {
   const fallbackStore = createSessionRuntimeFallbackSettingsFile(deps.getUserDataDir);
   const retryStore = createSilentEncryptedRetryStore({ getUserDataDir: deps.getUserDataDir });

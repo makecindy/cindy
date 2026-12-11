@@ -7,6 +7,9 @@ import type { MakerSessionCreateOpts } from '../../../desktop/src/main/maker-ipc
 import type { BotProfileRuntimeDeps, BotProfileRuntimeSnapshot } from '../../../desktop/src/main/maker-ipc/botProfileRuntime.js';
 import { hydrateBotProfileRuntime, markBotProfileRuntimeApplied, markBotProfileRuntimeFailed } from '../../../desktop/src/main/maker-ipc/botProfileRuntime.js';
 import { ensureBotContentDirs, botProfileDir, readBotProfileFolder } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { readBotCoreMemorySummary, readBotWorkspaceRules } from '../../../desktop/src/main/maker-ipc/botProjectMemory.js';
+import { readGroupBotSettingsEntry } from '../../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
+import { readBotProjectMode } from '../../../desktop/src/shared/botProjectMode.js';
 import { collectBotOwnSkillMounts } from '../../../desktop/src/main/maker-ipc/botSkillService.js';
 import { prepareBotWorkspaceRuntime } from '../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
 import { readBotLinkedProjects } from '../../../desktop/src/main/maker-ipc/botLinkedProjectStoreCore.js';
@@ -63,9 +66,22 @@ export function createHostCompanionStart(ports: {
     async readProfileFolder({ botId }) {
       const root = ownerScopedUserDataPath();
       const folder = await readBotProfileFolder(root, botId);
-      return { homeDir: botProfileDir(root, botId), contentWritableDirs: await ensureBotContentDirs(root, botId),
-        systemPromptOverride: folder.systemPromptOverride };
+      const projectMode = readBotProjectMode(folder.config);
+      const [contentWritableDirs, workspaceRules, coreMemorySummary] = await Promise.all([
+        ensureBotContentDirs(root, botId),
+        readBotWorkspaceRules(root, botId),
+        readBotCoreMemorySummary(root, botId, projectMode),
+      ]);
+      return {
+        homeDir: botProfileDir(root, botId),
+        contentWritableDirs,
+        systemPromptOverride: folder.systemPromptOverride,
+        workspaceRules,
+        coreMemorySummary,
+      };
     },
+    readGroupBotSettings: ({ groupId, botId }) =>
+      readGroupBotSettingsEntry(groupId, botId, ownerScopedUserDataPath()).settings,
     async listLinkedProjectDirs({ botId }) {
       const linked = await readBotLinkedProjects(ownerScopedUserDataPath(), botId);
       const directories = await Promise.all(linked.filter(project => !project.deviceId).map(async project =>
@@ -95,8 +111,6 @@ export function createHostCompanionStart(ports: {
     };
     check();
     opts.id ??= id;
-    // Group input already holds the server lease. A home move fences new claims,
-    // while a leased turn keeps running under its original account and epoch.
     if (!groupAccess) await ports.reconcile(botId!, check);
     check();
     await prepareBotWorkspaceRuntime(opts as MakerSessionCreateOpts);

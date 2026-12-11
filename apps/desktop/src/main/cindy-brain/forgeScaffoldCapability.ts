@@ -6,13 +6,6 @@ import type {
   ForgeScaffoldWriteResult,
 } from './forge.js';
 
-/**
- * Consume a scaffold request from a utility process whose cwd is the already
- * validated parent directory. Relative mkdir/write/rename/rm operations then
- * stay bound to that directory even if an attacker swaps the path name after
- * the main process check. The worker also rechecks the parent identity before
- * and after consuming the request.
- */
 export function writeForgeScaffoldWithStableParent(
   request: ForgeScaffoldWriteRequest,
 ): Promise<ForgeScaffoldWriteResult> {
@@ -46,9 +39,6 @@ export function writeForgeScaffoldWithStableParent(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      // The worker is single-request by design. Always terminate it after a
-      // result (including TARGET_EXISTS and INTERNAL) so repeated forge calls
-      // cannot accumulate resident utility processes.
       child.kill();
       resolve(result);
     };

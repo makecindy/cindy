@@ -1,4 +1,3 @@
-/** ChatGPT Desktop 注册的受限协议入口；不得由 renderer 传入自定义 deep link。 */
 export const CHATGPT_APP_URL = 'codex://';
 
 type OpenChatGPTAppDeps<TEvent> = {
@@ -17,7 +16,6 @@ export async function openChatGPTApp(
   }
 }
 
-/** IPC 业务体：先验证 Cindy 顶层 Renderer，再执行固定协议副作用。 */
 export async function handleOpenChatGPTApp<TEvent>(
   event: TEvent,
   deps: OpenChatGPTAppDeps<TEvent>,

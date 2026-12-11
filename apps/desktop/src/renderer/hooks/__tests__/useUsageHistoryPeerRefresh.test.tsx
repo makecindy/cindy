@@ -126,8 +126,6 @@ describe('useUsageHistory peer refresh', () => {
   });
 });
 
-// L340 renderer tier: a window left at the prior generation must ignore the
-// actual usage subscription, including while the same account's new window updates.
 it('only the window at the settled generation refreshes on the turn receipt', async () => {
   const { setDataOwnerGeneration } = await import('../../contexts/dataOwnerGeneration');
   let notify: ((snapshot: unknown, owner?: unknown) => void) | undefined;
@@ -156,8 +154,6 @@ it('only the window at the settled generation refreshes on the turn receipt', as
   }
 });
 
-// Renderer tier: the first push can precede the AuthProvider commit in this window.
-// On the actual hook's generation update, pull the missed view once without polling.
 it('reads today and history when a window catches up with an earlier stamped push', async () => {
   const auth = await import('@/contexts/AuthContext');
   const { setDataOwnerGeneration } = await import('@/contexts/dataOwnerGeneration');

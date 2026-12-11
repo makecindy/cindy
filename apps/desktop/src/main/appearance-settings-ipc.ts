@@ -72,16 +72,10 @@ let registered = false;
 export function registerAppearanceSettingsIpc(): void {
   if (registered) return;
   registered = true;
-  // The saved scale can survive while the native window displays a different
-  // zoom (#7486). Restore it on activation without rewriting the preference or
-  // repeatedly applying an already matching scale. Only app-content windows
-  // participate; embedded webpages and utility windows keep their own zoom.
   app.on('browser-window-focus', function restoreFocusedWindowZoom(_event, win) {
     restoreWindowZoom(win);
   });
 
-  // Must be registered before BrowserWindow creation: preload reads this on
-  // the first synchronous bootstrap frame.
   ipcMain.on('appearance-settings:get-sync', (event) => {
     event.returnValue = isTrustedAppearanceSettingsReadEvent(event)
       ? appearanceForWindow(readAppearanceSettings(), BrowserWindow.fromWebContents(event.sender))
@@ -103,7 +97,6 @@ export function registerAppearanceSettingsIpc(): void {
     return readSelectedPluginFont(role);
   });
 
-  // One clock in the main process, shared by all app windows.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const schedule = () => {
     clearTimeout(timer);
@@ -138,7 +131,6 @@ export function registerAppearanceSettingsIpc(): void {
     }
   });
 
-  // Local Desktop appearance only: no remote allowlist and no renderer-supplied path.
   ipcMain.handle('appearance-settings:ensure-wallpaper-video', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
     const { ensureWallpaperVideo } = await import('./wallpaper-video.js');
@@ -217,7 +209,6 @@ export function registerAppearanceSettingsIpc(): void {
     return settings;
   });
 
-  // Per-buddy wallpapers: trusted app-content windows only; utility windows never see custom media URLs.
   ipcMain.on('companion-wallpapers:get-sync', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     event.returnValue =
@@ -315,13 +306,6 @@ export function applyAppearanceToWindows(settings = readAppearanceSettings()): v
   }
 }
 
-/**
- * Re-asserts the persisted window zoom only when the live zoom has drifted.
- *
- * Chromium persists a zoom level per URL. A window that navigates to a URL with
- * a stale record silently keeps that record instead of the saved preference
- * (#7486). Callers invoke this at points where Chromium can override the zoom.
- */
 export function restoreWindowZoom(win: BrowserWindow): void {
   if (!isAppContentWindow(win) || win.webContents.isDestroyed()) return;
   const settings = readAppearanceSettings();
@@ -330,15 +314,6 @@ export function restoreWindowZoom(win: BrowserWindow): void {
   }
 }
 
-/**
- * Keeps the persisted zoom across in-page navigations.
- *
- * The renderer routes conversations through the URL hash, so `did-finish-load`
- * never fires when the user switches pages. Chromium then restores whatever
- * zoom level it recorded for the new URL, which makes the window shrink or grow
- * until the next full load. Re-assert the preference on every in-page
- * navigation so the saved scale wins.
- */
 export function installWindowZoomRestoration(win: BrowserWindow): void {
   win.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
     if (!isMainFrame || win.isDestroyed() || win.webContents.isDestroyed()) return;
@@ -359,7 +334,6 @@ export async function updatePersistedWindowZoom(delta: number | null): Promise<A
   return settings;
 }
 
-// A font/theme reader is not a grant to the client's custom media capability.
 function appearanceForWindow(
   settings: AppearanceSettings,
   win: BrowserWindow | null,
@@ -379,7 +353,6 @@ function broadcast(settings: AppearanceSettings): void {
     try {
       win.webContents.send(APPEARANCE_SETTINGS_CHANGED_CHANNEL, appearanceForWindow(settings, win));
     } catch {
-      // A window may be torn down between enumeration and send.
     }
   }
 }
@@ -529,8 +502,6 @@ function parseNumber(
     throwIpcError('INVALID_PARAMS', `${name} must be a finite number`);
   }
   if (value < limits.min || value > limits.max) {
-    // Main owns clamping: accepting out-of-range values keeps the IPC stable
-    // for sliders and keyboard controls without allowing invalid disk state.
     return clamp(value);
   }
   return clamp(value);
@@ -542,7 +513,6 @@ export function broadcastCompanionWallpapers(map: CompanionWallpaperMap): void {
     try {
       win.webContents.send(COMPANION_WALLPAPERS_CHANGED_CHANNEL, map);
     } catch {
-      // A window may be torn down between enumeration and send.
     }
   }
 }
@@ -628,14 +598,12 @@ function parseCompanionWallpaperPatch(rawPatch: unknown): CompanionWallpaperPatc
 
 export const __testing = { parsePatch, parseCompanionWallpaperPatch };
 
-/** Plugin settings use the same profile owner and existing window broadcast. */
 export function publishAppearanceFromOwner(settings: AppearanceSettings): void {
   applyAppearanceToWindows(settings);
   applyDockIcon(settings);
   broadcast(settings);
 }
 
-/** Refresh only a package projection already requested by the renderer. */
 export function refreshAppearanceTheme(): Promise<AppearanceSettings> | undefined {
   const preparation = appearanceService.refresh();
   if (!preparation) return undefined;
@@ -646,7 +614,6 @@ export function refreshAppearanceTheme(): Promise<AppearanceSettings> | undefine
   });
 }
 
-/** UI and Agent edits share validation, persistence, live windows and broadcasts. */
 export async function updateAppearanceFromSettings(rawPatch: unknown, options?: { ifRevision?: unknown; assertCurrent?(): void }) {
   const patch = parsePatch(rawPatch);
   const settings = options ? await updateAppearanceSettingsAtomic(() => {
