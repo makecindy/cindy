@@ -36,6 +36,100 @@ const childrenOf = (config: ModelGroupsConfig, parentId: string) => config.route
 const sources = (candidates: readonly ModelGroupCandidate[]) => candidates.map((item) => `${item.providerId}:${item.model}`);
 
 describe('provider routes', () => {
+  it.each([false, true])('merges all channels of matching models without duplicating engines (automatic: %s)', (automatic) => {
+    const relay = view('relay', 'Relay', 'codex', [
+      'codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol',
+      'codex-only/gpt-6-astra', 'coding/gpt-6-astra',
+    ], { source: 'user', logoKind: 'openai', subscriptionAccountKeys: ['relay-account'] });
+    relay.models.pi = relay.models.codex;
+    relay.agents.push('pi');
+    relay.routing.pi = {} as ProviderView['routing']['pi'];
+    const backup = view('backup', 'Backup', 'codex', [
+      'primary/gpt-6.1-sol', 'reserve/gpt-6.1-sol',
+      'primary/gpt-6-astra', 'reserve/gpt-6-astra',
+    ], { source: 'user', logoKind: 'openai', subscriptionAccountKeys: ['backup-account'] });
+    for (const provider of [relay, backup]) {
+      for (const model of provider.models.codex ?? []) model.name = model.id;
+    }
+    const stored: ModelGroupsConfig = automatic ? { routes: [] } : {
+      routes: [], sourceRoutes: [{ id: 'relay-coding', name: 'Relay Coding', strategy: 'order',
+        sources: [{ providerId: relay.id }, { providerId: backup.id }] }],
+    };
+    const config = effective(stored, [relay, backup]);
+    const children = childrenOf(config, automatic ? 'auto:openai' : 'relay-coding');
+    expect(children).toHaveLength(2);
+    for (const model of ['gpt-6.1-sol', 'gpt-6-astra']) {
+      const child = children.find((route) => route.parent?.model === model)!;
+      expect(sources(child.candidates)).toEqual([
+        `relay:codex-only/${model}`, `relay:coding/${model}`,
+        `backup:primary/${model}`, `backup:reserve/${model}`,
+      ]);
+      expect(child.name).toBe(model);
+      expect(child.candidates.every((candidate) => candidate.agentKind === 'codex')).toBe(true);
+      expect(new Set(child.candidates.map(modelGroupCandidateKey)).size).toBe(4);
+    }
+  });
+
+  it('resolves an available channel on the same provider without changing the merged model identity', async () => {
+    const relay = view('relay', 'Relay', 'codex', ['codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol'], { source: 'user' });
+    const stored: ModelGroupsConfig = { routes: [], sourceRoutes: [{
+      id: 'relay-coding', name: 'Relay Coding', strategy: 'order', sources: [{ providerId: relay.id }],
+    }] };
+    const config = effective(stored, [relay]);
+    const child = childrenOf(config, 'relay-coding')[0];
+    const withoutUnsupported = effectiveModelGroupsConfig(stored, {
+      views: [relay], agents: AGENTS, available: (candidate) => candidate.model.startsWith('coding/'),
+    });
+    expect(childrenOf(withoutUnsupported, 'relay-coding')[0].id).toBe(child.id);
+    expect(sources(childrenOf(withoutUnsupported, 'relay-coding')[0].candidates)).toEqual(['relay:coding/gpt-6.1-sol']);
+    const resolver = createModelGroupResolver({
+      config: () => config, views: async () => [relay], agents: () => AGENTS,
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      localCandidateAvailable: (_provider, _agent, model) => model.startsWith('coding/'),
+      scope: () => 'test', now: () => 0,
+    });
+    await expect(resolver.resolve({ selection: { type: 'route', id: child.id }, dryRun: true })).resolves.toMatchObject({
+      outcome: 'routed', route: { providerId: 'relay', model: 'coding/gpt-6.1-sol', agentKind: 'codex' },
+      trace: [
+        { model: 'codex-only/gpt-6.1-sol', state: 'skipped', why: 'unavailable' },
+        { model: 'coding/gpt-6.1-sol', state: 'picked' },
+      ],
+    });
+  });
+
+  it('keeps an additional remote channel while deduplicating the same account and exact wire model', () => {
+    const local = view('openai', 'OpenAI', 'codex', ['coding/gpt-6.1-sol'], { subscriptionAccountKeys: ['same-account'] });
+    const remote = view('openai', 'OpenAI', 'codex', ['codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol'], { subscriptionAccountKeys: ['same-account'] });
+    const config = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [local], agents: AGENTS, available: () => true, remote: new Map([['laptop', [remote]]]),
+    });
+    const children = childrenOf(config, 'auto:openai');
+    expect(children).toHaveLength(1);
+    expect(children[0].candidates.map((candidate) => [candidate.model, candidate.agentDeviceId ?? null])).toEqual([
+      ['coding/gpt-6.1-sol', null], ['codex-only/gpt-6.1-sol', 'laptop'],
+    ]);
+  });
+
+  it('keeps distinct plugin channels in the same model group as API sources', () => {
+    const providerId = 'acp-plugin:relay:cli';
+    const config = effectiveModelGroupsConfig({ routes: [], sourceRoutes: [{
+      id: 'mixed', name: 'Mixed', strategy: 'order', sources: [{ providerId }, { providerId: 'api' }],
+    }] }, {
+      views: [view('api', 'API', 'codex', ['gpt-6.1-sol'])], agents: AGENTS, available: () => true,
+      pluginEngines: [{
+        key: 'relay:cli', providerId, ghostId: 'relay', harnessId: 'cli', name: 'Relay',
+        availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+        models: ['first/gpt-6.1-sol', 'second/gpt-6.1-sol'].map((id) => ({ id, displayName: id })),
+      }],
+    });
+    const children = childrenOf(config, 'mixed');
+    expect(children).toHaveLength(1);
+    expect(children[0].name).toBe('gpt-6.1-sol');
+    expect(children[0].candidates.map((candidate) => [candidate.agentKind, candidate.model])).toEqual([
+      ['acp', 'first/gpt-6.1-sol'], ['acp', 'second/gpt-6.1-sol'], ['codex', 'gpt-6.1-sol'],
+    ]);
+  });
+
   it('keeps the order, weight and pause the user set on an automatic route, and still adds new members', () => {
     const config = effective({ routes: [], autoStrategy: { 'auto:openai': 'weighted' },
       autoSources: { 'auto:openai': [{ providerId: 'byok-1', weight: 5 }, { providerId: 'gone' }] } },

@@ -44,6 +44,29 @@ const config = (hidden = false): ModelGroupsConfig => ({
 });
 
 describe('provider routes in the model picker', () => {
+  it('shows one model row and maps every channel of every provider back to that row', () => {
+    const relay = provider('relay', ['codex-only/gpt-6.1-sol', 'coding/gpt-6.1-sol']);
+    const backup = provider('backup', ['primary/gpt-6.1-sol', 'reserve/gpt-6.1-sol']);
+    const merged: ModelGroupsConfig = {
+      sourceRoutes: [{ id: 'multi', name: 'Multi', strategy: 'order', sources: [{ providerId: relay.id }, { providerId: backup.id }] }],
+      routes: [{ id: 'src:multi-sol', name: 'gpt-6.1-sol', strategy: 'order',
+        parent: { id: 'multi', name: 'Multi', model: 'gpt-6.1-sol' },
+        candidates: [relay, backup].flatMap((item) => item.models.codex!.map((model) => ({
+          agentKind: 'codex' as const, providerId: item.id, model: model.id,
+        }))),
+      }],
+    };
+    const listed = withSourceRouteProviders([relay, backup], merged);
+    expect(listed.providers[0].models.codex?.map((model) => model.name)).toEqual(['gpt-6.1-sol']);
+    const representative = { providerId: 'sroute:multi', modelId: 'codex-only/gpt-6.1-sol' };
+    expect(listed.isModelVisible(representative.providerId, representative.modelId, 'codex',
+      (member) => member.model.id.startsWith('coding/'))).toBe(true);
+    for (const candidate of merged.routes[0].candidates) {
+      expect(listed.mergedOf(candidate.providerId, candidate.model)).toEqual(representative);
+    }
+    expect(listed.hit(representative.providerId, representative.modelId)?.route.candidates).toHaveLength(4);
+  });
+
   it('lists one merged entry in the first member\'s place and maps a chosen row to a real member and its route', () => {
     const listed = withSourceRouteProviders(PROVIDERS, config());
     expect(listed.providers.map((item) => item.id)).toEqual(['sroute:auto:openai', 'xd', 'openai', 'byok-1']);
