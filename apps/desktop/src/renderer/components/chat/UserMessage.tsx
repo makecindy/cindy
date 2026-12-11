@@ -1185,6 +1185,7 @@ export function UserMessage({
           <UserAgentMessage
             sender={orcaSender}
             text={displayContent}
+            followUpEvent={automationOrigin?.kind === 'session' && automationOrigin.orcaFollowUpEvent}
             hostSessionId={sessionId}
             allowPrivilegedLinks={allowPrivilegedLinks}
             footer={historyNotice}

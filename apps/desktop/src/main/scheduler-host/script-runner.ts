@@ -21,6 +21,7 @@ import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure, formatSpawnCwdError } from './pre-run-hook';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
+import { runPreRunHookWithReport, type OnPreRunHookReport } from './pre-run-hook-report.js';
 import { capAppend, killProcessTree } from './proc-util';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
@@ -98,6 +99,7 @@ export interface ScriptScheduleRunnerDeps {
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   hookEnv?: () => NodeJS.ProcessEnv;
+  onPreRunHookReport?: OnPreRunHookReport;
   isPrWebhookHealthy?: (schedule: Schedule) => boolean;
 }
 
@@ -247,7 +249,8 @@ export class ScriptScheduleRunner {
         ? remapMissingPluginSkillProjection(schedule.preRunHook.command, this.deps.resolvePluginSkillProjection())
         : schedule.preRunHook.command;
       const webhookHealthy = this.deps.isPrWebhookHealthy?.(schedule) === true;
-      const hook = await withPreRunHookDiagnosis(await executePreRunHook({
+      const onReport = this.deps.onPreRunHookReport;
+      const hook = await withPreRunHookDiagnosis(await runPreRunHookWithReport({
         command: effectiveHookCommand,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: schedule.workingDir,
@@ -265,7 +268,8 @@ export class ScriptScheduleRunner {
           ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
           ...(webhookHealthy ? { webhookHealthy: true } : {}),
         },
-      }), effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
+      }, executePreRunHook, this.deps.logger, onReport && ((report) => onReport(schedule, ctx, report))),
+        effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       hookState.preRunHookResult = hook;
       if (hook.aborted || ctx.signal.aborted) {

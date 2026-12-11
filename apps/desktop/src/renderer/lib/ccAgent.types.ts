@@ -54,6 +54,7 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   orcaAutoBridgeBatchCount?: number;
   orcaAutoBridge?: true;
+  orcaFollowUpEvent?: true;
   orca?: true;
 }
 
