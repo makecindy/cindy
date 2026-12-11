@@ -3,7 +3,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readCloudPublicIpv4 } from '../cloudComputer.js';
+import { AWS_METADATA_TOKEN_URL, AWS_PUBLIC_IPV4_URL, readCloudPublicIpv4, TENCENT_PUBLIC_IPV4_URL } from '../cloudComputer.js';
 import { probeSshBanner, readLanAddresses, readMdnsName, readSshHostKeys, readSshdPort } from '../sshdProbe.js';
 
 let root: string;
@@ -67,5 +67,39 @@ describe('cloud guest public IPv4', () => {
     expect(await readCloudPublicIpv4(answer('<html>not found</html>'))).toBeNull();
     expect(await readCloudPublicIpv4(answer('203.0.113.7', 404))).toBeNull();
     expect(await readCloudPublicIpv4(async () => { throw new Error('ETIMEDOUT'); })).toBeNull();
+  });
+
+  it('asks the AWS instance metadata service with an IMDSv2 token when Tencent does not answer', async () => {
+    const calls: Array<{ url: string; method: string; ttl: string | null; token: string | null }> = [];
+    const aws = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      calls.push({ url, method: init?.method ?? 'GET', ttl: headers.get('X-aws-ec2-metadata-token-ttl-seconds'), token: headers.get('X-aws-ec2-metadata-token') });
+      if (url === TENCENT_PUBLIC_IPV4_URL) throw new Error('ENOTFOUND');
+      if (url === AWS_METADATA_TOKEN_URL) return new Response('AQAEAImdsV2Token_example==');
+      return headers.get('X-aws-ec2-metadata-token') === 'AQAEAImdsV2Token_example==' ? new Response('203.0.113.9\n') : new Response('', { status: 401 });
+    };
+    expect(await readCloudPublicIpv4(aws as typeof globalThis.fetch)).toBe('203.0.113.9');
+    expect(calls.map(({ url, method }) => [method, url])).toEqual([
+      ['GET', TENCENT_PUBLIC_IPV4_URL], ['PUT', AWS_METADATA_TOKEN_URL], ['GET', AWS_PUBLIC_IPV4_URL]]);
+    expect(calls[1]?.ttl).toBe('60');
+    expect(calls[2]?.token).toBe('AQAEAImdsV2Token_example==');
+  });
+
+  it('does not ask AWS when Tencent answers, and refuses an unusable AWS token or address', async () => {
+    const tencentUrls: string[] = [];
+    const tencent = async (input: string | URL | Request) => {
+      tencentUrls.push(String(input));
+      return new Response('203.0.113.7');
+    };
+    expect(await readCloudPublicIpv4(tencent as typeof globalThis.fetch)).toBe('203.0.113.7');
+    expect(tencentUrls).toEqual([TENCENT_PUBLIC_IPV4_URL]);
+    const awsWith = (token: string, address: string) => (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === TENCENT_PUBLIC_IPV4_URL) return new Response('', { status: 404 });
+      return new Response(url === AWS_METADATA_TOKEN_URL ? token : address);
+    }) as typeof globalThis.fetch;
+    expect(await readCloudPublicIpv4(awsWith('token with spaces', '203.0.113.9'))).toBeNull();
+    expect(await readCloudPublicIpv4(awsWith('AQAE==', '172.26.3.4 extra'))).toBeNull();
   });
 });
