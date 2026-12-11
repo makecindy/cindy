@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/12601090a56545e5b2658b2d581a46fcdf7f2ae71df66a065a07085e6aea0b1a",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/f4e7e3045a02209a7464d28f03f5bb68ad556acd48ae92ff8055d7bdc19accd9",
   "creationInfo": {
-    "created": "2026-12-11T00:09:25Z",
+    "created": "2026-12-11T01:02:54Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -936,8 +936,8 @@
     },
     {
       "name": "cookie",
-      "SPDXID": "SPDXRef-Package-f2895d930552d43a",
-      "versionInfo": "0.18.1",
+      "SPDXID": "SPDXRef-Package-f7acb7786ffdd4ce",
+      "versionInfo": "0.18.3",
       "downloadLocation": "https://github.com/SergioBenitez/cookie-rs",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT OR Apache-2.0",
@@ -947,7 +947,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/cookie@0.18.1"
+          "referenceLocator": "pkg:cargo/cookie@0.18.3"
         }
       ]
     },
@@ -21579,7 +21579,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f2895d930552d43a"
+      "relatedSpdxElement": "SPDXRef-Package-f7acb7786ffdd4ce"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

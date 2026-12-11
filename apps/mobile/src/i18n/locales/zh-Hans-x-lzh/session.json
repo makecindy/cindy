@@ -701,6 +701,8 @@
       "taskCost": "本差事费用",
       "actualCost": "实费",
       "estimatedValue": "估值",
+      "partialEstimate": "部分用量未估",
+      "estimateUnavailable": "暂无估值",
       "tokenUnit": "token",
       "totalTokens": "累计 Token",
       "seeDetails": "察明细",
@@ -803,6 +805,7 @@
     "upstreamStatusErrorWithProvider": "{{provider}} 返异（HTTP {{status}}），此覆未竟。",
     "modelAccessDenied": "今所用模型供方账号无权用此型。请更他型，或向供方核权",
     "modelAccessDeniedWithProvider": "今所用 {{provider}} 账号无权用此型。请更他型，或核其权限",
+    "requestBudgetExceeded": "此请逾可用之资。宜简其请，或择资裕之模型再试。",
     "providerQuotaExhausted": "模型供方账中限额或余资不足，请察供方账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账中限额或余资不足，请察账户",
     "usageLimitReachedWithProvider": "{{provider}} 账号已届用量上限"
