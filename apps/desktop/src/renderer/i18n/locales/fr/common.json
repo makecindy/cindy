@@ -4086,6 +4086,7 @@
         "imported": "Déjà importées",
         "sourceError": "Impossible de lire l’historique de {{name}}"
       },
+      "directoryUnconfirmed": "État du dossier à confirmer",
       "missingDir": "Dossier introuvable",
       "groupTasks_one": "{{count}} tâche",
       "groupTasks_other": "{{count}} tâches",
