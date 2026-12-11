@@ -83,7 +83,10 @@ extension RTCPeerConnectionFactory {
   }
 }
 final class RTCMediaStream {}
-final class RTCDataChannelConfiguration {}
+final class RTCDataChannelConfiguration {
+  var isOrdered = true
+  var maxRetransmits: Int32 = -1
+}
 final class RTCDataBuffer {
   let data: Data; let isBinary: Bool
   init(data: Data, isBinary: Bool) { self.data = data; self.isBinary = isBinary }
@@ -116,6 +119,8 @@ final class RTCPeerConnection {
   var iceGatheringState = RTCIceGatheringState.complete
   var connectionState = RTCPeerConnectionState.new
   let channel = RTCDataChannel()
+  let moveChannel = RTCDataChannel()
+  var lastMoveConfig: RTCDataChannelConfiguration?
   var offerCallback: ((RTCSessionDescription?, Error?) -> Void)?
   var answerCallback: ((Error?) -> Void)?
   var candidateCallbacks: [(Error?) -> Void] = []
@@ -125,7 +130,10 @@ final class RTCPeerConnection {
   func addTransceiver(of media: Media, init: RTCRtpTransceiverInit) -> RTCRtpTransceiver? {
     let value = RTCRtpTransceiver(); transceivers[media] = value; return value
   }
-  func dataChannel(forLabel: String, configuration: RTCDataChannelConfiguration) -> RTCDataChannel? { channel }
+  func dataChannel(forLabel label: String, configuration: RTCDataChannelConfiguration) -> RTCDataChannel? {
+    if label == "input-move-v1" { lastMoveConfig = configuration; return moveChannel }
+    return channel
+  }
   func offer(for: RTCMediaConstraints, completionHandler: @escaping (RTCSessionDescription?, Error?) -> Void) { offerCallback = completionHandler }
   func setLocalDescription(_ description: RTCSessionDescription, completionHandler: @escaping (Error?) -> Void) { localDescription = description; completionHandler(nil) }
   func setRemoteDescription(_ description: RTCSessionDescription, completionHandler: @escaping (Error?) -> Void) { answers += 1; remoteDescription = description; answerCallback = completionHandler }
@@ -384,6 +392,26 @@ struct ReceiverTests {
     assert(pairDiag["protocol"] as? String == "udp")
     assert(pairDiag["relayProtocol"] as? String == "udp")
     filtered.stop()
+
+    let (fastMove, fastPeer) = start()
+    fastPeer.connectionState = .connected
+    assert(fastPeer.lastMoveConfig?.isOrdered == false)
+    assert(fastPeer.lastMoveConfig?.maxRetransmits == 0)
+    assert(fastMove.sendInput(["sequence": 1, "events": [["kind": "move", "x": 0.25, "y": 0.5]]]))
+    assert(fastPeer.moveChannel.sent.count == 1 && fastPeer.channel.sent.isEmpty)
+    assert(fastMove.sendInput(["sequence": 2, "events": [["kind": "button", "button": 0, "down": true, "x": 0.25, "y": 0.5]]]))
+    assert(fastPeer.channel.sent.count == 1)
+    fastPeer.moveChannel.readyState = .closed
+    assert(fastMove.sendInput(["sequence": 3, "events": [["kind": "move", "x": 0.3, "y": 0.5]]]))
+    assert(fastPeer.channel.sent.count == 2)
+    fastMove.stop()
+    assert(fastPeer.moveChannel.closes == 1)
+    let hevcOrder = RemoteDesktopCodecPreference.hardwareFirst([
+      RTCRtpCodecCapability("VP8"),
+      RTCRtpCodecCapability("H264", ["packetization-mode": "1"]),
+      RTCRtpCodecCapability("H265"),
+    ])
+    assert(hevcOrder.map(\.name) == ["H265", "H264", "VP8"])
     print("Receiver lifecycle and network sampling tests passed")
   }
 }

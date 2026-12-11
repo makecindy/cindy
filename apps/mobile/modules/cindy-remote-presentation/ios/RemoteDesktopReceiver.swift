@@ -17,6 +17,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
   var isPresentationAuthorized: () -> Bool = { false }
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
+  private var moveChannel: RTCDataChannel?
+  private var moveSequence = 0
+  private var lastReliableSequence = 0
   private var track: RTCVideoTrack?
   private var audioTrack: RTCAudioTrack?
   private var sink: RemoteDesktopFrameSink?
@@ -198,6 +201,11 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     rtc.addTransceiver(of: .audio, init: direction)
     channel = rtc.dataChannel(forLabel: "input-v1", configuration: RTCDataChannelConfiguration())
     channel?.delegate = self
+    let moveConfig = RTCDataChannelConfiguration()
+    moveConfig.isOrdered = false
+    moveConfig.maxRetransmits = 0
+    moveChannel = rtc.dataChannel(forLabel: "input-move-v1", configuration: moveConfig)
+    moveChannel?.delegate = self
     rtc.offer(for: constraints) { [weak self] description, error in
       DispatchQueue.main.async {
         guard let self, !self.stopped else { return }
@@ -299,6 +307,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     track = nil
     audioTrack?.isEnabled = false
     audioTrack = nil
+    moveChannel?.delegate = nil
+    moveChannel?.close()
+    moveChannel = nil
     channel?.delegate = nil
     channel?.close()
     channel = nil
@@ -308,14 +319,38 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
     emit = { _ in }
     onFrame = { _ in false }
   }
+  private func isUnorderedMoveBatch(_ events: [[String: Any]]) -> Bool {
+    guard !events.isEmpty else { return false }
+    return events.allSatisfy { event in
+      guard let kind = event["kind"] as? String else { return false }
+      if kind == "move" { return true }
+      guard kind == "touch", let touches = event["touches"] as? [[String: Any]], !touches.isEmpty else {
+        return false
+      }
+      return touches.allSatisfy {
+        let phase = $0["phase"] as? String
+        return phase == "moved" || phase == "stationary"
+      }
+    }
+  }
   func sendInput(_ message: [String: Any]) -> Bool {
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
           peer?.connectionState == .connected, let channel, channel.readyState == .open,
           channel.bufferedAmount < 16384, let sequence = RemoteDesktopBridgeNumber.integer(message["sequence"]), sequence >= 0,
-          let events = message["events"] as? [[String: Any]], events.count <= 64,
-          let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
+          let events = message["events"] as? [[String: Any]], events.count <= 64 else { return false }
+    if isUnorderedMoveBatch(events), let moveChannel, moveChannel !== channel,
+       moveChannel.readyState == .open, moveChannel.bufferedAmount < 16384 {
+      moveSequence += 1
+      guard let data = try? JSONSerialization.data(
+        withJSONObject: ["sequence": moveSequence, "after": lastReliableSequence, "events": events]
+      ), data.count <= 32_768 else { return false }
+      return moveChannel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: ["sequence": sequence, "events": events]),
           data.count <= 32_768 else { return false }
-    return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    let sent = channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+    if sent, sequence > lastReliableSequence { lastReliableSequence = sequence }
+    return sent
   }
   func sendRequest(_ message: [String: Any]) -> Bool {
     guard !stopped, !isPresenting(), UIApplication.shared.applicationState == .active,
