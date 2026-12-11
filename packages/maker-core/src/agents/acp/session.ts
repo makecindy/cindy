@@ -81,7 +81,7 @@ import {
   findModelOption,
   mapEffortValues,
 } from './capabilities.js';
-import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRpcError, methodNotFound } from './connection.js';
+import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRequestTimeoutError, AcpRpcError, methodNotFound } from './connection.js';
 import { encodeAcpElicitationResponse, parseAcpElicitationForm } from './elicitation.js';
 import {
   defusePluginEngineSlashMentions,
@@ -572,7 +572,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         const mapped = authAware(error, init);
         if (mapped instanceof AcpAuthRequiredError || mapped instanceof AcpAccountError
           || mapped instanceof AcpNetworkError
-          || error instanceof AcpConnectionClosedError) throw mapped;
+          || error instanceof AcpConnectionClosedError || error instanceof AcpRequestTimeoutError) throw mapped;
         if (error instanceof AcpRpcError && error.peerMessage && isNetworkishErrorMessage(error.peerMessage)) throw error;
         throw new AcpResumeUnavailableError(opts.resumeSessionId, 'failed', error);
       }
@@ -1517,7 +1517,7 @@ export class AcpSession {
     };
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }): Promise<ManualCompactResult> {
     this.assertOpenForCompaction();
     await this.awaitAgentCommands();
     this.assertOpenForCompaction();
@@ -1539,7 +1539,9 @@ export class AcpSession {
     await beforeDispatch?.();
     this.assertOpenForCompaction();
     this.assertIdleForCompaction();
-    return this.runCompaction();
+    const assertCurrent = beforeDispatch?.assertCurrent;
+    assertCurrent?.();
+    return this.runCompaction(assertCurrent);
   }
 
   private assertOpenForCompaction(): void {
@@ -1566,16 +1568,11 @@ export class AcpSession {
     });
   }
 
-  private runCompaction(): Promise<ManualCompactResult> {
-    this.emit(this.translator.flushPending());
-    this.clearBackgroundSegmentClose();
-    this.clearInTurnTextIdleClose();
-    this.clearOpenToolCap();
-    this.autoCompactBaseline = 0;
-    this.latestCompactedContext = 0;
+  private runCompaction(assertCurrent?: () => void): Promise<ManualCompactResult> {
+    if (!assertCurrent) this.emit(this.translator.flushPending());
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
-        token: ++this.turnSeq,
+        token: this.turnSeq + 1,
         usageReceipts: [],
         allPromptsReportedThought: true,
         permissionTurnId: null,
@@ -1597,17 +1594,34 @@ export class AcpSession {
         },
       };
       turn.compaction!.timer.unref?.();
-      this.turn = turn;
-      this.backgroundPermission = null;
-      this.resetTurnChangeCaptureState();
       const usageModel = this.model;
       const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
       const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
-      this.pushCompactionEvent(this.compactionStatus(true));
-      this.connection.request('session/prompt', {
+      try {
+        assertCurrent?.();
+      } catch (error) {
+        clearTimeout(turn.compaction!.timer);
+        throw error;
+      }
+      this.clearBackgroundSegmentClose();
+      this.clearInTurnTextIdleClose();
+      this.clearOpenToolCap();
+      this.autoCompactBaseline = 0;
+      this.latestCompactedContext = 0;
+      this.turnSeq = turn.token;
+      this.turn = turn;
+      this.backgroundPermission = null;
+      this.resetTurnChangeCaptureState();
+      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true));
+      const delivery = this.connection.request('session/prompt', {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
-      }, { timeoutMs: null }).then(
+      }, { timeoutMs: null });
+      if (assertCurrent) {
+        this.emit(this.translator.flushPending());
+        this.pushCompactionEvent(this.compactionStatus(true));
+      }
+      delivery.then(
         (result) => {
           if (this.turn !== turn) return;
           const usage = normalizeTurnUsage(result);

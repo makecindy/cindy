@@ -9,6 +9,7 @@ export default {
   cases: {
     'safety-refusal': { about: 'Provider safety refusal offers Switch model & retry and smart-route switch without same-model Retry', viewport: { width: 640, height: 300 } },
     'safety-refusal-switched': { about: 'Provider safety refusal unlocks Retry after manually switching to another model', viewport: { width: 640, height: 240 } },
+    'plugin-resume-timeout': { about: 'A cold ACP resume timeout lets the user retry the retained message' },
     'moved-source-unavailable': { about: '#17191: the moved Pi task needs a connected model source', viewport: { width: 360, height: 240 } },
     'unsent-recovery': { about: '#14826: a retained queue head is unsent, at phone width', viewport: { width: 320, height: 300 } },
     'started-recovery': { about: '#14826: the same error after acceptance remains an interrupted reply', viewport: { width: 320, height: 300 } },
@@ -50,6 +51,12 @@ export default {
       const retryButton = page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true });
       assert.ok(await retryButton.isVisible());
       await retryButton.click();
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '1');
+      return;
+    }
+    if (ui.case === 'plugin-resume-timeout') {
+      assert.ok(await page.getByText(await ui.t('chat.remoteError.PLUGIN_ENGINE_RESUME_TIMEOUT'), { exact: true }).isVisible());
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
       assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '1');
       return;
     }

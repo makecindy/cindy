@@ -13212,6 +13212,7 @@
       "hintWork": "毕则 {{appName}} 自续此差事",
       "hintService": "常役长行，不自止",
       "hintEnded": "{{appName}} 已得此果",
+      "outputMissingRecord": "此令无可据以读所出之录。",
       "outputUnavailableTitle": "暂不可见所出"
     },
     "resourceUsage": {
@@ -19545,6 +19546,7 @@
       "REMOTE_AGENT_RESUME_UNAVAILABLE": "此机不能复差事旧态。请选择他机或供方之模型，交接上下文以续行；旧讯皆存。",
       "REMOTE_AGENT_INVALID": "与行 Agent 之机通信有谬。请再试；若屡现，请将两机之 Cindy 皆更新至最新版。",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "法器引擎未能复前话。消息犹存。可择他引擎续之，或新建任务。",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "法器引擎久未应。请察网络或 Proxy 之设，于此差事再试。",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "此法器引擎不能用差事所在之机之工具，暂不可自他机行此差事。请易他引擎或模型。",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "此法器引擎唯行本机之差事，尚不可为他机所用。",
       "REMOTE_AGENT_RESUME_REJECTED": "运行模型之电脑无法续此差事。请由差事列表新建差事，复制所需内容以续。原差事及待发之讯皆保留。",
