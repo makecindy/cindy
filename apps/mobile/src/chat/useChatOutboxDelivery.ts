@@ -2,7 +2,10 @@ import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
+import { beginBackgroundWork } from '@/notifications/backgroundWork';
+import { beginOutboxBackgroundSend, hasOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
 import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
+import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { createChatOutboxDelivery, suspendChatOutbox } from './chatOutbox';
 import { forgetChatMessages, subscribeChatInvalidation } from './chatMessageCache';
 import { useChatClient } from './useChatServer';
@@ -39,8 +42,10 @@ export function useChatOutboxDelivery(accountId: string) {
       clearRetry();
       const controller = new AbortController();
       const live = () => current() && !controller.signal.aborted;
+      const canRun = (row?: DurableOutboxRecord) =>
+        foreground || (row !== undefined && live() && hasOutboxBackgroundSend(row));
       const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client: api.client,
-        current: live, canRun: () => foreground, signal: controller.signal,
+        current: live, canRun, signal: controller.signal,
         onPosted: api.notifyPosted,
         rateLimitRemainingMs: api.rateLimitRemainingMs,
         respectBackoff: true,
@@ -55,10 +60,26 @@ export function useChatOutboxDelivery(accountId: string) {
     const snapshot = () => new Map(mobileDurableOutbox.getSnapshot()
       .filter(row => row.chat).map(row => [row.item, row] as const));
     let previous = snapshot();
+    const openBackgroundSend = (row: DurableOutboxRecord) => beginOutboxBackgroundSend(row, () => {
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (!foreground && !mobileDurableOutbox.getSnapshot().some(other => hasOutboxBackgroundSend(other)))
+          delivery.controller.abort();
+      };
+    }, beginBackgroundWork);
     const off = mobileDurableOutbox.subscribe(() => {
       const before = previous;
       previous = snapshot();
-      if (!current() || !foreground) return;
+      for (const [item, row] of previous) {
+        if (before.has(item) || !row.chat || row.suspended) continue;
+        if (row.state !== 'queued' && row.state !== 'confirming') continue;
+        openBackgroundSend(row);
+        if (!foreground) delivery = start();
+      }
+      if (!current()) return;
+      if (!foreground && ![...previous.values()].some(row => hasOutboxBackgroundSend(row))) return;
       let send = false, confirm = false;
       for (const [item, row] of previous) {
         const old = before.get(item);
@@ -84,7 +105,12 @@ export function useChatOutboxDelivery(accountId: string) {
     const app = AppState.addEventListener('change', state => {
       if (foreground === (state === 'active')) return;
       foreground = state === 'active';
-      if (!foreground) { clearRetry(); delivery.controller.abort(); return; }
+      if (!foreground) {
+        clearRetry();
+        if (!mobileDurableOutbox.getSnapshot().some(row => hasOutboxBackgroundSend(row)))
+          delivery.controller.abort();
+        return;
+      }
       if (current() && mobileDurableOutbox.getSnapshot().some(row => row.chat && !row.suspended))
         api.interruptDeliveryReads();
       delivery = start();

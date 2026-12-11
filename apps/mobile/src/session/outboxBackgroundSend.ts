@@ -1,7 +1,8 @@
 import type { beginBackgroundWork } from '@/notifications/backgroundWork';
 import type { DurableOutboxRecord } from './durableOutbox';
 
-const SEND_BUDGET_MS = 8_000;
+export const OUTBOX_BACKGROUND_SEND_MS = 8_000;
+const SEND_BUDGET_MS = OUTBOX_BACKGROUND_SEND_MS;
 const pending = new Map<string, { until: number; end(): void }>();
 type OutboxSendIdentity = Pick<DurableOutboxRecord, 'accountId' | 'deviceId'> & {
   item: Pick<DurableOutboxRecord['item'], 'sessionId' | 'clientId'>;
@@ -15,6 +16,11 @@ export function isPendingPlainText(record: DurableOutboxRecord): boolean {
     && (record.state === 'queued' || record.state === 'sending' || record.state === 'confirming')
     && !record.uploads.length && !record.item.attachmentSlots.length
     && !record.item.sessionRefs?.length && !record.item.slashCommandRanges?.length;
+}
+
+export function isPendingChatSend(record: DurableOutboxRecord): boolean {
+  return !!record.chat && !record.suspended && !record.cancelRequested
+    && (record.state === 'queued' || record.state === 'sending' || record.state === 'confirming');
 }
 
 export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () => () => void,
@@ -46,7 +52,7 @@ export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () =
 
 export function hasOutboxBackgroundSend(record: DurableOutboxRecord): boolean {
   const entry = pending.get(keyFor(record));
-  return !!entry && entry.until > Date.now() && isPendingPlainText(record);
+  return !!entry && entry.until > Date.now() && (isPendingPlainText(record) || isPendingChatSend(record));
 }
 
 export function endOutboxBackgroundSend(record: DurableOutboxRecord) {

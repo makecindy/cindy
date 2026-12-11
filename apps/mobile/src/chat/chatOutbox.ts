@@ -141,7 +141,9 @@ function refusedOperation(error: unknown): string | undefined {
 
 export function createChatOutboxDelivery(deps: {
   store: DurableOutboxStore; client: ReturnType<typeof createChatServerClient>;
-  signal?: AbortSignal; current(): boolean; canRun(): boolean; accessLost(roomId: string): Promise<void>;
+  signal?: AbortSignal; current(): boolean;
+  canRun(row?: DurableOutboxRecord): boolean;
+  accessLost(roomId: string): Promise<void>;
   onPosted?: (roomId: string, message: ChatMessage) => void;
   rateLimitRemainingMs?: () => number;
   respectBackoff?: boolean;
@@ -231,15 +233,16 @@ export function createChatOutboxDelivery(deps: {
 
   const drainSendRoom = async (room: string, failures: Set<string>, progressedItems: Set<object>): Promise<void> => {
     for (;;) {
-      if (!deps.canRun() || !deps.current()) return;
+      if (!deps.current()) return;
       if (roomWaitMs(room) > 0) return;
       const nextRow = store.getSnapshot().find(row => row.chat?.roomId === room && sendCandidate(row, progressedItems));
       if (!nextRow || nextRow.suspended || nextRow.state === 'failed' || !current(nextRow)) return;
+      if (!deps.canRun(nextRow)) return;
       let row = nextRow;
       const authority = chatMessageCacheAuthority(room, row.chat!.input.threadRootId);
       const previouslyStarted = row.enqueueStarted === true;
       const guard = () => {
-        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !deps.canRun(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
       };
       const beforePost = () => { guard(); beforeRequest(); };
@@ -433,10 +436,11 @@ export function createChatOutboxDelivery(deps: {
   const pump = () => {
     const work = batch;
     if (!work) return;
-    if (deps.current() && deps.canRun()) {
+    if (deps.current()) {
       const seen = new Set<string>();
       for (const row of store.getSnapshot()) {
         if (!sendCandidate(row, work.progressed)) continue;
+        if (!deps.canRun(row)) continue;
         const room = row.chat!.roomId;
         if (seen.has(room)) continue;
         seen.add(room);
