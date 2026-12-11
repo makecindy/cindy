@@ -1,9 +1,15 @@
+import { readAtResourceRootGrants } from '../projectDirectoryStore.js';
+import { captureTemplateAuthority, captureTemplateDocument, templateSender } from './scheduleTemplateCreateCore.js';
+import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { createSchedulePreRunCommands } from './schedulePreRunCommandsCore.js';
 import path from 'node:path';
 import { isIpcError } from '../../shared/ipc-errors.js';
 
 import { ipcMain, BrowserWindow, app } from 'electron';
 
-import type { AgentKind, EngineKind, Maker } from '@cindy/maker-core';
+import type { Maker } from '@cindy/maker-core';
 import type {
   Scheduler,
   Schedule,
@@ -13,11 +19,9 @@ import type {
 } from '@cindy/maker-scheduler';
 import {
   BUILTIN_TEMPLATES,
-  applyTemplateParams,
-  stabilizePreRunHookForCreate,
 } from '@cindy/maker-scheduler';
 
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, peekCommittedAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import type { DrizzleScheduleStorage } from '../scheduler-host/storage.desktop.js';
 import {
@@ -25,9 +29,6 @@ import {
   executePreRunHook,
 } from '../scheduler-host/pre-run-hook.js';
 import {
-  HookScriptUtilityModelError,
-  installHookScript,
-  remapMissingPluginSkillProjection,
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
 import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
@@ -45,22 +46,16 @@ import {
   tapWindowBroadcast,
   type DataOwnerBroadcastScope,
 } from '../device-link/broadcast-tap.js';
-import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
+import { isDeviceLinkInvoke, getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
-import type { ScheduleWebhookHost } from '../scheduler-host/webhook/index.js';
+import { createWebhookManagementCore } from './webhookManagementCore.js';
 import { isTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
-import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
-import { createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, normalizeNullableIntervalMs, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
+import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, pauseSchedule, rewrapSchedulerError, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
-import {
-  resolveBoundSessionGenerationRoute,
-  shouldResolveBoundSessionGenerationRoute,
-} from './scheduleGenerationRoute.js';
-
 export {
   normalizeLegacyDeviceLinkIntervalClear,
   normalizeLegacyDeviceLinkModelSelection,
@@ -72,10 +67,6 @@ const operationEvents = {
   broadcast: (event: SchedulerEvent) => broadcast(MAKER_PUSH.SCHEDULE_EVENT, event),
   warn: (message: string) => log.warn(message),
 };
-
-function runsOnBuiltinEngine<T extends { agentKind: EngineKind }>(value: T): value is T & { agentKind: AgentKind } {
-  return !isPluginEngineTask(value);
-}
 
 function broadcast(channel: string, payload: unknown): void {
   tapWindowBroadcast(channel, payload);
@@ -268,43 +259,6 @@ function listAllTemplates(): ScheduleTemplate[] {
   return [...BUILTIN_TEMPLATES, ...projectTemplates];
 }
 
-function findTemplate(id: string): ScheduleTemplate | null {
-  return listAllTemplates().find((template) => template.id === id) ?? null;
-}
-
-function buildCreateScheduleInput(
-  template: ScheduleTemplate,
-  prompt: string,
-  overrides: Partial<CreateScheduleInput>,
-): CreateScheduleInput {
-  return {
-    name: requireString(overrides.name ?? template.name, 'name'),
-    prompt: overrides.prompt ?? prompt,
-    kind: overrides.kind ?? 'cron',
-    cronExpr: requireString(overrides.cronExpr ?? template.cronExpr, 'cronExpr'),
-    timezone: requireString(overrides.timezone ?? template.timezone, 'timezone'),
-    recurring: overrides.recurring ?? template.recurring ?? true,
-    manual: overrides.manual,
-    intervalMs: overrides.intervalMs,
-    agentKind: overrides.agentKind ?? template.agentKind ?? 'claude-code',
-    agentDeviceId: overrides.agentDeviceId,
-    modelAgentKind: overrides.modelAgentKind,
-    modelAgentDeviceId: overrides.modelAgentDeviceId,
-    model: overrides.model ?? template.model,
-    providerId: overrides.providerId ?? template.providerId,
-    effort: overrides.effort ?? template.effort,
-    fastMode: overrides.fastMode ?? template.fastMode,
-    workingDir: overrides.workingDir,
-    useWorktree: overrides.useWorktree ?? template.useWorktree ?? false,
-    targetSessionId: overrides.targetSessionId,
-    persistentSession: overrides.persistentSession ?? template.persistentSession,
-    silentWhenIdle: overrides.silentWhenIdle ?? template.silentWhenIdle,
-    preRunHook: overrides.preRunHook,
-    notify: overrides.notify ?? template.notify ?? { desktop: true, feishu: false },
-    expireAt: overrides.expireAt,
-  };
-}
-
 export function registerScheduleHandlers(
   getMaker?: () => Maker | null,
   getGroupService: GroupServiceGetter = () => null,
@@ -404,141 +358,22 @@ export function registerScheduleHandlers(
     });
   }
 
-  const resolveHookWorkingDir = async (body: Record<string, unknown>): Promise<string | undefined> => {
-    const explicit =
-      typeof body.workingDir === 'string' && body.workingDir.trim() ? body.workingDir : undefined;
-    if (explicit) return explicit;
-    const targetSessionId =
-      typeof body.targetSessionId === 'string' && body.targetSessionId.trim()
-        ? body.targetSessionId.trim()
-        : undefined;
-    if (!targetSessionId) return undefined;
-    try {
-      return await resolveSessionWorkDir(targetSessionId);
-    } catch {
-      return undefined;
-    }
-  };
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK, async (event, payload: unknown) => {
-    const body = requireObject(payload, 'payload');
-    const description = requireString(body.description, 'description');
-    const unsupportedRemoteGeneration = (providerId: unknown, model: unknown, agentKind: unknown) => ({
-      ok: false as const, reason: 'no_candidate' as const,
-      attempts: [{ providerId: typeof providerId === 'string' ? providerId : '',
-        model: typeof model === 'string' ? model : '',
-        transport: agentKind === 'codex' ? 'codex-responses' as const : 'litellm-chat-completions' as const,
-        status: 'skipped' as const, reason: 'unsupported_transport' as const }],
-    });
-    if (body.modelAgentDeviceId) return unsupportedRemoteGeneration(body.providerId, body.model, body.agentKind);
-    const maker = getMaker?.();
-    if (!maker) throwIpcError('INTERNAL', 'maker not ready for hook script generation');
-    const workingDir = await resolveHookWorkingDir(body);
-    const requestedAgentKind: AgentKind | undefined = body.agentKind === 'codex'
-      || body.agentKind === 'claude-code'
-      || body.agentKind === 'pi'
-      ? body.agentKind
-      : undefined;
-    const targetSessionId = typeof body.targetSessionId === 'string' && body.targetSessionId.trim()
-      ? body.targetSessionId.trim()
-      : undefined;
-    let providerId = typeof body.providerId === 'string' ? body.providerId : undefined;
-    let agentKind: AgentKind | undefined = requestedAgentKind;
-    let model = typeof body.model === 'string' ? body.model : undefined;
-    if (targetSessionId && shouldResolveBoundSessionGenerationRoute({
-      targetSessionId,
-      resolveBoundSessionRoute: body.resolveBoundSessionRoute === true,
-    })) {
-      const explicitLocal = body.modelAgentDeviceId === '';
-      const session = explicitLocal
-        ? requestedAgentKind ? { agentKind: requestedAgentKind, model: model ?? '', agentDeviceId: null } : null
-        : await maker.getSessionMeta(targetSessionId).catch(() => null);
-      if (session?.agentDeviceId) return unsupportedRemoteGeneration(providerId, model ?? session.model, session.agentKind);
-      if (session && !runsOnBuiltinEngine(session)) return { ok: false as const, reason: 'no_candidate' as const, attempts: [] };
+  const preRun = createSchedulePreRunCommands<Parameters<typeof isTrustedAppRendererEvent>[0]>({
+    getMaker: () => getMaker?.(), resolveSessionWorkDir, getSessionProvider,
+    async listProviders(event) {
       const { getDesktopProviderService } = await import('../maker-host/createDesktopProviderService.js');
       const trustedCaller = isDeviceLinkInvoke() || isTrustedAppRendererEvent(event);
-      const providers = await getDesktopProviderService().listProviders({
+      return getDesktopProviderService().listProviders({
         allowSideEffects: trustedCaller,
         waitForDiscovery: trustedCaller,
         getCatalog: getActiveCatalog,
       });
-      const route = resolveBoundSessionGenerationRoute({
-        session,
-        sessionProviderId: explicitLocal ? undefined : getSessionProvider(targetSessionId),
-        requestedProviderId: providerId,
-        requestedModel: model,
-        providers,
-      });
-      if (!route) {
-        return {
-          ok: false as const,
-          reason: 'no_candidate' as const,
-          attempts: [{
-            providerId: explicitLocal ? providerId ?? '' : getSessionProvider(targetSessionId) ?? targetSessionId,
-            model: session?.model?.trim() ?? '',
-            transport: session?.agentKind === 'codex' ? 'codex-responses' as const : 'litellm-chat-completions' as const,
-            status: 'skipped' as const,
-            reason: 'model_unavailable' as const,
-          }],
-        };
-      }
-      providerId = route.providerId;
-      agentKind = route.agentKind;
-      model = route.model;
-    }
-    try {
-      const installed = await installHookScript(
-        {
-          maker,
-          fallbackDir: path.join(app.getPath('userData'), 'schedule-hooks'),
-          logger: log,
-        },
-        {
-          description,
-          scheduleName: typeof body.scheduleName === 'string' ? body.scheduleName : undefined,
-          workingDir,
-          currentCommand: typeof body.currentCommand === 'string' ? body.currentCommand : undefined,
-          providerId,
-          agentKind,
-          model,
-        },
-      );
-      return { ok: true as const, ...installed };
-    } catch (err) {
-      if (err instanceof Error && 'code' in err && err.code === 'HOOK_NODE_REQUIRED') {
-        throwIpcError('INTERNAL', 'HOOK_NODE_REQUIRED');
-      }
-      if (err instanceof HookScriptUtilityModelError) return err.failure;
-      throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));
-    }
+    },
+    fallbackDir: () => path.join(app.getPath('userData'), 'schedule-hooks'),
+    logger: log, pluginSkillProjection: getActiveOwnerPluginSkillProjection, executePreRunHook,
   });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK, async (_e, payload: unknown) => {
-    const body = requireObject(payload, 'payload');
-    const command = requireString(body.command, 'command');
-    const timeoutMs =
-      typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs)
-        ? body.timeoutMs
-        : undefined;
-    const workingDir = await resolveHookWorkingDir(body);
-    const effectiveCommand = remapMissingPluginSkillProjection(
-      command,
-      getActiveOwnerPluginSkillProjection(),
-    );
-    return executePreRunHook({
-      command: effectiveCommand,
-      timeoutMs,
-      cwd: workingDir,
-      stdinPayload: {
-        event: 'schedule-pre-run',
-        scheduleId: 'test',
-        scheduleName: typeof body.scheduleName === 'string' ? body.scheduleName : 'test',
-        runId: 'test',
-        firedAt: Date.now(),
-        workingDir,
-      },
-    });
-  });
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_GENERATE_PRE_RUN_HOOK, preRun.generate);
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_TEST_PRE_RUN_HOOK, (_event, payload) => preRun.test(payload));
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_LIST_COST_SUMMARIES, async () => []);
 
@@ -546,100 +381,27 @@ export function registerScheduleHandlers(
     return withScheduler(async () => listAllTemplates());
   });
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_CREATE_FROM_TEMPLATE, async (_e, payload: unknown) => {
-    const body = requireObject(payload, 'payload');
-    const templateId = requireString(body.templateId, 'templateId');
-    const paramValues =
-      body.paramValues && typeof body.paramValues === 'object'
-        ? (body.paramValues as Record<string, string>)
-        : {};
-    const overrides =
-      body.overrides && typeof body.overrides === 'object'
-        ? normalizeNullableIntervalMs(
-            body.overrides as Partial<CreateScheduleInput> & { intervalMs?: number | null },
-          )
-        : {};
-    return withScheduler(async ({ scheduler }) => {
-      const template = findTemplate(templateId);
-      if (!template) throwIpcError('NOT_FOUND', `template ${templateId} not found`);
-      const prompt = applyTemplateParams(
-        template.prompt ?? '',
-        paramValues,
-        template.parameters,
-      );
-      const normalized = await stabilizePreRunHookForCreate(
-        buildCreateScheduleInput(template, prompt, overrides),
-        hookPathDeps,
-      );
-      return scheduler.create(normalized);
-    });
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_CREATE_FROM_TEMPLATE, (event, raw: unknown) => {
+    const frame = event?.senderFrame;
+    const origin = getDeviceLinkInvokeContext();
+    const remote = isDeviceLinkInvoke();
+    const sender = templateSender(remote, origin?.sharedTask ? undefined : origin?.controllerDeviceId,
+      remote ? () => false : captureTemplateDocument(event?.sender, () => !!frame && event.senderFrame === frame && isTrustedAppRendererEvent(event)));
+    const authority = captureTemplateAuthority(sender, peekCommittedAppSession, getCurrentDbClientSnapshot, isAppSessionBoundaryPending);
+    return createFromScheduleTemplate(raw, authority, {
+      projects: listRegisteredProjectPaths, session: getSessionRowSnapshotStrict,
+      projectIdentity: dir => readAtResourceRootGrants([dir]).find(grant => !grant.attachmentScope)?.root,
+    }, withScheduler);
   });
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, async (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      await getScheduleWebhookHost()?.refreshStatus();
-      return schedule ? getScheduleWebhookHost()?.status(schedule) ?? null : null;
-    });
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RECEIVER, async () => scheduleWebhookReceiver());
-
-  const manageWebhooks = async <T>(run: (host: ScheduleWebhookHost) => Promise<T>): Promise<T> => {
-    const host = getScheduleWebhookHost();
-    if (!host) throwIpcError('INTERNAL', 'WEBHOOK_MANAGEMENT_UNAVAILABLE');
-    try {
-      return await run(host);
-    } catch (error) {
-      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-      const message = error instanceof Error ? error.message : '';
-      const known = ['WEBHOOK_ENDPOINT_LIMIT', 'WEBHOOK_ENDPOINT_RELEASED', 'WEBHOOK_ACCOUNT_REQUIRED',
-        'WEBHOOK_MANAGEMENT_UNAVAILABLE', 'WEBHOOK_ACCOUNT_CHANGED'];
-      throwIpcError('INTERNAL', typeof code === 'string' && known.includes(code) ? code
-        : known.includes(message) ? message : 'WEBHOOK_MANAGEMENT_FAILED');
-    }
-  };
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ACCOUNT, () => manageWebhooks((host) => host.accountOverview()));
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RELEASE, (_e, id: unknown) => {
-    const endpointId = requireString(id, 'id');
-    if (!/^whk_[A-Za-z0-9_-]{1,128}$/.test(endpointId)) throwIpcError('INVALID_PARAMS', 'Invalid endpoint id');
-    return manageWebhooks((host) => host.releaseEndpoint(endpointId));
-  });
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RESTORE, (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
-      return manageWebhooks((host) => host.restoreEndpoint(schedule));
-    });
-  });
-
-  const withWebhookHost = <T>(id: unknown, run: (host: ScheduleWebhookHost, schedule: Schedule) => Promise<T>) => {
-    const scheduleId = requireString(id, 'id');
-    if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'Webhook endpoints can only be managed on the computer running this schedule');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      if (!schedule) throwIpcError('NOT_FOUND', `Schedule not found: ${scheduleId}`);
-      const host = getScheduleWebhookHost();
-      if (!host) throwIpcError('INTERNAL', 'Schedule webhooks are not running');
-      try {
-        return await run(host, schedule);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message === 'WEBHOOK_SECRET_INVALID' || message === 'WEBHOOK_UNSIGNED') throwIpcError('INVALID_PARAMS', message);
-        throw error;
-      }
-    });
-  };
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_SET_SECRET, async (_e, id: unknown, secret: unknown) => {
-    if (secret !== undefined && typeof secret !== 'string') throwIpcError('INVALID_PARAMS', 'secret must be a string');
-    return withWebhookHost(id, (host, schedule) => host.setSecret(schedule, secret === undefined ? undefined : secret.trim()));
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, async (_e, id: unknown) =>
-    withWebhookHost(id, (host, schedule) => host.rotateUrl(schedule)));
+  const webhooks = createWebhookManagementCore({ withScheduler, getScheduleWebhookHost, scheduleWebhookReceiver, isDeviceLinkInvoke });
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, (_e, id) => webhooks.status(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RECEIVER, () => webhooks.receiver());
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ACCOUNT, () => webhooks.account());
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RELEASE, (_e, id) => webhooks.release(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RESTORE, (_e, id) => webhooks.restore(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_SET_SECRET, (_e, id, secret) => webhooks.setSecret(id, secret));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, (_e, id) => webhooks.rotateUrl(id));
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_SCRIPT_CAPABILITY_STATUS, async () => {
     try {

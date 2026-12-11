@@ -216,6 +216,35 @@ describe('model groups store', () => {
     expect(readStoredModelGroupsConfig().sourceRoutes).toEqual([{ ...route, sources: [] }]);
   });
 
+  it('saves a credits preference only for the edited account and route', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const source = { providerId: 'openai' };
+    const route = { id: 'with-credits', name: 'Work', strategy: 'order' as const, sources: [source] };
+    const other = { ...route, id: 'without-credits', name: 'Personal' };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route, other] });
+    setModelGroupSourceCatalog({
+      views: [providerView('openai', 'gpt')], agents: ['codex'], available: () => true,
+      localAccounts: new Map([['openai', [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]]]),
+    });
+    const edit = (allowCredits: true | undefined) => {
+      const config = readModelGroupsConfig();
+      const routes = config.sourceRoutes!.map(item => item.id === route.id ? {
+        ...item, sources: item.sources.map(row => row.accountId === 'a' ? { ...row, allowCredits } : row),
+      } : item);
+      return writeModelGroupsConfig({ ...config, sourceRoutes: routes }, [], [{
+        id: route.id, change: 'setting', key: modelGroupSourceKey({ ...source, accountId: 'a' }), field: 'allowCredits',
+      }]);
+    };
+    const result = edit(true);
+    expect(readStoredModelGroupsConfig().sourceRoutes?.[0]?.accountSettings)
+      .toEqual([{ ...source, accountId: 'a', allowCredits: true }]);
+    expect(result.sourceRoutes?.filter(item => item.sources.some(row => row.allowCredits)).map(item => item.id)).toEqual([route.id]);
+    expect(result.routes.flatMap(item => item.candidates.filter(row => row.allowCredits).map(row => row.accountId))).toEqual(['a']);
+    expect(JSON.stringify(modelGroupsConfigForRemote(result, { includeSourceRoutes: true }))).not.toContain('allowCredits');
+    expect(edit(undefined).sourceRoutes?.flatMap(item => item.sources.filter(row => row.allowCredits))).toEqual([]);
+    expect(readStoredModelGroupsConfig().sourceRoutes?.[0]?.accountSettings).toBeUndefined();
+  });
+
   it('keeps a reordered account behind another provider after its sibling is removed', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const pool = { providerId: 'openai' };

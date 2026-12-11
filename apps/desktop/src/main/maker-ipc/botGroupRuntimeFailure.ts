@@ -6,7 +6,7 @@ import {
   type BotGroupLocalFailureDiagnostic,
   type BotGroupRuntimeFailureCode,
 } from '../../shared/botGroupChat.js';
-import { isPiImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
@@ -22,14 +22,14 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASO
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
 
 export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailureCode {
-  if (isPiImageInputUnsupportedError(error)) return 'IMAGE_INPUT_UNSUPPORTED';
+  if (isImageInputUnsupportedError(error)) return 'IMAGE_INPUT_UNSUPPORTED';
   const data = error && typeof error === 'object' ? error as {
     code?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
     errorStatus?: unknown; usageLimit?: unknown; modelAccessDenied?: unknown; codexErrorInfo?: unknown;
   } : null;
   const values = [data?.code, data?.reason, data?.sdkError, data?.message, error instanceof Error ? error.message : error];
   for (const value of values) {
-    if (typeof value === 'string' && isPiImageInputUnsupportedError(value)) return 'IMAGE_INPUT_UNSUPPORTED';
+    if (typeof value === 'string' && isImageInputUnsupportedError(value)) return 'IMAGE_INPUT_UNSUPPORTED';
     if (isBotGroupRuntimeFailureCode(value)) return value;
   }
   if (data?.codexErrorInfo === 'usageLimitExceeded' || data?.codexErrorInfo === 'sessionBudgetExceeded') return 'QUOTA_EXCEEDED';

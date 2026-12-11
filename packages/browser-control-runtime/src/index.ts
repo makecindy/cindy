@@ -38,6 +38,15 @@ export {
 } from './shim/chrome-launch-env.js';
 export { refreshBrowserRuntimeConfigDir } from './shim/_local/text-utils.js';
 export { isPublicHttpResourceUrl } from './resource-url-policy.js';
+export {
+  buildScrollFnSource,
+  DEFAULT_SCROLL_PIXELS,
+  MAX_SCROLL_PIXELS,
+  resolveScrollDelta,
+  SCROLL_IN_PAGE_FN,
+  type BrowserScrollDelta,
+  type BrowserScrollDirection,
+} from './scroll.js';
 export { assertRecipeCommand } from './recipe-command.js';
 export { RecipeBrowserSessions, type RecipeTransport } from './recipe-sessions.js';
 export { DEFAULT_UPLOAD_DIR as browserUploadDirectory } from './_generated/extension/src/browser/paths.js';

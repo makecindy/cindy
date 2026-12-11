@@ -35,7 +35,9 @@ import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageSer
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates, isGhostAvailableForActiveSession, loadGhostFirstPartyFactsForGhost } from '../cindy-brain/index.js';
+import { isGhostDisabledForWorkdir } from '../cindy-brain/ghostWorkdirPrefs.js';
+import { isOfficialSlackPluginActiveForWorkdir } from '../cindy-brain/ghostTrustedPublicSlackTarget.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -247,6 +249,8 @@ import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } f
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
+import { isSessionProjectMutedSync } from '../projectNotificationMuteStore.js';
+import { createDesktopCompleteSessionsHandler, createDesktopOpenSessionHandler } from './sessionInboxControl.desktop.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import { createAiVirtualDisplayToolCallbacks } from './aiVirtualDisplayCallbacks.js';
@@ -902,6 +906,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       compressInlineImage,
       withAccountDataAccess,
       getBridge: () => getSlackToolBridge(),
+      isSupersededByPlugin: (workingDir) => {
+        try {
+          return isOfficialSlackPluginActiveForWorkdir({
+            ghosts: getGhostManager().list(),
+            workingDir,
+            loadFacts: (part) => loadGhostFirstPartyFactsForGhost(part, 'runtime'),
+            isAvailableForActiveSession: isGhostAvailableForActiveSession,
+            isDisabledForWorkdir: isGhostDisabledForWorkdir,
+          });
+        } catch {
+          return false;
+        }
+      },
       logger: createLogger('mcp/cindy_slack'),
     },
     scheduler: {
@@ -1924,6 +1941,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       setRemoteSessionsSnooze: deps.historyRemote
         ? createRemoteSessionsSnoozeSetter({ captureAccess: deps.historyRemote.captureAccess, invoke: deps.invokeRemote })
         : undefined,
+      completeSessions: createDesktopCompleteSessionsHandler({
+        historyRemote: deps.historyRemote,
+        invokeRemote: deps.invokeRemote,
+        withAccountDataAccess,
+      }),
+      openSession: createDesktopOpenSessionHandler({
+        historyRemote: deps.historyRemote,
+        invokeRemote: deps.invokeRemote,
+        withAccountDataAccess,
+      }),
       listAvailableModels: async params => {
         if (params.callerSessionId && isSessionSharedTaskActive(params.callerSessionId))
           return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
@@ -2577,7 +2604,26 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         authorizePath: (request) => authorizeDesktopSessionPath(request, deps.getLiveSessionGrantState),
       }),
       history: {
-        ...createHistoryToolCallbacks({ authorizeCall: authorizeTaskToolCall, invokeRemote: deps.invokeRemote }),
+        ...createHistoryToolCallbacks({
+          authorizeCall: authorizeTaskToolCall,
+          invokeRemote: deps.invokeRemote,
+          taskInbox: {
+            createActivityReader: (persisted, rows) => {
+              const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
+              return createCanonicalSessionActivityBatchReader(persisted, async (sessionId) => {
+                const createdAt = terminalErrors.get(sessionId);
+                return createdAt == null ? undefined : { status: 'error', createdAt };
+              });
+            },
+            getLiveSession: getTaskActionSession,
+            isProjectMuted: isSessionProjectMutedSync,
+            listQueuedCounts: async (sessionIds) => {
+              const svc = tryGetOrcaCollabService();
+              const res = svc ? await svc.listSessionQueuedCounts(sessionIds) : null;
+              return res?.ok ? res.counts : null;
+            },
+          },
+        }),
         readSharedTaskProgress: createSharedTaskProgressReader({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote }),
         readSessionAttachment: (args, context) => withAccountDataAccess(context?.sessionId, async assertCurrent => {
           const result = await readDesktopHistoryAttachment(args, context);

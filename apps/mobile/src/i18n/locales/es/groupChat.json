@@ -455,7 +455,7 @@
   },
   "lifecycle": {
     "dissolve": "Disolver grupo",
-    "dissolveNote": "Esto no se puede deshacer. Los mensajes se detendrán para todos, el trabajo activo se detendrá y las invitaciones caducarán. Los miembros mantienen el acceso al historial que ya pueden leer.",
+    "dissolveNote": "Esta acción no se puede deshacer. Se detendrán los mensajes y el trabajo en curso para todos, caducarán las invitaciones y el grupo saldrá de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda.",
     "hide": "Eliminar de mi lista",
     "hideNote": "Elimina este chat de tu lista en todos tus dispositivos. Esto no cambia la membresía, no elimina el historial, no detiene el trabajo en curso ni afecta a otros miembros.",
     "leave": "Dejar grupo",
@@ -463,7 +463,9 @@
     "unavailable": "El servidor o computadora actual aún no admite esta acción.",
     "dissolved": "Este grupo ha sido disuelto. Aún puedes leer el historial disponible.",
     "failed": "No se pudo completar esta acción. Inténtalo de nuevo.",
-    "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir."
+    "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir.",
+    "leaveAndDissolve": "Dejar y disolver grupo",
+    "leaveAndDissolveNote": "No quedan otros miembros en este grupo. Al salir se disolverá y se quitará de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda."
   },
   "thread": {
     "openFailed": "No se pudo abrir este hilo. Inténtalo de nuevo.",
@@ -746,7 +748,14 @@
     "saveFailed": "No se pudo guardar. Vuelve a intentarlo.",
     "authorizeTitle": "¿Permitir que este grupo utilice las herramientas y la información de {{name}}?",
     "toolsHint": "Los miembros pueden utilizar las herramientas existentes y la información privada de este amigo. Los resultados son visibles para todos. Se siguen aplicando las reglas de aprobación existentes. La revocación detiene las solicitudes activas, pero no puede deshacer las acciones completadas.",
-    "yourTeammate": "Tu amigo"
+    "yourTeammate": "Tu amigo",
+    "leaveAndDissolveHint": "No quedan otros miembros; disuelve y quita de tu lista",
+    "transferLeaveTitle": "Transferir propiedad y salir",
+    "transferLeaveDescription": "Elige una persona para tomar la propiedad antes de salir. Tus amigos también dejarán este grupo.",
+    "transferLeaveLabel": "Nuevo propietario del grupo",
+    "transferLeaveConfirm": "Transferir y salir",
+    "transferLeaveRowHint": "Elige nuevo propietario y sal en un paso",
+    "hideQuiet": "Solo ocultar de mi lista"
   },
   "invitation": {
     "join": "Unirse al grupo",

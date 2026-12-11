@@ -3,6 +3,7 @@ import { loadGhostFirstPartyFactsLoader } from '../../../desktop/src/main/cindy-
 import { authorizeGhostTokenBroker, isTrustedPublicMarketPackage } from '../../../desktop/src/main/cindy-brain/ghostFirstPartyPrivilege.js';
 import { loadConnectionAudienceResolver } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
 import { PluginMarketLedger, type PluginMarketAuthorizationTarget } from '../../../desktop/src/main/plugin-market/ledger.js';
+import { assertMemberMayRemoveMarketPlugin } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { createOrganizationPrefixStore } from '../../../desktop/src/main/plugin-market/organizationPrefixStore.js';
 import { installedMarketManifestIdentity, verifyInstalledMarketManifest } from '../../../desktop/src/main/plugin-market/installedManifestIdentity.js';
 import { readInstalledGhostManifestSnapshot } from '../../../desktop/src/main/installedGhostManifest.js';
@@ -74,9 +75,9 @@ export function createHostPluginIdentity(options: {
     return { membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null };
   };
   return {
-    loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose) {
+    loadFirstPartyFacts(id: string, purpose: GhostFirstPartyFactsPurpose, overrides?: Parameters<typeof firstParty.load>[3]) {
       assertCurrent();
-      return firstParty.load(id, purpose, membership());
+      return firstParty.load(id, purpose, membership(), overrides);
     },
     isVerifiedPublicMarket(id: string) {
       assertCurrent();
@@ -99,6 +100,7 @@ export function createHostPluginIdentity(options: {
       const ownerLedger = ledger.bind(root('plugin-market', 'ledger.v1.json'));
       const record = ownerLedger.installationForLocalUninstall({ ghostId: ghost.manifest.id, version: ghost.manifest.version, ...deliveryNamespaceFields(ghost) });
       if (!record) return;
+      assertMemberMayRemoveMarketPlugin(record);
       const manifest = readInstalledGhostManifestSnapshot(ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
       if (!manifest.ok || manifest.snapshot.manifest.id !== record.ghostId ||
           manifest.snapshot.manifest.version !== record.version || !verifyInstalledMarketManifest(record, installedMarketManifestIdentity(manifest.snapshot),
@@ -106,21 +108,21 @@ export function createHostPluginIdentity(options: {
       return (check: () => void, remove: (commit: () => void) => Promise<void>) =>
         ownerLedger.removeWithInstallation(record, ownerId, check, remove);
     },
-    brokerAuthorized(id: string) {
+    brokerAuthorized(id: string, brokerSlug?: string) {
       assertCurrent();
       const user = options.getUser();
       return authorizeGhostTokenBroker(id, firstParty.load(id, 'runtime', {
         membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null,
-      }));
+      }), brokerSlug);
     },
-    brokerAuthorizedReadOnly(id: string, lookup: (id: string) => InstalledGhost | null) {
+    brokerAuthorizedReadOnly(id: string, lookup: (id: string) => InstalledGhost | null, brokerSlug?: string) {
       assertCurrent();
       const user = options.getUser();
       const loader = firstPartyLoader({ findGhost: lookup, findInstance: lookup,
         readMarketInstallation: record => ledger.installationForAuthorizationReadOnly(record) });
       return authorizeGhostTokenBroker(id, loader.load(id, 'runtime', {
         membershipKind: user?.membershipKind ?? 'personal', orgId: user?.orgId ?? null, orgSlug: user?.orgSlug ?? null,
-      }));
+      }), brokerSlug);
     },
     connectionAudience(id: string) {
       assertCurrent();

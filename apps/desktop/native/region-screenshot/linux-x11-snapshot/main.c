@@ -16,7 +16,10 @@
  *     Re-verifies target window unchanged at (X, Y), caps wheel clicks (1..3),
  *     sends XTest button-5 scroll, and restores the pointer position.
  * - {"id":5,"op":"elements",...}
- *     Geometry-only in PR1: returns empty rects (no window titles/content).
+ *     Geometry-only: returns empty rects (no window titles/content).
+ * - {"id":6,"op":"frame","x":X,"y":Y,"width":W,"height":H,"edge":E,"encoding":"bgra","even":false}
+ *     Captures only the host-validated physical root rectangle via XGetImage
+ *     and writes a JSON header line followed by exact raw BGRA bytes.
  *
  * Privacy: NEVER reads window titles, classes, or contents.
  * Security: Refuses Wayland/XWayland and remote TCP DISPLAY values.
@@ -44,6 +47,9 @@
 #define MAX_EXCLUDE 64
 #define MIN_WINDOW_SIDE 4
 #define MAX_SCROLL_CLICKS 3
+#define MAX_FRAME_DIM 32768
+#define MIN_FRAME_EDGE 32
+#define MAX_FRAME_PIXELS 32000000ULL
 
 /* X11 core input state bits (X.h), defined here because headers are not required at build time.
  * Lock (Caps Lock) and Mod2 (conventionally Num Lock) are latched toggles that do not change
@@ -64,6 +70,7 @@
 typedef struct _XDisplay Display;
 typedef unsigned long XID;
 typedef XID Window;
+typedef XID Drawable;
 typedef XID Colormap;
 typedef unsigned long Atom;
 typedef int Bool;
@@ -80,7 +87,35 @@ enum {
   X11_XA_ATOM = 4,
   X11_SHAPE_BOUNDING = 0,
   X11_SHAPE_INPUT = 2,
+  X11_LSB_FIRST = 0,
+  X11_Z_PIXMAP = 2,
 };
+
+typedef struct _XImage {
+  int width, height;
+  int xoffset;
+  int format;
+  char *data;
+  int byte_order;
+  int bitmap_unit;
+  int bitmap_bit_order;
+  int bitmap_pad;
+  int depth;
+  int bytes_per_line;
+  int bits_per_pixel;
+  unsigned long red_mask;
+  unsigned long green_mask;
+  unsigned long blue_mask;
+  void *obdata;
+  struct {
+    struct _XImage *(*create_image)(void);
+    int (*destroy_image)(struct _XImage *);
+    unsigned long (*get_pixel)(struct _XImage *, int, int);
+    int (*put_pixel)(struct _XImage *, int, int, unsigned long);
+    struct _XImage *(*sub_image)(struct _XImage *, int, int, unsigned int, unsigned int);
+    int (*add_pixel)(struct _XImage *, long);
+  } f;
+} XImage;
 
 typedef struct {
   short x, y;
@@ -138,6 +173,11 @@ typedef struct {
   int (*XSync)(Display *, Bool);
   XErrorHandler (*XSetErrorHandler)(XErrorHandler);
 
+  XImage *(*XGetImage)(Display *, Drawable, int, int, unsigned int, unsigned int,
+                       unsigned long, int);
+  int (*XDestroyImage)(XImage *);
+  unsigned long (*XGetPixel)(XImage *, int, int);
+
   Bool (*XTestQueryExtension)(Display *, int *, int *, int *, int *);
   int (*XTestFakeMotionEvent)(Display *, int, int, int, unsigned long);
   int (*XTestFakeButtonEvent)(Display *, unsigned int, Bool, unsigned long);
@@ -189,6 +229,10 @@ static bool load_x11_api(X11Api *api) {
     api->lib_x11 = NULL;
     return false;
   }
+
+  (void)load_symbol(api->lib_x11, "XGetImage", &api->XGetImage);
+  (void)load_symbol(api->lib_x11, "XDestroyImage", &api->XDestroyImage);
+  (void)load_symbol(api->lib_x11, "XGetPixel", &api->XGetPixel);
 
   api->lib_xtst = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
   if (api->lib_xtst) {
@@ -1036,6 +1080,16 @@ typedef struct {
   int32_t pid;
   bool has_delta;
   long delta;
+  bool has_width;
+  long width;
+  bool has_height;
+  long height;
+  bool has_edge;
+  long edge;
+  bool has_encoding;
+  char encoding[16];
+  bool has_even;
+  bool even;
   uint32_t exclude[MAX_EXCLUDE];
   size_t exclude_count;
 } Request;
@@ -1286,6 +1340,52 @@ static bool parse_request(const char *line, Request *req) {
         p = skip_json_value(p, 0);
         if (!p) return false;
       }
+    } else if (strcmp(key, "width") == 0 || strcmp(key, "height") == 0 ||
+               strcmp(key, "edge") == 0) {
+      double d = 0;
+      bool is_int = false;
+      long long iv = 0;
+      const char *np = parse_json_number(p, &d, &is_int, &iv);
+      if (np) {
+        if (is_int && iv >= 0 && iv <= MAX_FRAME_DIM) {
+          if (key[0] == 'w') {
+            req->has_width = true;
+            req->width = (long)iv;
+          } else if (key[0] == 'h') {
+            req->has_height = true;
+            req->height = (long)iv;
+          } else {
+            req->has_edge = true;
+            req->edge = (long)iv;
+          }
+        }
+        p = np;
+      } else {
+        p = skip_json_value(p, 0);
+        if (!p) return false;
+      }
+    } else if (strcmp(key, "encoding") == 0) {
+      if (*p == '"') {
+        p = parse_json_string(p, req->encoding, sizeof(req->encoding));
+        if (!p) return false;
+        req->has_encoding = true;
+      } else {
+        p = skip_json_value(p, 0);
+        if (!p) return false;
+      }
+    } else if (strcmp(key, "even") == 0) {
+      if (strncmp(p, "true", 4) == 0) {
+        req->has_even = true;
+        req->even = true;
+        p += 4;
+      } else if (strncmp(p, "false", 5) == 0) {
+        req->has_even = true;
+        req->even = false;
+        p += 5;
+      } else {
+        p = skip_json_value(p, 0);
+        if (!p) return false;
+      }
     } else if (strcmp(key, "exclude") == 0 && *p == '[') {
       p = skip_ws(p + 1);
       if (*p != ']') {
@@ -1391,6 +1491,169 @@ static bool perform_scroll(X11Context *ctx, const Request *req) {
   return true;
 }
 
+static bool compute_frame_output_size(int width, int height, int edge, bool even,
+                                      int *out_w, int *out_h) {
+  if (width <= 0 || height <= 0 || width > MAX_FRAME_DIM || height > MAX_FRAME_DIM) {
+    return false;
+  }
+  if (edge < MIN_FRAME_EDGE || edge > MAX_FRAME_DIM) return false;
+  int max_side = width > height ? width : height;
+  int ow = width;
+  int oh = height;
+  if (max_side > edge) {
+    long long sw = ((long long)width * edge + max_side / 2) / max_side;
+    long long sh = ((long long)height * edge + max_side / 2) / max_side;
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    if (sw > edge) sw = edge;
+    if (sh > edge) sh = edge;
+    ow = (int)sw;
+    oh = (int)sh;
+  }
+  if (even) {
+    if (ow & 1) ow--;
+    if (oh & 1) oh--;
+    if (ow < 2) ow = 2;
+    if (oh < 2) oh = 2;
+    if (ow > edge || oh > edge) return false;
+  }
+  if ((uint64_t)ow * (uint64_t)oh > MAX_FRAME_PIXELS) return false;
+  if (out_w) *out_w = ow;
+  if (out_h) *out_h = oh;
+  return true;
+}
+
+static uint8_t extract_channel_u8(unsigned long pixel, unsigned long mask) {
+  if (mask == 0) return 0;
+  unsigned long val = pixel & mask;
+  unsigned int shift = 0;
+  while (((mask >> shift) & 1ul) == 0) shift++;
+  unsigned long shifted_mask = mask >> shift;
+  unsigned long shifted_val = val >> shift;
+  if (shifted_mask == 0xfful) return (uint8_t)shifted_val;
+  return (uint8_t)((shifted_val * 255ul + shifted_mask / 2ul) / shifted_mask);
+}
+
+static bool perform_frame_capture(X11Context *ctx, const Request *req) {
+  if (!ctx->api.XGetImage || !ctx->api.XDestroyImage) return false;
+  if (!req->has_x || !req->has_y || !req->has_width || !req->has_height ||
+      !req->has_edge || !req->has_encoding || strcmp(req->encoding, "bgra") != 0) {
+    return false;
+  }
+  int x = 0, y = 0;
+  if (!double_to_coord(req->x, &x) || !double_to_coord(req->y, &y)) return false;
+  int width = (int)req->width;
+  int height = (int)req->height;
+  int edge = (int)req->edge;
+  int out_w = 0, out_h = 0;
+  if (!compute_frame_output_size(width, height, edge, req->has_even && req->even, &out_w, &out_h)) {
+    return false;
+  }
+
+  XWindowAttributes root_attr;
+  memset(&root_attr, 0, sizeof(root_attr));
+  g_x11_last_error = 0;
+  if (!ctx->api.XGetWindowAttributes(ctx->dpy, ctx->root, &root_attr) || g_x11_last_error) {
+    return false;
+  }
+  if (x < 0 || y < 0 || root_attr.width <= 0 || root_attr.height <= 0 ||
+      (long long)x + width > root_attr.width || (long long)y + height > root_attr.height) {
+    return false;
+  }
+
+  g_x11_last_error = 0;
+  XImage *img = ctx->api.XGetImage(ctx->dpy, ctx->root, x, y,
+                                   (unsigned int)width, (unsigned int)height,
+                                   ~0ul, X11_Z_PIXMAP);
+  if (!img || g_x11_last_error || !img->data || img->width != width || img->height != height) {
+    if (img) ctx->api.XDestroyImage(img);
+    return false;
+  }
+
+  size_t byte_len = (size_t)out_w * (size_t)out_h * 4u;
+  uint8_t *bgra = malloc(byte_len);
+  if (!bgra) {
+    ctx->api.XDestroyImage(img);
+    return false;
+  }
+
+  bool fast_bgra = (img->bits_per_pixel == 32 && img->byte_order == X11_LSB_FIRST &&
+                    img->red_mask == 0xff0000ul && img->green_mask == 0x00ff00ul &&
+                    img->blue_mask == 0x0000fful && img->bytes_per_line >= width * 4);
+  if (!fast_bgra && !ctx->api.XGetPixel) {
+    free(bgra);
+    ctx->api.XDestroyImage(img);
+    return false;
+  }
+
+  if (fast_bgra && out_w == width && out_h == height) {
+    for (int row = 0; row < height; row++) {
+      const uint8_t *src = (const uint8_t *)img->data + (size_t)row * (size_t)img->bytes_per_line;
+      uint8_t *dst = bgra + (size_t)row * (size_t)width * 4u;
+      for (int col = 0; col < width; col++) {
+        dst[col * 4 + 0] = src[col * 4 + 0];
+        dst[col * 4 + 1] = src[col * 4 + 1];
+        dst[col * 4 + 2] = src[col * 4 + 2];
+        dst[col * 4 + 3] = 0xffu;
+      }
+    }
+  } else {
+    int *sx_lut = malloc((size_t)out_w * sizeof(int));
+    if (!sx_lut) {
+      free(bgra);
+      ctx->api.XDestroyImage(img);
+      return false;
+    }
+    for (int dx = 0; dx < out_w; dx++) {
+      int sx = (int)(((long long)dx * width) / out_w);
+      if (sx >= width) sx = width - 1;
+      sx_lut[dx] = sx;
+    }
+    if (fast_bgra) {
+      for (int dy = 0; dy < out_h; dy++) {
+        int sy = (int)(((long long)dy * height) / out_h);
+        if (sy >= height) sy = height - 1;
+        const uint8_t *src_row =
+            (const uint8_t *)img->data + (size_t)sy * (size_t)img->bytes_per_line;
+        uint8_t *dst_row = bgra + (size_t)dy * (size_t)out_w * 4u;
+        for (int dx = 0; dx < out_w; dx++) {
+          int sx = sx_lut[dx];
+          dst_row[dx * 4 + 0] = src_row[sx * 4 + 0];
+          dst_row[dx * 4 + 1] = src_row[sx * 4 + 1];
+          dst_row[dx * 4 + 2] = src_row[sx * 4 + 2];
+          dst_row[dx * 4 + 3] = 0xffu;
+        }
+      }
+    } else {
+      for (int dy = 0; dy < out_h; dy++) {
+        int sy = (int)(((long long)dy * height) / out_h);
+        if (sy >= height) sy = height - 1;
+        uint8_t *dst_row = bgra + (size_t)dy * (size_t)out_w * 4u;
+        for (int dx = 0; dx < out_w; dx++) {
+          unsigned long px = ctx->api.XGetPixel(img, sx_lut[dx], sy);
+          dst_row[dx * 4 + 0] = extract_channel_u8(px, img->blue_mask);
+          dst_row[dx * 4 + 1] = extract_channel_u8(px, img->green_mask);
+          dst_row[dx * 4 + 2] = extract_channel_u8(px, img->red_mask);
+          dst_row[dx * 4 + 3] = 0xffu;
+        }
+      }
+    }
+    free(sx_lut);
+  }
+
+  ctx->api.XDestroyImage(img);
+
+  print_id_prefix(req);
+  printf("\"width\":%d,\"height\":%d,\"encoding\":\"bgra\",\"byteLength\":%zu}\n",
+         out_w, out_h, byte_len);
+  fflush(stdout);
+  size_t written = fwrite(bgra, 1, byte_len, stdout);
+  free(bgra);
+  fflush(stdout);
+  (void)written;
+  return true;
+}
+
 static void handle_request(X11Context *ctx, const Request *req) {
   if (!req->has_op) {
     print_id_prefix(req);
@@ -1476,6 +1739,14 @@ static void handle_request(X11Context *ctx, const Request *req) {
   if (strcmp(req->op, "keys") == 0) {
     print_id_prefix(req);
     printf("\"keys\":null}\n");
+    return;
+  }
+
+  if (strcmp(req->op, "frame") == 0) {
+    if (!perform_frame_capture(ctx, req)) {
+      print_id_prefix(req);
+      printf("\"error\":\"capture-unavailable\"}\n");
+    }
     return;
   }
 
@@ -1609,12 +1880,56 @@ static int run_self_test(void) {
   if (scroll_input_state_safe(1u << 8)) return 51;                /* Button1 held */
   if (scroll_input_state_safe((1u << 4) | (1u << 2))) return 52;  /* Num Lock + Control */
 
-  /* 7. XWindowAttributes ABI sanity check on LP64. */
+  /* 7. XWindowAttributes and XImage ABI sanity checks on LP64. */
   if (sizeof(unsigned long) == 8) {
     if (sizeof(XWindowAttributes) != 136 || offsetof(XWindowAttributes, map_state) != 92) {
       return 31;
     }
+    if (sizeof(XImage) != 136 || offsetof(XImage, data) != 16 ||
+        offsetof(XImage, bits_per_pixel) != 48 || offsetof(XImage, red_mask) != 56) {
+      return 59;
+    }
   }
+
+  int ow = 0, oh = 0;
+  if (!compute_frame_output_size(640, 480, 1920, false, &ow, &oh) || ow != 640 || oh != 480) return 60;
+  if (!compute_frame_output_size(3840, 2160, 1920, false, &ow, &oh) || ow != 1920 || oh != 1080) return 61;
+  if (!compute_frame_output_size(1920, 1080, 960, false, &ow, &oh) || ow != 960 || oh != 540) return 62;
+  if (!compute_frame_output_size(2000, 1120, 1920, false, &ow, &oh) || ow != 1920 || oh != 1075) return 63;
+  if (!compute_frame_output_size(2000, 1120, 1920, true, &ow, &oh) || ow != 1920 || oh != 1074) return 64;
+  if (!compute_frame_output_size(401, 301, 1920, true, &ow, &oh) || ow != 400 || oh != 300) return 65;
+  if (!compute_frame_output_size(401, 301, 32768, false, &ow, &oh) || ow != 401 || oh != 301) return 66;
+  if (!compute_frame_output_size(1, 100, 1920, true, &ow, &oh) || ow != 2 || oh != 100) return 67;
+  if (!compute_frame_output_size(65, 33, 33, true, &ow, &oh) || ow != 32 || oh != 16) return 68;
+  if (compute_frame_output_size(0, 100, 960, false, &ow, &oh)) return 69;
+  if (compute_frame_output_size(100, 100, 16, false, &ow, &oh)) return 70;
+  if (extract_channel_u8(0x00336699ul, 0xff0000ul) != 0x33u ||
+      extract_channel_u8(0x00336699ul, 0x00ff00ul) != 0x66u ||
+      extract_channel_u8(0x00336699ul, 0x0000fful) != 0x99u) {
+    return 71;
+  }
+  if (extract_channel_u8(0xf800ul, 0xf800ul) != 0xffu ||
+      extract_channel_u8(0x07e0ul, 0x07e0ul) != 0xffu) {
+    return 72;
+  }
+
+  if (!parse_request("{\"id\":9,\"op\":\"frame\",\"x\":10,\"y\":20,\"width\":320,\"height\":240,\"edge\":960,\"encoding\":\"bgra\"}", &req)) {
+    return 73;
+  }
+  if (!req.has_width || req.width != 320 || !req.has_height || req.height != 240 ||
+      !req.has_edge || req.edge != 960 || !req.has_encoding || strcmp(req.encoding, "bgra") != 0 ||
+      req.has_even) {
+    return 74;
+  }
+  if (!parse_request("{\"id\":10,\"op\":\"frame\",\"x\":0,\"y\":0,\"width\":2000,\"height\":1120,\"edge\":1920,\"encoding\":\"bgra\",\"even\":true}", &req)) {
+    return 75;
+  }
+  if (!req.has_even || !req.even) return 76;
+  if (!parse_request("{\"id\":11,\"op\":\"frame\",\"x\":0,\"y\":0,\"width\":2000,\"height\":1120,\"edge\":1920,\"encoding\":\"bgra\",\"even\":false}", &req)) {
+    return 77;
+  }
+  if (!req.has_even || req.even) return 78;
+  if (parse_request("{\"id\":12,\"op\":\"frame\",\"even\":truefoo}", &req)) return 79;
 
   printf("self-test: ok\n");
   return 0;

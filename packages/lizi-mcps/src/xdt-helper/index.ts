@@ -156,6 +156,26 @@ export {
   type ListSessionsToolDeps,
 } from './list_sessions.js';
 export {
+  registerListTasksTool,
+  type HistoryTaskItem,
+  type HistoryTaskListCounts,
+  type HistoryTaskListResult,
+  type HistoryTaskView,
+  type ListTasksArgs,
+  type ListTasksToolDeps,
+} from './list_tasks.js';
+export {
+  registerCompleteSessionsTool,
+  type CompleteSessionItem,
+  type CompleteSessionsDeps,
+  type CompleteSessionsResult,
+} from './complete_sessions.js';
+export {
+  registerOpenSessionTool,
+  type OpenSessionDeps,
+  type OpenSessionResult,
+} from './open_session.js';
+export {
   registerListSessionQueueTool,
   type SessionQueueDeps,
   type SessionQueuedMessageEntry,

@@ -472,6 +472,33 @@ describe('ghost · oauth 凭证声明校验', () => {
     }
   });
 
+  it('scopeParam:支持 "scope" | "user_scope" 并拒绝与 extraAuthorizeParams 冲突的键', () => {
+    const base = {
+      authorizeUrl: 'https://accounts.example.com/authorize',
+      tokenUrl: 'https://accounts.example.com/token',
+      scopes: ['search:read', 'users:read'],
+      scopeDelimiter: ',' as const,
+    };
+    const userScope = validateGhostManifest(
+      oauthManifest({ oauth: { ...base, scopeParam: 'user_scope' } }),
+    );
+    expect(userScope.ok).toBe(true);
+    if (userScope.ok) {
+      expect(userScope.manifest.network?.secrets?.[0]?.oauth?.scopeParam).toBe('user_scope');
+    }
+    const explicitScope = validateGhostManifest(
+      oauthManifest({ oauth: { ...base, scopeParam: 'scope', extraAuthorizeParams: { user_scope: 'ok' } } }),
+    );
+    expect(explicitScope.ok).toBe(true);
+    for (const bad of [
+      { ...base, scopeParam: 'bot_scope' },
+      { ...base, scopeParam: '' },
+      { ...base, scopeParam: 'user_scope', extraAuthorizeParams: { user_scope: 'search:read' } },
+    ]) {
+      expect(validateGhostManifest(oauthManifest({ oauth: bad })).ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it('deviceAuthorizationUrl:合法通过并固定位置保留;未声明时归一化结果不变;越白名单 / 与 broker 同用 → 拒', () => {
     const base = {
       authorizeUrl: 'https://accounts.example.com/authorize',

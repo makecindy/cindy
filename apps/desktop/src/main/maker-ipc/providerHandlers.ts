@@ -1,3 +1,5 @@
+import { createProviderOAuthOwners, runProviderQuotaAction, type ProviderOAuthRendererSender } from './providerCredentialCommandsCore.js';
+import { captureProviderDiscovery } from '../maker-host/providerProbeCommandsCore.js';
 import { isGlmApiBase, isGlmPresetRoute } from '../../shared/glmRealtimeDiscovery.js';
 import { createGlmFlashProbeBatch } from '../voice-conversation/glmFlashProbe.js';
 import { realtimeHeaders } from '../voice-conversation/realtimeProtocol.js';
@@ -82,12 +84,7 @@ import {
   beginProviderImportConfirm,
   assertProviderImportModels,
   importKeysForCurrentConfig,
-  cancelProviderImport,
   finishProviderImportConfirm,
-  previewProviderImport,
-  createProviderImportDraftsFromFile,
-  createLocalProviderImport,
-  editLocalProviderImport,
   isLocalProviderImport,
   needsLocalProviderDestinationConsent,
   checkLocalProviderImportSource,
@@ -97,8 +94,7 @@ import {
   localProviderImportItem,
 } from '../provider-import/providerImport.js';
 import { localSourceContext, readLocalProviderSource, SOURCE_IDS, type LocalSourceContext } from '../provider-import/local/sources.js';
-import type { LocalProviderImportScan, LocalProviderImportItem } from '../../shared/localProviderImport.js';
-import { readProviderImportFile } from '../provider-import/providerImportFile.js';
+import { createProviderImportCommands } from '../provider-import/providerImportCommandsCore.js';
 import {
   builtinApiKeyStore,
   builtinApiKeyPresentationId,
@@ -125,16 +121,10 @@ import {
 
 const log = createLogger('maker-ipc:provider');
 
-const LOCAL_DESTINATION_RETRY_DELAY_MS = 5_000;
 const VALID_ADHOC_AUTH_METHODS: readonly string[] = ['apiKey', 'oauth', 'none'];
 const PROVIDER_OAUTH_OWNER_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
-type ProviderOAuthRendererSender = {
-  readonly id: number;
-  send?: (channel: string, payload: unknown) => void;
-  once?: (event: 'destroyed', listener: () => void) => unknown;
-  removeListener?: (event: 'destroyed', listener: () => void) => unknown;
-};
+
 
 function providerOAuthOptions(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -490,88 +480,13 @@ export function registerProviderHandlers(
   } = providerMutations;
   const probeGlmFlash = createGlmFlashProbeBatch();
   const modelDiscoveryRequests = new Map<string, symbol>();
-  const acceptingOAuthGenerations = new Set<symbol>();
-  type ProviderOAuthOwner = {
-    providerId: string;
-    generation: symbol;
-    sender: ProviderOAuthRendererSender;
-  };
-  const providerOAuthOwners = new Map<string, ProviderOAuthOwner>();
-  const providerOAuthSenderOwners = new Map<
-    ProviderOAuthRendererSender,
-    { ownerIds: Set<string>; onDestroyed: () => void }
-  >();
-  const removeProviderOAuthOwner = (
-    ownerId: string,
-    expectedSender?: ProviderOAuthRendererSender,
-    expectedOwner?: ProviderOAuthOwner,
-  ): ProviderOAuthOwner | null => {
-    const owner = providerOAuthOwners.get(ownerId);
-    if (
-      !owner ||
-      (expectedSender && owner.sender !== expectedSender) ||
-      (expectedOwner && owner !== expectedOwner)
-    ) {
-      return null;
-    }
-    providerOAuthOwners.delete(ownerId);
-    const subscription = providerOAuthSenderOwners.get(owner.sender);
-    subscription?.ownerIds.delete(ownerId);
-    if (subscription && subscription.ownerIds.size === 0) {
-      owner.sender.removeListener?.('destroyed', subscription.onDestroyed);
-      providerOAuthSenderOwners.delete(owner.sender);
-    }
-    return owner;
-  };
-  const cancelOwnedProviderOAuth = (owner: ProviderOAuthOwner): void => {
-    if (!isOAuthMutationCurrent(owner.providerId, owner.generation)) return;
-    if (acceptingOAuthGenerations.has(owner.generation)) return;
-    const cancellationGeneration = beginOAuthMutation(owner.providerId);
-    try {
-      deps.oauthCancel(owner.providerId);
-    } catch (err) {
-      log.warn('failed to cancel owned provider OAuth login during teardown', {
-        providerId: owner.providerId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      finishOAuthMutation(owner.providerId, cancellationGeneration);
-    }
-  };
-  const handleProviderOAuthRendererDestroyed = (sender: ProviderOAuthRendererSender): void => {
-    const subscription = providerOAuthSenderOwners.get(sender);
-    if (!subscription) return;
-    for (const ownerId of [...subscription.ownerIds]) {
-      const owner = removeProviderOAuthOwner(ownerId, sender);
-      if (owner) cancelOwnedProviderOAuth(owner);
-    }
-  };
-  const registerProviderOAuthOwner = (
-    providerId: string,
-    generation: symbol,
-    sender: ProviderOAuthRendererSender,
-    ownerId: string,
-  ): ProviderOAuthOwner => {
-    if (providerOAuthOwners.has(ownerId)) {
-      throwIpcError('INVALID_PARAMS', 'ownerId is already bound to another OAuth operation');
-    }
-    let subscription = providerOAuthSenderOwners.get(sender);
-    if (!subscription) {
-      const onDestroyed = (): void => handleProviderOAuthRendererDestroyed(sender);
-      subscription = { ownerIds: new Set(), onDestroyed };
-      providerOAuthSenderOwners.set(sender, subscription);
-      sender.once?.('destroyed', onDestroyed);
-    }
-    const owner = { providerId, generation, sender };
-    subscription.ownerIds.add(ownerId);
-    providerOAuthOwners.set(ownerId, owner);
-    return owner;
-  };
-  const clearProviderOAuthOwners = (providerId: string): void => {
-    for (const [ownerId, owner] of [...providerOAuthOwners]) {
-      if (owner.providerId === providerId) removeProviderOAuthOwner(ownerId);
-    }
-  };
+  const { acceptingOAuthGenerations, providerOAuthOwners, removeProviderOAuthOwner, cancelOwnedProviderOAuth,
+    registerProviderOAuthOwner, clearProviderOAuthOwners } = createProviderOAuthOwners({
+    current: isOAuthMutationCurrent, begin: beginOAuthMutation, finish: finishOAuthMutation,
+    cancel: id => deps.oauthCancel(id),
+    cancelFailed: providerId => log.warn('failed to cancel owned provider OAuth login during teardown', { providerId }),
+  });
+  type ProviderOAuthOwner = ReturnType<typeof registerProviderOAuthOwner>;
   const assertRequestedProviderOwner = (
     requestedDataOwnerId: string | null,
     requestedOwnerGeneration: number,
@@ -685,14 +600,7 @@ export function registerProviderHandlers(
   const providerImportScope = (): { dataOwnerId: string | null; generation: number } =>
     captureProviderOwnerSession() ?? { dataOwnerId: null, generation: 0 };
 
-  let localImportTail: Promise<unknown> = Promise.resolve();
-  let destinationConfirmPending = false;
-  let retryDestinationAfter = 0;
-  const serializeLocalImport = <T,>(task: () => Promise<T>): Promise<T> => {
-    const run = localImportTail.then(task, task);
-    localImportTail = run.catch(() => undefined);
-    return run;
-  };
+  const imports = createProviderImportCommands();
   const equivalentStoredLocalImport = async (id: string): Promise<string | undefined> => {
     const draft = localProviderImportDraft(id, providerImportScope());
     for (const stored of await listCustomProviders()) {
@@ -722,56 +630,22 @@ export function registerProviderHandlers(
     }
   };
 
-  let localScanRunning = false;
-  registry.handle(MAKER_INVOKE.PROVIDER_IMPORT_LOCAL_SCAN, async (event, ...args: unknown[]): Promise<LocalProviderImportScan> => {
+  registry.handle(MAKER_INVOKE.PROVIDER_IMPORT_LOCAL_SCAN, async (event, ...args: unknown[]) => {
     assertTrustedProviderMutationSender(event);
-    if (args.length || localScanRunning) throwIpcError('INVALID_PARAMS', 'local scan is already running or invalid');
+    if (args.length) throwIpcError('INVALID_PARAMS', 'local scan is already running or invalid');
     const owner = providerImportScope();
-    const items: LocalProviderImportItem[] = [];
-    const sources: LocalProviderImportScan['sources'] = [];
-    localScanRunning = true;
-    try {
-      const context = deps.localProviderSourceContext?.() ?? localSourceContext();
-      const snapshot = { ...context, env: { ...context.env } };
-      for (const source of SOURCE_IDS) {
-        const result = await readLocalProviderSource(source, snapshot);
+    return imports.scan(owner, deps.localProviderSourceContext?.() ?? localSourceContext(), SOURCE_IDS,
+      readLocalProviderSource, equivalentStoredLocalImport, () => {
         assertTrustedProviderMutationSender(event);
         assertProviderMutationOwner(owner);
-        const added: LocalProviderImportItem[] = [];
-        try {
-          for (const entry of result.entries) {
-            const ref = entry.ref;
-            const item = createLocalProviderImport(source, entry, owner, async () => {
-              const fresh = await readLocalProviderSource(source, snapshot);
-              return fresh.issue ? undefined : fresh.entries.find(e => e.ref === ref);
-            });
-            added.push(item);
-            if (!item.issue && await equivalentStoredLocalImport(item.importId)) item.issue = 'duplicate';
-            assertProviderMutationOwner(owner);
-          }
-          items.push(...added);
-          sources.push({ source, ...(result.issue ? { issue: result.issue } : {}) });
-        } catch {
-          for (const item of added) cancelProviderImport(item.importId);
-          assertProviderMutationOwner(owner);
-          sources.push({ source, issue: 'limit' });
-        }
-      }
-      return { items, sources };
-    } catch {
-      for (const item of items) cancelProviderImport(item.importId);
-      throwIpcError('INVALID_PARAMS', 'local scan was cancelled or the active account changed');
-    } finally { localScanRunning = false; }
+      });
   });
   registry.handle(MAKER_INVOKE.PROVIDER_IMPORT_LOCAL_EDIT, async (event, id: unknown, input: unknown, ...extra: unknown[]) => {
     assertTrustedProviderMutationSender(event);
     if (extra.length) throwIpcError('INVALID_PARAMS', 'invalid local edit');
     const owner = providerImportScope();
     try {
-      const item = editLocalProviderImport(id, input, owner);
-      if (!item.issue && await equivalentStoredLocalImport(item.importId)) item.issue = 'duplicate';
-      assertProviderMutationOwner(owner);
-      return item;
+      return await imports.edit(id, input, owner, equivalentStoredLocalImport, () => assertProviderMutationOwner(owner));
     } catch { throwIpcError('INVALID_PARAMS', 'local configuration is invalid or expired'); }
   });
 
@@ -789,15 +663,10 @@ export function registerProviderHandlers(
     if (!filePath) return null;
     assertTrustedProviderMutationSender(event);
     assertProviderMutationOwner(owner);
-    const bytes = await readProviderImportFile(filePath);
-    assertTrustedProviderMutationSender(event);
-    assertProviderMutationOwner(owner);
-    try {
-      const ids = createProviderImportDraftsFromFile(bytes, owner);
-      return ids.length === 1 ? ids[0] : ids;
-    } catch {
-      throwIpcError('PROVIDER_IMPORT_FILE_INVALID', 'invalid provider import configuration');
-    }
+    return imports.file(filePath, owner, () => {
+      assertTrustedProviderMutationSender(event);
+      assertProviderMutationOwner(owner);
+    });
   });
 
   registry.handle(
@@ -808,7 +677,7 @@ export function registerProviderHandlers(
       try {
         const providers = await deps.listProviders({ allowSideEffects: false });
         assertProviderMutationOwner(ownerAtIngress);
-        return previewProviderImport(
+        return imports.preview(
           importId,
           ownerAtIngress,
           providers,
@@ -816,9 +685,7 @@ export function registerProviderHandlers(
           deps.listPresets(),
         );
       } catch (err) {
-        log.warn('provider import preview rejected', {
-          error: err instanceof Error ? err.message : String(err),
-        });
+        log.warn('provider import preview rejected');
         throwIpcError('INVALID_PARAMS', 'provider import is invalid or expired');
       }
     },
@@ -826,7 +693,7 @@ export function registerProviderHandlers(
 
   registry.handle(MAKER_INVOKE.PROVIDER_IMPORT_CANCEL, (event, importId: unknown) => {
     assertTrustedProviderMutationSender(event);
-    cancelProviderImport(importId);
+    imports.cancel(importId, providerImportScope());
     return { ok: true };
   });
 
@@ -873,23 +740,11 @@ export function registerProviderHandlers(
         if (destinationToConfirm) {
           if (!destinationPromptReserved || !deps.confirmLocalProviderDestination)
             throwIpcError('MUTATION_CANCELLED', 'Saved credential confirmation is unavailable');
-          let approved = false;
-          try {
-            approved = await deps.confirmLocalProviderDestination(event, destinationToConfirm);
-          } finally {
-            if (!approved) retryDestinationAfter = performance.now() + LOCAL_DESTINATION_RETRY_DELAY_MS;
-          }
-          if (!approved)
-            throwIpcError('MUTATION_CANCELLED', 'Saved credential use was not approved');
-          assertTrustedProviderMutationSender(event);
-          assertProviderMutationOwner(ownerAtIngress);
-          try { await checkLocalProviderImportSource(importId, ownerAtIngress, true); }
-          catch {
+          const approve = deps.confirmLocalProviderDestination;
+          await imports.confirmDestination(importId, ownerAtIngress, () => approve(event, destinationToConfirm), () => {
+            assertTrustedProviderMutationSender(event);
             assertProviderMutationOwner(ownerAtIngress);
-            throwIpcError('PRECONDITION_FAILED', 'saved API source changed; scan again');
-          }
-          assertTrustedProviderMutationSender(event);
-          assertProviderMutationOwner(ownerAtIngress);
+          });
         }
         if (draft.kind === 'builtin') {
           if (!deps.builtinApiKeyDeps)
@@ -983,18 +838,14 @@ export function registerProviderHandlers(
       }
     };
   registry.handle(MAKER_INVOKE.PROVIDER_IMPORT_CONFIRM, async (event, id, target, interrupt) => {
-    if (!isLocalProviderImport(id)) return confirmProviderImport(event, id, target, interrupt);
-    if (!needsLocalProviderDestinationConsent(id))
-      return serializeLocalImport(() => confirmProviderImport(event, id, target, interrupt));
     assertTrustedProviderMutationSender(event);
-    if (destinationConfirmPending || performance.now() < retryDestinationAfter)
-      throwIpcError('MUTATION_CANCELLED', 'Saved credential confirmation is busy');
-    destinationConfirmPending = true;
-    try {
-      return await serializeLocalImport(() => confirmProviderImport(event, id, target, interrupt, true));
-    } finally {
-      destinationConfirmPending = false;
-    }
+    const owner = providerImportScope();
+    const local = isLocalProviderImport(id);
+    const prompt = local && needsLocalProviderDestinationConsent(id);
+    return imports.confirm(local, prompt, () => {
+      assertTrustedProviderMutationSender(event);
+      assertProviderMutationOwner(owner);
+    }, () => confirmProviderImport(event, id, target, interrupt, prompt));
   });
 
   function assertTrustedProviderMutationSender(event: unknown): void {
@@ -1245,6 +1096,7 @@ export function registerProviderHandlers(
           for (const list of Object.values(provider.models)) {
             for (const m of list ?? []) known.add(m.id);
           }
+          for (const m of provider.byokPluginModels ?? []) known.add(m.id);
           for (const m of provider.imageModels ?? []) known.add(m.id);
           for (const m of provider.videoModels ?? []) known.add(m.id);
           for (const m of provider.audioModels ?? []) known.add(m.id);
@@ -1771,7 +1623,10 @@ export function registerProviderHandlers(
     if (data.action === 'confirm' && (typeof data.confirmationId !== 'string' || !/^[0-9a-f-]{36}$/.test(data.confirmationId))) {
       throwIpcError('INVALID_PARAMS', 'invalid Bailian quota confirmation');
     }
-    return deps.bailianQuotaConnection!(data.providerId, data.action, data.action === 'confirm' ? data.confirmationId as string : undefined);
+    const { providerId, action } = data;
+    const owner = captureProviderOwnerSession();
+    return runProviderQuotaAction(() => assertProviderMutationOwner(owner), deps.isTrustedSender?.(event) === true,
+      () => deps.bailianQuotaConnection!(providerId, action, action === 'confirm' ? data.confirmationId as string : undefined));
   });
 
   if (deps.qianfanQuotaConnection) registry.handle(MAKER_INVOKE.PROVIDER_QIANFAN_QUOTA_CONNECTION, async (event, input: unknown) => {
@@ -1781,7 +1636,10 @@ export function registerProviderHandlers(
     if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'disconnect')) {
       throwIpcError('INVALID_PARAMS', 'invalid Qianfan quota connection input');
     }
-    return deps.qianfanQuotaConnection!(data.providerId, data.action);
+    const { providerId, action } = data;
+    const owner = captureProviderOwnerSession();
+    return runProviderQuotaAction(() => assertProviderMutationOwner(owner), deps.isTrustedSender?.(event) === true,
+      () => deps.qianfanQuotaConnection!(providerId, action));
   });
 
   registry.handle(MAKER_INVOKE.PROVIDER_ACCOUNT_USAGE, async (event, input: unknown) => {
@@ -1806,7 +1664,12 @@ export function registerProviderHandlers(
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid test-connection input');
     if (parsed.kind === 'saved') assertProviderConfigStable(parsed.providerId);
     if (!parsed.requestId) {
-      try { return await deps.testConnection(parsed); }
+      const owner = captureProviderOwnerSession();
+      try {
+        const result = await deps.testConnection(parsed);
+        if (!providerMutationOwnerMatches(owner)) return { ok: false, latencyMs: 0, decision: 'cancelled' };
+        return result;
+      }
       catch { throwIpcError('INVALID_PARAMS', 'invalid saved provider connection'); }
     }
     if (!sender) throwIpcError('INVALID_PARAMS', 'missing test owner');
@@ -1821,7 +1684,10 @@ export function registerProviderHandlers(
       const result = await deps.testConnection(parsed, controller.signal);
       if (controller.signal.aborted || !providerMutationOwnerMatches(owner)) return { ok: false, latencyMs: 0, decision: 'cancelled' };
       return result;
-    } catch { throwIpcError('INVALID_PARAMS', 'invalid provider connection test'); }
+    } catch {
+      if (controller.signal.aborted) return { ok: false, latencyMs: 0, decision: 'cancelled' };
+      throwIpcError('INVALID_PARAMS', 'invalid provider connection test');
+    }
     finally {
       sender.removeListener?.('destroyed', abort);
       if (connectionTests.get(sender) === operation) connectionTests.delete(sender);
@@ -1897,20 +1763,17 @@ export function registerProviderHandlers(
     const owner = captureProviderOwnerSession();
     const id = parsed.savedProviderId ? storedCustomProviderId(parsed.savedProviderId) : null;
     const requestKey = `${id ?? parsed.baseUrl}::${parsed.agent}`;
-    const generation = Symbol(requestKey);
-    modelDiscoveryRequests.set(requestKey, generation);
-    const revision = id ? getProviderRouteCredentialRevision(id) : 0;
     const configGeneration = id ? modelSourceConfigGenerations.get(id) : undefined;
-    const current = () => providerMutationOwnerMatches(owner)
-      && modelDiscoveryRequests.get(requestKey) === generation
-      && (!id || (getProviderRouteCredentialRevision(id) === revision
-        && modelSourceConfigGenerations.get(id) === configGeneration));
+    const { revision, current } = captureProviderDiscovery(modelDiscoveryRequests, requestKey,
+      () => providerMutationOwnerMatches(owner), () => id ? getProviderRouteCredentialRevision(id) : 0,
+      () => id ? modelSourceConfigGenerations.get(id) : undefined);
     if (allowGlmProbe && parsed.authMethod === 'apiKey' && parsed.apiKey?.trim() && (isGlmApiBase(parsed.baseUrl) || isGlmPresetRoute(parsed.baseUrl, parsed.catalogPresetId))) {
       const headers = realtimeHeaders(parsed.apiKey.trim(), parsed.catalogPresetId === 'zhipu-glm-cn' ? undefined : parsed.headers);
       const batch = parsed.refreshBatch ? JSON.stringify([owner, id, revision, parsed.refreshBatch]) : undefined;
       parsed.probeGlmFlash = () => current() ? probeGlmFlash(headers, current, batch) : Promise.resolve('unknown');
     }
     let result = await deps.fetchModels(parsed);
+    if (!current()) return { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
     const knownGateway = id && (deps.getModelCatalog().providers ?? []).some(provider =>
       provider.id === runtimeCustomProviderId(id) && Object.values(provider.models).some(models =>
         models?.some(model => model.opaqueModelId || model.discoveredSource)));
@@ -1984,7 +1847,7 @@ export function registerProviderHandlers(
       let codexHostPrepared = false;
       try {
         if (ownerId && sender) {
-          owner = registerProviderOAuthOwner(id, generation, sender, ownerId);
+          owner = registerProviderOAuthOwner(id, generation, sender, ownerId, () => providerMutationOwnerMatches(ownerAtIngress));
         }
         const preparation = await prepareCodexCustomProviderChange(
           deps.hasAppliedCodexCustomProviderImageGeneration?.(id) === true,
@@ -1992,6 +1855,7 @@ export function registerProviderHandlers(
           ownerAtIngress,
         );
         codexHostPrepared = preparation.prepared;
+        if (!isCurrent()) return { ok: false, reason: 'login_cancelled' };
         const result = await deps.oauthLogin(id, isCurrent, (url) => {
           if (!ownerId || !sender || !isCurrent()) return;
           try {
@@ -2014,7 +1878,7 @@ export function registerProviderHandlers(
               acceptingOAuthGenerations.add(generation);
               let committed = false;
               try { committed = await result.commitAccountCapabilities(); } catch { }
-              if (!committed) {
+              if (!committed || !isCurrent()) {
                 if (!result.rollbackCredentials?.()) {
                   finishRouteMutation.commit?.();
                   throwIpcError('INTERNAL', 'failed to restore credentials after account capability update');
@@ -2036,6 +1900,7 @@ export function registerProviderHandlers(
               await deps.finalizeCodexCustomProviderHostChange();
             }
           }
+          if (!providerMutationOwnerMatches(ownerAtIngress)) return { ok: false, reason: 'login_cancelled' };
           return { ok: result.ok, ...(result.reason ? { reason: result.reason } : {}) };
         }
         if (result.ok && result.rollbackCredentials && !result.rollbackCredentials()) {

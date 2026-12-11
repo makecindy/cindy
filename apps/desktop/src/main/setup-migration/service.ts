@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import {
   SETUP_SNAPSHOT_VERSION,
@@ -35,6 +36,26 @@ import {
 import type { SetupSettingsGroup } from './settingsGroups.js';
 import { collectSetupSnapshot, type SetupSnapshotSourceDeps } from './snapshot.js';
 import type { SetupTransferApplyDeps } from './transferApply.js';
+
+function stringList(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 600)
+    .slice(0, max);
+}
+
+function parseApplyRequest(raw: unknown): SetupMigrationApplyRequest {
+  if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
+  const value = raw as Record<string, unknown>;
+  if (typeof value.planId !== 'string' || value.planId.length === 0 || value.planId.length > 64) {
+    throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
+  }
+  return {
+    planId: value.planId,
+    keys: stringList(value.keys, 2000),
+    approvedPluginKeys: stringList(value.approvedPluginKeys, 400),
+  };
+}
 
 const PLAN_TTL_MS = 30 * 60_000;
 const MAX_PLANS = 4;
@@ -594,7 +615,11 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     return collectSetupSnapshot(deps.source);
   }
 
-  return { sources, preview, apply, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
+  function applyWindowRequest(raw: unknown, senderId: number, prompt: GhostInstallConsentPrompt, emit: (progress: SetupMigrationProgress) => void) {
+    return apply(parseApplyRequest(raw), senderId, prompt, emit);
+  }
+
+  return { sources, preview, apply, applyWindowRequest, state, dismiss, firstRunGuide, handleRemote, isRendererOwnedKey };
 }
 
 export type SetupMigrationService = ReturnType<typeof createSetupMigrationService>;

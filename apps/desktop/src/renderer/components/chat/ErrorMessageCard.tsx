@@ -14,6 +14,7 @@ import { renderProviderErrorExplanation } from './ProviderErrorExplanation';
 import { AutoReviewRecoveryActions } from './AutoReviewRecoveryActions';
 import { useTranslation } from 'react-i18next';
 import {
+  ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   isAccountUsageLimitReachedText,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
@@ -131,7 +132,7 @@ export function ErrorMessageCard({
     && (providerId?.trim() || null) !== 'xd'
     && isQuotaExhaustedErrorMessage(decoded);
 
-  const canOfferRetry = Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !subscriptionGuidance;
+  const canOfferRetry = reason !== ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON && Boolean(onRetry) && kind === 'reply-error' && !geminiGuidance && !subscriptionGuidance;
   let showRetry = false;
   let explain: NoticeExplainContent | undefined;
   let fallbackText: string;

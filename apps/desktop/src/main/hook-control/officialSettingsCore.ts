@@ -131,8 +131,10 @@ export function rebindOfficialTeam(m: OfficialSettingsManager, teamId: string): 
   return { hook: m.snapshot() };
 }
 
-export async function revokeOfficialTeam(m: OfficialSettingsManager, teamId: string): Promise<{ hook: SlackHookView }> {
-  requireSlackConnected(await m.revokeTeam(teamId));
+export async function revokeOfficialTeam(
+  m: OfficialSettingsManager, teamId: string, assertCurrent?: () => void,
+): Promise<{ hook: SlackHookView }> {
+  requireSlackConnected(await m.revokeTeam(teamId, assertCurrent));
   return { hook: m.snapshot() };
 }
 

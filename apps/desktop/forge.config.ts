@@ -227,7 +227,7 @@ function bundleNativeDeps(buildPath: string, targetPlatform: string, targetArch:
     parcelWatcherPlatformPkg(targetPlatform, targetArch),
     ...sharpPlatformPkgs(targetPlatform, targetArch),
     ...reviewPdfRuntimePackages(targetPlatform, targetArch),
-    ...(targetPlatform === 'win32' ? ['loudness'] : []),
+    ...(targetPlatform === 'win32' ? ['loudness', 'koffi', `@koromix/koffi-win32-${targetArch}`] : []),
     ...sherpaOnnxRuntimePackages(targetPlatform, targetArch),
   ];
   const nodePtyDir = resolvePackageDir('node-pty');
@@ -1695,7 +1695,7 @@ const config: ForgeConfig = {
   packagerConfig: {
     asar: {
       unpack:
-        '**/{@img/{sharp-libvips-*,sharp-win32-*},loudness,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
+        '**/{@img/{sharp-libvips-*,sharp-win32-*},@koromix/koffi-win32-*,loudness,native/sqlite-vec,node-pty,sherpa-onnx-{darwin,win,linux}-*}/**',
     },
     name: CINDY_EXE,
     executableName: CINDY_EXE,
@@ -1845,6 +1845,10 @@ const config: ForgeConfig = {
       buildWindowsGamepadHelper(platform, arch);
       buildLinuxXboxGamepadHelper(platform, arch);
       buildWindowsAtomicRenameHelper(platform, arch);
+      if (platform === 'win32') {
+        const { buildWindowsDirectoryPin } = _require('./native/windows-directory-pin/build.cjs');
+        buildWindowsDirectoryPin(path.join(__dirname, 'resources/tools/windows-directory-pin/directory_pin.node'), arch);
+      }
       buildWindowsTaskbarAddon(platform, arch);
       stageAgentNetNative(platform, arch);
       if (platform === 'darwin') {

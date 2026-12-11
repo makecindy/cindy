@@ -14,12 +14,13 @@ vi.mock('@/lib/remoteFileOpen', () => ({ fetchChatFileWithToasts: vi.fn() }));
 vi.mock('@/themes/local-themes', () => ({ refreshLocalThemes: vi.fn(async () => ({ success: true, themes: [], diagnostics: [] })) }));
 
 const t = ((key: string) => key) as never;
-function setup(result: CindyFileOpenResult) {
+function setup(result: CindyFileOpenResult, ghosts: unknown[] = []) {
   const install = vi.fn(async () => ({ ghost: { manifest: { name: 'Legacy' } } }));
+  const update = vi.fn(async () => ({ ghost: { manifest: { name: 'Legacy', version: '1.0.1' } } }));
   const inspect = vi.fn(async () => ({ manifest: { id: 'legacy', name: 'Legacy' }, packageSha256: 'a'.repeat(64) }));
   const open = vi.fn(async () => result);
-  vi.stubGlobal('window', { electronAPI: { cindyFiles: { open }, ghosts: { inspect, install, listSync: () => ({ ghosts: [] }) } } });
-  return { open, inspect, install };
+  vi.stubGlobal('window', { electronAPI: { cindyFiles: { open }, ghosts: { inspect, install, update, listSync: () => ({ ghosts }) } } });
+  return { open, inspect, install, update };
 }
 afterEach(() => {
   dataOwnerGenerationTesting.reset();
@@ -56,6 +57,22 @@ describe('Cindy file import routing', () => {
     expect(install).toHaveBeenCalledWith('/tmp/legacy.cindy', { enable: true, expectedPackageSha256: 'a'.repeat(64) });
     expect(refreshLocalThemes).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith('settings.ghosts.toast.installed');
+  });
+
+  it('asks main to confirm before an opened file replaces an installed local plugin', async () => {
+    const installed = {
+      manifest: { id: 'legacy', name: 'Legacy', version: '1.0.0' },
+      namespace: 'local', namespaceState: 'confirmed', dir: '/plugins/_ns/local/legacy',
+      approval: { state: 'approved', revision: 'r1' },
+    };
+    const { install, update } = setup({ type: 'plugin' }, [installed]);
+    await importCindyFile('/tmp/legacy.cindy', { t });
+    expect(install).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledExactlyOnceWith('/tmp/legacy.cindy', expect.objectContaining({
+      expectedPackageSha256: 'a'.repeat(64),
+      expectedInstalledApproval: 'approved:r1',
+      alwaysConfirm: true,
+    }));
   });
 
   it('refreshes installed themes and opens appearance without plugin side effects', async () => {
