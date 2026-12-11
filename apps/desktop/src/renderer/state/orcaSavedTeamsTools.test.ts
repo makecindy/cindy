@@ -76,7 +76,7 @@ async function setup(profileDir: string, supported: boolean) {
   const caller = { sessionId: 'lead', role: 'lead' as 'lead' | 'worker', accountInput: true, group: false };
   const worker: OrcaWorkerRecord = {
     id: 'worker', teamId: 'running-team', leadSessionId: 'lead', sessionId: 'worker-session',
-    status: 'running', label: 'review', worktreeBranch: 'generated-checkout', role: 'reviewer', focused: false,
+    status: 'running', label: 'review', worktreeBranch: null, role: 'reviewer', focused: false,
     idleSince: null, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
     session: {
       id: 'worker-session', title: 'Review', agentKind: 'codex', workingDir: '/generated-checkout',
@@ -92,7 +92,9 @@ async function setup(profileDir: string, supported: boolean) {
     status: 'active', title: null, userSendAt: null, workspaceKind: 'project', providerId: null, workingDir: '/project',
   };
   sessions.set(worker.sessionId, workerRow);
+  const worktrees = new Map<string, { path: string; baseRepo: string; branch: string; sourceBranch: string }>();
   const readWorkerPlacement = createSavedTeamWorkerPlacementReader({
+    readWorktree: id => worktrees.get(id) ?? null,
     readSession: async id => sessions.get(id) ?? null,
     dialogueRoots: () => [path.join(profileDir, 'dialogues')],
   });
@@ -133,7 +135,7 @@ async function setup(profileDir: string, supported: boolean) {
   };
   return {
     client, server, call, profileFile: ownerScopedPath(profileDir, owner, 'orca-saved-teams.json'),
-    caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, profileDir,
+    caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, worktrees, profileDir,
   };
 }
 
@@ -174,7 +176,7 @@ it('keeps reliable running member setup, uses default permissions and deletes on
       model_group: 'review', effort: 'high', fast: true, follows_worker_permission_default: true,
     }] } });
     expect(save.saved_team).not.toHaveProperty('members.0.worker_permission_mode');
-    expect(save.saved_team).not.toHaveProperty('members.0.working_dir');
+    expect(save).toMatchObject({ saved_team: { members: [{ working_dir: '/project' }] } });
     expect(readWorkers).toHaveBeenCalledExactlyOnceWith('lead');
     const { saved_team_id, revision } = save.saved_team;
     expect(await call('delete_saved_team', { saved_team_id: 'Live', expected_revision: revision }))
@@ -384,6 +386,63 @@ it('overwrites with exactly the selected active Workers in request order, never 
     expect(await call('save_team', { ...target, worker_ids: [second.id, first.id] })).toMatchObject({
       ok: true, saved_team: { saved_team_id, revision: revision + 1, members: [{ role: 'second' }, { role: 'first' }] },
     });
+  }));
+
+it('restores a hosted worktree using its original project and source ref, not the runtime checkout', () =>
+  withFixture(async ({ call, worker, workerRow, worktrees, profileDir, sessions, profileFile }) => {
+    const baseRepo = path.join(profileDir, 'project');
+    const checkout = path.join(profileDir, 'checkouts', 'member');
+    const sourceBranch = 'refs/heads/team-base';
+    worker.worktreeBranch = 'cindy/generated-member';
+    worktrees.set(worker.sessionId, { path: checkout, baseRepo, branch: worker.worktreeBranch, sourceBranch });
+    sessions.set(worker.sessionId, { ...workerRow, workingDir: path.join(checkout, 'packages', 'worker') });
+    const project = path.join(baseRepo, 'packages', 'worker');
+    const unsubscribe = subscribeOrcaTeamFavorites(owner, () => {});
+    try {
+      const saved = await call('save_team', { name: 'Worktree', use_current_team: true });
+      expect(saved).toMatchObject({ ok: true, saved_team: { members: [
+        { working_dir: project, worktree: { source_branch: sourceBranch } },
+      ] } });
+      await waitFor(() => expect(listOrcaTeamFavorites(owner)).toHaveLength(1));
+      const member = listOrcaTeamFavorites(owner)[0]!.members[0]!;
+      expect(restoreWorkerTeamFavoriteMember(member).project).toEqual({
+        target: { directory: project }, worktreeChecked: true, sourceBranch,
+      });
+      const file = await fs.readFile(profileFile, 'utf8');
+      expect(file).not.toContain(checkout);
+      expect(file).not.toContain(worker.worktreeBranch);
+    } finally {
+      unsubscribe();
+    }
+  }));
+
+it('does not write or notify when a running worktree member has no reusable source', () =>
+  withFixture(async ({ call, worker, workerRow, worktrees, profileDir, sessions, service, profileFile }) => {
+    const saved = await call('save_team', { name: 'Keep this team', members: [toolMember] });
+    expect(saved.ok).toBe(true);
+    const { saved_team_id, revision } = saved.saved_team;
+    const checkout = path.join(profileDir, 'checkouts', 'member');
+    worker.worktreeBranch = 'cindy/generated-member';
+    sessions.set(worker.sessionId, { ...workerRow, workingDir: checkout });
+    const before = await fs.readFile(profileFile, 'utf8');
+    const apply = vi.spyOn(service()!, 'apply');
+    const changed = vi.fn();
+    const unsubscribe = subscribeOrcaTeamFavorites(owner, changed);
+    try {
+      await waitFor(() => expect(listOrcaTeamFavorites(owner)).toHaveLength(1));
+      changed.mockClear();
+      const args = { saved_team_id, expected_revision: revision, use_current_team: true };
+      expect(await call('save_team', args)).toMatchObject({ ok: false, errorCode: 'MEMBER_CONFIG_UNAVAILABLE' });
+      worktrees.set(worker.sessionId, { path: checkout, baseRepo: path.join(profileDir, 'project'),
+        branch: worker.worktreeBranch, sourceBranch: '' });
+      expect(await call('save_team', args)).toMatchObject({ ok: false, errorCode: 'MEMBER_CONFIG_UNAVAILABLE' });
+      expect(apply).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      expect(await fs.readFile(profileFile, 'utf8')).toBe(before);
+    } finally {
+      unsubscribe();
+      apply.mockRestore();
+    }
   }));
 
 it('restores an independently allocated dialogue in the UI without saving its runtime directory', () =>

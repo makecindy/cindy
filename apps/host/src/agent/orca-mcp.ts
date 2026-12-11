@@ -14,6 +14,7 @@ import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-a
 import {
   createOrcaWorkerBridgeMcpProvider, createOrcaTeamStoreAdapter,
 } from '../../../desktop/src/main/maker-host/orcaTeamStoreAdapter.js';
+import { getForSession as readManagedWorktree } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { getWorkerOwnedWorktree } from '../../../desktop/src/main/maker-ipc/orcaWorkerWorktreeCore.js';
 import {
   getOrcaWorkerDiagnosticStatusReadOnly, getOrcaWorkspaceInfoReadOnly, readOrcaWorkerOutputReadOnly, withRemoteWorkerDiagnostics,
@@ -131,7 +132,9 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     ...(savedTeams ? { savedTeams: createOrcaSavedTeamsToolPort({
       service: savedTeams.service,
       readWorkers: store.listWorkersByLead,
-      readWorkerPlacement: createSavedTeamWorkerPlacementReader({ readSession: getSessionRowSnapshotStrict, dialogueRoots: dialogueWorkspaceRoots }),
+      readWorkerPlacement: createSavedTeamWorkerPlacementReader({
+        readSession: getSessionRowSnapshotStrict, readWorktree: readManagedWorktree, dialogueRoots: dialogueWorkspaceRoots,
+      }),
       confirmDelete: savedTeams.confirmDelete,
       async admit(context) {
         if (!context.sessionInstanceId) return;

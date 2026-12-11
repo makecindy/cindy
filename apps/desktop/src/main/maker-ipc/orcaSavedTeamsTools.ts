@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
+import type { WorktreeMeta } from '../worktree/types.js';
 import { matchDialogueWorkspacePath } from '../localDb/dialogueWorkdirSelfHeal.js';
 import type { SavedTeamsToolErrorCode, SavedTeamsToolPort } from '@cindy/mcps';
 import type { OrcaSavedTeam, OrcaSavedTeamsFailure, OrcaTeamFavoriteMember } from '@cindy/maker-shared/orca-saved-teams';
@@ -33,18 +35,31 @@ function storageFailure(reason: OrcaSavedTeamsFailure) {
   }
 }
 
-type WorkerPlacement = { workerDialogue?: true; workingDir?: string };
+type WorkerPlacement = Pick<OrcaTeamFavoriteMember, 'workerDialogue' | 'workingDir' | 'worktree'>;
 
 export function createSavedTeamWorkerPlacementReader(options: {
   readSession(id: string): Promise<SessionRowSnapshot | null>;
+  readWorktree(id: string): Pick<WorktreeMeta, 'path' | 'baseRepo' | 'branch' | 'sourceBranch'> | null;
   dialogueRoots(): readonly string[];
 }) {
   return async (worker: OrcaWorkerRecord): Promise<WorkerPlacement | undefined> => {
     const row = await options.readSession(worker.sessionId);
     if (row?.status !== 'active') return;
-    if (worker.executionDevice) return worker.executionDevice.workingDir ? { workingDir: worker.executionDevice.workingDir } : {};
-    if (worker.worktreeBranch) return {};
     const { workingDir, workspaceKind } = row;
+    if (worker.worktreeBranch) {
+      if (worker.executionDevice || workspaceKind !== 'project' || !workingDir || !path.isAbsolute(workingDir)) return;
+      const meta = options.readWorktree(worker.sessionId);
+      if (!meta || meta.branch !== worker.worktreeBranch || !path.isAbsolute(meta.path) || !path.isAbsolute(meta.baseRepo)) return;
+      const source = checkWorktreeSourceRef(meta.sourceBranch);
+      if (!source.ok || source.value.replace(/^refs\/heads\//, '') === meta.branch) return;
+      const subdirectory = path.relative(meta.path, workingDir);
+      if (subdirectory === '..' || subdirectory.startsWith(`..${path.sep}`) || path.isAbsolute(subdirectory)) return;
+      const project = path.join(meta.baseRepo, subdirectory);
+      const fromCheckout = path.relative(meta.path, project);
+      if (!fromCheckout || (!path.isAbsolute(fromCheckout) && fromCheckout !== '..' && !fromCheckout.startsWith(`..${path.sep}`))) return;
+      return { workingDir: project, worktree: { sourceBranch: source.value } };
+    }
+    if (worker.executionDevice) return worker.executionDevice.workingDir ? { workingDir: worker.executionDevice.workingDir } : {};
     if (!workingDir || !path.isAbsolute(workingDir)) return;
     if (workspaceKind === 'project') return { workingDir };
     if (workspaceKind !== 'dialogue') return;
