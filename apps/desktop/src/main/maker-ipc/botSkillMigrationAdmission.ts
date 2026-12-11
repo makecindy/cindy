@@ -2,7 +2,6 @@ import { eq } from 'drizzle-orm';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { botProfiles } from '../localDb/schema.js';
-import { readTeammateProjectMode } from './botWorkspaceRuntime.js';
 
 export class BotSkillMigrationAdmissionError extends Error {
   readonly code = 'PRECONDITION_FAILED';
@@ -44,7 +43,10 @@ export function captureBotSkillMigrationAdmission(ownerRoot: string): BotSkillMi
   return {
     ownerId: owner.dataOwnerId,
     assertWritable,
-    readProjectMode: botId => readTeammateProjectMode(botId, database.client),
+    async readProjectMode(botId) {
+      const { readTeammateProjectMode } = await import('./botWorkspaceRuntime.js');
+      return readTeammateProjectMode(botId, database.client);
+    },
     async verifyBot(botId) {
       assertWritable();
       const [bot] = await database.client.drizzle.select({ status: botProfiles.status })
