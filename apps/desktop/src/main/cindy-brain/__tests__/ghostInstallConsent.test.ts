@@ -64,7 +64,7 @@ function installed(
 }
 
 const userPrompt = (answer: boolean | Error) =>
-  vi.fn(async () => {
+  vi.fn(async (_request: unknown) => {
     if (answer instanceof Error) throw answer;
     return answer;
   });

@@ -139,8 +139,8 @@ describe('networkSlot Connection identity', () => {
   });
 
   it.each([
-    ['fails', () => { throw new Error('disk'); }],
-    ['finds the plugin usable again', () => null],
+    ['fails', (): never => { throw new Error('disk'); }],
+    ['finds the plugin usable again', (): null => null],
     ['is unavailable', undefined],
   ] as const)('keeps the enterprise rejection text when the explanation %s', async (_name, explain) => {
     const h = makeSlot({

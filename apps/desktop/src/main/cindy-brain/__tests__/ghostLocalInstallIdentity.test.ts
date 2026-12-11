@@ -569,7 +569,7 @@ it.each([
       label: 'Cindy identity', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } };
   const local: InstalledGhost = { manifest, namespace: 'local', instanceKey: '_ns__local__helper', dir: '/plugins/_ns/local/helper',
     enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' } };
-  const request = vi.fn(async () => {
+  const request = vi.fn(async (_input: unknown) => {
     if (typed === 'unavailable') throw new Error('no window');
     return typed;
   });

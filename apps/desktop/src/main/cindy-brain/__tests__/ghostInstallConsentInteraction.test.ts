@@ -110,7 +110,7 @@ describe('plugin install confirmation card', () => {
       labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy identity' },
       detailKey: 'networkSecretOrganizationIdentityDetail' };
     const { t } = createMainI18n(() => ['en']);
-    const text = renderGhostInstallConsentText({ ...INSTALL, ...scope, facts: { ...INSTALL.facts, permissions: [identity] } },
+    const text = renderGhostInstallConsentText({ ...INSTALL, ...scope, facts: { ...INSTALL.facts, kind: 'install', permissions: [identity] } },
       key => t(key, 'en'));
     expect(text.description).toContain(wording);
     expect(text.description).not.toContain('api.example.com');
@@ -155,7 +155,7 @@ describe('plugin install confirmation card', () => {
       labelKey: 'networkSecretOrganizationIdentity', labelArgs: { name: 'Cindy 身份' },
       detailKey: 'networkSecretOrganizationIdentityDetail' };
     const { t } = createMainI18n(() => ['zh-CN']);
-    const text = renderGhostInstallConsentText({ ...INSTALL, pluginScope: 'organization', facts: { ...INSTALL.facts, permissions: [identity] } },
+    const text = renderGhostInstallConsentText({ ...INSTALL, pluginScope: 'organization', facts: { ...INSTALL.facts, kind: 'install', permissions: [identity] } },
       key => t(key, 'zh-CN'));
     expect(text.description).toContain('• 将使用你的 Cindy 企业身份作为凭证「Cindy 身份」\n'
       + '  Cindy 会按需签发短时身份断言，仅由主机发送给明确列出的服务域名；插件代码无法读取或保存令牌。');
