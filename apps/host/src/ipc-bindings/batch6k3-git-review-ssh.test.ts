@@ -115,14 +115,14 @@ function createFakePool(home: string) {
     beforeExec: undefined as (() => void) | undefined,
     afterExec: undefined as (() => void) | undefined,
     onDial: undefined as (() => void) | undefined,
+    exec: loopbackExec(home),
   };
-  const exec = loopbackExec(home);
   const host: GitReviewSshHost = {
     getStatus: () => state.status,
     async exec(command, opts = {}) {
       state.execs.push(opts);
       state.beforeExec?.();
-      const result = await exec(command, opts);
+      const result = await state.exec(command, opts);
       state.afterExec?.();
       return result;
     },
@@ -389,10 +389,29 @@ test('a connection that drops, is replaced or changes account mid-read never ret
   assert.equal((await f.read('git-review:summary', { sessionId: 'session-ssh' })).disabledReason, null);
 });
 
-test('a connection replaced or an account changed while a dispatched command runs never delivers its answer', async t => {
+for (const batchFallback of [false, true]) test(`a connection replaced or an account changed while a dispatched command runs never delivers its answer${batchFallback ? ' after an optional batch query fails' : ''}`, async t => {
   t.mock.method(performance, 'now', () => 0);
   const f = await fixture(t);
+  const liveExec = f.fake.state.exec;
+  let fallbackInjected = false;
   for (const channel of ['git-review:summary', 'git-review:get']) {
+    const replies = new Map<string, Promise<ExecResult>>();
+    f.fake.state.exec = async (command, opts = {}) => {
+      opts.beforeDispatch?.();
+      opts.signal?.throwIfAborted();
+      const key = JSON.stringify([command, opts.input ?? null]);
+      let reply = replies.get(key);
+      if (!reply) {
+        if (batchFallback && !fallbackInjected && command.includes(`'${Buffer.from('ls-files').toString('base64')}'`)) {
+          fallbackInjected = true;
+          reply = Promise.resolve({ stdout: '', stderr: 'Optional batch query failed', exitCode: 1, signal: null });
+        } else {
+          reply = liveExec(command, opts);
+        }
+        replies.set(key, reply);
+      }
+      return { ...await reply };
+    };
     f.fake.state.execs.length = 0;
     await f.read(channel, { sessionId: 'session-ssh' });
     const total = f.fake.state.execs.length;
@@ -411,9 +430,12 @@ test('a connection replaced or an account changed while a dispatched command run
     const late = await f.call(channel, { sessionId: 'session-ssh' });
     assert.equal(late.error?.code, 'OWNER_CHANGED', `${channel} owner changed during the last exec`);
     assert.equal(late.result, undefined);
+    assert.equal(execs, total, `${channel} reached the last command before the account changed`);
     f.setOwnerCurrent(true);
   }
+  assert.equal(fallbackInjected, batchFallback);
   f.fake.state.afterExec = undefined;
+  f.fake.state.exec = liveExec;
   assert.equal((await f.read('git-review:summary', { sessionId: 'session-ssh' })).disabledReason, null);
 });
 
