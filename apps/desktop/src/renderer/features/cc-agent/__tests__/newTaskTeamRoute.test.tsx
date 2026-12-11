@@ -109,6 +109,7 @@ const newTaskRoutes: Array<{
   appendedTasks?: boolean;
   reloadAssignments?: boolean;
   retryRejectedInput?: 'same-view' | 'reloaded' | 'unknown';
+  desktopCommand?: boolean;
   legacyHost?: boolean;
 }> = [
   { route: 'remote', retry: false, workerSnapshotDelay: 255 },
@@ -117,7 +118,7 @@ const newTaskRoutes: Array<{
   { route: 'goal', retry: false, workerSnapshotDelay: 0 },
   { route: 'ordinary', retry: true, workerSnapshotDelay: 0 },
   { route: 'goal', retry: true, workerSnapshotDelay: 300 },
-  { route: 'remote-goal', retry: true, workerSnapshotDelay: 300 },
+  { route: 'remote-goal', retry: true, workerSnapshotDelay: 300, appendedTasks: true },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, reload: true },
   { route: 'goal', retry: false, workerSnapshotDelay: 0, reload: true },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, rejectInput: true },
@@ -128,12 +129,15 @@ const newTaskRoutes: Array<{
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'same-view' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'reloaded' },
   { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, retryRejectedInput: 'unknown' },
+  { route: 'ordinary', retry: false, workerSnapshotDelay: 0, appendedTasks: true, desktopCommand: true },
   { route: 'remote', retry: false, workerSnapshotDelay: 255, appendedTasks: true, legacyHost: true },
 ];
 
-it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, legacy Host: $legacyHost)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, legacyHost }) => {
+it.each(newTaskRoutes)('handles first input from the $route new-task route (retry: $retry, reload: $reload, reject: $rejectInput, edit: $editSource, append tasks: $appendedTasks, reload assignments: $reloadAssignments, retry rejected input: $retryRejectedInput, desktop command: $desktopCommand, legacy Host: $legacyHost)', async ({ route, retry, workerSnapshotDelay, reload, rejectInput, editSource, appendedTasks, reloadAssignments, retryRejectedInput, desktopCommand, legacyHost }) => {
   const remote = route === 'remote' || route === 'remote-goal';
   const goal = route === 'goal' || route === 'remote-goal';
+  const hostClockLagMs = route === 'remote-goal' ? 5_000 : 0;
+  const leadText = desktopCommand ? '/review inspect' : 'Hello Lead';
   vi.stubEnv('DEV', true);
   vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -178,13 +182,14 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   const setFixtureGoal = vi.fn(async (objective: string) => {
     leadWrites.push(objective);
     await inputReply.promise;
-    durableGoal = { objective, atMs: Date.now() };
+    durableGoal = { objective, atMs: hostClockLagMs ? Date.parse(session.createdAt) + 100 : Date.now() };
   });
+  const startReview = vi.fn(async () => undefined);
   let enableAttempts = 0;
   const history = createOrcaUiAssignmentHistoryGate({
     timeoutMs: 0,
     hasUserMessageSince: async (id, since) => id === session.id
-      && Date.parse(durableInput?.chatMessage.createdAt ?? '') >= since,
+      && (durableGoal?.atMs ?? Date.parse(durableInput?.chatMessage.createdAt ?? '')) >= since,
   });
   const inputProjection = (): AgentInputProjection => ({
     sessionId: session.id, turnInProgress: false, pendingQueue: [], steeringQueueClientIds: [],
@@ -205,6 +210,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       case 'maker:provider:list': return { providers: hostCatalogue.providers };
       case 'maker:create-session': {
         session.id = (args[0] as { id: string }).id;
+        if (goal) session.createdAt = new Date(Date.now() - hostClockLagMs).toISOString();
         if (!goal) {
           const preview = remoteProjectsStore.getCreationPreview(session.id)!;
           leadIdentity = { clientId: preview.message.clientId, createdAt: preview.row.createdAt };
@@ -226,14 +232,14 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
           ...addWorker((args[1] as { label: string }).label),
           uiAssignmentSnapshotBeforeMs: remote && !goal
             ? Date.parse(leadIdentity.createdAt) + workerSnapshotDelay
-            : (durableGoal?.atMs ?? Date.now()) + workerSnapshotDelay,
+              : (durableGoal?.atMs ?? Date.now() - hostClockLagMs) + workerSnapshotDelay,
         };
       case 'maker:goal:set': return setFixtureGoal((args[0] as { objective: string }).objective);
       case 'maker:input:enqueue':
-        if (retryRejectedInput) {
+        if (retryRejectedInput || desktopCommand) {
           const input = args[1] as AgentInputQueuedMessage;
           leadWrites.push(input.text);
-          if (leadWrites.length === 1) {
+          if (leadWrites.length === 1 && !desktopCommand) {
             const { createdAt } = input.chatMessage;
             if (!createdAt) throw new Error('Expected a timestamp for the original Lead input');
             leadIdentity = { clientId: input.clientId, createdAt };
@@ -269,7 +275,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       default: return null;
     }
   });
-  const sendLocal = !remote && !retryRejectedInput && vi.spyOn(makerChatStore, 'sendMessage').mockImplementation(async (_id, text) => {
+  const sendLocal = !remote && !retryRejectedInput && !desktopCommand && vi.spyOn(makerChatStore, 'sendMessage').mockImplementation(async (_id, text) => {
     leadWrites.push(text);
     if (text === 'Hello Lead') {
       await inputReply.promise;
@@ -313,6 +319,12 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       listAvailableAgents: async () => ['codex'], getCapabilities: async () => hostCatalogue.capabilities,
       getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
       getGoalStatus: async () => null,
+      startReview,
+      listDesktopCommands: async () => ({
+        success: true, commands: desktopCommand ? [{ kind: 'desktop', name: 'review' }] : [],
+      }),
+      listAgentCommands: async () => ({ success: true, commands: [] }),
+      listAgentSkills: async () => ({ success: true, skills: [] }),
       onGoalStatusChanged: unsubscribe,
       getPendingInteractions: async () => [],
       onInteractionRequest: unsubscribe,
@@ -345,7 +357,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       } },
       sessionsPush: { onCreated: unsubscribe, onPatched: unsubscribe },
       subagentRuns: { list: async () => ({ runs: [] }), onChanged: unsubscribe },
-      messages: { list: async () => retryRejectedInput ? durableHistory() : [] },
+      messages: { list: async () => retryRejectedInput || desktopCommand ? durableHistory() : [] },
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe },
       projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: {
@@ -387,8 +399,9 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   const editor = await getLeadEditor();
   await user.click(editor);
   await user.clear(editor);
-  await user.type(editor, 'Hello Lead');
-  expect(editor.textContent).toBe('Hello Lead');
+  if (desktopCommand) await user.paste(leadText);
+  else await user.type(editor, leadText);
+  expect(editor.textContent).toBe(leadText);
   const menu = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('extraDirs.menuAria') });
   await waitFor(() => expect(menu.disabled).toBe(false));
   await user.click(menu);
@@ -424,7 +437,7 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   const reopenSave = await screen.findByRole<HTMLButtonElement>('button', { name: i18n.t('orca.newTaskTeam.writeToLead') });
   await waitFor(() => expect(reopenSave.disabled).toBe(false));
   await user.click(reopenSave);
-  expect(editor.textContent).toBe('Hello Lead');
+  expect(editor.textContent).toBe(leadText);
   if (goal) {
     await user.type(editor, ' @');
     await user.click(await screen.findByText(i18n.t('goal.newGoalMenuItem'), { exact: true }));
@@ -483,28 +496,43 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await within(progress).findByText(i18n.t('orca.newTaskTeam.firstMessageSent'));
     expect(takeRecoverableHandoff(session.id, recoverableKind)).toBeNull();
     await user.click(await within(progress).findByRole('button', { name: i18n.t('orca.teamProgress.retry') }));
-    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
-
-    const [lead, worker, task, cutoff] = assign.mock.calls[0];
-    expect([lead, worker, task]).toEqual([session.id, workers[0].sessionId, 'Review the changes']);
-    expect([durableGoal].filter(item => item && item.atMs >= cutoff).map(item => item?.objective)).toEqual(['Hello Lead']);
-    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([
-      [remote ? deviceId : '', 'maker:worker:dispatch-ui-assignment', [lead, worker, task, cutoff, false]],
-    ]);
+    const taskedCount = appendedTasks ? total : 1;
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(taskedCount));
+    expect(assign.mock.calls.map(([lead, worker, task]) => [lead, worker, task])).toEqual(
+      expect.arrayContaining(workers.slice(0, taskedCount).map(({ sessionId, label }) => [
+        session.id, sessionId, initialTasksByRole[label as keyof typeof initialTasksByRole],
+      ])),
+    );
+    for (const [, , , cutoff] of assign.mock.calls) {
+      if (remote) expect(cutoff).toBe(Date.parse(session.createdAt));
+      expect([durableGoal].filter(item => item && item.atMs >= cutoff).map(item => item?.objective)).toEqual(['Hello Lead']);
+    }
+    expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual(
+      assign.mock.calls.map(args => [remote ? deviceId : '', 'maker:worker:dispatch-ui-assignment', [...args, false]]),
+    );
     expect(setFixtureGoal).toHaveBeenCalledOnce();
     expect(invoke.mock.calls.some(([, channel]) => channel === 'maker:input:enqueue')).toBe(false);
     await act(async () => assignmentReply.resolve({ ok: true }));
     return;
   }
-  if (retryRejectedInput) {
-    await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.background') }));
+  if (retryRejectedInput || desktopCommand) {
+    if (!desktopCommand) await user.click(within(progress).getByRole('button', { name: i18n.t('orca.teamProgress.background') }));
     await act(async () => reply.resolve());
-    await waitFor(() => expect(leadWrites).toEqual(['Hello Lead']));
+    if (desktopCommand) {
+      await waitFor(() => expect(startReview).toHaveBeenCalledExactlyOnceWith({
+        sourceSessionId: session.id, focus: 'inspect',
+      }));
+      expect(leadWrites).toEqual([]);
+      expect(within(progress).queryByText(i18n.t('orca.newTaskTeam.firstMessageSent'))).toBeNull();
+      await user.click(await within(progress).findByRole('button', { name: i18n.t('orca.teamProgress.done') }));
+    } else {
+      await waitFor(() => expect(leadWrites).toEqual(['Hello Lead']));
+    }
     await waitFor(() => expect(workers).toHaveLength(retryRejectedInput === 'same-view' ? 2 : total));
     expect(assign).not.toHaveBeenCalled();
-    await act(async () => inputReply.resolve());
+    if (!desktopCommand) await act(async () => inputReply.resolve());
     const restoredEditor = await getLeadEditor();
-    await waitFor(() => expect(restoredEditor.textContent).toBe('Hello Lead'));
+    await waitFor(() => expect(restoredEditor.textContent).toBe(desktopCommand ? '' : 'Hello Lead'));
     if (retryRejectedInput === 'reloaded') {
       unmount();
       setDataOwnerGeneration(ownerId);
@@ -514,11 +542,11 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     await user.clear(resendEditor);
     await user.type(resendEditor, 'Manual Lead input');
     await user.click(await screen.findByRole('button', { name: i18n.t('newChat.sendButton.send') }));
-    await waitFor(() => expect(leadWrites).toEqual(['Hello Lead', 'Manual Lead input']));
+    await waitFor(() => expect(leadWrites).toEqual(desktopCommand ? ['Manual Lead input'] : ['Hello Lead', 'Manual Lead input']));
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'maker:worker:dispatch-ui-assignment')).toEqual([]);
     await act(async () => manualRetryReply.resolve());
     expect(durableInput?.text).toBe('Manual Lead input');
-    expect(durableInput?.clientId).not.toBe(leadIdentity!.clientId);
+    if (!desktopCommand) expect(durableInput?.clientId).not.toBe(leadIdentity!.clientId);
     await act(async () => makerChatStore.reloadMessages(session.id));
     await waitFor(() => expect(makerChatStore.getSnapshot(session.id)).toMatchObject({
       historyLoaded: true,
@@ -533,8 +561,9 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
       await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
       await act(async () => lateWorkerReply.resolve());
     }
-    const cutoff = Date.parse(leadIdentity!.createdAt);
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(total));
+    const cutoff = desktopCommand ? assign.mock.calls[0][3] : Date.parse(leadIdentity!.createdAt);
+    if (desktopCommand) expect(cutoff).toBeLessThanOrEqual(Date.parse(durableInput?.chatMessage.createdAt ?? ''));
     expect(assign.mock.calls).toEqual(expect.arrayContaining(workers.map(worker => [
       session.id, worker.sessionId, initialTasksByRole[worker.label as keyof typeof initialTasksByRole], cutoff,
     ])));

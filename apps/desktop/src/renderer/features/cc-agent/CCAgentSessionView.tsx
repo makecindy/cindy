@@ -5704,6 +5704,7 @@ function CCAgentSessionContent({
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         pendingText = slashDispatch.message;
         if (slashDispatch.handled) {
+          if (newTaskTeam) orcaTeamEnableRuns.captureLeadInputRejection(sessionId)?.();
           if (!slashDispatch.accepted) {
             restoreRemoteOptimisticDraft(sessionId, {
               clientId: `pending-review:${pending.createdAt}`,

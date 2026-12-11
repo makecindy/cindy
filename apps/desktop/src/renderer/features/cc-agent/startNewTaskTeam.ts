@@ -32,8 +32,10 @@ export async function startNewTaskTeam(
   const enable = createOrcaEnableRequest();
   const firstMessageAtMs = firstMessageIdentity ? Date.parse(firstMessageIdentity.createdAt) : NaN;
   const hasFirstMessageTime = Number.isFinite(firstMessageAtMs);
-  const leadInputBeforeMs = goalInputBeforeMs ?? firstMessageAtMs;
-  const appendedInputBeforeMs = Number.isFinite(leadInputBeforeMs) ? leadInputBeforeMs : Date.now();
+  let leadInputBeforeMs = goalInputBeforeMs ?? firstMessageAtMs;
+  const fallbackAppendedInputBeforeMs = Number.isFinite(leadInputBeforeMs) ? leadInputBeforeMs : Date.now();
+  const goalHasInitialTasks = goalInputBeforeMs !== undefined
+    && team.members.some(({ form }) => form.initialTask.trim());
   let leadInputAccepted = false;
   let leadInputRejected = false;
   let supportsDeferredAssignment = !deviceId;
@@ -64,12 +66,29 @@ export async function startNewTaskTeam(
           ? i18n.t(`orca.createWorker.templates.${member.form.role}.name`)
           : member.form.role,
     })),
-    enableFirst: request => enable({
-      ...request,
-      deviceId,
-      deferredLeadInput: leadInput,
-      onRemoteDeferredAssignmentSupport: (supported) => { supportsDeferredAssignment = supported; },
-    }),
+    enableFirst: async request => {
+      const result = await enable({
+        ...request,
+        deviceId,
+        deferredLeadInput: leadInput,
+        onRemoteDeferredAssignmentSupport: (supported) => { supportsDeferredAssignment = supported; },
+      });
+      if (result.status === 'created' && deviceId && goalHasInitialTasks
+        && supportsDeferredAssignment && isDataOwnerGenerationCurrent(owner)) {
+        try {
+          const lead = await window.electronAPI.deviceLink.invoke(
+            deviceId, 'local-db:sessions:get', [leadSessionId],
+          ) as { id?: string; createdAt?: string } | null;
+          const createdAtMs = Date.parse(lead?.createdAt ?? '');
+          if (lead?.id === leadSessionId && Number.isFinite(createdAtMs) && createdAtMs >= 0) {
+            leadInputBeforeMs = createdAtMs;
+          }
+        } catch (err) {
+          log.warn('Could not read the new Goal Lead creation time', err);
+        }
+      }
+      return result;
+    },
     append: request => {
       const { form } = request;
       if (!form.initialTask.trim()) return requestCreateOrcaMember({ ...request, deviceId });
@@ -95,7 +114,7 @@ export async function startNewTaskTeam(
       const task = createDeferredUiAssignment({
         options: { workerAgent: form.agent, deferDelegateTask: true, delegateTask: form.initialTask },
         workerSessionId: result.workerSessionId,
-        snapshotBeforeMs: appendedInputBeforeMs,
+        snapshotBeforeMs: Number.isFinite(leadInputBeforeMs) ? leadInputBeforeMs : fallbackAppendedInputBeforeMs,
         leadMessageClientId: leadInputRejected ? undefined : firstMessageIdentity?.clientId,
         deviceId,
       });

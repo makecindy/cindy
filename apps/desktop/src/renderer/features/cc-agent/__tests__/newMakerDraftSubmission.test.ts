@@ -1036,6 +1036,7 @@ describe('new-task team submission', () => {
     const send = vi.fn(async () => true);
     const startReview = vi.fn(async () => {});
     const noteLeadInputSent = vi.fn();
+    const releaseLeadInput = vi.fn();
     const startTeam = vi.fn(async () => ({ workerSessionId: 'worker-first' }));
     const errors = vi.fn();
     const env = {
@@ -1045,7 +1046,10 @@ describe('new-task team submission', () => {
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
       setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
-      startNewTaskTeam: startTeam, orcaTeamEnableRuns: { captureLeadInputAcceptance: () => noteLeadInputSent },
+      startNewTaskTeam: startTeam, orcaTeamEnableRuns: {
+        captureLeadInputAcceptance: () => noteLeadInputSent,
+        captureLeadInputRejection: () => releaseLeadInput,
+      },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
       sendMessage: send, dispatchDeferredUiAssignment: vi.fn(), startReviewOnDevice: startReview,
@@ -1067,6 +1071,7 @@ describe('new-task team submission', () => {
     expect(startReview).toHaveBeenCalledExactlyOnceWith({ sourceSessionId: sessionId, focus: 'inspect' }, deviceId);
     expect(send).not.toHaveBeenCalled();
     expect(noteLeadInputSent).not.toHaveBeenCalled();
+    expect(releaseLeadInput).toHaveBeenCalledOnce();
     expect(env.dispatchDeferredUiAssignment).not.toHaveBeenCalled();
   });
 
