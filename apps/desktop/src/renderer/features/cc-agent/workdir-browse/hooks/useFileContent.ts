@@ -14,6 +14,7 @@ import {
 } from '../lib/fileContentCache';
 
 const log = createLogger('useFileContent');
+const readersByScope = new Map<string, number>();
 
 interface FileStat {
   relPath: string;
@@ -441,7 +442,14 @@ export function useFileContent(
 
   useEffect(() => {
     if (!workdir) return;
+    readersByScope.set(contentCacheScope, (readersByScope.get(contentCacheScope) ?? 0) + 1);
     return () => {
+      const remaining = readersByScope.get(contentCacheScope)! - 1;
+      if (remaining > 0) {
+        readersByScope.set(contentCacheScope, remaining);
+        return;
+      }
+      readersByScope.delete(contentCacheScope);
       if (!hasFileTreeWatcher(workdir, remoteHostId, deviceId)) invalidateWorkdirCache(contentCacheScope);
     };
   }, [workdir, contentCacheScope, remoteHostId, deviceId]);

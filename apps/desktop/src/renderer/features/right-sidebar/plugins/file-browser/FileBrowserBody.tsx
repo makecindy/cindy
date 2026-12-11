@@ -585,6 +585,7 @@ function FileBrowserBodyWithWorkdir({
               deviceId={externalFile ? null : deviceId}
               sessionId={externalFile ? undefined : ctx.sessionId}
               relPath={activeRelPath}
+              fileIdentity={externalFile ? 'path' : 'project'}
               content={activeContent}
               allowEdit={!externalFile}
               onSaved={externalFile ? undefined : fileContent.setLocal}

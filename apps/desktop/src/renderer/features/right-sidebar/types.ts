@@ -63,6 +63,7 @@ export interface TabKindBodyProps<TState = unknown> {
 
 export interface TabPillRenderProps<TState = unknown> {
   state: TState;
+  peerStates?: readonly TState[];
   sessionId: string | null;
   active: boolean;
   t: TFunction;

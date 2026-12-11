@@ -21373,6 +21373,7 @@
         "revealFolder": "Tampilkan di folder"
       },
       "fileBody": {
+        "templateRules": "Aturan proyek · Templat Cindy",
         "drawioLoading": "Memuat pratinjau draw.io…",
         "pdfLoading": "Memuat pratinjau PDF…",
         "selectFile": "Pilih berkas untuk dipratinjau",
