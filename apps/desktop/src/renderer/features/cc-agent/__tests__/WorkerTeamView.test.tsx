@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
 import { listOrcaTeamFavorites, removeOrcaTeamFavorite, saveOrcaTeamFavorite, type OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
@@ -19,6 +20,7 @@ import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, type WorkerT
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const refiningAfterStop = vi.hoisted(() => new Set<string>());
+const directorySnapshot = vi.hoisted(() => ({ devices: [] as DeviceLinkDeviceView[] }));
 const limitsWithRoom = { activeCount: 0, softLimit: 5, hardLimit: 8 };
 const ownerId = 'team-favorite-owner';
 const localFavoriteContext = {
@@ -30,6 +32,11 @@ const localFavoriteContext = {
 vi.mock('../../../../shared/brandRegion', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../shared/brandRegion')>(),
   CURRENT_CINDY_REGION: 'cn',
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/device-link/useDeviceLinkDeviceList')>(),
+  useDeviceLinkDeviceList: () => directorySnapshot.devices,
 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -85,7 +92,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, activeCreationDeviceIds }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, activeCreationDeviceIds, leadComputer }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -95,6 +102,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
   worktreeChecked?: boolean;
   autoOpenAddMember?: boolean;
   activeCreationDeviceIds?: ReadonlySet<string | null>;
+  leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -118,7 +126,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
       <WorkerTeamView
         open={open}
         onClose={() => setOpen(false)}
-        lead={{ name: 'Lead' }}
+        lead={{ name: 'Lead', computer: leadComputer }}
         draft={draft}
         onDraftChange={setDraft}
         devices={devices}
@@ -154,6 +162,8 @@ function tasksSubmitted(submit: ReturnType<typeof recordForFirstMember>['submit'
 
 afterEach(() => {
   cleanup();
+  directorySnapshot.devices = [];
+  setCurrentAuthDeviceId(null);
   window.localStorage.clear();
   setDataOwnerGeneration(null);
   vi.restoreAllMocks();
@@ -307,6 +317,32 @@ describe('team planner device layout', () => {
     view.rerender(planner(limitsWithRoom, true));
     expect(add.disabled).toBe(false);
     expect(add.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('uses the current device directory name even when the canvas initially had only the local label', () => {
+    setCurrentAuthDeviceId('this-mac');
+    const leadComputer = { name: 'orca.createWorker.thisComputer', platform: 'darwin', isCurrent: true };
+    const onSubmit = vi.fn();
+    const view = render(<Planner onSubmit={onSubmit} limits={limitsWithRoom} leadComputer={leadComputer} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    expect(screen.getByRole('region', { name: leadComputer.name })).toBeTruthy();
+
+    const row = {
+      appVersion: null, lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true,
+    };
+    directorySnapshot.devices = [
+      { ...row, deviceId: 'other-mac', name: 'Studio Mac', isSelf: false, platform: 'darwin' },
+      { ...row, deviceId: 'this-mac', name: 'MacBook Pro', isSelf: false, platform: 'darwin' },
+    ];
+    view.rerender(<Planner onSubmit={onSubmit} limits={limitsWithRoom} leadComputer={leadComputer} />);
+    const card = screen.getByRole('region', { name: 'MacBook Pro' });
+    expect(within(card).getByText('orca.teamView.localComputerDescription')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Studio Mac' })).toBeNull();
+
+    view.rerender(<Planner onSubmit={onSubmit} limits={limitsWithRoom}
+      leadComputer={{ ...leadComputer, isCurrent: false, name: 'Remote Lead' }} />);
+    expect(screen.getByRole('region', { name: 'Remote Lead' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'MacBook Pro' })).toBeNull();
   });
 
   it('marks the local computer and multiple remote computers as creating at the same time', () => {

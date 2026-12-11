@@ -2,6 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Bot, ChevronDown, Clock3, Folder, GitBranch, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
+import { selfDeviceName } from '@/components/settings/deviceLabels';
 import { engineIconKindOf, VendorIcon } from '@/components/sidebar/VendorIcon';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
@@ -9,8 +10,10 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select } from '@/components/ui/select';
 import { BotAvatar } from '@/features/bots/BotAvatar';
+import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 import { protocolKindLabel, type ProtocolKind } from '@/features/remote-connection-v2/topologyPresentation';
+import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { providerAgentSupportLabel } from '@/lib/providerSubtitle';
 import type { WorkerLeadModelDefault } from '@/state/workerCreationPrefs';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
@@ -232,7 +235,16 @@ export function WorkerTeamView({
     return device?.online === true && device.supported && device.supportsCompanionWorker === true;
   });
 
-  const localName = lead.computer?.name ?? t('orca.createWorker.thisComputer');
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const authDeviceId = useCurrentAuthDeviceId();
+  const currentComputer = lead.computer?.isCurrent === true
+    ? deviceDirectory?.find(device => device.isSelf)
+      ?? deviceDirectory?.find(device => device.deviceId === authDeviceId)
+    : undefined;
+  const currentComputerName = currentComputer && (currentComputer.name.trim() || currentComputer.selfName?.trim())
+    ? selfDeviceName(currentComputer) : undefined;
+  const localName = currentComputerName || lead.computer?.name || t('orca.createWorker.thisComputer');
+  const localPlatform = currentComputer?.platform ?? lead.computer?.platform ?? null;
   const localDescription = lead.computer?.isCurrent === false
     ? t('orca.createWorker.leadComputer')
     : t('orca.teamView.localComputerDescription');
@@ -564,7 +576,7 @@ export function WorkerTeamView({
         <div className="flex min-w-0 items-center gap-2.5 pb-1">
           <span className={cn('worker-team-device-glyph grid size-8 shrink-0 place-items-center rounded-lg border border-transparent bg-[var(--surface-chip)]',
             device?.online && 'border-[var(--status-success)] text-[var(--status-success)]')}>
-            <PlatformGlyph platform={device?.platform ?? (device ? null : lead.computer?.platform ?? null)} isMobile={false} />
+            <PlatformGlyph platform={device ? device.platform ?? null : localPlatform} isMobile={false} />
           </span>
           <div className="min-w-0 flex-1">
             <h3 title={name} className="truncate text-13 font-semibold">{name}</h3>
