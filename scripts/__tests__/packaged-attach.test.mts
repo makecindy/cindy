@@ -592,20 +592,20 @@ test('desktop window evidence parsing records whitelisted lifecycle signals and 
   assert.equal(cleanText.split('\n')[0], 'attached=true pinnedRefusal=true localWriter=false');
   assert.ok(cleanText.includes('mainWindowCreated=true renderProcessGone=false renderProcessGoneReason=none'));
 
-  const secret = 'sk-super-secret-token-9876543210';
-  const secretPath = '/Users/private-dev/SecretFolder/token.json';
+  const redactedMarker = 'fixture-redacted-marker-9876543210';
+  const fixturePath = '/var/example/fixture-private/state.json';
   const failed = parseDesktopWindowEvidence(
     [
-      `client mode: delegating to ${baseUrl} token=${secret}`,
-      `milestone main-window-created t+510ms path=${secretPath}`,
-      `render-process-gone: reason=crashed exitCode=11 detail=${secret}`,
-      `uncaughtException — shutting down ${secret}`,
+      `client mode: delegating to ${baseUrl} token=${redactedMarker}`,
+      `milestone main-window-created t+510ms path=${fixturePath}`,
+      `render-process-gone: reason=crashed exitCode=11 detail=${redactedMarker}`,
+      `uncaughtException — shutting down ${redactedMarker}`,
       'before-quit received',
-      `SINGLE_INSTANCE_OWNED ${secretPath}`,
-      `[main] moveToApplicationsFolder failed: ${secretPath}`,
-      `[auth-credential-recovery] relaunching ${secret}`,
+      `SINGLE_INSTANCE_OWNED ${fixturePath}`,
+      `[main] moveToApplicationsFolder failed: ${fixturePath}`,
+      `[auth-credential-recovery] relaunching ${redactedMarker}`,
     ].join('\n'),
-    `sandbox-exec: sandbox_apply: Operation not permitted ${secretPath} ${secret}`,
+    `sandbox-exec: sandbox_apply: Operation not permitted ${fixturePath} ${redactedMarker}`,
     baseUrl,
   );
   assert.deepEqual(failed, {
@@ -623,19 +623,19 @@ test('desktop window evidence parsing records whitelisted lifecycle signals and 
     sandboxApplyDenied: true,
   });
   const failedText = formatDesktopWindowEvidence(failed);
-  assert.ok(!failedText.includes(secret));
-  assert.ok(!failedText.includes(secretPath));
+  assert.ok(!failedText.includes(redactedMarker));
+  assert.ok(!failedText.includes(fixturePath));
   assert.ok(failedText.includes('renderProcessGone=true renderProcessGoneReason=crashed'));
   assert.ok(failedText.includes('sandboxApplyDenied=true'));
 
   const unknownReason = parseDesktopWindowEvidence(
-    `render-process-gone: reason=${secret} exitCode=1`,
+    `render-process-gone: reason=${redactedMarker} exitCode=1`,
     '',
     baseUrl,
   );
   assert.equal(unknownReason.renderProcessGone, true);
   assert.equal(unknownReason.renderProcessGoneReason, 'unknown');
-  assert.ok(!formatDesktopWindowEvidence(unknownReason).includes(secret));
+  assert.ok(!formatDesktopWindowEvidence(unknownReason).includes(redactedMarker));
 });
 
 test('an early EOF on the stale subscription cannot authorize the private terminal trigger', async () => {
