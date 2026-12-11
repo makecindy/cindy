@@ -1,6 +1,8 @@
 import fs, { type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { DESKTOP_REMOTE_OUTBOX_TTL_MS, outboxMediaUrls, parseDesktopRemoteOutboxRecord,
   type DesktopRemoteOutboxRecord as Row } from './remoteOutboxStoreCore.js';
 import { DESKTOP_REMOTE_OUTBOX_MAX_CLIENT_ID_LENGTH, DESKTOP_REMOTE_OUTBOX_MAX_SESSION_ID_LENGTH,
@@ -36,10 +38,59 @@ function fileAt(file: string) {
   if (stat && (!stat.isFile() || !stat.ino || stat.nlink !== 1n)) changed();
   return stat;
 }
+type NativeCall<Result = number | bigint> = (...args: unknown[]) => Result;
+type Win32Binding = {
+  load(name: string): { func<Result = number | bigint>(signature: string): NativeCall<Result> };
+  proto(signature: string): object;
+  call(address: object, signature: object, handle: number | bigint): number;
+};
+
+function loadWindowsOutboxApi() {
+  const filename = typeof __filename === 'string' ? __filename : fileURLToPath(import.meta.url);
+  const ffi: Win32Binding = createRequire(filename)('koffi');
+  const kernel = ffi.load('kernel32.dll');
+  const moduleHandle = kernel.func('uintptr_t GetModuleHandleW(str16)')(null);
+  const address = kernel.func<object | null>('void *GetProcAddress(uintptr_t, str)')(moduleHandle, 'uv_open_osfhandle');
+  if (!address) throwIpcError('UNSUPPORTED_CAPABILITY', 'Windows outbox descriptor conversion unavailable');
+  const adopt = ffi.proto('int uv_open_osfhandle(intptr_t)');
+  return {
+    open: kernel.func('intptr_t CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, intptr_t)'),
+    info: kernel.func('int GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)'),
+    type: kernel.func('uint32_t GetFileType(intptr_t)'),
+    close: kernel.func('int CloseHandle(intptr_t)'),
+    adopt: (handle: number | bigint) => ffi.call(address, adopt, handle),
+  };
+}
+let windowsApi: ReturnType<typeof loadWindowsOutboxApi> | undefined;
+
+function openWindowsOutbox(file: string, createExclusive: boolean) {
+  const api = windowsApi ??= loadWindowsOutboxApi();
+  const genericRead = 0x80000000, genericWrite = 0x40000000, readAttributes = 0x80;
+  const createNew = 1, openExisting = 3, shareReadWriteDelete = 7;
+  const openReparsePoint = 0x00200000, fileAttributeTagInfo = 9, fileTypeDisk = 1;
+  const directoryOrReparse = 0x410;
+  const handle = api.open(path.toNamespacedPath(file), createExclusive ? genericWrite | readAttributes : genericRead,
+    shareReadWriteDelete, null, createExclusive ? createNew : openExisting, openReparsePoint, 0);
+  if (BigInt(handle) === -1n) changed();
+  let adopted = false;
+  try {
+    const info = Buffer.alloc(8);
+    if (api.type(handle) !== fileTypeDisk || !api.info(handle, fileAttributeTagInfo, info, info.length) ||
+        (info.readUInt32LE() & directoryOrReparse)) changed();
+    const fd = api.adopt(handle);
+    if (fd < 0) throw new Error('Cannot allocate Windows outbox descriptor');
+    adopted = true;
+    return fd;
+  } finally {
+    if (!adopted) api.close(handle);
+  }
+}
+
 function checkedOpen(file: string, flags: number) {
   const noFollow = fs.constants.O_NOFOLLOW;
-  if (!noFollow) throwIpcError('UNSUPPORTED_CAPABILITY', 'No-follow outbox open unavailable');
-  return fs.openSync(file, flags | noFollow, 0o600);
+  if (noFollow) return fs.openSync(file, flags | noFollow, 0o600);
+  if (process.platform === 'win32') return openWindowsOutbox(file, Boolean(flags & fs.constants.O_EXCL));
+  return throwIpcError('UNSUPPORTED_CAPABILITY', 'No-follow outbox open unavailable');
 }
 function pinnedQueue(dir: string) {
   const root = accountRoot(dir), file = path.join(dir, 'desktop-remote-outbox.json');
