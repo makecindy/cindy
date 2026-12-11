@@ -74,9 +74,11 @@ function fakeAgentHost(name: string, started: Started[], options: {
   modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
   bindGuestProviderRoute?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
   managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
+  relaySwitchLog?: Parameters<typeof createRemoteAgentHost>[0]['relaySwitchLog'];
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
 }) {
   return createRemoteAgentHost({
+    relaySwitchLog: options.relaySwitchLog,
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
     forkHosted: async (_kind, opts) => ({ newSdkSessionId: `${opts.sourceSdkSessionId}-fork`, uuidMap: new Map([['old', 'new']]) }),
     prepareImageEvent: options.prepareImageEvent,
@@ -261,7 +263,7 @@ function setup(options: {
   mini?: { beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
-    log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
+  log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
   owner?: { isOwnerCurrent?: (owner: unknown) => boolean; failStart?: boolean; onSend?: (record: Started) => void | Promise<void>;
     beforeStart?: (input: HostedStartInput) => Promise<void>;
@@ -273,6 +275,7 @@ function setup(options: {
     modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
     directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'];
+    relaySwitchLog?: Parameters<typeof createRemoteAgentHost>[0]['relaySwitchLog'];
     log?: Parameters<typeof createRemoteAgentHost>[0]['log'] };
   intercept?: (agentDeviceId: string, request: Record<string, unknown>, forward: () => Promise<unknown>) => Promise<unknown>;
 } = {}) {
@@ -342,7 +345,7 @@ afterEach(async () => {
 let runSeq = 0;
 function runId(): string {
   runSeq += 1;
-  return `11111111-1111-4111-8111-${String(runSeq).padStart(12, '0')}`;
+  return `11111111-${runSeq.toString(16).padStart(4, '0')}-4111-8111-${String(runSeq).padStart(12, '0')}`;
 }
 
 async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
@@ -3159,6 +3162,70 @@ describe('provider group "switch to another computer" for shared users', () => {
       await Promise.all(Object.values(env.members).map(member => member.dispose()));
     }
   });
+
+  it.each(['relayed replacement', 'local replacement', 'repeated open'] as const)(
+    'keeps the account switch timeline accurate for a %s', async scenario => {
+      const rows: Record<string, unknown>[] = [];
+      const local = scenario === 'local replacement';
+      const env = setup({
+        owner: { relaySwitchLog: (_message, fields) => rows.push(fields) },
+        plans: [
+          { kind: 'member', ...MEMBER_MINI },
+          { kind: 'member', ...MEMBER_STUDIO },
+          local ? { kind: 'local' } : { kind: 'member', ...MEMBER_STUDIO },
+          { kind: 'member', ...MEMBER_STUDIO },
+        ],
+      });
+      try {
+        const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+        env.memberStarted.mini[0].emit(USAGE_LIMIT_ERROR);
+        await waitFor(() => switchTokenIn(first.stream) !== undefined);
+        const token = switchTokenIn(first.stream)!;
+        await first.client.close('close', 'navigation');
+        const openReplacement = () => openAsGuest(env, GUEST_A, openPayload(SESSION, {
+          acceptsGroupSwitch: true, groupSwitchToken: token,
+        }));
+        const opened = await openReplacement();
+        try {
+          const originalRef = first.client.runId.slice(0, 13);
+          const runRef = opened.client.runId.slice(0, 13);
+          if (scenario === 'repeated open') {
+            await opened.client.close('close', 'navigation');
+            const again = await openReplacement();
+            try {
+              expect(env.memberStarted.studio).toHaveLength(2);
+              const retryRef = again.client.runId.slice(0, 13);
+              const expected = [runRef, retryRef].map(ref => expect.objectContaining({ runRef: ref, previousRunRef: originalRef }));
+              for (const stage of ['redemption', 'handoff', 'startup']) {
+                expect(rows.filter(row => row.stage === stage)).toEqual(expected);
+              }
+              const startups = rows.filter(row => row.stage === 'startup');
+              expect(startups.map(row => row.outcome)).toEqual(['started', 'started']);
+              expect(new Set(startups.map(row => row.downstreamRunRef)).size).toBe(2);
+            } finally { await again.client.close('close', 'navigation'); }
+          } else {
+            expect(rows).toContainEqual(expect.objectContaining({ stage: 'candidate', target: 'other-device' }));
+            for (const stage of ['redemption', 'handoff', 'startup']) {
+              expect(rows.filter(row => row.stage === stage)).toEqual([expect.objectContaining({
+                runRef, previousRunRef: originalRef, target: local ? 'host-local' : 'other-device',
+              })]);
+            }
+            const executor = local ? env.ownerStarted[0] : env.memberStarted.studio[0];
+            await opened.client.call('send', [{ type: 'user', content: 'foreground test input' }]);
+            executor.emit({ type: 'done', source: 'claude-code', turnScope: 'background', data: {} });
+            executor.emit({ type: 'error', source: 'claude-code', data: { message: 'foreground test failure', isTerminal: true } });
+            await waitFor(() => opened.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+            expect(rows.filter(row => row.stage === 'terminal')).toEqual([
+              expect.objectContaining({ runRef, outcome: 'failed' }),
+            ]);
+          }
+        } finally { await opened.client.close('close', 'navigation'); }
+      } finally {
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    },
+  );
 
   it('accepts a retried token only from the shared user and task it was sent to', async () => {
     const switched = vi.fn(async () => undefined);

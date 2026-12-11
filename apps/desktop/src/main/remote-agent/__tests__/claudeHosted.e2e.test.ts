@@ -868,7 +868,10 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           ['role', 'stage', 'reason', 'outcome', 'target', 'elapsedMs', 'runRef', 'previousRunRef', 'downstreamRunRef'].includes(key),
         )).toBe(true);
         expect(row.role).toMatch(/^(visitor|host)$/);
-        expect(row.runRef).toMatch(/^[0-9a-f]{8}$/);
+        expect(row.runRef).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}$/);
+        for (const ref of [row.previousRunRef, row.downstreamRunRef]) {
+          if (ref !== undefined) expect(ref).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}$/);
+        }
       }
       const serialized = JSON.stringify(switchRows);
       for (const value of [task, project, guest, relayOwner, marker, continuation, ...Object.values(accounts),
@@ -891,8 +894,16 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       expect(executorOpenIds.filter(id => id.startsWith(String(downstreamRef)))).toHaveLength(1);
       const originalRows = switchRows.filter(row => row.runRef === handoff!.previousRunRef);
       expect(originalRows).toContainEqual(expect.objectContaining({ role: 'host', stage: 'credential', outcome: 'issued' }));
-      const timeline = [...originalRows, handoff!, ...hostRows];
-      expect(new Set(timeline.map(row => [row.role, row.stage].join(':'))).size).toBe(timeline.length);
+      expect(originalRows).not.toContainEqual(expect.objectContaining({
+        role: 'visitor', stage: 'handoff', outcome: 'abandoned',
+      }));
+      const replacementRows = switchRows.filter(row => row.runRef === handoff!.runRef);
+      expect(replacementRows).toContainEqual(expect.objectContaining({
+        role: 'visitor', stage: 'startup', outcome: 'started', previousRunRef: handoff!.previousRunRef,
+      }));
+      const timeline = [...originalRows, ...replacementRows];
+      expect(new Set(timeline.map(row => [row.runRef, row.role, row.stage].join(':'))).size, JSON.stringify(timeline))
+        .toBe(timeline.length);
       assertSafeSwitchLogs();
       if (process.env.CINDY_TEST_RELAY_SWITCH_TIMELINE === '1') {
         process.stdout.write(JSON.stringify({ timeline, executor: { event: 'remote agent run opened', runRef: downstreamRef } }) + '\n');

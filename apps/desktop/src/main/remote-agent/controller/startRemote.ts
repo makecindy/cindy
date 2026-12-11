@@ -865,7 +865,8 @@ async function prepareAndStartRemoteAgentSession(
     const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
     let startupSwitchToken: string | undefined;
     let offeredTrace: RelaySwitchTrace | undefined;
-    const replacementTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const offerTrace = payload.groupSwitchToken ? deps.groupSwitch?.trace : undefined;
+    const replacementTrace = offerTrace?.forOpen(runId);
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
     const applyProjection = (projection: Parameters<typeof shadowAliases>[0], virtualRoot: string | undefined) => {
@@ -1047,10 +1048,9 @@ async function prepareAndStartRemoteAgentSession(
     let remoteStarted = false;
     try {
       const raw = await client.open(kind, payload, reconnect ? undefined : requireOpen,
-        reconnect ? undefined : replacementTrace ? () => {
+        reconnect ? undefined : offerTrace && replacementTrace ? () => {
           deps.onStartupOpenRequest?.();
-          replacementTrace.replacement(runId);
-          replacementTrace.record('handoff', 'attempted');
+          offerTrace.handoffTo(replacementTrace);
         } : deps.onStartupOpenRequest);
       remoteStarted = true;
       if (!reconnect) requireOpen();

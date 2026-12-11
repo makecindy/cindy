@@ -18,7 +18,7 @@ const localLog = createLogger(RELAY_SWITCH_LOG_SCOPE);
 
 function runRef(runId: string | undefined): string | undefined {
   return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(runId ?? '')
-    ? runId?.slice(0, 8)
+    ? runId?.slice(0, 13)
     : undefined;
 }
 
@@ -43,25 +43,31 @@ export function relaySwitchReason(
 }
 
 export class RelaySwitchTrace {
-  private readonly start = performance.now();
   private readonly emitted = new Set<SwitchStage>();
-  private readonly originalRef: string | undefined;
-  private replacementRef: string | undefined;
+  private readonly ref: string | undefined;
+  private readonly start: number;
   private downstreamRef: string | undefined;
   target: RelaySwitchTarget = 'unknown';
 
   constructor(
     private readonly role: SwitchRole,
-    originalRunId: string,
+    runId: string,
     public reason: SwitchReason,
     private readonly write: RelaySwitchLog = (message, fields) => localLog.info(message, JSON.stringify(fields)),
+    private readonly origin?: { ref: string; start: number },
   ) {
-    this.originalRef = runRef(originalRunId);
+    this.ref = runRef(runId);
+    this.start = origin?.start ?? performance.now();
   }
 
-  replacement(runId: string): void {
-    this.replacementRef = runRef(runId);
-    this.downstreamRef = undefined;
+  forOpen(runId: string): RelaySwitchTrace | undefined {
+    if (!this.ref) return undefined;
+    return new RelaySwitchTrace(this.role, runId, this.reason, this.write, { ref: this.ref, start: this.start });
+  }
+
+  handoffTo(open: RelaySwitchTrace): void {
+    this.emitted.add('handoff');
+    open.record('handoff', 'attempted');
   }
 
   downstream(runId: string): void {
@@ -69,14 +75,14 @@ export class RelaySwitchTrace {
   }
 
   record(stage: SwitchStage, outcome: SwitchOutcome, reason: SwitchReason = this.reason): void {
-    if (!this.originalRef || this.emitted.has(stage)) return;
+    if (!this.ref || this.emitted.has(stage)) return;
     this.emitted.add(stage);
     try {
       this.write(RELAY_SWITCH_LOG_EVENT, {
         role: this.role, stage, reason, outcome, target: this.target,
         elapsedMs: Math.max(0, Math.round(performance.now() - this.start)),
-        runRef: this.replacementRef ?? this.originalRef,
-        ...(this.replacementRef ? { previousRunRef: this.originalRef } : {}),
+        runRef: this.ref,
+        ...(this.origin ? { previousRunRef: this.origin.ref } : {}),
         ...(this.downstreamRef ? { downstreamRunRef: this.downstreamRef } : {}),
       });
     } catch {}

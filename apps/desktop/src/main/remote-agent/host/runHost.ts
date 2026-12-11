@@ -62,7 +62,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { ASYNC_QUESTION_ANSWER, isTerminalAgentErrorEvent, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
@@ -392,7 +392,7 @@ interface GroupSwitchOffer {
   exclude: string[];
   expiresAt: number;
   relayResumeSwitch?: RelayResumeSwitch;
-  trace?: RelaySwitchTrace;
+  trace?: { offer: RelaySwitchTrace; sourceDeviceId: string };
 }
 
 export interface RemoteAgentGroupRelayDeps {
@@ -2423,10 +2423,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (currentTerminal) {
           run.activeTurn = false;
           run.abortRequested = false;
-        }
-        if (run.switchTrace) {
-          if (event.type === 'done') run.switchTrace.record('terminal', 'completed');
-          else if (isTerminalAgentErrorEvent(event)) run.switchTrace.record('terminal', 'failed');
+          run.switchTrace?.record('terminal', event.type === 'done' ? 'completed' : 'failed');
         }
         meterRunUsage(run, handle.model, event);
         if (currentTerminal) run.turnUsage = undefined;
@@ -2721,7 +2718,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       runRef: run.id.slice(0, 8),
       choice: candidate.kind === 'member' && sameRelayMember(candidate, member) ? 'same-device-account' : 'other-member',
     });
-    return issueGroupSwitchTokenFor(controller, hostSessionId, exclude, replacement, trace);
+    return issueGroupSwitchTokenFor(controller, hostSessionId, exclude, replacement,
+      trace && { offer: trace, sourceDeviceId: member.agentDeviceId });
   }
 
   async function groupSwitchOfferFor(
@@ -2822,7 +2820,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const exclude = noteGroupSwitchTried(run, member);
         exclude.delete(member.memberKey);
         logDecision('issued', 'switchAvailable');
-        return issueGroupSwitchToken(run, exclude, trace);
+        return issueGroupSwitchToken(run, exclude, member, trace);
       }
       unavailableReason = probeTimedOut ? 'probe-timeout' : 'blocked';
     }
@@ -2863,7 +2861,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     });
     if (trace) trace.target = next?.kind === 'local' ? 'host-local' : 'other-device';
     logDecision('issued', 'replacement-available', unavailableReason);
-    return issueGroupSwitchToken(run, exclude, trace);
+    return issueGroupSwitchToken(run, exclude, member, trace);
   }
 
   function deliverAccountFailure(
@@ -2932,7 +2930,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
 
   function issueGroupSwitchTokenFor(
-    controller: string, hostSessionId: string, exclude: ReadonlySet<string>, relayResumeSwitch?: RelayResumeSwitch, trace?: RelaySwitchTrace,
+    controller: string, hostSessionId: string, exclude: ReadonlySet<string>, relayResumeSwitch?: RelayResumeSwitch, trace?: GroupSwitchOffer['trace'],
   ): string {
     const at = now();
     for (const [token, entry] of groupSwitchTokens) {
@@ -2950,8 +2948,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return token;
   }
 
-  function issueGroupSwitchToken(run: Run, exclude: ReadonlySet<string>, trace?: RelaySwitchTrace): string {
-    return issueGroupSwitchTokenFor(run.controller, run.hostSessionId!, exclude, undefined, trace);
+  function issueGroupSwitchToken(run: Run, exclude: ReadonlySet<string>, member: GroupRelayMember, trace?: RelaySwitchTrace): string {
+    return issueGroupSwitchTokenFor(run.controller, run.hostSessionId!, exclude, undefined,
+      trace && { offer: trace, sourceDeviceId: member.agentDeviceId });
   }
 
   function takeGroupSwitchToken(controller: string, hostSessionId: string, token: string | undefined): string[] | undefined {
@@ -3002,8 +3001,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     };
     try { assertTargetCurrent(); }
     catch (error) { candidate.load?.release(); throw error; }
-    if (offer.trace) offer.trace.target = candidate.kind === 'local' ? 'host-local'
-      : sameRelayMember(candidate, replacement.member) ? 'same-device' : 'other-device';
     return { plan: candidate, assertCurrent: assertTargetCurrent };
   }
 
@@ -3095,10 +3092,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       backend.client = new RemoteAgentRunClient(randomUUID(), connection.poller, {
         onEvent: (event) => {
           if (run.closing || run.relay !== backend) return;
-          if (run.switchTrace && event && typeof event === 'object') {
-            if (isTerminalAgentErrorEvent(event as AgentEvent)) run.switchTrace.record('terminal', 'failed');
-            if ((event as AgentEvent).type === 'done') run.switchTrace.record('terminal', 'completed');
-          }
           meterRunUsage(run, backend.model, event as AgentEvent);
           const deliver = () => {
             if (!run.closing) append(run, { t: 'event', event }, {
@@ -3114,6 +3107,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (currentTerminal) {
             run.activeTurn = false;
             run.abortRequested = false;
+            run.switchTrace?.record('terminal', typed.type === 'done' ? 'completed' : 'failed');
           }
           if (failure) {
             turnFailed = true;
@@ -5050,12 +5044,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 fail('REMOTE_AGENT_INVALID', 'the standby task handoff could not be confirmed');
               }
             }
-            const credential = payload.groupSwitchToken && groupSwitchTokens.get(payload.groupSwitchToken);
+            const credential = payload.groupSwitchToken ? groupSwitchTokens.get(payload.groupSwitchToken) : undefined;
             if (credential && (switchExclusion || relayResumeToken)
               && credential.controller === controller && credential.hostSessionId === hostSessionIdFor(controller, payload.sessionId)) {
-              switchTrace = credential.trace;
+              switchTrace = credential.trace?.offer.forOpen(request.runId);
             }
-            switchTrace?.replacement(request.runId);
             const relayResume = relayResumeToken
               ? await redeemRelayResumeSwitch(controller, payload.sessionId, relayResumeToken, providerId, payload.options.model, signal)
                 .catch(error => {
@@ -5063,7 +5056,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                   throw error;
                 })
               : undefined;
-            switchTrace?.record('redemption', 'accepted');
             assertRelayResumeCurrent = relayResume?.assertCurrent;
             const plan = relayResume?.plan ?? await deps.groupRelay.plan({
               kind: builtinKindOf(request.agentKind),
@@ -5073,6 +5065,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               reserve: true,
               reshareKey: reshareKeyForGuest(controller),
             });
+            if (switchTrace) {
+              switchTrace.target = plan?.kind === 'member'
+                ? plan.agentDeviceId === credential?.trace?.sourceDeviceId ? 'same-device' : 'other-device'
+                : plan?.kind === 'unavailable' ? 'none' : 'host-local';
+              switchTrace.record('redemption', 'accepted');
+            }
             if (plan?.kind === 'unavailable') {
               if (plan.full || plan.usageLimit) throw providerGroupUnavailableError(plan);
               fail('REMOTE_AGENT_UNAVAILABLE', 'no computer can run this task right now');

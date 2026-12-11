@@ -136,8 +136,7 @@ describe('main 日志的记录边界（写侧）', () => {
     const trace = new RelaySwitchTrace('host', originalRun, relaySwitchReason({
       code: sensitive[0],
       message: sensitive.join(' '),
-    }));
-    trace.replacement(nextRun);
+    })).forOpen(nextRun)!;
     trace.downstream(sensitive[0]);
     trace.record('handoff', 'attempted');
     trace.record('handoff', 'failed');
@@ -146,8 +145,8 @@ describe('main 日志的记录边界（写侧）', () => {
     const rows = disk.split('\n').filter(line => line.includes(RELAY_SWITCH_LOG_EVENT));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toContain(RELAY_SWITCH_LOG_SCOPE);
-    expect(rows[0]).toContain('"runRef":"abcdefab"');
-    expect(rows[0]).toContain('"previousRunRef":"12345678"');
+    expect(rows[0]).toContain('"runRef":"abcdefab-0123"');
+    expect(rows[0]).toContain('"previousRunRef":"12345678-0123"');
     expect(rows[0]).not.toContain('downstreamRunRef');
     for (const value of [...sensitive, originalRun, nextRun]) expect(rows[0]).not.toContain(value);
 
