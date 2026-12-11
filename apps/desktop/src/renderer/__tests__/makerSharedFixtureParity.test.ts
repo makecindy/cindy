@@ -33,8 +33,6 @@ describe('maker-shared desktop parity fixture', () => {
       expect(input.model).toBeUndefined();
       expect(input.effort).toBeUndefined();
     }
-    // Mobile has no explicit follow/override action and preserves a saved Fast
-    // choice. Desktop's full follow selection must clear it for future recovery.
     expect(hasOwn(sharedInput, 'fastMode')).toBe(false);
     expect(desktopInput).toHaveProperty('fastMode', undefined);
   });
@@ -68,7 +66,6 @@ function toDesktopScheduleFormState(schedule: RemoteSchedule): ScheduleFormState
     manual: !!schedule.manual,
     agentKind: schedule.agentKind === 'acp' ? 'claude-code' : (schedule.agentKind ?? 'claude-code'),
     model: schedule.model ?? '',
-    // RemoteSchedule 没有 provider 概念,parity fixture 取桌面空默认(provider 同 model 成对)
     preRunSource: 'script',
     preRunPluginId: '',
     preRunPluginOnFailure: 'block',
@@ -80,9 +77,7 @@ function toDesktopScheduleFormState(schedule: RemoteSchedule): ScheduleFormState
     useWorktree: !!schedule.useWorktree,
     targetSessionId: schedule.targetSessionId ?? '',
     persistentSession: !!schedule.persistentSession,
-    // 与共享侧 createMobileScheduleDraft 同口径(scheduleForm.ts),保证 parity 取值一致
     silentWhenIdle: !!schedule.silentWhenIdle,
-    // RemoteSchedule 尚未透出 preRunHook,parity fixture 取桌面关闭默认
     preRunHookEnabled: false,
     preRunHookCommand: '',
     preRunHookTimeoutSec: '',

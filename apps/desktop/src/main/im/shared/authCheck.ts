@@ -12,14 +12,8 @@ import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js'
 import type { ImSessionRow } from './sessionRepo';
 
 type AnyAuthRow = Pick<ImSessionRow, 'agentKind' | 'model' | 'providerId' | 'agentDeviceId'>;
-/** A route on a built-in engine; plugin-engine routes return before provider checks. */
 type AuthRow = Omit<AnyAuthRow, 'agentKind'> & { agentKind: AgentKind };
 
-/**
- * Plugin engines (docs/plans/acp-plugin-bridge.md) sign in with their own CLI: Cindy has no provider
- * credential to check. Whether the engine is offered is decided when the task starts, which reports a
- * clear error instead of falling back to a built-in engine.
- */
 function isBuiltinAuthRow(row: AnyAuthRow): row is AuthRow {
   return row.agentKind !== 'acp';
 }
@@ -29,10 +23,10 @@ export type ImAuthMissing =
 
 export type ImAuthCheckResult = { ok: boolean; missing: ImAuthMissing | null };
 
-/** 鉴权检查的可解释结果，供 IM 渠道生成准确的错误提示。 */
 export interface ImAuthRouteStatus extends ImAuthCheckResult {
   providerId: string | null;
   providerLabel: string | null;
+  remoteError?: unknown;
 }
 
 export interface ImAuthCheckDeps {
@@ -57,7 +51,6 @@ export async function checkImRouteAuth(
   providerSnapshot: ProviderView[] | null | undefined,
   deps: ImAuthCheckDeps,
 ): Promise<ImAuthCheckResult> {
-  // 插件引擎(acp)不走内置供应商凭证/OAuth 链路，但仍要求 providerId 指向有效插件引擎身份。
   if (!isBuiltinAuthRow(anyRow)) {
     return pluginEngineKeyFromProviderId(anyRow.providerId)
       ? { ok: true, missing: null }
@@ -89,10 +82,6 @@ async function checkImRouteAuthWithResolution(
         ? { ok: true, missing: null }
         : { ok: false, missing: 'provider-disconnected' };
     }
-    // provider-oauth-header(bespoke,如 xAI)与 oauth-token(通用 OAuth Runner)同属
-    // 「host 注入供应商 OAuth token」策略:鉴权与子进程自带凭证无关,connected(= 本机
-    // 已有该供应商凭证)即可通行,不落 fallback(否则无 XD key / 无 agent OAuth 的环境下
-    // 已连接的自定义 OAuth 供应商会被误判未鉴权、IM 轮次被无谓阻断)。
     if (
       routing?.authStrategy === 'provider-oauth-header' ||
       routing?.authStrategy === 'oauth-token'
@@ -119,12 +108,6 @@ async function checkImRouteAuthWithResolution(
   return fallbackAuthCheckForImRoute(row, deps);
 }
 
-/**
- * 检查 IM 会话实际持久化路由的鉴权状态，并保留供应商上下文。
- *
- * `checkImRouteAuth` 保持只返回兼容旧调用方的布尔/原因结果；新调用方
- * 使用本函数即可避免把存量会话的供应商误报成 Cindy AI。
- */
 export async function checkImRouteAuthDetailed(
   anyRow: AnyAuthRow,
   providerSnapshot: ProviderView[] | null | undefined,
@@ -164,7 +147,13 @@ async function checkRemoteAuth(row: AuthRow, deps: ImAuthCheckDeps): Promise<ImA
     return { ok: true, missing: null, providerId: row.providerId, providerLabel: provider.name };
   } catch (error) {
     deps.warn(`remote provider unavailable: ${error instanceof Error ? error.message : String(error)}`);
-    return { ok: false, missing: 'provider-disconnected', providerId: row.providerId, providerLabel: null };
+    return {
+      ok: false,
+      missing: 'provider-disconnected',
+      providerId: row.providerId,
+      providerLabel: null,
+      remoteError: error,
+    };
   }
 }
 
@@ -205,14 +194,10 @@ export function resolveEffectiveProvider(
   anyRow: AnyAuthRow,
   providers: ProviderView[] | null,
 ): ProviderResolution {
-  // Plugin engines have no Cindy provider source.
   if (!isBuiltinAuthRow(anyRow)) return { kind: 'none' };
   const row = anyRow;
   if (!providers) return row.providerId ? { kind: 'explicit-invalid' } : { kind: 'none' };
   if (row.providerId) {
-    // 显式 providerId 命中的这个具体来源上,当前 model id 必须真的是聊天模型才接受
-    // (issue #882 第 3 点,2026-07 review):否则鉴权检查会去校验一个非聊天来源的
-    // 凭证,校验"通过"也不代表这个会话真能发聊天请求。
     const explicit = providers.find((p) => {
       if (p.id !== row.providerId || !p.connected || !p.agents.includes(row.agentKind)) {
         return false;

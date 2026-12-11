@@ -1,7 +1,3 @@
-// Explicit Astra support for the pinned Pi runtime, verified 2026-09-05.
-// API contract: https://developers.openai.com/api/docs/models/gpt-6-astra
-// Subscription window: Codex 0.153.0 model metadata (272K default, 872K maximum).
-// Keep the transports separate; public API cache compatibility lives in cindy-bridge.
 export function applyAstraCatalogAdditions(providers) {
   const cost = {
     input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5,
@@ -12,7 +8,6 @@ export function applyAstraCatalogAdditions(providers) {
     ['openai-codex', 'openai-codex-responses', 'https://chatgpt.com/backend-api', 272000],
   ]) {
     const rows = providers[provider] ?? [];
-    // Newer upstream metadata wins when the native catalog learns this model.
     if (rows.some((model) => model.id === 'gpt-6-astra')) continue;
     providers[provider] = [...rows, {
       id: 'gpt-6-astra', name: 'GPT-6 Astra', provider, api, baseUrl,
@@ -24,7 +19,6 @@ export function applyAstraCatalogAdditions(providers) {
   return providers;
 }
 
-/** Corrections already shipped by Cindy for the pinned 0.85.1 bundle. Newer Pi wins. */
 export function applyPinnedAstraCorrections(providers, version) {
   if (version !== '0.85.1') return;
   for (const provider of ['openai', 'openai-codex']) {

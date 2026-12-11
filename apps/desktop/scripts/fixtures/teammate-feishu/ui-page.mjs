@@ -45,7 +45,6 @@ export default {
     if (ui.data.lark) {
       await dialog.getByRole('radio', { name: await ui.t('settings.feishuBot.services.lark'), exact: true }).click();
     }
-    // 不再出现 App ID / App Secret 手填框, 扫码是唯一入口。
     assert.equal(await dialog.getByLabel(await ui.t('bots.channels.add.feishu.appIdLabel'), { exact: true }).count(), 0);
     assert.equal(await dialog.getByLabel(await ui.t('bots.channels.add.feishu.appSecretLabel'), { exact: true }).count(), 0);
     await dialog.getByRole('button', { name: await ui.t('settings.feishuBot.qr.begin'), exact: true }).click();

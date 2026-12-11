@@ -4,7 +4,11 @@ export type { PeerRule } from './socketPorts.js';
 export { startRelayGateway } from './gateway.js';
 export { createCoreTransport, decideAutoPreferRelay } from './transport.js';
 export { createPortMapSession, type PortMapDeps, type PortMappingResult, type PortMapSession } from './portMap.js';
-export { classifyNatMapping, formatTransportDiagnosticsLog, type NatMappingKind, type TransportDiagnostics, type PortMapController, type PortMappingEntry, type PortMapProtocol } from './types.js';
+export {
+  classifyNatMapping, formatPeerRelayDiagnosticsLog, formatTransportDiagnosticsLog,
+  type DirectConnectBlocker, type NatMappingKind, type PeerRelayDiagnostics, type TransportDiagnostics,
+  type PortMapController, type PortMappingEntry, type PortMapProtocol,
+} from './types.js';
 export type { TransportOptions, PeerChannel, RelayRoute, PathPreference, PeerPathMetrics, UdpRebindReason } from './types.js';
 export { SessionError, SessionPeer, newSessionRequestId, type SessionConfig, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionRequestOptions,
   type SessionResult } from './session/peer.js';
@@ -12,13 +16,15 @@ export type { SessionLane } from './session/lanes.js';
 export { AgentNetSharingClient, AgentNetSharingError, type SharingClientOptions, type SharingRequestOptions } from './sharingClient.js';
 export { AgentNetSharingTransport, type SharingTransportScope, type SharingTransportOptions } from './sharingTransport.js';
 export { syncAgentNetSharingOrigins } from './sharingOrigins.js';
+export { createProviderShareMembershipReader, PROVIDER_SHARE_MEMBERSHIPS_PATH, type ProviderShareMembershipReader,
+  type ProviderShareMembershipReaderOptions } from './sharingMemberships.js';
 export { grantAgentNetSharingExecutor, revokeAgentNetSharingExecutor, checkAgentNetSharingExecutor, type SharingExecutorInput } from './sharingExecutors.js';
 export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, buildAgentNetSharingInvitation, parseAgentNetSharingInvitation,
   type AgentNetSharingInvitation, type AgentNetSharingInvitationIntent } from './sharingInvitation.js';
 export {
   AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane, isSessionUnlinkedPushChannel, type AgentNetSessionLinksOptions,
 } from './session/sessionLinks.js';
-export { outboundOnSession, routeSessionPeers } from './session/sessionRouting.js';
+export { outboundOnSession, routeSessionPeers, type RouteSessionPeersOptions } from './session/sessionRouting.js';
 export {
   PEER_LINK_CONNECTION_METHODS, PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS, PEER_LINK_MERGED_METHODS, PEER_LINK_ROUTED_METHODS, SESSION_INVOKE_REPLAY,
   type PeerInvokePayload, type PeerLinkConnectionMethod, type PeerLinkDeviceLinkTransportMethod, type PeerLinkMergedMethod, type PeerLinkRoutedMethod,
@@ -38,6 +44,7 @@ export {
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
   AgentNetWebRtcOverlay,
   parseAgentNetRtcSignal,
+  stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
   type AgentNetRtcOpenInfo,

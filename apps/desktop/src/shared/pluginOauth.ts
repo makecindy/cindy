@@ -8,7 +8,6 @@ import type {
 } from '@cindy/device-link';
 import type { GhostSetupInlineSecretField } from './ghost.js';
 
-/** Trusted Desktop IPC only; these requests must never use generic device-link invoke. */
 export interface LocalPluginOauthRequest extends PluginOauthAction {
   deviceId: string;
   ghostId: string;
@@ -24,13 +23,11 @@ export interface LocalPluginConnectionRequest extends LocalPluginOauthRequest {
   presentation: PluginConnectionPresentation;
 }
 
-/** 代输入 step for a task on another computer; `ghostId` is INPUT_HANDOFF_GHOST_ID. */
 export interface LocalInputHandoffRequest extends LocalPluginOauthRequest {
   submission: InputHandoffSubmission;
   presentation: InputHandoffPresentation;
 }
 
-/** 代输入 screenshot step on another computer: opens its sealed picture for this window. */
 export interface LocalInputHandoffPictureRequest extends LocalPluginOauthRequest {
   presentation: InputHandoffPresentation;
 }
@@ -50,7 +47,6 @@ export function createPluginConnectionPresentation(
   };
 }
 
-/** Both Hosts bind the same displayed fields; neither side may choose a vault key. */
 export function createPluginSecretPresentation(
   card: { ghost: { name: string }; intro?: string },
   step: Pick<PluginSecretPresentation, 'title' | 'description'>,

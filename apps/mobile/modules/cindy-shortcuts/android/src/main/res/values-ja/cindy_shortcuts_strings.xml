@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="cindy_shortcut_create_label">Cindy ショートカット</string>
+  <string name="cindy_shortcut_create_title">Cindy ショートカットを選択</string>
+  <string name="cindy_shortcut_pick_computer">パソコンを選択</string>
+  <string name="cindy_shortcut_pick_buddy">バディを選択</string>
+  <string name="cindy_shortcut_computer_auto">自動（オンライン優先）</string>
+  <string name="cindy_shortcut_buddy_default">Cindy（デフォルト）</string>
+  <string name="cindy_shortcut_voice_new_task_short">音声タスク</string>
+  <string name="cindy_shortcut_voice_new_task_long">音声で新規タスク</string>
+  <string name="cindy_shortcut_voice_new_task_named">音声 · %1$s</string>
+  <string name="cindy_shortcut_voice_call_short">音声通話</string>
+  <string name="cindy_shortcut_voice_call_long">Cindy と音声通話</string>
+  <string name="cindy_shortcut_call_named">%1$s に通話</string>
+  <string name="cindy_shortcut_new_task_short">新規タスク</string>
+  <string name="cindy_shortcut_new_task_long">新規タスク</string>
+  <string name="cindy_shortcut_new_task_named">タスク · %1$s</string>
+  <string name="cindy_shortcut_pending_tasks_short">保留中タスク</string>
+  <string name="cindy_shortcut_pending_tasks_long">保留中タスクを開く</string>
+  <string name="cindy_shortcut_remote_desktop_short">リモートデスクトップ</string>
+  <string name="cindy_shortcut_remote_desktop_long">リモートデスクトップを開く</string>
+  <string name="cindy_shortcut_remote_desktop_named">デスクトップ · %1$s</string>
+  <string name="cindy_shortcut_usage_short">使用量と上限</string>
+  <string name="cindy_shortcut_usage_long">使用量と上限</string>
+  <string name="cindy_shortcut_automations_short">オートメーション</string>
+  <string name="cindy_shortcut_automations_long">オートメーションを開く</string>
+  <string name="cindy_tile_voice_new_task_label">Cindy 音声</string>
+  <string name="cindy_tile_voice_new_task_subtitle">新規タスク</string>
+  <string name="cindy_tile_voice_call_label">Cindy 通話</string>
+  <string name="cindy_tile_voice_call_subtitle">音声通話</string>
+  <string name="cindy_tile_pending_tasks_label">Cindy タスク</string>
+  <string name="cindy_tile_pending_tasks_subtitle">保留中</string>
+  <string name="cindy_tile_status_waiting">%1$d 件待機中</string>
+  <string name="cindy_tile_status_unread">%1$d 件未読</string>
+  <string name="cindy_tile_status_running">%1$d 件実行中</string>
+  <string name="cindy_tile_status_all_clear">すべて完了</string>
+</resources>

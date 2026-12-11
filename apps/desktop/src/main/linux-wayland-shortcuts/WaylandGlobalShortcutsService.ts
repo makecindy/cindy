@@ -99,15 +99,6 @@ function statusesEqual(
   return aKeys.every((key) => a.triggers[key] === b.triggers[key]);
 }
 
-/**
- * Linux Wayland org.freedesktop.portal.GlobalShortcuts coordinator.
- *
- * Serves global voice input hold-to-talk via Activated/Deactivated signals
- * (region screenshot stays disabled on Wayland until a non-prompting Wayland
- * capture backend exists). When the desktop does not expose GlobalShortcuts
- * (e.g. Ubuntu 24.04 GNOME 46), the helper reports available=false once and
- * exits cleanly without retry storms.
- */
 export class WaylandGlobalShortcutsService {
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
@@ -180,10 +171,6 @@ export class WaylandGlobalShortcutsService {
     };
   }
 
-  /**
-   * Starts the portal helper once on Wayland (no-op on X11/macOS/Windows).
-   * Returns whether GlobalShortcuts is available once initial probing settles.
-   */
   start(): Promise<boolean> {
     if (!this.status.isWayland) return Promise.resolve(false);
     if (this.readyPromise) return this.readyPromise;
@@ -287,7 +274,6 @@ export class WaylandGlobalShortcutsService {
           child.stdin.end();
         }
       } catch {
-        // Ignore pipe errors during shutdown.
       }
       this.cleanupChild(child, true);
     }
@@ -317,7 +303,6 @@ export class WaylandGlobalShortcutsService {
       try {
         child.kill();
       } catch {
-        // Already exited.
       }
     }
   }

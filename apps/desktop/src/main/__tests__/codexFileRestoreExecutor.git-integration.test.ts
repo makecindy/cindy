@@ -1,11 +1,3 @@
-/**
- * Shadow file-restore executor tests with real temporary repositories.
- *
- * shadow 链用 createShadowSavepoint 手工构造(turn-start / after-edit),
- * 校验 restore 只改工作区受影响文件,HEAD / 分支 / 用户 index 永不变,
- * dirty 工作区不再被拒绝,失败时自动补偿回执行前状态。
- */
-
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -38,8 +30,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-codex-restore-', async (dir)
 
 async function initRepo(): Promise<string> {
   const dir = await repoTemplate.createCopy();
-  // 仓库级覆写 core.excludesFile:宿主机全局 gitignore(常见如 *.tmp)会吞掉
-  // 未跟踪文件,让 status 断言在部分开发机上失真。
   const excludesOverride = path.join(dir, '.git', 'xdt-test-empty-excludes');
   await fs.writeFile(excludesOverride, '', 'utf8');
   await gitExec(['config', 'core.excludesFile', excludesOverride], dir);
@@ -106,10 +96,6 @@ function buildPlan(
   };
 }
 
-/**
- * 标准转场:seed 三个文件 → 无关 dirty 改动(keep.txt,staged)→ turn-start
- * → 本轮改 app.txt、新建 nested/new.txt、删 gone.txt → after-edit。
- */
 async function seedTurnFixture(): Promise<{
   turnStart: string;
   afterEdit: string;
@@ -176,18 +162,14 @@ describe('executeCodexFileRestorePlan', () => {
       createRollbackId: () => 'rb-restore',
     });
 
-    // 受影响文件回到 turn-start 基线。
     expect(await readFile('app.txt')).toBe('base\n');
     expect(await readFile('gone.txt')).toBe('gone base\n');
-    // 本轮新建的 untracked 文件被删,空目录被清。
     await expect(readFile('nested/new.txt')).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fs.lstat(path.join(repoPath, 'nested'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
-    // dirty worktree 不再被拒绝,非受影响的 dirty 改动原样保留。
     expect(await readFile('keep.txt')).toBe('keep dirty\n');
 
-    // HEAD / 分支 / 用户 index 全程不变。
     expect(await head()).toBe(headBefore);
     expect(await gitStdout(['branch', '--show-current'])).toBe(branchBefore);
     expect(await gitStdout(['diff', '--cached'])).toBe(cachedDiffBefore);
@@ -209,7 +191,6 @@ describe('executeCodexFileRestorePlan', () => {
 
   it('puts a pre-rollback savepoint on the chain whose tree equals the pre-restore worktree', async () => {
     const { plan } = await seedTurnFixture();
-    // 参照 tree:执行前用另一条 session 链把当前工作区独立快照一次。
     const probe = await createShadowSavepoint(repoPath, {
       sessionId: 'ref-probe',
       label: 'pre-exec reference',
@@ -250,7 +231,6 @@ describe('executeCodexFileRestorePlan', () => {
       preRollbackCommit: result?.preRollbackCommit,
       reverts: [afterEdit],
     });
-    // rollback marker 是链上纯记账,不进 listShadowSavepoints 可回退列表。
     const { entries } = await listShadowSavepoints(repoPath, SESSION);
     expect(entries.map((entry) => entry.commit)).not.toContain(result?.rollbackCommit);
   }, REAL_GIT_TEST_TIMEOUT_MS);
@@ -259,7 +239,6 @@ describe('executeCodexFileRestorePlan', () => {
     await writeFile('swap', 'was a file\n');
     await commitAll('seed swap');
     const turnStart = await shadowSavepoint('turn-start');
-    // 本轮把文件 swap 替换成同名目录及子文件。
     await fs.rm(path.join(repoPath, 'swap'));
     await writeFile('swap/child.txt', 'child\n');
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
@@ -269,10 +248,8 @@ describe('executeCodexFileRestorePlan', () => {
       createRollbackId: () => 'rb-swap',
     });
 
-    // 目录被清掉,原文件按基线内容重建。swap 已是文件,子路径 lstat 报 ENOTDIR。
     expect(await readFile('swap')).toBe('was a file\n');
     await expect(fs.lstat(path.join(repoPath, 'swap/child.txt'))).rejects.toMatchObject({
-      // Windows may report ENOENT for a child below a path that is now a file.
       code: expect.stringMatching(/^(?:ENOENT|ENOTDIR)$/),
     });
     expect(result?.restoredFiles).toContain('swap');
@@ -283,7 +260,6 @@ describe('executeCodexFileRestorePlan', () => {
     await writeFile('swap/child.txt', 'child base\n');
     await commitAll('seed dir');
     const turnStart = await shadowSavepoint('turn-start');
-    // 本轮把目录 swap 替换成同名文件。
     await fs.rm(path.join(repoPath, 'swap'), { recursive: true });
     await writeFile('swap', 'now a file\n');
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
@@ -293,8 +269,6 @@ describe('executeCodexFileRestorePlan', () => {
       createRollbackId: () => 'rb-swap-back',
     });
 
-    // 删除必须先于恢复:文件 swap 先删掉,再重建基线目录及后代——
-    // 否则刚恢复的目录会被随后的递归删除整个抹掉。
     expect(await readFile('swap/child.txt')).toBe('child base\n');
     expect(result?.deletedFiles).toContain('swap');
     expect(result?.restoredFiles).toContain('swap/child.txt');
@@ -304,10 +278,8 @@ describe('executeCodexFileRestorePlan', () => {
     await writeFile('a.txt', 'base\n');
     await commitAll('seed');
     const turnStart = await shadowSavepoint('turn-start');
-    // 本轮创建真实目录 evil/target.txt。
     await writeFile('evil/target.txt', 'turn created\n');
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
-    // 用户随后把 evil 换成指向仓库外的符号链接,外部目录里有同名文件。
     const outside = await fs.mkdtemp(path.join(path.dirname(repoPath), 'outside-'));
     try {
       await fs.writeFile(path.join(outside, 'target.txt'), 'precious external data\n', 'utf8');
@@ -323,8 +295,6 @@ describe('executeCodexFileRestorePlan', () => {
         createRollbackId: () => 'rb-symlink',
       });
 
-      // 越过符号链接的路径在构建当前工作区树时即按"不存在"处理:不产生
-      // 删除动作,外部数据毫发无损,符号链接本身原样保留。
       expect(result?.deletedFiles).toEqual([]);
       expect(result?.restoredFiles).toEqual([]);
       expect(await fs.readFile(path.join(outside, 'target.txt'), 'utf8')).toBe(
@@ -341,10 +311,8 @@ describe('executeCodexFileRestorePlan', () => {
     await writeFile('evil/target.txt', 'baseline\n');
     await commitAll('seed evil');
     const turnStart = await shadowSavepoint('turn-start');
-    // 本轮删除该文件(基线有 → 回退方向是恢复)。
     await fs.rm(path.join(repoPath, 'evil'), { recursive: true });
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
-    // 用户把 evil 换成指向仓库外的符号链接,外部目录里有同名文件。
     const outside = await fs.mkdtemp(path.join(path.dirname(repoPath), 'outside-'));
     try {
       await fs.writeFile(path.join(outside, 'target.txt'), 'external data\n', 'utf8');
@@ -355,9 +323,6 @@ describe('executeCodexFileRestorePlan', () => {
       );
 
       const plan = buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], await head());
-      // 恢复目标的最近存在祖先(evil)真实路径在仓库外 → 改动前中止:
-      // 既不把基线 blob 写到仓库外,也不允许"跳过后报成功"造成对话与
-      // 工作区不一致。外部文件与符号链接均原样。
       await expect(
         executeCodexFileRestorePlan(plan, { createRollbackId: () => 'rb-restore-symlink' }),
       ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
@@ -376,7 +341,6 @@ describe('executeCodexFileRestorePlan', () => {
     const turnStart = await shadowSavepoint('turn-start');
     await writeFile('swap', 'edited\n');
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
-    // 保存点之后,用户把 swap 换成目录并放入未被任何 turn 记录的手工文件。
     await fs.rm(path.join(repoPath, 'swap'));
     await writeFile('swap/notes.txt', 'manual notes\n');
     const plan = buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], await head());
@@ -385,7 +349,6 @@ describe('executeCodexFileRestorePlan', () => {
       executeCodexFileRestorePlan(plan, { createRollbackId: () => 'rb-scope' }),
     ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
 
-    // 中止且自愈:范围外的手工文件原样保留,目录未被清空。
     expect(await readFile('swap/notes.txt')).toBe('manual notes\n');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
@@ -395,7 +358,6 @@ describe('executeCodexFileRestorePlan', () => {
     const turnStart = await shadowSavepoint('turn-start');
     await writeFile('grow.txt', 'edited by turn\n');
     const afterEdit = await shadowSavepoint('after-edit', { baselineCommit: turnStart });
-    // 用户随后把该文件撑大到超过安全过滤上限:pre-rollback 快照保护不了它。
     const bigContent = 'x'.repeat(128);
     await writeFile('grow.txt', bigContent);
     const plan = buildPlan([{ commit: afterEdit, baselineCommit: turnStart }], await head());
@@ -403,13 +365,11 @@ describe('executeCodexFileRestorePlan', () => {
     await expect(
       executeCodexFileRestorePlan(plan, {
         createRollbackId: () => 'rb-skip',
-        // 注入收紧过滤上限的包装,模拟真实 10MB 上限被超过的情形。
         createShadowSavepoint: (repo, input) =>
           createShadowSavepoint(repo, { ...input, fileFilter: { maxFileBytes: 64 } }),
       }),
     ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
 
-    // 中止发生在任何文件改动之前:超限文件原样保留。
     expect(await readFile('grow.txt')).toBe(bigContent);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
@@ -423,7 +383,6 @@ describe('executeCodexFileRestorePlan', () => {
         SESSION,
         {
           commitThreadRollback: async () => {
-            // 文件已被恢复到基线后,thread rollback 失败。
             expect(await readFile('app.txt')).toBe('base\n');
             throw new Error('thread rollback failed');
           },
@@ -432,15 +391,12 @@ describe('executeCodexFileRestorePlan', () => {
       ),
     ).rejects.toThrow('thread rollback failed');
 
-    // 补偿把受影响文件恢复回执行前状态:编辑内容回来、被删的新文件补回来、
-    // 本就删除的基线文件重新删掉。
     expect(await readFile('app.txt')).toBe('edited\n');
     expect(await readFile('nested/new.txt')).toBe('created\n');
     await expect(readFile('gone.txt')).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile('keep.txt')).toBe('keep dirty\n');
     expect(await head()).toBe(headBefore);
 
-    // 链 tip 是 rollback-undo marker,记录补偿锚点。
     const tip = await chainTip();
     const parsedTip = parseSnapshotCommit(await commitMessageOf(tip as string));
     expect(parsedTip).toMatchObject({
@@ -482,7 +438,6 @@ describe('executeCodexFileRestorePlan', () => {
       createRollbackId: () => 'rb-queued',
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    // 队列被占用期间:链不动,文件不动。
     expect(await chainTip()).toBe(tipBefore);
     expect(await readFile('app.txt')).toBe('edited\n');
 
@@ -492,7 +447,6 @@ describe('executeCodexFileRestorePlan', () => {
     expect(result?.rollbackCommit).toBeTruthy();
     expect(await chainTip()).toBe(result?.rollbackCommit);
     expect(await readFile('app.txt')).toBe('base\n');
-    // ref 名健全性:链一直挂在本 session 的隐藏引用上。
     await expect(
       gitExec(['show-ref', '--verify', '--quiet', savepointRefForSession(SESSION)], repoPath),
     ).resolves.toBeTruthy();

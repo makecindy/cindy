@@ -9,9 +9,9 @@ const TEAMMATE_COLLECTION_ID = 'teammates';
 const CINDY_PRESET = 'cindy://avatar/preset/cindy';
 
 const PRESET_AVATARS: Record<string, ImageSourcePropType> = {
-  'cindy://avatar/preset/cindy': require('../../assets/bot-presets/cindy.png'),
-  'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.png'),
-  'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.png'),
+  'cindy://avatar/preset/cindy': require('../../assets/bot-presets/cindy.webp'),
+  'cindy://avatar/preset/dash': require('../../assets/bot-presets/dash.webp'),
+  'cindy://avatar/preset/lizi': require('../../assets/bot-presets/lizi.webp'),
 };
 
 export type CarPlayAvatarDescriptor =
@@ -52,15 +52,6 @@ function defaultCindyFallbackUri(
   return uri?.startsWith('file://') ? uri : undefined;
 }
 
-/**
- * Classifies a companion's avatar using the same rules as mobile chat & desktop cloud sync:
- * - Public HTTPS image URLs reuse `peerFileCache` under the same `['', url]` identity as `RemoteCompanionAvatar`.
- * - Bundled preset identifiers (`cindy://avatar/preset/...`) resolve to packaged artwork; a Cindy preset
- *   companion without an explicit cloud avatar defaults to Cindy's preset artwork (matching desktop materialize).
- * - When cloud `actor.avatar` is empty, cached phone teammate metadata (`cachedDisplayAvatar`) supplies
- *   already-cached custom portraits (`[deviceId, mediaUrl]` disk-only lookup), presets, or emojis.
- * - Short emoji identities render natively as circular emoji badges; everything else falls back to a monogram.
- */
 export function describeCarPlayCompanionAvatar(
   actor: Pick<ChatActor, 'externalId' | 'name' | 'avatar' | 'homeDeviceId'>,
   cindyIds: readonly string[],
@@ -150,12 +141,6 @@ export function buildCarPlayCompanionRow(
   return row;
 }
 
-/**
- * Resolves remote/dev-preset/phone-cached companion avatars into local `file://` URIs via the
- * existing account-scoped `peerFileCache`. Disk lookups run first (works offline/locked); uncached
- * HTTPS entries download in priority order (selected companion first) and invoke `onUpdate` as each
- * becomes available. Never throws or blocks CarPlay readiness.
- */
 export async function resolveCarPlayCompanionAvatars(options: {
   owner: string;
   userId: string;
@@ -169,8 +154,6 @@ export async function resolveCarPlayCompanionAvatars(options: {
   const { owner, userId, actors, selectedId, cindyIds, cachedUris, isCurrent, onUpdate } = options;
   if (!isCurrent()) return;
 
-  // Hydrate the phone's cached teammate snapshot once so disk-cached custom avatars are visible
-  // even after a cold CarPlay-only launch where no phone screen has mounted yet.
   const beforeCached = actors.map((actor) => cachedAvatarForActor(userId, actor));
   if (userId) {
     await readRemoteResourceSnapshot(userId).catch(() => undefined);
@@ -223,7 +206,8 @@ export async function resolveCarPlayCompanionAvatars(options: {
 
   for (const target of misses) {
     if (!isCurrent()) return;
-    const stored = await cache.storeAvatar(target.identity, target.url, 'image/png', isCurrent).catch(() => false);
+    const mimeHint = /\.webp(?:[?#]|$)/i.test(target.url) ? 'image/webp' : 'image/png';
+    const stored = await cache.storeAvatar(target.identity, target.url, mimeHint, isCurrent).catch(() => false);
     if (!stored || !isCurrent()) continue;
     const hit = await cache.lookupAvatar(target.identity).catch(() => null);
     if (isCurrent() && hit?.uri?.startsWith('file://')) {

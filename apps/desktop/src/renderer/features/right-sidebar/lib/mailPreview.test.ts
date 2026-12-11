@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Transport regression: explicit provider choices must survive device-link,
-// and a legacy host ignoring the choice must never display a different mailbox.
 import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ getSessionDeviceId: () => null }));
 vi.mock('../store', () => ({
@@ -76,8 +74,6 @@ it('rejects an unacknowledged provider while keeping ordinary legacy reads worki
   ).toBe('Body');
 });
 
-// Link opening previously raced card keystrokes in transit. The real delivery
-// barrier must finish before either sidebar entry or an explicit provider read.
 it.each(['link', 'card'] as const)('keeps the %s entry in the same sidebar and waits for the last edit', async kind => {
   const sessionId = 'pending-' + kind;
   let finish!: (ok: boolean) => void;

@@ -243,7 +243,6 @@ class MockPortalServer:
             for sid, props in shortcuts:
                 desc = props.get("description", "")
                 pref = props.get("preferred_trigger", "")
-                # Simulate compositor formatting preferred trigger into display label.
                 trigger = pref.replace("ALT", "Alt").replace("SHIFT", "Shift").replace("space", "Space")
                 bound.append((sid, desc, trigger))
             self.bound_shortcuts = bound
@@ -328,7 +327,6 @@ def test_portal_full_flow(helper_path):
             "shortcuts": [],
         }, ready
 
-        # Bind voice-input only (region-screenshot is not allowlisted on Wayland).
         bind_req = {
             "id": 1,
             "op": "bind",
@@ -355,7 +353,6 @@ def test_portal_full_flow(helper_path):
             ],
         }, bind_reply
 
-        # Foreign session and non-allowlisted shortcut signals must be ignored; real voice-input signals must arrive in order.
         server.emit_activation("Activated", "voice-input", 10, session_override="/org/freedesktop/portal/desktop/session/foreign/x")
         server.emit_activation("Activated", "region-screenshot", 100)
         server.emit_activation("Activated", "voice-input", 200)
@@ -366,7 +363,6 @@ def test_portal_full_flow(helper_path):
         assert ev1 == {"type": "activated", "id": "voice-input", "timestamp": 200}, ev1
         assert ev2 == {"type": "deactivated", "id": "voice-input", "timestamp": 750}, ev2
 
-        # ShortcutsChanged forwarded cleanly.
         server.emit_shortcuts_changed([("voice-input", "Voice Input", "F16")])
         ev4 = read_json_line(proc)
         assert ev4 == {
@@ -374,7 +370,6 @@ def test_portal_full_flow(helper_path):
             "shortcuts": [{"id": "voice-input", "description": "Voice Input", "triggerDescription": "F16"}],
         }, ev4
 
-        # Clean close calls org.freedesktop.portal.Session.Close() and exits 0.
         proc.stdin.write(b'{"id":2,"op":"close"}\n')
         proc.stdin.flush()
         proc.wait(timeout=5)

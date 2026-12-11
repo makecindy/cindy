@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { Transform } from "node:stream";
 
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createResponsesCustomToolFunctionAdapter, normalizeResponsesToolItemIds } from "../custom-tool-function-adapter.js";
@@ -32,8 +33,50 @@ function execRequest() {
 }
 
 describe("legacy Responses tool item ids", () => {
-  // #9645: saved msg_ tool items must replay without changing history or invocation pairing.
-  // Unit: the public wire normalizer lacked this prefix; ordinary message/reference IDs stay opaque.
+  const DIALECT: Record<string, { own: string; foreign: string }> = {
+    custom_tool_call: { own: "ctc_", foreign: "fc_" },
+    custom_tool_call_output: { own: "ctco_", foreign: "fco_" },
+    function_call: { own: "fc_", foreign: "ctc_" },
+    function_call_output: { own: "fco_", foreign: "ctco_" },
+  };
+  const itemArb = fc.record({
+    type: fc.constantFrom("custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output",
+      "message", "item_reference", "compaction", "reasoning"),
+    id: fc.option(fc.tuple(
+      fc.constantFrom("fc_", "ctc_", "fco_", "ctco_", "call_", "msg_", "rs_", "", "fcx"),
+      fc.oneof(fc.stringMatching(/^[A-Za-z0-9_-]{0,8}$/), fc.stringMatching(/^[A-Za-z0-9_-]{55,70}$/)),
+    ).map(([prefix, suffix]) => prefix + suffix), { nil: undefined }),
+    call_id: fc.constantFrom("call_a", "call_b"),
+  }).map(({ id, ...rest }) => (id === undefined ? rest : { ...rest, id }));
+
+  it("property: tool item ids land in their own dialect within 64 chars, idempotently, touching nothing else", () => {
+    fc.assert(fc.property(fc.array(itemArb, { maxLength: 8 }), (input) => {
+      const original = structuredClone(input);
+      const repaired = normalizeResponsesToolItemIds({ model: "m", input });
+      expect(input).toEqual(original);
+      const output = (repaired?.input ?? input) as Array<Record<string, unknown>>;
+      expect(output).toHaveLength(input.length);
+      output.forEach((item, index) => {
+        const before = input[index] as Record<string, unknown>;
+        const { id: idAfter, ...restAfter } = item;
+        const { id: idBefore, ...restBefore } = before;
+        expect(restAfter).toEqual(restBefore);
+        const dialect = DIALECT[before.type as string];
+        const legacy = typeof idBefore === "string" && dialect
+          && [dialect.foreign, "call_", "msg_"].find((prefix) => idBefore.startsWith(prefix));
+        if (!legacy) {
+          expect(idAfter).toBe(idBefore);
+          return;
+        }
+        const rewritten = dialect.own + (idBefore as string).slice(legacy.length);
+        expect(String(idAfter).startsWith(dialect.own)).toBe(true);
+        expect(String(idAfter).length).toBeLessThanOrEqual(64);
+        if (rewritten.length <= 64) expect(idAfter).toBe(rewritten);
+      });
+      expect(normalizeResponsesToolItemIds({ model: "m", input: output })).toBeNull();
+    }), { seed: 0x5e04, numRuns: 400 });
+  });
+
   it("repairs message-prefixed tool history while preserving payloads and call_id pairing", () => {
     const body = { input: [
       { type: "custom_tool_call", id: "msg_custom", call_id: "call_custom", name: "exec", input: "msg_literal" },
@@ -56,8 +99,6 @@ describe("legacy Responses tool item ids", () => {
     expect(normalizeResponsesToolItemIds(repaired)).toBeNull();
   });
 
-  // #11371 review: a 64-character msg_ output expands to 65 after ctco_ repair.
-  // Unit: previous short-ID matrices missed the upstream length limit; suffixes must not collide.
   it.each([63, 64, 80])("keeps rewritten tool IDs within the wire limit (legacy length %s)", (length) => {
     const types = ["custom_tool_call", "custom_tool_call_output", "function_call", "function_call_output"];
     const input = types.flatMap(type => ["a", "b"].map(tail => ({
@@ -114,7 +155,6 @@ describe("legacy call_ tool item ids (issue #4023)", () => {
       { type: "custom_tool_call_output", id: "call_00_nRi4LX3KqCkex4kDJqBo0978", call_id: "call_00_nRi4LX3KqCkex4kDJqBo0978", output: "ok" },
       { type: "function_call", id: "call_fn", call_id: "call_fn", name: "read_file", arguments: "{}" },
       { type: "function_call_output", id: "call_fn", call_id: "call_fn", output: "{}" },
-      // Not a tool item: a legacy-looking id elsewhere stays opaque.
       { type: "message", id: "call_message", content: "unchanged" },
       { type: "item_reference", id: "call_ref" },
     ] };
@@ -170,7 +210,6 @@ describe("Responses custom-tool function adapter", () => {
     const chunks: Buffer[] = [];
     transform.on("data", chunk => chunks.push(Buffer.from(chunk)));
     const completed = new Promise<void>((resolve, reject) => { transform.on("end", resolve); transform.on("error", reject); });
-    // Exercise split framing and multi-byte text while two calls are in flight.
     const bytes = Buffer.from(body);
     for (let offset = 0; offset < bytes.length; offset += 7) transform.write(bytes.subarray(offset, offset + 7));
     transform.end();
@@ -209,13 +248,10 @@ describe("Responses custom-tool function adapter", () => {
       {
         ...execRequest(),
         input: [
-          // Both ids minted by Codex: the rollout was produced against a custom-tool upstream.
           { type: "custom_tool_call", id: "ctc_01", call_id: "a", name: "exec", input: "1" },
           { type: "custom_tool_call_output", id: "ctco_01", call_id: "a", output: "ok" },
-          // The steady state on a function-only upstream: it minted the call id, Codex the output id.
           { type: "custom_tool_call", id: "fc_upstream", call_id: "b", name: "exec", input: "2" },
           { type: "custom_tool_call_output", id: "ctco_02", call_id: "b", output: "ok" },
-          // Neither dialect: an upstream scheme we cannot vouch for, and a future Codex prefix.
           { type: "custom_tool_call", id: "weird_xyz", call_id: "c", name: "exec", input: "3" },
           { type: "custom_tool_call_output", id: "lsh_future", call_id: "c", output: "ok" },
         ],
@@ -263,9 +299,6 @@ describe("Responses custom-tool function adapter", () => {
 
   it("rewrites only the id of a real Code Mode output payload", () => {
     const adapter = createResponsesCustomToolFunctionAdapter(["exec"]);
-    // Captured verbatim from codex 0.152.1 with `[features.code_mode] enabled = true`. Code Mode
-    // outputs are content blocks rather than a string, so the exhaustive toEqual below is the
-    // assertion that the dialect flip forwards the payload untouched.
     const output = [
       { type: "input_text", text: "Script failed\nWall time 0.0 seconds\nOutput:\n" },
       { type: "input_text", text: "Script error:\nSyntaxError: Unexpected identifier 'hi'" },
@@ -510,6 +543,104 @@ describe("Responses custom-tool function adapter", () => {
     ) as Record<string, unknown>;
 
     expect(adapted.input).toEqual(namespacedHistory);
+  });
+
+  const secret = "SECRET_PAYLOAD";
+  it.each([false, true].flatMap(sse => [
+    { label: "object input", args: `{"input":{"code":"text('${secret}')"}}`, input: null, warn: { shape: "non-string-input", fieldCount: 1, fields: ["input:object(1)"] } },
+    { label: "missing input", args: `{"patch":"*** ${secret}","n":2}`, input: null, warn: { shape: "missing-input", fieldCount: 2, fields: ["patch:string(18)", "<redacted>:number"] } },
+    { label: "model-text key", args: `{"${secret}":[1,2],"${secret} key":{}}`, input: null, warn: { shape: "missing-input", fieldCount: 2, fields: ["<redacted>:array(2)", "<redacted>:object(0)"] } },
+    { label: "JSON array", args: `["${secret}"]`, input: null, warn: { shape: "json-array" } },
+    { label: "non-JSON text", args: `text("${secret}")`, input: null, warn: { shape: "non-json" } },
+    { label: "empty arguments", args: "", input: "", warn: { shape: "empty" } },
+    { label: "string input", args: `{"input":"text(\\"${secret}\\")"}`, input: `text("${secret}")`, warn: null },
+  ].map(testCase => ({ ...testCase, sse }))))(
+    "restores $label arguments as custom tool input without failing the response (SSE=$sse)", async ({ args, input, warn, sse }) => {
+    const logger = { warn: vi.fn() };
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"], { logger });
+    const functionName = (adapter.adaptRequest(execRequest(), 11) as { tools: Array<{ name: string }> }).tools[0]!.name;
+    const item = { type: "function_call", id: "fc_bad", call_id: "call_bad", name: functionName, arguments: args };
+    const events = [
+      { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+      ...(args ? [{ type: "response.function_call_arguments.delta", output_index: 0, item_id: item.id, delta: args }] : []),
+      { type: "response.function_call_arguments.done", output_index: 0, item_id: item.id, arguments: args },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: { output: [item] } },
+    ];
+    const transform = adapter.createResponseTransform(11, { contentType: sse ? "text/event-stream" : "application/json", contentEncoding: "" })!;
+    const output = await collect(transform, sse
+      ? events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
+      : JSON.stringify({ output: [item] }));
+
+    const expectedInput = input ?? args;
+    const restored = { type: "custom_tool_call", id: "ctc_bad", call_id: "call_bad", name: "exec", input: expectedInput };
+    if (sse) {
+      const rewritten = output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+      expect(rewritten.map(event => event.type)).toEqual([
+        "response.output_item.added",
+        "response.custom_tool_call_input.delta",
+        "response.custom_tool_call_input.done",
+        "response.output_item.done",
+        "response.completed",
+      ]);
+      expect(rewritten[1]).toEqual({ type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_bad", delta: expectedInput });
+      expect(rewritten[2]).toEqual({ type: "response.custom_tool_call_input.done", output_index: 0, item_id: "ctc_bad", input: expectedInput });
+      expect(rewritten[3].item).toEqual(restored);
+      expect(rewritten[4].response.output).toEqual([restored]);
+    } else {
+      expect(JSON.parse(output).output).toEqual([restored]);
+    }
+
+    if (!warn) {
+      expect(logger.warn).not.toHaveBeenCalled();
+      return;
+    }
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringMatching(/custom tool call arguments/),
+      { reqId: 11, tool: "exec", argumentsLength: args.length, ...warn },
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(secret);
+  });
+
+  it("bounds malformed-call diagnostics per response", async () => {
+    class RecordingLogger {
+      readonly entries: Array<[string, Record<string, unknown> | undefined]> = [];
+      warn(msg: string, meta?: Record<string, unknown>): void {
+        this.entries.push([msg, meta]);
+      }
+    }
+    const logger = new RecordingLogger();
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"], { logger });
+    const functionName = (adapter.adaptRequest(execRequest(), 13) as { tools: Array<{ name: string }> }).tools[0]!.name;
+    const calls = Array.from({ length: 300 }, (_, index) => ({
+      type: "function_call", id: `fc_${index}`, call_id: `call_${index}`, name: functionName, arguments: "{}",
+    }));
+    const transform = adapter.createResponseTransform(13, { contentType: "text/event-stream", contentEncoding: "" })!;
+    const output = await collect(transform, calls.map((item, output_index) => (
+      `data: ${JSON.stringify({ type: "response.output_item.done", output_index, item })}\n\n`
+    )).join(""));
+
+    const items = output.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)).item);
+    expect(items).toHaveLength(300);
+    expect(items.every(item => item.type === "custom_tool_call" && item.input === "{}")).toBe(true);
+    expect(logger.entries).toHaveLength(257);
+    expect(logger.entries.at(-1)).toEqual([expect.stringMatching(/limit/), { reqId: 13, limit: 256 }]);
+  });
+
+  it("restores a JSON function call without arguments as empty custom tool input", async () => {
+    const logger = { warn: vi.fn() };
+    const adapter = createResponsesCustomToolFunctionAdapter(["exec"], { logger });
+    const functionName = (adapter.adaptRequest(execRequest(), 12) as { tools: Array<{ name: string }> }).tools[0]!.name;
+    const transform = adapter.createResponseTransform(12, { contentType: "application/json", contentEncoding: "" })!;
+    const output = await collect(transform, JSON.stringify({
+      output: [{ type: "function_call", id: "fc_none", call_id: "call_none", name: functionName }],
+    }));
+
+    expect(JSON.parse(output).output).toEqual([
+      { type: "custom_tool_call", id: "ctc_none", call_id: "call_none", name: "exec", input: "" },
+    ]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { reqId: 12, tool: "exec", shape: "missing-arguments" });
   });
 
   it("restores adapted function calls in a JSON response", async () => {

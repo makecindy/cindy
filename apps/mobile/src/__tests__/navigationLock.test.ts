@@ -24,7 +24,6 @@ import {
   navigationTargetKey,
 } from '../utils/navigationLock';
 
-/** 可手动推进的时间源,模拟连点 / 卡顿恢复后事件簇发的时序。 */
 function createClock(start = 1_000_000) {
   let now = start;
   return {
@@ -40,7 +39,6 @@ describe('createNavigationLock', () => {
     const clock = createClock();
     const lock = createNavigationLock({ now: clock.now });
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
-    // JS 恢复后排队的 press 几乎同时 fire
     expect(lock.shouldAllow('/sessions/a')).toBe(false);
     clock.advance(80);
     expect(lock.shouldAllow('/sessions/a')).toBe(false);
@@ -52,10 +50,8 @@ describe('createNavigationLock', () => {
     const clock = createClock();
     const lock = createNavigationLock({ now: clock.now });
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
-    // 转场动画期间误触另一行
     clock.advance(TRANSITION_WINDOW_MS - 1);
     expect(lock.shouldAllow('/sessions/b')).toBe(false);
-    // 被拒的尝试不刷新登记,从首次放行起算窗口
     clock.advance(1);
     expect(lock.shouldAllow('/sessions/b')).toBe(true);
   });
@@ -66,7 +62,6 @@ describe('createNavigationLock', () => {
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
     clock.advance(-60_000);
     expect(lock.shouldAllow('/sessions/a')).toBe(false);
-    // 登记已被拉回回拨后的时间:再等一个窗口就能放行,不需要等时钟追回 60s
     clock.advance(SAME_TARGET_WINDOW_MS);
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
   });
@@ -85,7 +80,6 @@ describe('createNavigationLock', () => {
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
     clock.advance(TRANSITION_WINDOW_MS);
     expect(lock.shouldAllow('/sessions/b')).toBe(true);
-    // b 刚放行,窗口重新起算
     expect(lock.shouldAllow('/sessions/c')).toBe(false);
   });
 });
@@ -96,9 +90,7 @@ describe('createRefocusReset', () => {
     const lock = createNavigationLock({ now: clock.now });
     const onTargetFocus = createRefocusReset(lock);
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
-    // 目标页挂载,转场开始即触发 focus
     onTargetFocus();
-    // 发起页排队的补点此刻才 fire,必须仍被挡住
     expect(lock.shouldAllow('/sessions/a')).toBe(false);
   });
 
@@ -106,11 +98,10 @@ describe('createRefocusReset', () => {
     const clock = createClock();
     const lock = createNavigationLock({ now: clock.now });
     const onListFocus = createRefocusReset(lock);
-    onListFocus(); // 列表页首挂载
+    onListFocus();
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
-    // 快手:进入后立刻返回,总耗时仍在同目标窗口内
     clock.advance(500);
-    onListFocus(); // 返回列表页,重新获得焦点
+    onListFocus();
     expect(lock.shouldAllow('/sessions/a')).toBe(true);
   });
 });
@@ -148,8 +139,6 @@ describe('navigationTargetKey', () => {
 
 describe('useGuardedPush 焦点门(source 契约)', () => {
   it('push 前必须过 isFocused 门:失焦(导航已在路上)的补点一律丢弃', async () => {
-    // JS 长停摆会把补点分散到多个恢复间隙,墙钟窗口对「跨停摆补点」失效
-    // (2026-07-18 同一会话被连开 N 层实锤);焦点门是时间窗之外的确定性防线。
     forwardNavigationLock.reset();
     navigation.push.mockClear();
     navigation.focused = false;

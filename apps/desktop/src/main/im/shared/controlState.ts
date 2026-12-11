@@ -7,10 +7,6 @@ interface DirectPicker {
   finishing: boolean;
 }
 
-/**
- * value: true = 经典模式(feishu, 拦该用户全部消息);string = thread 模型的
- * 控制 thread scopeKey(slack, 只拦顶层 + 该 thread 内的消息)。
- */
 const inProgress = new Map<string, true | string | DirectPicker>();
 
 function key(botAppId: string, openId: string): string {
@@ -30,7 +26,6 @@ export function isInControl(botAppId: string, openId: string): boolean {
   return typeof value === 'object' ? value.generation === captureImAccountGeneration() : value !== undefined;
 }
 
-/** thread 模型: 当前控制流程所在 thread 的 scopeKey;非 thread 模式/未进入返 null。 */
 export function getControlScope(botAppId: string, openId: string): string | null {
   const v = inProgress.get(key(botAppId, openId));
   return typeof v === 'string' ? v : null;

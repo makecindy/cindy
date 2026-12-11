@@ -83,7 +83,6 @@ describe('collapsed project attention tone', () => {
     expect(resolve({ notifications: ['session-1'], attentionKinds: [['session-1', 'done']] })).toBe(
       'done',
     );
-    // 定时任务未读可能没有 attention kind，子任务行仍显示完成绿点。
     expect(resolve({ notifications: ['session-1'] })).toBe('done');
     expect(resolve({ remotePhases: [['session-1', 'completed']] })).toBe('done');
   });
@@ -156,7 +155,6 @@ describe('collapsed attention alert ids', () => {
       errorSessionIds: [],
     });
     expect(summarize()).toEqual({ tone: null, errorSessionIds: [] });
-    // 蓝(等你回复)与运行态都不升格,也不算告警 —— 与 tone 口径一致。
     expect(
       summarize({ notifications: ['session-1'], attentionKinds: [['session-1', 'awaiting']] })
         .errorSessionIds,
@@ -188,14 +186,12 @@ describe('collapsed automation group right status', () => {
 
   it('promotes an aggregated error over anything the latest run shows', () => {
     expect(status(true, 'time', 'error')).toBe('error');
-    // 「等你处理」压过 spinner —— 正是此前被藏掉的那一档。
     expect(status(true, 'running', 'error')).toBe('error');
     expect(status(true, 'done', 'error')).toBe('error');
   });
 
   it('only fills green into an otherwise empty slot', () => {
     expect(status(true, 'time', 'done')).toBe('done');
-    // 绿点绝不能盖掉 spinner:会读成「仍在跑却已完成」。
     expect(status(true, 'running', 'done')).toBe('running');
     expect(status(true, 'awaiting', 'done')).toBe('awaiting');
   });
@@ -232,21 +228,17 @@ describe('collapsed project attention wiring', () => {
   });
 
   it('feeds the automation group header and its collapsed rows from the same summary', () => {
-    // 组头红点与收起态提上来的告警行必须同源 —— 判据分家就会重演「项目行有红点、
-    // 展开后哪一行都没有」。
     expect(automationGroupSource).toContain('resolveCollapsedAttention({');
     expect(automationGroupSource).toContain('resolveCollapsedGroupRightStatus({');
     expect(automationGroupSource).toContain('resolveCollapsedGroupHeaderSessionId({');
     expect(automationGroupSource).toMatch(/tone:\s*collapsedAttention\.tone/);
     expect(automationGroupSource).toMatch(/new Set\(collapsedAttention\.errorSessionIds\)/);
     expect(automationGroupSource).toContain('collapsedAttentionSessionIds,');
-    // 收起态不再是"空列表",子行的取舍统一由 getAutomationGroupChildView 决定。
     expect(automationGroupSource).toContain('const visibleSessions = childView.visibleSessions;');
     expect(automationGroupSource).not.toMatch(/collapsed\s*\?\s*\[\]\s*:/);
   });
 
   it('aggregates the group header without falling back to whole-table subscriptions', () => {
-    // 每个项目下都挂着若干组头,整表 / 整集订阅会让任何一个任务的状态变化重画全部组头。
     expect(automationGroupSource).not.toMatch(/useSessionAttentionKinds\s*\(/);
     expect(automationGroupSource).not.toMatch(/useSessionAttentionSnapshot\s*\(/);
     expect(automationGroupSource).not.toMatch(/useSessionAttentionUrgencySet\s*\(/);

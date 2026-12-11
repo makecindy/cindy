@@ -1,7 +1,3 @@
-/**
- * orcaAgentDisplay 归一 —— pi worker 必须显示成 Pi(π 图标 / "Pi" 标签),
- * 而不是被吞成 Claude(2026-07-30 orca 接 pi:worker 展示辅助漏 pi 的回归护栏)。
- */
 import { describe, expect, it } from 'vitest';
 
 import {

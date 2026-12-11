@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// `pnpm ui:check:publish [<run dir>] [--case <a,b>] [--remote <name>] [--branch <name>] [--dry-run]`
-// Publishes a run's screenshots for a PR description, the way this repo's PRs carry images:
-// an orphan-history `pr-assets/…` branch on the author's fork (never the upstream repo), linked
-// by commit SHA. The worktree, index and current branch are not touched. Prints the PR text:
-// a few captures of what changed side by side (see prShots), the full overview only as links.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -33,7 +28,6 @@ function parse(argv) {
   return options;
 }
 
-/** owner/repo of a GitHub remote URL, or null. */
 function githubRepo(url) {
   return /github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/.exec(url)?.[1] ?? null;
 }
@@ -67,13 +61,9 @@ async function main() {
   if (unknown?.length) throw new Error(`no scenario named ${unknown.join(', ')} in ${run}`);
   const rows = await prShots(summary, run, { cases: options.cases });
 
-  // Images go to the author's fork, never to the repository PRs target: the project's own
-  // repository (package.json) and an `upstream` remote, if any. Checked against the URL git
-  // actually pushes to, which is also where the links point.
   const remotes = git(['remote']).split('\n').filter(Boolean);
   const pushRepo = (name) => githubRepo(git(['remote', 'get-url', '--push', name]));
   const project = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
-  // GitHub owner and repository names are case-insensitive.
   const targets = new Set(
     [
       githubRepo(project.repository?.url ?? ''),
@@ -99,8 +89,6 @@ async function main() {
   const branch = options.branch ?? `pr-assets/${current === 'HEAD' ? 'detached' : current}`;
   const folder = path.basename(run);
 
-  // One commit per run under its own folder; earlier runs stay reachable through the parent.
-  // Captures keep their evidence path, flattened, so before/after of one variant never collide.
   const published = new Map(images.map((file) => [file, path.basename(file)]));
   for (const row of rows)
     for (const column of row.columns)

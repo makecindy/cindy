@@ -6,8 +6,6 @@ import { mobileRelayAuthCrypto } from './relayAuthCrypto';
 
 interface Beacon { v: 2; network: string; device: string; key: string; port: number; at: number; nonce: string; signature: string; }
 const payload = (b: Omit<Beacon, 'signature'>) => JSON.stringify(['cindy-agent-net-lan/2', b.network, b.device, b.key, b.port, b.at, b.nonce]);
-/** The native DNS-SD module resolves addresses. A signed, time-bounded beacon
- * supplies identity only; it can never add a device to the approved roster. */
 export function mobileAgentNetDiscovery(options: DiscoveryOptions, signer: MobileAgentNetEngine, guard: () => void,
   currentSigner: () => MobileAgentNetEngine = () => signer): SocketDiscovery {
   let closed = false, started = false, id: string | undefined, timer: ReturnType<typeof setInterval> | undefined;
@@ -58,7 +56,7 @@ export function mobileAgentNetDiscovery(options: DiscoveryOptions, signer: Mobil
         for (const [key, at] of seen) if (Date.now() - at > 15_000) seen.delete(key);
         if (seen.has(replay) || seen.size >= 512) return;
         seen.set(replay, Date.now()); options.onCandidate(b.device, { address: source, port: b.port });
-      } catch { /* Untrusted service records cannot alter membership or another connection. */ }
+      } catch { }
     });
     void (async () => {
       const record = await txt(); if (closed) return;

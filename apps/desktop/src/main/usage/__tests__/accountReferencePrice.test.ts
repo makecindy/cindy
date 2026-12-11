@@ -5,8 +5,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { providerReferencePriceQuote, getModelPriceQuote, modelPricingKey } from '../../../shared/modelPriceQuote.js';
 
-// Match the production catalog's stable snapshot: rebuilding these providers on every
-// lookup makes each historical projection pay for the same account expansion repeatedly.
 const accountCatalog = { ...BUNDLED_CATALOG, providers: [buildUserProvider({
     id: 'openai-account', name: 'Account', auth: { method: 'oauth', native: 'codex' },
     runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', models: [{ id: 'gpt-5.6-luna', name: 'Luna' }] } },
@@ -37,7 +35,6 @@ const accountCatalog = { ...BUNDLED_CATALOG, providers: [buildUserProvider({
     const provider = buildUserProvider({
       id: `${native}-account`, name: 'Account', auth: { method: 'oauth', native }, runtimes: {},
     });
-    // The active catalog fills Claude membership from account discovery.
     if (native === 'claude') provider.models.codex = [{ id: 'claude-sonnet-4-6', name: 'Sonnet', contextWindow: 200000, efforts: [], defaultEffort: null }];
     return provider;
   })] };
@@ -88,7 +85,6 @@ describe('independent subscription account reference prices', () => {
       .toMatchObject({ currency: 'USD', source: 'provider-reference', inputPerMtok: 0.7, outputPerMtok: 1.4 });
     expect(getModelPriceQuote(pricing, 'router-account', 'new/model', 'pi'))
       .toMatchObject({ inputPerMtok: 0, outputPerMtok: 0.5 });
-    // An API account with discovery-only pricing must show its actual rate in Settings too.
     const target = { providerId: 'router-account', agent: 'pi' as const, modelId: 'new/model' };
     expect(readModelPriceOverrideView(target, accountCatalog.modelRegistry).reference)
       .toEqual(getModelPriceQuote(pricing, target.providerId, target.modelId, target.agent));
@@ -120,7 +116,6 @@ describe('independent subscription account reference prices', () => {
     const actual = accountReferencePriceQuote('openai-account', 'gpt-5.6-luna', BUNDLED_CATALOG.modelRegistry, options);
     expect(actual).toEqual({ ...base, providerId: 'openai-account' });
     expect(getCodexProviderSubscriptionValuePrice('openai-account', 'gpt-5.6-luna', {}, options.at)).toEqual(actual);
-    // A generated pool has its own ID and no override. The public tariff follows subscriptionPool.
     expect(getCodexProviderSubscriptionValuePrice('openai-sub-fixture', 'gpt-5.6-luna', {}, options.at))
       .toEqual({ ...base, providerId: 'openai-sub-fixture' });
     expect(accountReferencePriceQuote('unrelated', 'gpt-5.6-luna', BUNDLED_CATALOG.modelRegistry, options)).toBeUndefined();
@@ -174,9 +169,6 @@ it('values subscriptions from manufacturer prices even when the supplier publish
   }
 });
 
-// PR #8489 review: provider-share usage history values each day with that day's catalog.
-// It must keep route tariffs (not the subscription-only manufacturer price), resolve a tariff
-// that has expired by today, and leave gaps unpriced instead of borrowing another interval.
 it('resolves the reference catalog for a historical day with route tariffs', () => {
   const registry = BUNDLED_CATALOG.modelRegistry!;
   const route = registry.models.find(model => model.id === 'openai/gpt-5.6-luna')!.routes[0];
@@ -194,7 +186,6 @@ it('resolves the reference catalog for a historical day with route tariffs', () 
     expect(quote('2026-07-01')?.inputPerMtok).toBe(222);
     expect(quote('2025-12-01')).toBeUndefined();
     expect(quote()).toBeUndefined();
-    // Native subscription accounts in the same dated catalog still value from manufacturer prices.
     expect(getModelPriceQuote(getReferenceModelPricing({ at: '2026-07-15' }), 'openai-account', 'gpt-5.6-luna', 'codex'))
       .toMatchObject({ providerId: 'openai-account', inputPerMtok: 1 });
   } finally {
@@ -203,11 +194,6 @@ it('resolves the reference catalog for a historical day with route tariffs', () 
   }
 });
 
-// Unit: an independent ChatGPT account page showed no price tier for the models its own
-// account discovery added (GPT-6.2 Sol / Astra, 2026-11-18). Those models are not in the active
-// catalog: projectSubscriptionPoolCatalog adds them for the lists the renderer shows, and the
-// broadcast must quote that same membership. Entry: the main-side broadcast the renderer
-// subscribes to, through the real pool projection.
 it('quotes models added by an account\'s own discovery, once per burst and only when prices change', async () => {
   const sent: Array<Record<string, Record<string, unknown>>> = [];
   const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([{
@@ -239,12 +225,10 @@ it('quotes models added by an account\'s own discovery, once per burst and only 
     expect(sent[0]['openai-account'][modelPricingKey(known.id, 'codex')]).toBeDefined();
     expect(sent[0]['openai-account'][key]).toBeUndefined();
 
-    // Provider changed, prices did not: nothing is sent.
     followReferenceModelPricingAfterProviderChange();
     await tick();
     expect(sent).toHaveLength(1);
 
-    // The account discovers a model the active catalog does not list for it.
     discovered = [{ ...known, id: 'gpt-5.6-sol', name: 'Sol' }];
     expect(getReferenceModelPricing()['openai-account'][key]).toBeUndefined();
     for (let i = 0; i < 5; i++) followReferenceModelPricingAfterProviderChange();
@@ -261,9 +245,6 @@ it('quotes models added by an account\'s own discovery, once per burst and only 
   }
 });
 
-// Unit: the follow-up runs in setImmediate, where an escaping error becomes an
-// uncaughtException and the main process shuts down (review on #11203). A closing window
-// or a failing account read must cost one price update, not the app.
 it('keeps a failing window or account read inside the deferred follow-up', async () => {
   const received: unknown[] = [];
   const windows = vi.spyOn(BrowserWindow, 'getAllWindows').mockReturnValue([
@@ -293,10 +274,6 @@ it('keeps a failing window or account read inside the deferred follow-up', async
   }
 });
 
-// Unit: dated, tiered Model Registry tariffs must win over static provider-models.json
-// `model.cost` on preset-backed API-key connections (default and custom multi-account IDs),
-// deprecation cutoffs must not fall back to static costs, and non-Registry providers
-// (such as OpenRouter) keep imported `model.cost` including tiered long-context bands.
 describe('API-key preset reference prices and static cost precedence', () => {
   const geminiAccount = buildUserProvider({
     id: 'gemini-work',
@@ -497,8 +474,6 @@ describe('API-key preset reference prices and static cost precedence', () => {
   });
 
   it('prefers dated, tiered Registry tariffs over static model.cost on custom API-key accounts', () => {
-    // Confirm the native Gemini connection actually carries imported model.cost from provider-models.json,
-    // so the assertions below genuinely exercise Registry precedence, pre-adoption fallback and cutoff gating.
     expect(geminiAccount.models.pi?.find(m => m.id === 'gemini-4-carbon')?.cost).toMatchObject({ input: 2, output: 10 });
     expect(geminiAccount.models.pi?.find(m => m.id === 'gemini-2.5-pro')?.cost).toMatchObject({ input: 1.25, output: 10 });
     const providers = [geminiAccount, openaiApiAccount, xaiApiAccount, openrouterGemini, constructorIdAccount];
@@ -506,7 +481,6 @@ describe('API-key preset reference prices and static cost precedence', () => {
     const nov20 = getReferenceModelPricing({ at: '2026-11-20', providers });
     const dec01 = getReferenceModelPricing({ at: '2026-12-01', providers });
 
-    // Custom multi-account google-gemini-api resolves Registry tariffs including Priority.
     expect(getModelPriceQuote(nov20, 'gemini-work', 'gemini-4-neon', 'pi')).toMatchObject({
       providerId: 'gemini-work',
       currency: 'USD',
@@ -516,7 +490,6 @@ describe('API-key preset reference prices and static cost precedence', () => {
       priority: { inputPerMtok: 5.4, outputPerMtok: 27, cacheReadPerMtok: 0.27 },
     });
 
-    // Scheduled 2026-12-01 price increase on gemini-4-carbon is NOT shadowed by static model.cost.
     expect(getModelPriceQuote(nov20, 'gemini-work', 'gemini-4-carbon', 'pi')).toMatchObject({
       inputPerMtok: 2, outputPerMtok: 10, cacheReadPerMtok: 0.1,
     });
@@ -524,15 +497,11 @@ describe('API-key preset reference prices and static cost precedence', () => {
       inputPerMtok: 4, outputPerMtok: 20, cacheReadPerMtok: 0.2,
     });
 
-    // Long-context >200K band survives on google-gemini-api.
     expect(getModelPriceQuote(nov20, 'gemini-work', 'gemini-3.1-pro-preview', 'pi')?.inputTokenPriceBands).toEqual([
       expect.objectContaining({ minInputTokens: 0, maxInputTokens: 200001, inputPerMtok: 2, outputPerMtok: 12 }),
       expect.objectContaining({ minInputTokens: 200001, inputPerMtok: 4, outputPerMtok: 18 }),
     ]);
 
-    // Deprecated gemini-2.5-pro preserves model.cost fallback on pre-adoption historical days
-    // (2026-11-19), uses Registry on 2026-11-20, and stops pricing on 2026-12-01 without
-    // resurrecting static model.cost after its deprecation cutoff.
     expect(getModelPriceQuote(nov19, 'gemini-work', 'gemini-2.5-pro', 'pi')).toMatchObject({
       inputPerMtok: 1.25, outputPerMtok: 10,
     });
@@ -541,7 +510,6 @@ describe('API-key preset reference prices and static cost precedence', () => {
     });
     expect(getModelPriceQuote(dec01, 'gemini-work', 'gemini-2.5-pro', 'pi')).toBeUndefined();
 
-    // Official direct preset openai-api resolves to canonical openai Registry tariffs.
     expect(getModelPriceQuote(nov20, 'openai-api-work', 'gpt-6.2-sol', 'codex')).toMatchObject({
       providerId: 'openai-api-work',
       currency: 'USD',
@@ -549,8 +517,6 @@ describe('API-key preset reference prices and static cost precedence', () => {
       outputPerMtok: 10,
     });
 
-    // Official direct preset xai-api with bare model ID resolves xai/grok-4.7 Registry
-    // tariffs (including Fast/priority) while keeping the connection's original bare ID.
     expect(getModelPriceQuote(nov20, 'xai-api-work', 'grok-4.7', 'pi')).toMatchObject({
       providerId: 'xai-api-work',
       modelId: 'grok-4.7',
@@ -561,7 +527,6 @@ describe('API-key preset reference prices and static cost precedence', () => {
       priority: { inputPerMtok: 4, outputPerMtok: 12, cacheReadPerMtok: 1 },
     });
 
-    // Provider IDs matching Object.prototype keys (e.g. "constructor") never throw or break catalog build.
     expect(getModelPriceQuote(nov20, 'constructor', 'new/model', 'pi')).toMatchObject({
       providerId: 'constructor',
       modelId: 'new/model',
@@ -569,7 +534,6 @@ describe('API-key preset reference prices and static cost precedence', () => {
       outputPerMtok: 1.6,
     });
 
-    // Non-Registry providers (OpenRouter) keep imported model.cost and project cost.tiers.
     expect(getModelPriceQuote(nov20, 'openrouter-work', 'google/gemini-3.1-pro-preview', 'pi')).toMatchObject({
       providerId: 'openrouter-work',
       inputPerMtok: 2,

@@ -23,17 +23,11 @@ async function stop(server) {
   await new Promise(resolve => server.close(resolve));
 }
 
-async function startGatewayProxy(t, acceptUpgrade) {
-  const certificate = await createLoopbackCertificate(gatewayHosts);
-  const target = createTlsServer(certificate);
-  target.on('upgrade', acceptUpgrade);
-  const targetPort = await listen(target);
-  const initial = `${initialHost}:${targetPort}`;
-  const resume = `${resumeHost}:${targetPort}`;
+async function startConnectProxy(t, targetPort, allowedTargets) {
   const connects = [];
-  const directLookups = [];
   const tunnels = new Set();
   const proxy = createServer();
+  let refusal;
   const proxyUser = 'synthetic-discord-proxy-user';
   const proxyPassword = 'synthetic-discord-proxy-password';
   const encodedCredentials = Buffer.from(`${proxyUser}:${proxyPassword}`).toString('base64');
@@ -43,7 +37,8 @@ async function startGatewayProxy(t, acceptUpgrade) {
       client.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="fixture"\r\n\r\n');
       return;
     }
-    if (![initial, resume].includes(request.url)) { client.destroy(); return; }
+    if (!allowedTargets.includes(request.url)) { client.destroy(); return; }
+    if (refusal) { client.end(`HTTP/1.1 ${refusal} Fixture Refusal\r\n\r\n`); return; }
     const upstream = connect(targetPort, '127.0.0.1', () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head.length) upstream.write(head);
@@ -56,22 +51,6 @@ async function startGatewayProxy(t, acceptUpgrade) {
   });
   const proxyPort = await listen(proxy);
 
-  const dial = tls.connect;
-  t.mock.method(tls, 'connect', (...args) => {
-    const [options] = args;
-    if (gatewayHosts.includes(options?.servername)) args[0] = { ...options, ca: certificate.cert };
-    return dial(...args);
-  });
-  const lookup = dns.lookup;
-  t.mock.method(dns, 'lookup', (host, options, callback) => {
-    if (!gatewayHosts.includes(host)) return lookup(host, options, callback);
-    // Observe direct attempts without sending DNS or TCP traffic outside this fixture.
-    directLookups.push(host);
-    queueMicrotask(() => options.all
-      ? callback(null, [{ address: '127.0.0.1', family: 4 }])
-      : callback(null, '127.0.0.1', 4));
-  });
-
   const keys = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
   const saved = new Map(keys.map(key => [key, process.env[key]]));
   const useDirect = () => keys.forEach(key => delete process.env[key]);
@@ -83,18 +62,55 @@ async function startGatewayProxy(t, acceptUpgrade) {
   process.env.HTTPS_PROXY = `http://${proxyUser}:${proxyPassword}@127.0.0.1:${proxyPort}`;
 
   return {
-    initial, resume, connects, directLookups, useDirect,
-    canaries: [proxyUser, proxyPassword, encodedCredentials],
-    async close() {
+    connects, useDirect, canaries: [proxyUser, proxyPassword, encodedCredentials],
+    refuse(status) {
+      refusal = status;
       for (const client of tunnels) client.destroy();
-      await Promise.all([stop(proxy), stop(target)]);
+    },
+    close() {
+      for (const client of tunnels) client.destroy();
+      return stop(proxy);
     },
   };
 }
 
-export async function createDiscordPlatformFixture() {
+async function startGatewayProxy(t, acceptUpgrade) {
+  const certificate = await createLoopbackCertificate(gatewayHosts);
+  const target = createTlsServer(certificate);
+  target.on('upgrade', acceptUpgrade);
+  const targetPort = await listen(target);
+  const initial = `${initialHost}:${targetPort}`;
+  const resume = `${resumeHost}:${targetPort}`;
+  const proxy = await startConnectProxy(t, targetPort, [initial, resume]);
+  const directLookups = [];
+  const dial = tls.connect;
+  t.mock.method(tls, 'connect', (...args) => {
+    const [options] = args;
+    if (gatewayHosts.includes(options?.servername)) args[0] = { ...options, ca: certificate.cert };
+    return dial(...args);
+  });
+  const lookup = dns.lookup;
+  t.mock.method(dns, 'lookup', (host, options, callback) => {
+    if (!gatewayHosts.includes(host)) return lookup(host, options, callback);
+    directLookups.push(host);
+    queueMicrotask(() => options.all
+      ? callback(null, [{ address: '127.0.0.1', family: 4 }])
+      : callback(null, '127.0.0.1', 4));
+  });
+
+  return {
+    ...proxy, initial, resume, directLookups,
+    async close() {
+      await Promise.all([proxy.close(), stop(target)]);
+    },
+  };
+}
+
+export async function createDiscordPlatformFixture({ additionalToken, beforeReady } = {}) {
   const token = 'synthetic-discord-bot-canary.0000.connection';
   const rejectedToken = 'synthetic-discord-rejected-canary.0000.connection';
+  const accepts = value => value === token || value === additionalToken && Boolean(additionalToken);
+  const identifiedTokens = [];
   const bot = { id: '222222222222222222', username: 'Fixture Bot', discriminator: '0000', bot: true, avatar: null };
   const owner = { id: '111111111111111111', username: 'Fixture Owner', discriminator: '0000', avatar: null };
   const dm = { id: '333333333333333333', type: 1, recipients: [owner] };
@@ -107,10 +123,14 @@ export async function createDiscordPlatformFixture() {
   const posted = new Map();
   const history = new Map();
   const terminal = [];
+  const restRequests = [];
   const unexpected = [];
   let opens = 0;
   let resumes = 0;
   let proxy;
+  let restProxy;
+  let nextGuildCreate;
+  let messagePostStatus;
   let previousSerial = 0;
   let nextId = 444444444444444444n;
 
@@ -123,11 +143,12 @@ export async function createDiscordPlatformFixture() {
     };
   }
 
-  const rest = createServer(async (req, res) => {
+  const handleRest = async (req, res) => {
     const endpoint = new URL(req.url, 'http://127.0.0.1').pathname.replace(/^\/api\/v10/, '');
+    restRequests.push({ method: req.method, endpoint });
     const channel = channels.get(endpoint.split('/')[2]);
     let body;
-    if (req.headers.authorization !== 'Bot ' + token) {
+    if (!accepts(req.headers.authorization?.slice(4))) {
       res.statusCode = 401;
       body = { message: `Unauthorized ${rejectedToken}`, code: 0 };
     } else if (endpoint === '/gateway/bot') {
@@ -146,6 +167,15 @@ export async function createDiscordPlatformFixture() {
         let raw = '';
         for await (const chunk of req) raw += chunk;
         const post = JSON.parse(raw);
+        if (messagePostStatus === 302) {
+          res.writeHead(302, { location: '/api/v10/fixture-redirect-target' }).end();
+          return;
+        }
+        if (messagePostStatus === 400) {
+          res.writeHead(400, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ message: `Invalid fixture message ${rejectedToken}`, code: 50035 }));
+          return;
+        }
         if (post.enforce_nonce) terminal.push(post.content);
         body = message(String(nextId++), bot, post.content ?? '', channel);
         posted.set(body.id, body);
@@ -163,7 +193,8 @@ export async function createDiscordPlatformFixture() {
     }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify(body));
-  });
+  };
+  const rest = createServer(handleRest);
   const gateway = new WebSocketServer({ noServer: true, path: '/gateway' });
   const acceptUpgrade = (req, socket, head) => gateway.handleUpgrade(req, socket, head,
     connection => gateway.emit('connection', connection));
@@ -177,11 +208,11 @@ export async function createDiscordPlatformFixture() {
     const dispatch = (t, d) => socket.send(JSON.stringify({ op: 0, t, s: ++previousSerial, d }));
     socket.once('close', () => sockets.delete(socket));
     socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 30_000 } }));
-    socket.on('message', raw => {
+    socket.on('message', async raw => {
       const frame = JSON.parse(raw);
       if (frame.op === 1) socket.send(JSON.stringify({ op: 11, d: null }));
       if (frame.op !== 2 && frame.op !== 6) return;
-      assert.equal(frame.d.token === token, true, 'fixture accepts only its synthetic credential');
+      assert.ok(accepts(frame.d.token), 'fixture accepts only its synthetic credentials');
       sockets.set(socket, dispatch);
       if (frame.op === 6) {
         assert.equal(frame.d.session_id, 'fixture-' + opens);
@@ -189,9 +220,18 @@ export async function createDiscordPlatformFixture() {
         dispatch('RESUMED', {});
         return;
       }
+      if (beforeReady) {
+        const closeCode = await beforeReady(frame.d.token);
+        if (socket.readyState !== socket.OPEN) return;
+        if (closeCode) { socket.close(closeCode); return; }
+      }
+      identifiedTokens.push(frame.d.token);
       opens++;
       dispatch('READY', { v: 10, session_id: 'fixture-' + opens, resume_gateway_url: resumeUrl,
         application: { id: bot.id, flags: 0 }, user: bot, guilds: [{ id: guildId, unavailable: true }] });
+      const pendingGuild = nextGuildCreate;
+      nextGuildCreate = undefined;
+      if (pendingGuild) await pendingGuild;
       dispatch('GUILD_CREATE', { id: guildId, name: 'Fixture Guild', unavailable: false, owner_id: owner.id,
         roles: [{ id: guildId, name: '@everyone', permissions: '8', position: 0 }],
         members: [{ ...member, user: bot }], channels: [allowed, blocked] });
@@ -202,15 +242,46 @@ export async function createDiscordPlatformFixture() {
   return {
     token, rejectedToken, ownerUserId: owner.id, appId: bot.id,
     guildId, allowedChannelId: allowed.id, blockedChannelId: blocked.id,
-    terminal, unexpected,
+    terminal, unexpected, restRequests, identifiedTokens,
     get opens() { return opens; },
     get resumes() { return resumes; },
     get connected() { return sockets.size; },
+    setMessagePostStatus(status) { messagePostStatus = status; },
     async useProxiedGateway(t) {
       proxy = await startGatewayProxy(t, acceptUpgrade);
       gatewayUrl = 'wss://' + proxy.initial + '/gateway';
       resumeUrl = 'wss://' + proxy.resume + '/gateway';
       return proxy;
+    },
+    async useProxiedRest(t) {
+      const hostname = 'discord.com';
+      const certificate = await createLoopbackCertificate([hostname]);
+      const target = createTlsServer(certificate, (req, res) => {
+        res.setHeader('connection', 'close');
+        return handleRest(req, res);
+      });
+      const port = await listen(target);
+      const proxy = await startConnectProxy(t, port, [`${hostname}:443`]);
+      const directDials = [];
+      const dial = tls.connect;
+      t.mock.method(tls, 'connect', (...args) => {
+        const [options] = args;
+        if (options?.servername === hostname) {
+          args[0] = { ...options, ca: certificate.cert };
+          if (!options.socket) {
+            directDials.push(hostname);
+            Object.assign(args[0], { host: '127.0.0.1', port });
+          }
+        }
+        return dial(...args);
+      });
+      restProxy = { ...proxy, directDials, close: () => Promise.all([proxy.close(), stop(target)]) };
+      return restProxy;
+    },
+    holdNextGuildCreate() {
+      const gate = Promise.withResolvers();
+      nextGuildCreate = gate.promise;
+      return gate.resolve;
     },
     dropGateway() {
       for (const socket of sockets.keys()) socket.terminate();
@@ -241,7 +312,7 @@ export async function createDiscordPlatformFixture() {
     async close() {
       for (const socket of gateway.clients) socket.terminate();
       await new Promise(resolve => gateway.close(resolve));
-      await Promise.all([stop(rest), proxy?.close()]);
+      await Promise.all([stop(rest), proxy?.close(), restProxy?.close()]);
     },
   };
 }

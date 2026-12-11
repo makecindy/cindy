@@ -102,7 +102,6 @@ export type XboxGamepadTransport = 'usb' | 'bluetooth' | 'unknown';
 export type XboxGamepadBatteryState = 'unknown' | 'discharging' | 'charging' | 'full';
 export const GAMEPAD_FAMILIES = ['xbox', 'playstation', 'nintendo', 'generic'] as const;
 export type GamepadFamily = (typeof GAMEPAD_FAMILIES)[number];
-/** Settings lists every implemented family. */
 export const VISIBLE_GAMEPAD_FAMILIES = [
   'xbox',
   'playstation',
@@ -136,10 +135,6 @@ export function isGamepadFamily(value: unknown): value is GamepadFamily {
   return typeof value === 'string' && (GAMEPAD_FAMILIES as readonly string[]).includes(value);
 }
 
-/**
- * Bindings stay on Apple/Xbox positions (A=bottom, B=right, X=left, Y=top).
- * Family only changes the silhouette and the printed legends.
- */
 export const GAMEPAD_DEVICES: Record<GamepadFamily, InputDeviceDescriptor> = {
   xbox: XBOX_GAMEPAD_DEVICE,
   playstation: PLAYSTATION_GAMEPAD_DEVICE,
@@ -171,7 +166,6 @@ export function resolveGamepadFamily(input: {
   ) {
     return 'nintendo';
   }
-  // Wired Xbox pads often advertise USB product "Controller" and vendor Microsoft.
   if (
     hay.includes('xbox') ||
     hay.includes('elite') ||
@@ -227,12 +221,6 @@ function emptyStickDirections(): Record<XboxGamepadStickDirection, XboxGamepadBi
   return { up: null, right: null, down: null, left: null };
 }
 
-/**
- * Default map, split the way the Work Louder stick + encoder already work:
- * left stick is the task list, right stick is the conversation, left/right
- * open the panel on that side. Face / shoulder / system keys cover the rest
- * of a hands-on Cindy loop so every control does something.
- */
 export const XBOX_GAMEPAD_DEFAULT_LAYOUT: XboxGamepadLayout = {
   version: 1,
   buttons: {
@@ -386,10 +374,6 @@ export function isXboxGamepadBinding(value: unknown): value is XboxGamepadBindin
   return record.type === 'voice';
 }
 
-/**
- * Pixel offset for a drawn stick cap. GameController y is up-positive; the
- * screen's y grows down, so the preview flips that axis.
- */
 export function xboxGamepadStickPreviewOffset(
   x: number,
   y: number,

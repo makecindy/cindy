@@ -8,7 +8,6 @@ import {
   normalizeAppShortcutCombo,
   matchesKeyboardEvent,
   appShortcutCombosEqual,
-  APP_SHORTCUT_IDS,
 } from '../../shared/appShortcuts';
 import {
   EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
@@ -16,22 +15,6 @@ import {
   type WaylandPortalShortcutId,
 } from '../../shared/waylandGlobalShortcuts';
 import { voiceInputShortcutToAppShortcutCombo } from '../voice-input/appShortcutConflict';
-
-/**
- * renderer 侧应用级快捷键状态单例。
- *
- * 启动时同步拉一次 main 的 overrides 与平台能力 (sendSync, 数据极小),
- * 用 shared/appShortcuts 的 getEffectiveAppShortcuts 在本端合并出生效表 ——
- * 与 main 消费端跑同一份 registry 代码, 判定不漂移。之后订阅
- * app-shortcuts:changed 广播热更新, 设置页改绑立即对所有监听生效。
- *
- * 语音输入的键盘快捷键是 registry 之外的用户键位: 历史设置可能占着
- * mod+1..9 等隐藏槽位默认组合, 这里把它作为 yieldToCombos 传入合并
- * (隐藏槽位让位, 语音快捷键获胜), 并订阅语音设置变更热更新。registry
- * 消费端全部走本 store, 让位对 useAppShortcut 监听与序号徽标同时生效。
- *
- * 非 Electron 环境 (单测 jsdom) 下退化为纯默认值。
- */
 
 let platform = 'darwin';
 let linuxX11 = false;
@@ -70,7 +53,7 @@ function readWaylandGlobalShortcuts(raw: unknown): WaylandGlobalShortcutsStatus 
 }
 
 function recomputeEffective(): void {
-  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos, linuxX11);
+  effective = getEffectiveAppShortcuts(overridesSnapshot, platform, voiceYieldCombos, linuxX11, window.electronAPI?.osRelease);
 }
 
 function readVoiceYieldCombos(): AppShortcutCombo[] {
@@ -111,14 +94,15 @@ function ensureInitialized(): void {
       listeners.forEach((cb) => cb());
     });
     voiceYieldCombos = readVoiceYieldCombos();
+    const refreshVoiceYieldCombos = () => {
+      voiceYieldCombos = readVoiceYieldCombos();
+      recomputeEffective();
+      listeners.forEach((cb) => cb());
+    };
+    window.electronAPI?.onAuthStateChange?.(refreshVoiceYieldCombos);
     try {
-      window.electronAPI?.voiceInput?.onDataChanged(() => {
-        voiceYieldCombos = readVoiceYieldCombos();
-        recomputeEffective();
-        listeners.forEach((cb) => cb());
-      });
+      window.electronAPI?.voiceInput?.onDataChanged(refreshVoiceYieldCombos);
     } catch {
-      // 语音订阅不可用时保持启动快照, 不影响其余快捷键。
     }
   } else if (!electronAPI?.platform && typeof navigator !== 'undefined' && !/Mac|iPhone|iPad/.test(navigator.platform)) {
     platform = 'win32';
@@ -126,7 +110,6 @@ function ensureInitialized(): void {
   recomputeEffective();
 }
 
-/** 某 id 当前生效的组合列表; 平台不可用返回空数组 (消费端据此不挂监听)。 */
 export function getAppShortcutCombos(id: AppShortcutId): AppShortcutCombo[] {
   ensureInitialized();
   return effective.get(id) ?? [];
@@ -137,7 +120,6 @@ export function getAppShortcutOverrides(): AppShortcutOverrides {
   return { ...overridesSnapshot };
 }
 
-/** 当前生效组合未能注册到系统 (多为被其它应用占用) 的全局快捷键。 */
 export function getAppShortcutGlobalFailures(): AppShortcutId[] {
   ensureInitialized();
   return [...globalFailures];
@@ -153,7 +135,6 @@ export function getAppShortcutPlatform(): string {
   return platform;
 }
 
-/** Linux Wayland GlobalShortcuts portal 状态快照 (非 Wayland 恒为 isWayland=false)。 */
 export function getWaylandGlobalShortcutsStatus(): WaylandGlobalShortcutsStatus {
   ensureInitialized();
   return {
@@ -163,14 +144,12 @@ export function getWaylandGlobalShortcutsStatus(): WaylandGlobalShortcutsStatus 
   };
 }
 
-/** 订阅生效表变化 (改绑 / reset 后触发); 返回取消订阅函数。 */
 export function subscribeAppShortcuts(listener: () => void): () => void {
   ensureInitialized();
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/** Plugin defaults participate in the existing effective map and yield to user/Core keys. */
 export function matchesPluginAppShortcut(event: KeyboardEvent, shortcut: string): boolean {
   ensureInitialized();
   const parts = shortcut.split('+').map(part => part.trim());
@@ -184,7 +163,9 @@ export function matchesPluginAppShortcut(event: KeyboardEvent, shortcut: string)
   });
   if (!combo || !(combo.meta || combo.ctrl || combo.alt) ||
       !combo.shift && !combo.alt && ['KeyA', 'KeyC', 'KeyV', 'KeyX', 'KeyY', 'KeyZ'].includes(combo.code)) return false;
-  if (APP_SHORTCUT_IDS.some(id => getAppShortcutCombos(id).some(current => appShortcutCombosEqual(current, combo))) ||
-      voiceYieldCombos.some(current => appShortcutCombosEqual(current, combo))) return false;
+  for (const combos of effective.values()) {
+    if (combos.some(current => appShortcutCombosEqual(current, combo))) return false;
+  }
+  if (voiceYieldCombos.some(current => appShortcutCombosEqual(current, combo))) return false;
   return matchesKeyboardEvent(event, combo);
 }

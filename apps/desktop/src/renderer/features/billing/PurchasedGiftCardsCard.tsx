@@ -22,7 +22,6 @@ function formatDate(value: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(new Date(value));
 }
 
-/** 状态的一句话：被别人领走时写领取人昵称（没有昵称就只说已被领取）。 */
 export function purchasedGiftCardStatusText(
   card: BillingPurchasedGiftCard,
   t: (key: string, options?: Record<string, unknown>) => string,
@@ -43,10 +42,6 @@ export function purchasedGiftCardStatusText(
   }
 }
 
-/**
- * 最近一次发到邮箱的情况，写在卡片的说明行下面。已领取、已退款或处理中的卡不会再发出，
- * 不再显示「正在发送」；发送失败且卡仍未领取时提示可以重新发送。
- */
 export function purchasedGiftCardEmailLine(
   card: BillingPurchasedGiftCard,
   t: (key: string, options?: Record<string, unknown>) => string,
@@ -88,11 +83,6 @@ export function PurchasedGiftCardEmailLine({ card }: { card: BillingPurchasedGif
   );
 }
 
-/**
- * 一张没送出去的卡的操作：主按钮复制领取链接，「⋯」里是发送到邮箱、复制兑换码与兑换给自己。
- * 复制成功后主按钮短暂显示「已复制」，便于逐张发给不同的人。服务端不支持发信时不出现
- * 「发送到邮箱」（onSendEmail 不传）。
- */
 export function PurchasedGiftCardActions({
   card,
   giftCards,
@@ -175,7 +165,6 @@ export function PurchasedGiftCardActions({
   );
 }
 
-/** 计费页「我买的礼品卡」：每张卡一行，缩略图是登记过的卡面品牌露出面。 */
 export function PurchasedGiftCardsCard({
   giftCards,
   onRedeemSelf,

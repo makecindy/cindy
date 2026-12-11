@@ -1,21 +1,3 @@
-/**
- * session-registry.test.ts — PiSessionRegistry vitest 完整测试套件
- *
- * 覆盖清单 (自审轮 9):
- *   1. ensure 语义:新建 spawn(isReattach=false)、已存在同 envHash(isReattach=true
- *      不杀)、不同 envHash+restart=true(SIGTERM 旧+新 spawn)、不同 envHash+
- *      restart=false(纯 attach)、in-flight spawn dedup(并发 ensure 同 id 只 spawn 一次)
- *   2. kill:正常 kill(SIGTERM→退出)、SESSION_KILL_SURVIVED(mock 杀不死)、
- *      双 kill 幂等、kill in-flight spawn、SESSION_NOT_FOUND
- *   3. list/shutdownAll/teardown 身份校验:list 返回正确、shutdownAll 排空 pending+
- *      双轮扫描、stale entry teardown 不删新会话
- *   4. 空闲回收:过期触发(reason=idle_timeout)、边界内不触发、有连接豁免、
- *      连接守卫(attachedSocket 检查)
- *   5. env-file:内容格式(KEY=val\n)、spawn 失败清理、stale socket 清理
- *   6. shuttingDown:beginShutdown 后 ensure 拒绝(INTERNAL)
- *   7. sessionId/env 校验:路径遍历 sessionId 拒绝、env 换行/坏 KEY 拒绝
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import * as path from 'node:path';
@@ -23,19 +5,14 @@ import * as os from 'node:os';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 
-// ── Hoisted mock refs ────────────────────────────────────
 const { mockSpawn, mockCreateServer, mockFsWriteFile } = vi.hoisted(() => ({
   mockSpawn: vi.fn(),
   mockCreateServer: vi.fn(),
-  // 轮 40-w4-t5 MEDIUM-5:env-file 原子写失败注入 —— node:fs/promises 的
-  // ESM namespace 不可 spyOn, 用模块级 mock 替换。
   mockFsWriteFile: vi.fn(),
 }));
 
-// ── Mock: node:fs/promises(仅 writeFile 可注入失败) ──────
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  // 捕获原始 writeFile 供 beforeEach 默认透传(避免 mock 内递归)。
   (globalThis as Record<string, unknown>).__realFsWriteFile = actual.writeFile;
   return {
     ...actual,
@@ -43,12 +20,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
-// ── Mock: node:child_process ─────────────────────────────
 vi.mock('node:child_process', () => ({
   spawn: (...args: any[]) => mockSpawn(...args),
 }));
 
-// ── Mock: node:net ───────────────────────────────────────
 vi.mock('node:net', () => {
   const EE = require('node:events').EventEmitter;
   class MockSocket extends EE {
@@ -68,17 +43,12 @@ vi.mock('node:net', () => {
   };
 });
 
-// ── Imports ──────────────────────────────────────────────
 import { PiSessionRegistry, scrubCredentialText } from '../session-registry.js';
-
-// ── Helpers ──────────────────────────────────────────────
 
 function makeChild(opts: { pid?: number } = {}) {
   const child = new EventEmitter() as any;
   child.pid = opts.pid ?? 12345;
   child.exitCode = null;
-  // 与真实 Node child 一致:未退出时 signalCode 为 null(不是 undefined)——
-  // 实现按 != null 判定「已退出」, mock 必须显式 null 否则被误判。
   child.signalCode = null;
   child.stdin = new EventEmitter() as any;
   child.stdin.destroyed = false;
@@ -86,7 +56,6 @@ function makeChild(opts: { pid?: number } = {}) {
     if (cb) cb();
     return true;
   });
-  // stdout 带 paused 追踪(轮 16 背压测试需要):真实 Readable 有 pause/resume。
   child.stdout = Object.assign(new EventEmitter(), {
     paused: false,
     pause: () => { child.stdout.paused = true; },
@@ -95,11 +64,6 @@ function makeChild(opts: { pid?: number } = {}) {
     destroyed: false,
   });
   child.stderr = new EventEmitter();
-  // Default kill: only sets exitCode. Real kill() sends a signal;
-  // process exits asynchronously. waitForExit checks exitCode first
-  // and resolves immediately without needing 'exit' event.
-  // NOT emitting 'close' synchronously prevents premature teardown
-  // via the spawnSession close handler during kill() flow.
   child.kill = vi.fn((_signal?: string) => {
     child.exitCode = 0;
     return true;
@@ -107,10 +71,9 @@ function makeChild(opts: { pid?: number } = {}) {
   return child;
 }
 
-/** A child that survives all kill attempts (D-state simulation). */
 function makeSurviveChild(opts: { pid?: number } = {}) {
   const child = makeChild(opts);
-  child.kill = vi.fn(); // no-op: never sets exitCode, never emits exit/close
+  child.kill = vi.fn();
   return child;
 }
 
@@ -152,11 +115,10 @@ async function createRegistry(
   const registry = new PiSessionRegistry({
     sockDir,
     envDir,
-    idleTimeoutMs: 0, // disabled by default
+    idleTimeoutMs: 0,
     onSessionClosed,
     ...overrides,
   });
-  // Register cleanup at creation so assertions cannot skip releasing this fixture.
   cleanupFns.push(() => {
     registry.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -166,17 +128,13 @@ async function createRegistry(
 
 let cleanupFns: Array<() => void> = [];
 
-/** Flush pending microtasks so async kill chains complete. */
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
 beforeEach(() => {
-  // 关键:mock 状态跨测试泄漏会让 mockReturnValueOnce 队列错乱、调用计数翻倍
-  // (spy 计数异常 —— 深度自审发现的测试基础设施 bug)。
   mockSpawn.mockReset();
   mockCreateServer.mockReset();
-  // writeFile 默认透传真实实现(importOriginal 捕获的原始 writeFile)。
   const realWriteFile = (globalThis as Record<string, unknown>).__realFsWriteFile as typeof fsPromises.writeFile;
   mockFsWriteFile.mockImplementation((...args: any[]) => (realWriteFile as any).apply(null, args));
 });
@@ -186,9 +144,7 @@ afterEach(() => {
   cleanupFns = [];
 });
 
-// ── 1. ensure 语义 ───────────────────────────────────────
 describe('ensure', () => {
-  // 1a. 新建 spawn
   it('should spawn a new session (isReattach=false)', async () => {
     const { registry, onSessionClosed } = await createRegistry();
 
@@ -199,8 +155,6 @@ describe('ensure', () => {
 
     const result = await registry.ensure('test', 'echo hi', { KEY: 'val' }, 'hash1', false);
 
-    // 轮 21-W4 HIGH:socket 文件名用 sha256 截断(防 macOS sun_path 超限),
-    // 不再含完整 sessionId —— 断言保持 .pi.sock 后缀 + socks 目录内即可。
     expect(result.sessionId).toBe('test');
     expect(result.sockPath).toContain('.pi.sock');
     expect(result.sockPath).not.toContain('test.pi.sock');
@@ -212,12 +166,10 @@ describe('ensure', () => {
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ sessionId: 'test', pid: child.pid, envHash: 'hash1', isAttached: false });
 
-    // Cleanup
     child.emit('close', 0, null);
     expect(onSessionClosed).toHaveBeenCalledWith('test', 'completed', expect.stringContaining('exited'));
   });
 
-  // 1b. 已存在 + 同 envHash + restart=false → isReattach=true（不杀）
   it('should reattach when same envHash and restart=false', async () => {
     const { registry } = await createRegistry();
 
@@ -237,7 +189,6 @@ describe('ensure', () => {
     child1.emit('close', 0, null);
   });
 
-  // 1c. 不同 envHash + restart=true → SIGTERM 旧 + 新 spawn
   it('should kill old and spawn new when different envHash and restart=true', async () => {
     const { registry } = await createRegistry();
 
@@ -259,8 +210,6 @@ describe('ensure', () => {
     child2.emit('close', 0, null);
   });
 
-  // 1c-2. 同 envHash + restart=true（Host 每次 ensure 都传 restart:true）→ 仍 attach。
-  // 提示词走文件后命令行不再随内容变化，这一条就是「内容没变就别重启旧进程」的落点。
   it('should attach (not restart) when same envHash and restart=true', async () => {
     const { registry } = await createRegistry();
 
@@ -280,7 +229,6 @@ describe('ensure', () => {
     child1.emit('close', 0, null);
   });
 
-  // 1d. 不同 envHash + restart=false → 纯 attach（不杀旧）
   it('should pure attach when different envHash and restart=false', async () => {
     const { registry } = await createRegistry();
 
@@ -295,11 +243,9 @@ describe('ensure', () => {
     expect(mockSpawn).toHaveBeenCalledTimes(1);
   });
 
-  // 1e. In-flight spawn dedup:并发 ensure 同一 id 只 spawn 一次
   it('should deduplicate concurrent ensure for same sessionId', async () => {
     const { registry } = await createRegistry();
 
-    // Delay spawn resolution so both ensures hit pendingSpawns
     let resolveSpawn: (child: any) => void;
     const spawnGate = new Promise<any>((r) => { resolveSpawn = r; });
 
@@ -310,7 +256,6 @@ describe('ensure', () => {
     });
     mockCreateServer.mockReturnValueOnce(makeServer());
 
-    // Launch two concurrent ensures
     const [r1, r2] = await Promise.all([
       registry.ensure('dedup', 'cmd', { K: 'v' }, 'h1', false),
       registry.ensure('dedup', 'cmd', { K: 'v' }, 'h1', false),
@@ -318,12 +263,10 @@ describe('ensure', () => {
 
     expect(r1.sockPath).toBe(r2.sockPath);
     expect(r1.isReattach).toBe(false);
-    // 第二个应该也返回 isReattach=false（两个都 await 了同一个 spawn promise）
     expect(r2.isReattach).toBe(false);
     expect(mockSpawn).toHaveBeenCalledTimes(1);
   });
 
-  // 1f: 已存在 + 同 envHash + restart=true → 不杀(同 hash)
   it('should reattach when same envHash even with restart=true', async () => {
     const { registry } = await createRegistry();
 
@@ -338,9 +281,7 @@ describe('ensure', () => {
   });
 });
 
-// ── 2. kill ──────────────────────────────────────────────
 describe('kill', () => {
-  // 2a. 正常 kill:SIGTERM → 进程退出
   it('should kill an active session (SIGTERM → exit)', async () => {
     const { registry, onSessionClosed } = await createRegistry();
 
@@ -353,15 +294,11 @@ describe('kill', () => {
     await registry.kill('test');
 
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-    // waitForExit:exitCode 已在 kill 中设为 0,立即 resolve → 不发 SIGKILL
     expect(child.kill).toHaveBeenCalledTimes(1);
-    // makeChild 的 kill 不 emit close → teardown 由 kill() 调用(detail=undefined)。
-    // reason='killed'(dying 语义)。
     expect(onSessionClosed).toHaveBeenCalledWith('test', 'killed', undefined);
     expect(registry.list()).toHaveLength(0);
   });
 
-  // 2b. SESSION_KILL_SURVIVED:mock 杀不死
   it('should throw SESSION_KILL_SURVIVED when process survives SIGKILL', async () => {
     vi.useFakeTimers();
     try {
@@ -375,19 +312,14 @@ describe('kill', () => {
 
       const killPromise = registry.kill('survive');
 
-      // Advance through KILL_GRACE_MS (3000) → timeout first waitForExit
       vi.advanceTimersByTime(3000);
-      await Promise.resolve(); // flush microtasks so IIFE continues
-      // Advance through KILL_CONFIRM_MS (5000) → timeout second waitForExit
+      await Promise.resolve();
       vi.advanceTimersByTime(5000);
-      await Promise.resolve(); // flush microtasks so IIFE throws
+      await Promise.resolve();
 
-      // 错误码在 err.code(makeServerError), 不在 message —— 断言 code。
       await expect(killPromise).rejects.toMatchObject({ code: 'SESSION_KILL_SURVIVED' });
       expect(child.kill).toHaveBeenCalledWith('SIGTERM');
       expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-      // 进程还活着(D 状态)不该 teardown(会删 env-file 但进程仍在)——
-      // entry 保留 dying 状态, 等进程自然退出(源码语义, 非测试错误)。
       expect(registry.list()).toHaveLength(1);
       expect(registry.list()[0]).toMatchObject({ sessionId: 'survive' });
     } finally {
@@ -395,7 +327,6 @@ describe('kill', () => {
     }
   });
 
-  // 2c. 双 kill 幂等
   it('should be idempotent on double kill', async () => {
     const { registry } = await createRegistry();
 
@@ -407,26 +338,20 @@ describe('kill', () => {
 
     const k1 = registry.kill('test');
     await expect(k1).resolves.toBeUndefined();
-    // mock kill 同步完成 → k1 已删 entry → k2 找不到会话。
-    // 幂等语义 = 不重复杀(第二次无会话可杀, SESSION_NOT_FOUND 是正确行为)。
     await expect(registry.kill('test')).rejects.toMatchObject({ code: 'SESSION_NOT_FOUND' });
-    expect(child.kill).toHaveBeenCalledTimes(1); // only one SIGTERM
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 
-  // 2d. kill in-flight spawn
   it('should kill an in-flight spawn (wait for spawn then kill)', async () => {
     const { registry } = await createRegistry();
 
-    // Make spawn slow: server.listen delayed
     let resolveListen: () => void;
     const listenGate = new Promise<void>((r) => { resolveListen = r; });
 
     const server = makeServer();
     server.listen.mockImplementation((_path: string, cb?: () => void) => {
       setImmediate(() => {
-        // Don't call cb yet; gate keeps listen pending
       });
-      // We need to call cb eventually for spawn to complete
       listenGate.then(() => { if (cb) cb(); });
       return server;
     });
@@ -435,16 +360,12 @@ describe('kill', () => {
     mockSpawn.mockReturnValueOnce(child);
     mockCreateServer.mockReturnValueOnce(server);
 
-    // Start ensure (spawn will hang on listen)
     const ensurePromise = registry.ensure('test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Kill while pending
     const killPromise = registry.kill('test');
 
-    // Now let spawn complete
     resolveListen!();
 
-    // Ensure should succeed, and kill should follow
     await ensurePromise;
     await killPromise;
 
@@ -452,31 +373,26 @@ describe('kill', () => {
     expect(registry.list()).toHaveLength(0);
   });
 
-  // 2e. SESSION_NOT_FOUND
   it('should throw SESSION_NOT_FOUND for unknown session', async () => {
     const { registry } = await createRegistry();
 
     await expect(registry.kill('no-such-session')).rejects.toMatchObject({ code: 'SESSION_NOT_FOUND' });
   });
 
-  // 2f: kill in-flight spawn where spawn fails → kill succeeds (幂等)
   it('should treat kill as success when in-flight spawn fails', async () => {
     const { registry } = await createRegistry();
 
-    // Make spawn fail immediately
     mockSpawn.mockImplementationOnce(() => { throw new Error('spawn ENOENT'); });
 
     const ensurePromise = registry.ensure('test', 'cmd', { K: 'v' }, 'h1', false);
     const killPromise = registry.kill('test');
 
     await expect(ensurePromise).rejects.toThrow();
-    await expect(killPromise).resolves.toBeUndefined(); // spawn failed = no live process
+    await expect(killPromise).resolves.toBeUndefined();
   });
 });
 
-// ── 3. list / shutdownAll / teardown 身份校验 ────────────
 describe('list / shutdownAll / teardown identity', () => {
-  // 3a. list 返回正确
   it('should list all sessions with correct fields', async () => {
     const { registry } = await createRegistry();
 
@@ -503,17 +419,14 @@ describe('list / shutdownAll / teardown identity', () => {
     }
   });
 
-  // 3b. shutdownAll 排空 pending + 双轮扫描
   it('should drain pending spawns and kill all sessions during shutdownAll', async () => {
     const { registry, onSessionClosed } = await createRegistry();
 
-    // First spawn: normal
     const child1 = makeChild();
     mockSpawn.mockReturnValueOnce(child1);
     mockCreateServer.mockReturnValueOnce(makeServer());
     await registry.ensure('s1', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Second spawn: start but don't complete yet (slow listen)
     let resolveListen2: () => void;
     const gate2 = new Promise<void>((r) => { resolveListen2 = r; });
     const server2 = makeServer();
@@ -525,20 +438,14 @@ describe('list / shutdownAll / teardown identity', () => {
     mockCreateServer.mockReturnValueOnce(server2);
     const ensure2 = registry.ensure('s2', 'cmd', { K: 'v' }, 'h2', false);
 
-    // Start shutdown (will wait for pending spawns)
     const shutdownPromise = registry.shutdownAll();
 
-    // Let second spawn complete — its spawnSession guard checks shuttingDown
-    // and throws, so s2 never registers. shutdownAll drains the pending spawn
-    // (it rejects) then kills s1 in the double pass.
     resolveListen2!();
     await expect(ensure2).rejects.toThrow(/shutting down/);
 
-    // Now shutdownAll should kill s1 and finish
     await shutdownPromise;
 
     expect(child1.kill).toHaveBeenCalledWith('SIGTERM');
-    // s2 was never registered (shuttingDown guard), so only s1 is killed
     expect(registry.list()).toHaveLength(0);
   });
 
@@ -590,37 +497,25 @@ describe('list / shutdownAll / teardown identity', () => {
     expect(fs.existsSync(envFile)).toBe(false);
   });
 
-  // 轮 40-w4-t3 CRITICAL:shutdownAll 遇杀不死的 session 不得 teardown ——
-  // 保留 entry(防凭证进程残留不受管理)并聚合抛出 SESSION_KILL_SURVIVED。
   it('shutdownAll keeps survivor entry and rejects (round 40-w4-t3 CRITICAL)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const { registry, tmpDir, onSessionClosed } = await createRegistry();
 
-      // survivor:杀不死(D-state)
       const survivor = makeSurviveChild();
       mockSpawn.mockReturnValueOnce(survivor);
       mockCreateServer.mockReturnValueOnce(makeServer());
       await registry.ensure('surv', 'cmd', { K: 'v' }, 'h1', false);
 
       const shutdownPromise = registry.shutdownAll('killed');
-      // 预挂 no-op handler:advanceTimersByTimeAsync 异步推进跨 macrotask,
-      // shutdownPromise 在推进中途 reject, 若等到 advance 返回后才挂
-      // expect().rejects, Node 已把该 rejection 判为 unhandled(vitest
-      // fake timers 时序 —— 轮 18-T1 修复前此测试报 unhandled rejection)。
       shutdownPromise.catch(() => {});
-      // KILL_GRACE_MS (3000) → SIGKILL
       await vi.advanceTimersByTimeAsync(3_000);
-      // KILL_CONFIRM_MS (5000) → SESSION_KILL_SURVIVED
       await vi.advanceTimersByTimeAsync(5_000);
 
       await expect(shutdownPromise).rejects.toMatchObject({ code: 'SESSION_KILL_SURVIVED' });
-      // entry 保留(不 teardown)—— 防残留进程 + 防新 daemon 双 spawn
       expect(registry.list()).toHaveLength(1);
       expect(registry.list()[0].sessionId).toBe('surv');
-      // 不 teardown → 不触发 onSessionClosed
       expect(onSessionClosed).not.toHaveBeenCalled();
-      // env-file 保留(凭证仍被进程持有, 删了反而无法追踪)
       const envFile = path.join(tmpDir, 'envs', 'env-surv');
       expect(fs.existsSync(envFile)).toBe(true);
     } finally {
@@ -628,7 +523,6 @@ describe('list / shutdownAll / teardown identity', () => {
     }
   });
 
-  // 3c. stale entry teardown 不删新会话（身份校验）
   it('should not remove a newer session with same id during stale teardown', async () => {
     const { registry } = await createRegistry();
 
@@ -638,37 +532,27 @@ describe('list / shutdownAll / teardown identity', () => {
     mockCreateServer.mockReturnValueOnce(server1);
     await registry.ensure('s1', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Grab the entry reference
     const oldEntry = registry.get('s1')!;
 
-    // Kill and re-spawn (old entry teardown + new spawn)
     const child2 = makeChild({ pid: 99999 });
     mockSpawn.mockReturnValueOnce(child2);
     const server2 = makeServer();
     mockCreateServer.mockReturnValueOnce(server2);
 
-    // Force a direct teardown on the old entry — should be a no-op because
-    // the Map now holds the new entry.
-    // Simulate by calling internal teardown via child close on OLD child.
-    // But the close handler on old child references old entry...
-    // Let's just call kill which tears down the old entry then spawn a new one.
     await registry.kill('s1');
     await registry.ensure('s1', 'cmd', { K: 'v' }, 'h2', false);
     const newEntry = registry.get('s1')!;
 
-    // Manually call teardown on old entry via internal access — should no-op
     (registry as any).teardown(oldEntry, 'killed');
-    // New session should still be in the list (identity check passed)
     expect(registry.list()).toHaveLength(1);
     expect(registry.get('s1')).toBe(newEntry);
   });
 });
 
-// ── 4. 空闲回收 ──────────────────────────────────────────
 describe('idle recycling', () => {
   it('should recycle session that exceeds idle timeout', async () => {
     const { registry, onSessionClosed } = await createRegistry({
-      idleTimeoutMs: 1, // very short timeout
+      idleTimeoutMs: 1,
     });
 
     const child = makeChild();
@@ -677,16 +561,13 @@ describe('idle recycling', () => {
 
     await registry.ensure('idle-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Set lastActivity to ancient(轮 23-H1:单调时钟也要设 —— idle 判断用 mono)
     const entry = registry.get('idle-test')!;
     entry.lastActivity = 0;
     entry.lastActivityMono = 0n;
 
-    // Manually trigger recycle; killChild runs async — wait for chain
     (registry as any).recycleIdle();
     await flushMicrotasks();
 
-    // killChild should have been called with SIGTERM
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
     expect(onSessionClosed).toHaveBeenCalledWith('idle-test', 'idle_timeout', expect.stringContaining('no client'));
     expect(registry.list()).toHaveLength(0);
@@ -694,7 +575,7 @@ describe('idle recycling', () => {
 
   it('should not recycle session within idle boundary', async () => {
     const { registry, onSessionClosed } = await createRegistry({
-      idleTimeoutMs: 60_000, // 60 seconds
+      idleTimeoutMs: 60_000,
     });
 
     const child = makeChild();
@@ -703,11 +584,9 @@ describe('idle recycling', () => {
 
     await registry.ensure('idle-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // lastActivity is recent (just set in spawnSession)
     (registry as any).recycleIdle();
     await flushMicrotasks();
 
-    // Should NOT have been killed
     expect(child.kill).not.toHaveBeenCalled();
     expect(onSessionClosed).not.toHaveBeenCalled();
     expect(registry.list()).toHaveLength(1);
@@ -724,18 +603,16 @@ describe('idle recycling', () => {
 
     await registry.ensure('idle-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Directly set attachedSocket to simulate connected client
     const conn = makeSocket();
     const entry = registry.get('idle-test')!;
     entry.attachedSocket = conn;
-    entry.lastActivity = 0; // ancient activity
+    entry.lastActivity = 0;
 
     expect(registry.list()[0].isAttached).toBe(true);
 
     (registry as any).recycleIdle();
     await flushMicrotasks();
 
-    // Should NOT kill (attached socket check in recycleIdle loop)
     expect(child.kill).not.toHaveBeenCalled();
     expect(registry.list()).toHaveLength(1);
   });
@@ -750,18 +627,14 @@ describe('idle recycling', () => {
 
     await registry.ensure('guard-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Simulate client connecting between recycleIdle check and killChild execution
     const entry = registry.get('guard-test')!;
     entry.lastActivity = 0;
 
-    // Attach socket AFTER lastActivity is ancient but before killChild does its check
     const conn = makeSocket();
     entry.attachedSocket = conn;
 
-    // Directly call killChild (recycleIdle would call this)
     await (registry as any).killChild(entry);
 
-    // killChild checks attachedSocket and aborts
     expect(child.kill).not.toHaveBeenCalled();
     expect(registry.list()).toHaveLength(1);
   });
@@ -774,21 +647,17 @@ describe('idle recycling', () => {
     mockCreateServer.mockReturnValueOnce(makeServer());
     await registry.ensure('kill-attached', 'cmd', { K: 'v' }, 'h1', false);
 
-    // 模拟 bridge RPC 通道仍 attached(用户关会话时常见)
     const conn = makeSocket();
     const entry = registry.get('kill-attached')!;
     entry.attachedSocket = conn;
 
-    // 显式 kill:allowAttached=true 必须无视 attached 杀进程
     await registry.kill('kill-attached');
 
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-    // teardown 已删 entry + env-file
     expect(registry.list()).toHaveLength(0);
   });
 });
 
-// ── 5. env-file ──────────────────────────────────────────
 describe('env-file', () => {
   it('should write env-file with KEY=val format', async () => {
     const { registry, tmpDir } = await createRegistry();
@@ -814,11 +683,9 @@ describe('env-file', () => {
 
     const envFile = path.join(tmpDir, 'envs', 'env-env-perm');
     const stat = fs.statSync(envFile);
-    // 0600 = owner rw only; platform-dependent — on Windows mode bits differ
     if (process.platform !== 'win32') {
       expect(stat.mode & 0o777).toBe(0o600);
     } else {
-      // On Windows, at minimum the file should exist and be readable
       expect(stat.isFile()).toBe(true);
     }
   });
@@ -829,7 +696,6 @@ describe('env-file', () => {
     const child = makeChild();
     mockSpawn.mockReturnValueOnce(child);
 
-    // Throw synchronously in listen() → Promise executor catches → rejects
     const server = makeServer();
     server.listen.mockImplementation(() => {
       throw new Error('EACCES: permission denied');
@@ -840,21 +706,15 @@ describe('env-file', () => {
       registry.ensure('fail-spawn', 'cmd', { KEY: 'val' }, 'h1', false),
     ).rejects.toThrow(/EACCES/);
 
-    // Child should have been killed with SIGKILL
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
 
-    // Env-file should have been removed
     const envFile = path.join(tmpDir, 'envs', 'env-fail-spawn');
     expect(fs.existsSync(envFile)).toBe(false);
   });
 
-  // 轮 40-w4-t5 MEDIUM-5:env-file 写入自身失败(原子写 tmp 失败)时 —— ensure
-  // reject、无 env-file 残留、不 spawn child、不 listen socket。
   it('should reject cleanly when env-file write fails (no residue, no spawn)', async () => {
     const { registry, envDir } = await createRegistry();
 
-    // 诱发 atomic write 的 writeFile(envTmp) 抛错:mockFsWriteFile 对 .tmp-
-    // 路径抛 ENOSPC(其余路径透传真实实现)。
     const realWriteFile = (globalThis as Record<string, unknown>).__realFsWriteFile as typeof fsPromises.writeFile;
     mockFsWriteFile.mockImplementation(async (p: any, ...rest: any[]) => {
       if (String(p).includes('.tmp-')) throw new Error('ENOSPC: no space left on device');
@@ -865,16 +725,11 @@ describe('env-file', () => {
       registry.ensure('envfail', 'cmd', { KEY: 'val' }, 'h1', false),
     ).rejects.toThrow(/env-file write failed/);
 
-    // 无残留(最终 env-file 与 tmp 都不存在)
     expect(fs.readdirSync(envDir)).toHaveLength(0);
-    // 未 spawn(写失败发生在 spawn 前)
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
-  // 轮 40-w4-t6 CRITICAL:daemon 子进程不得继承宿主污染 env —— allowlist 最小
-  // 环境 + session env, BASH_ENV/ENV/代理变量等不得透传。
   it('spawns child with allowlisted env, not host process.env (round 40-w4-t6 CRITICAL)', async () => {
-    // 注入宿主污染变量
     const origEnv = { ...process.env };
     process.env.BASH_ENV = '/etc/evil.sh';
     process.env.HTTP_PROXY = 'http://proxy.example:8080';
@@ -888,29 +743,22 @@ describe('env-file', () => {
       await registry.ensure('enviso', 'cmd', { SESSION_KEY: 'session-value' }, 'h1', false);
 
       const spawnOpts = mockSpawn.mock.calls[0][2] as { env: NodeJS.ProcessEnv };
-      // session env 注入
       expect(spawnOpts.env.SESSION_KEY).toBe('session-value');
-      // 宿主污染变量不泄漏
       expect(spawnOpts.env.BASH_ENV).toBeUndefined();
       expect(spawnOpts.env.HTTP_PROXY).toBeUndefined();
       expect(spawnOpts.env.MY_CUSTOM_VAR).toBeUndefined();
-      // allowlist 有稳定 PATH
       expect(spawnOpts.env.PATH).toContain('/usr/bin');
     } finally {
       process.env = origEnv;
     }
   });
 
-  // 轮 40-w2 MEDIUM:spawn 后 listen 失败 + SIGKILL 杀不死 → 必须抛
-  // SESSION_KILL_SURVIVED(而非静默返回), 否则调用方 retry 会双 spawn。
   it('spawn failure with survivor → SESSION_KILL_SURVIVED, env-file cleaned', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const { registry, tmpDir } = await createRegistry();
 
       const child = makeSurviveChild();
-      // Real filesystem I/O precedes cleanup. Synchronize on the kill call
-      // itself before advancing the fake exit-confirmation timer.
       const killed = new Promise<void>(resolve => child.kill.mockImplementationOnce(() => resolve()));
       mockSpawn.mockReturnValueOnce(child);
       const server = makeServer();
@@ -922,7 +770,6 @@ describe('env-file', () => {
       const ensurePromise = registry.ensure('fail-survive', 'cmd', { KEY: 'val' }, 'h1', false);
       await killed;
       expect(child.kill).toHaveBeenCalledWith('SIGKILL');
-      // KILL_CONFIRM_MS (5000):waitForExit times out → SESSION_KILL_SURVIVED
       vi.advanceTimersByTime(5000);
       await Promise.resolve();
 
@@ -938,8 +785,6 @@ describe('env-file', () => {
   it('5d. should clean stale socket file before listen', async () => {
     const { registry, sockDir } = await createRegistry();
 
-    // 轮 21-W4 HIGH:socket 文件名是 sha256(sessionId) 截断 —— stale 文件必须
-    // 用 ensure 实际生成的 sockPath(registry 的 list 可查)才验证到清理逻辑。
     const sessionId = 'stale';
     const stubChild = makeChild();
     mockSpawn.mockReturnValueOnce(stubChild);
@@ -947,8 +792,6 @@ describe('env-file', () => {
     const first = await registry.ensure(sessionId, 'cmd', { K: 'v' }, 'h1', false);
     const sockPath = first.sockPath;
 
-    // 模拟上一次生命周期残留:在 ensure 生成的真实 sockPath 上写 stale 文件,
-    // 然后 kill + 重新 ensure —— spawnSession 的 rm(sockPath) 应清掉它。
     await registry.kill(sessionId);
     fs.writeFileSync(sockPath, 'stale data');
 
@@ -956,14 +799,12 @@ describe('env-file', () => {
     mockCreateServer.mockReturnValueOnce(makeServer());
     const second = await registry.ensure(sessionId, 'cmd', { K: 'v' }, 'h1', false);
 
-    // After re-ensure, the stale file at this sockPath should be gone
     expect(fs.existsSync(sockPath)).toBe(false);
     expect(second.sockPath).toBe(sockPath);
     expect(registry.list()).toHaveLength(1);
   });
 });
 
-// ── 6. shuttingDown ──────────────────────────────────────
 describe('shuttingDown', () => {
   it('should reject ensure with INTERNAL after beginShutdown', async () => {
     const { registry } = await createRegistry();
@@ -974,7 +815,6 @@ describe('shuttingDown', () => {
       registry.ensure('test', 'cmd', { K: 'v' }, 'h1', false),
     ).rejects.toThrow(/pi-manager is shutting down/);
 
-    // Verify error code is INTERNAL
     try {
       await registry.ensure('test', 'cmd', { K: 'v' }, 'h1', false);
       expect.fail('should have thrown');
@@ -990,10 +830,8 @@ describe('shuttingDown', () => {
     mockCreateServer.mockReturnValueOnce(makeServer());
     await registry.ensure('s1', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Start shutdown — it sets shuttingDown=true
     const shutdownPromise = registry.shutdownAll();
 
-    // Any new ensure should be rejected
     await expect(
       registry.ensure('s2', 'cmd2', { K: 'v' }, 'h2', false),
     ).rejects.toThrow(/shutting down/);
@@ -1004,19 +842,15 @@ describe('shuttingDown', () => {
   it('should reject new spawn during shutdown (guard in spawnSession before spawn)', async () => {
     const { registry, tmpDir } = await createRegistry();
 
-    // 守卫在 spawnSession 的 env-file 写后、spawn 前 —— 直接置 shuttingDown
-    // 再 ensure 即可触发(自审轮 6 L-3 把守卫提前后的语义)。
     registry.beginShutdown();
 
     await expect(
       registry.ensure('s1', 'cmd', { K: 'v' }, 'h1', false),
     ).rejects.toMatchObject({ code: 'INTERNAL' });
 
-    // Env-file 不应残留
     const envFile = path.join(tmpDir, 'envs', 'env-s1');
     expect(fs.existsSync(envFile)).toBe(false);
 
-    // Child 不应被 spawn
     expect(mockSpawn).not.toHaveBeenCalled();
     expect(registry.list()).toHaveLength(0);
   });
@@ -1042,7 +876,6 @@ describe('shuttingDown', () => {
   });
 });
 
-// ── 7. sessionId / env 校验 ──────────────────────────────
 describe('sessionId / env validation', () => {
   let fixture: Awaited<ReturnType<typeof createRegistry>>;
 
@@ -1068,8 +901,6 @@ describe('sessionId / env validation', () => {
   ])('%s', async (_name, { sessionId = 'test', cmd = 'cmd', env = { K: 'v' }, error }) => {
     const { registry, envDir } = fixture;
     await expect(registry.ensure(sessionId, cmd, env, 'h1', false)).rejects.toThrow(error);
-    // NUL inputs must fail before spawn could throw and leave a credential file.
-    // Keep that regression assertion for every invalid input.
     expect(fs.readdirSync(envDir)).toHaveLength(0);
     expect(mockSpawn).not.toHaveBeenCalled();
   });
@@ -1090,10 +921,6 @@ describe('sessionId / env validation', () => {
   });
 });
 
-// ── 8. child stdout / stderr forwarding ─────────────────
-// Tests verify the stdio-forwarding logic by setting attachedSocket directly
-// on the entry (bypassing server.emit which depends on net mock internals).
-// The forwarding logic itself is independent of how the socket was connected.
 describe('child stdout / stderr forwarding', () => {
   it('8a. should forward stdout to attached socket', async () => {
     const { registry } = await createRegistry();
@@ -1103,7 +930,6 @@ describe('child stdout / stderr forwarding', () => {
     mockCreateServer.mockReturnValueOnce(makeServer());
     await registry.ensure('stdout-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // Simulate connected client by setting attachedSocket directly
     const conn = makeSocket();
     const entry = registry.get('stdout-test')!;
     entry.attachedSocket = conn;
@@ -1140,10 +966,8 @@ describe('child stdout / stderr forwarding', () => {
     mockCreateServer.mockReturnValueOnce(makeServer());
     await registry.ensure('ctrl-drop-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // detached(attachedSocket=null): 发控制帧 → 必须 kill(fail-closed)。
     child.stdout.emit('data', Buffer.from('{"type":"extension_ui_request","id":"ui-1"}\n'));
 
-    // kill 被调 + entry 被 teardown 删除。
     await flushMicrotasks();
     expect(child.kill).toHaveBeenCalled();
     expect(registry.get('ctrl-drop-test')).toBeUndefined();
@@ -1157,18 +981,15 @@ describe('child stdout / stderr forwarding', () => {
     mockCreateServer.mockReturnValueOnce(makeServer());
     await registry.ensure('backpressure-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // 有连接且 write 返回 false(背压)→ child.stdout 被 pause
     const conn = makeSocket();
-    conn.write = vi.fn(() => false); // 模拟缓冲满
+    conn.write = vi.fn(() => false);
     const entry = registry.get('backpressure-test')!;
     entry.attachedSocket = conn;
 
     child.stdout.emit('data', Buffer.from('big output'));
 
-    // pause 被调用
     expect(child.stdout.paused).toBe(true);
 
-    // 连接在 drain 前关闭(SSH 断)—— close 触发 resume
     conn.emit('close');
 
     expect(child.stdout.paused).toBe(false);
@@ -1186,13 +1007,10 @@ describe('child stdout / stderr forwarding', () => {
     const entry = registry.get('stdin-test')!;
     entry.attachedSocket = conn;
 
-    // The 'data' listener is normally registered by the server connection
-    // handler. Since we bypass server.emit, register it manually.
     conn.on('data', (chunk: Buffer) => {
       if (!child.stdin.destroyed) child.stdin.write(chunk);
     });
 
-    // Simulate client data arriving via the bridge socket
     conn.emit('data', Buffer.from('user input\n'));
 
     expect(child.stdin.write).toHaveBeenCalledWith(Buffer.from('user input\n'));
@@ -1209,7 +1027,6 @@ describe('child stdout / stderr forwarding', () => {
     const conn = makeSocket();
     const entry = registry.get('close-test')!;
     entry.attachedSocket = conn;
-    // Register close handler (normally set up by server connection handler)
     conn.on('close', () => {
       if (entry.attachedSocket === conn) entry.attachedSocket = null;
     });
@@ -1227,19 +1044,16 @@ describe('child stdout / stderr forwarding', () => {
     mockCreateServer.mockReturnValueOnce(makeServer());
     await registry.ensure('stderr-test', 'cmd', { K: 'v' }, 'h1', false);
 
-    // stderr data should not throw
     expect(() => {
       child.stderr.emit('data', Buffer.from('pi stderr message\n'));
     }).not.toThrow();
   });
 });
 
-// ── 9. close() ───────────────────────────────────────────
 describe('close', () => {
   it('should clear the idle timer on close', async () => {
     const { registry } = await createRegistry({ idleTimeoutMs: 60_000 });
 
-    // close() should not throw
     expect(() => registry.close()).not.toThrow();
   });
 
@@ -1250,7 +1064,6 @@ describe('close', () => {
   });
 });
 
-// ── 9. 凭证脱敏(key-aware, 轮 40-w4-t5 CRITICAL) ─────────
 describe('scrubCredentialText key-aware redaction', () => {
   it('redacts 64-hex sessionToken by key name (value shape regex misses it)', () => {
     const line = 'CINDY_PI_MCP_BRIDGE={"token":"0123456789abcdef0123456789abcdef","server":"x"}';

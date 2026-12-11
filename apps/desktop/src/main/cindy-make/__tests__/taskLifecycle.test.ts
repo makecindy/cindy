@@ -140,7 +140,6 @@ describe('Main-owned Cindy Make task lifecycle', () => {
     );
     current = false;
     expect(manager.getState().personalBuildSessionIds).toBeUndefined();
-    // An old account still owns cleanup, but never appears in the new account's tasks.
     expect(manager.hasActiveWork()).toBe(true);
     release();
     expect(changed).toHaveBeenLastCalledWith(

@@ -63,7 +63,6 @@ class Host:
             if owner != self.owner:
                 self.close_all()
                 self.owner = self.key = None
-                # No password operation here; Secret Service must already be available.
                 key = self.load_key(self.directory, owner[0])
                 self.owner, self.key = owner, key
             return encode(self.descriptor()).decode()

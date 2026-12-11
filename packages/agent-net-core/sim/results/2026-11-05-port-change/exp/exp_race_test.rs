@@ -1,4 +1,3 @@
-//! 临时实验：客户端真换了网络、路上的人把每个包（或每 8 个一个）都抢先复制时，服务端能不能跟到真的新地址。
 use agent_net_core::Config;
 use agent_net_sim::LinkProfile;
 use agent_net_sim::migration::{Attack, Move, Scenario, run_moves};

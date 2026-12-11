@@ -1,40 +1,37 @@
-/**
- * Match verified PR changes to active automations. Explicit conditions apply to
- * event-only and recurring tasks. Older recurring pre-run checks may identify
- * their PR in the command. Script bodies never authorize an event.
- *
- * The first successful read establishes a baseline. A verified merge timestamp
- * can recover a merge since the automation last ran. Busy or throttled tasks
- * retain one local wakeup, subject to their current rule and account.
- */
 import type { PrStatusResult } from '@cindy/maker-shared';
 import { parseSessionPrUrl, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { schedulePrTriggers, type PrChange } from '@cindy/maker-scheduler';
 import type { MrRunObservation, Schedule, ScheduleRunTrigger } from '@cindy/maker-scheduler';
-import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization';
+import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context';
+import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization';
+import { PR_FOLLOW_END_GRACE_MS } from '../scheduler-host/prFollowEnd';
+import { withoutScheduleReplyOrigin } from '../scheduler-host/replyOrigin';
 
 import type { PrStatusQuery } from './prStatusService';
 
 export const PR_WATCH_SOURCE = 'pr-status';
-/** Two host triggers of one schedule at least this far apart; the cron covers the rest. */
 export const MIN_RETRIGGER_MS = 60_000;
-/** Bounded fallback when GitHub metadata lacks updated_at across repeated overflow batches; preserves 30m human-wait backoff. */
+export const MAX_DEFER_BACKOFF_MS = 15 * 60_000;
+const CAPACITY_RETRY_MS = 5_000;
+export const SIBLING_CONFLICT_DEBOUNCE_MS = 45_000;
 export const RECONCILE_FALLBACK_MS = 30 * 60_000;
-/** How many PR baselines are kept (LRU by insertion). */
 const MAX_TRACKED = 500;
 
+export function computeDeferredBackoffMs(deferCount: number): number {
+  if (deferCount <= 1) return MIN_RETRIGGER_MS;
+  return Math.min(MAX_DEFER_BACKOFF_MS, MIN_RETRIGGER_MS * 2 ** (deferCount - 1));
+}
+
 export interface PrFollowWatchDeps {
-  /** Active schedules (CRUD view, bot routines excluded). */
   listActive(): Promise<Schedule[]>;
-  /** Completed PR-triggered executions survive restarts and failed timed lookups. */
   hasSuccessfulPrRunSince?(id: string, since: number): Promise<boolean>;
   lastSuccessfulMrObservation?(id: string): Promise<MrRunObservation | null>;
-  /** Runs of this schedule in flight right now. */
   inflight(id: string): number;
-  /** False on a passive instance: automatic runs belong to another instance sharing the data. */
   autoRunAllowed(): boolean;
-  /** The scheduler has a free concurrency slot right now. */
-  hasCapacity(): boolean;
+  hasCapacity(schedule?: Schedule): boolean;
+  isSessionBusy?(sessionId: string): boolean;
+  refreshSiblingOpenPrs?(event: { owner: string; repo: string; mergedNumber: number }): Promise<void>;
+  siblingConflictDebounceMs?: number;
   runNow(id: string, trigger: ScheduleRunTrigger, expected: Schedule, observation?: MrRunObservation): Promise<{ runId: string; deferred?: boolean } | null>;
   now?: () => number;
   log?: { info?: (msg: string, meta?: unknown) => void; warn?: (msg: string, meta?: unknown) => void };
@@ -44,13 +41,11 @@ type OkStatus = Extract<PrStatusResult, { ok: true }>;
 
 const ACTIONABLE_GITHUB_MERGE_STATES = new Set(['DIRTY', 'BEHIND']);
 
-/** GitHub reports UNKNOWN while recomputing mergeability after a base push; treat it as absent. */
 function normalizeMergeState(mergeState: string | null | undefined): string {
   if (!mergeState) return '';
   return mergeState.toUpperCase() === 'UNKNOWN' ? '' : mergeState;
 }
 
-/** What a follow-up cares about; volatile fields (revision, observedAt) stay out. */
 export function prStatusSignature(result: PrStatusResult): string | null {
   if (!result.ok) return null;
   const ok = result as OkStatus;
@@ -73,7 +68,6 @@ export function prStatusSignature(result: PrStatusResult): string | null {
   ].join('|');
 }
 
-/** Optional GraphQL fields describe one MR head. A missing count is unknown, including when zero was last observed. */
 function withKnownMrSummary(signature: string, fallback: string | undefined): string {
   if (!fallback) return signature;
   const [status, head, checks, threads, ...rest] = signature.split('|');
@@ -82,7 +76,6 @@ function withKnownMrSummary(signature: string, fallback: string | undefined): st
   return [status, head, checks || otherChecks, threads || otherThreads, ...rest].join('|');
 }
 
-/** On the same PR head, carry forward known GitHub mergeability and summary fields across transient UNKNOWN/null reads. */
 function withKnownGithubSummary(signature: string, fallback: string | undefined): string {
   if (!fallback) return signature;
   const parts = signature.split('|');
@@ -94,7 +87,6 @@ function withKnownGithubSummary(signature: string, fallback: string | undefined)
   return parts.join('|');
 }
 
-/** When mergeability first resolves on the same head to a non-actionable state, establish baseline without waking. */
 function withBenignGithubBaseline(previous: string, current: string): string {
   const parts = previous.split('|');
   const next = current.split('|');
@@ -108,9 +100,25 @@ function withBenignGithubBaseline(previous: string, current: string): string {
   return parts.join('|');
 }
 
+function parseCheckCounts(checks: string): [number, number, number, number, number] | null {
+  if (!checks) return null;
+  const parts = checks.split(',').map(Number);
+  if (parts.length !== 5 || parts.some((n) => !Number.isFinite(n))) return null;
+  return parts as [number, number, number, number, number];
+}
+
+function isNonActionableCiProgress(oldChecks: string, checks: string): boolean {
+  const prev = parseCheckCounts(oldChecks);
+  const next = parseCheckCounts(checks);
+  if (!prev || !next) return false;
+  const [, oldFailed, , oldPending] = prev;
+  const [, failed, , pending] = next;
+  if (failed !== oldFailed || pending === 0) return false;
+  return oldPending >= 0 && pending > 0;
+}
+
 export function changesBetween(previous: string | undefined, current: string | undefined, provider?: PrStatusQuery['provider']): PrChange[] {
   if (!previous || !current || previous === current) return [];
-  // When detail first becomes available, establish its baseline without treating it as a change.
   if (provider === 'gitlab') {
     current = withKnownMrSummary(current, previous);
     previous = withKnownMrSummary(previous, current);
@@ -120,9 +128,31 @@ export function changesBetween(previous: string | undefined, current: string | u
     previous = withBenignGithubBaseline(previous, current);
     if (previous === current) return [];
   }
+  const [oldStatus, oldHead, oldChecks, oldThreads, oldMergeState, oldConflicts, oldReview, oldNotes, oldPipeline, oldBlocking, oldPipelineId, oldFinishedAt] = previous.split('|');
+  const [status, head, checks, threads, mergeState, conflicts, review, notes, pipeline, blocking, pipelineId, finishedAt] = current.split('|');
+  const onlyChecksOrMergeabilityChanged =
+    oldStatus === status &&
+    oldHead === head &&
+    oldThreads === threads &&
+    oldReview === review &&
+    oldNotes === notes &&
+    oldPipeline === pipeline &&
+    oldBlocking === blocking &&
+    oldPipelineId === pipelineId &&
+    oldFinishedAt === finishedAt;
+  if (oldStatus === 'draft' && status === 'draft' && onlyChecksOrMergeabilityChanged) {
+    return [];
+  }
+  if (
+    onlyChecksOrMergeabilityChanged &&
+    oldMergeState === mergeState &&
+    oldConflicts === conflicts &&
+    oldChecks !== checks &&
+    isNonActionableCiProgress(oldChecks, checks)
+  ) {
+    return [];
+  }
   const changes: PrChange[] = ['any'];
-  const [oldStatus, , oldChecks, oldThreads, , , oldReview, oldNotes, oldPipeline, oldBlocking, oldPipelineId, oldFinishedAt] = previous.split('|');
-  const [status, , checks, threads, , , review, notes, pipeline, blocking, pipelineId, finishedAt] = current.split('|');
   if (oldStatus !== status && status === 'merged') changes.push('merged');
   if ((checks && checks !== oldChecks) || (pipeline && pipeline !== oldPipeline) ||
       (pipelineId && pipelineId !== oldPipelineId) || (finishedAt && finishedAt !== oldFinishedAt)) changes.push('ci');
@@ -139,8 +169,6 @@ interface MrRecovery {
   actionable: boolean;
 }
 
-// A REST-only read may first learn about failed jobs or open discussions after
-// GraphQL recovers. Known healthy details alone do not require a model run.
 function hasNewMrWork(previous: string, current: string): boolean {
   if (changesBetween(previous, current, 'gitlab').length) return true;
   const [, , oldChecks, oldThreads] = previous.split('|');
@@ -151,19 +179,40 @@ function hasNewMrWork(previous: string, current: string): boolean {
 function watchesChange(schedule: Schedule, url: string, changes: readonly WatchChange[]): boolean {
   if (schedulePrTriggers(schedule).some(rule => rule.url.toLowerCase() === url.toLowerCase() && (changes.includes(rule.change)
     || (changes.includes('reconcile') && rule.change === 'any' && !!schedule.preRunHook?.command)))) return true;
-  // Preserve existing non-GitHub (GitLab MR) pre-run checks.
   return !url.toLowerCase().startsWith('https://github.com/') && schedule.prTrigger === undefined
     && !!schedule.preRunHook && new RegExp(`${escapeRegExp(url)}(?![0-9])`, 'i').test(schedule.preRunHook.command);
 }
 
+interface PendingWakeup {
+  retry: () => Promise<void>;
+  notBefore: number;
+  schedule?: Schedule;
+  targetSessionId?: string;
+  busyDeferred?: boolean;
+}
+
+interface ObservedMergedState {
+  mergedAt: number;
+  observedAt: number;
+}
+
+function runDetached<T>(work: () => T): T {
+  return withoutScheduleReplyOrigin(() =>
+    runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(work)));
+}
+
 export class PrFollowWatch {
   private readonly signatures = new Map<string, string>();
+  private readonly mergedStateByKey = new Map<string, ObservedMergedState>();
   private readonly reconciledUpdatedAt = new Map<string, string>();
   private readonly lastReconciledAt = new Map<string, number>();
   private readonly lastTriggered = new Map<string, number>();
-  /** Keep one doorbell per schedule, so retrying a busy follower cannot rerun its siblings. */
-  private readonly pending = new Map<string, () => Promise<void>>();
+  private readonly consecutiveDeferrals = new Map<string, number>();
+  private readonly pending = new Map<string, PendingWakeup>();
+  private readonly siblingRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimerAt: number | undefined;
   private drainingPending = false;
   private retryPendingAgain = false;
   private readonly now: () => number;
@@ -174,12 +223,17 @@ export class PrFollowWatch {
 
   reset(): void {
     this.signatures.clear();
+    this.mergedStateByKey.clear();
     this.reconciledUpdatedAt.clear();
     this.lastReconciledAt.clear();
     this.lastTriggered.clear();
+    this.consecutiveDeferrals.clear();
     this.pending.clear();
+    for (const timer of this.siblingRefreshTimers.values()) clearTimeout(timer);
+    this.siblingRefreshTimers.clear();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    this.retryTimerAt = undefined;
     this.drainingPending = false;
     this.retryPendingAgain = false;
     this.generation++;
@@ -187,11 +241,50 @@ export class PrFollowWatch {
 
   private generation = 0;
 
-  /** Record a fresh status; trigger the watching schedules when it changed. Never throws. */
+  notifySessionIdle(sessionId: string): void {
+    if (!sessionId || this.pending.size === 0) return;
+    const now = this.now();
+    let matched = false;
+    for (const [id, entry] of this.pending) {
+      if (entry.targetSessionId !== sessionId) continue;
+      matched = true;
+      this.consecutiveDeferrals.delete(id);
+      if (entry.busyDeferred) {
+        this.lastTriggered.delete(id);
+      }
+      entry.notBefore = now;
+    }
+    if (matched) {
+      this.retryPending();
+    }
+  }
+
+  private recordMergedState(key: string, result: PrStatusResult): void {
+    if (!result.ok) return;
+    if (result.status !== 'merged') {
+      this.mergedStateByKey.delete(key);
+      return;
+    }
+    const now = this.now();
+    const existing = this.mergedStateByKey.get(key);
+    const parsedMergedAt = Date.parse(String(result.metadata?.merged_at ?? ''));
+    const mergedAt = Number.isFinite(parsedMergedAt) ? parsedMergedAt : existing?.mergedAt;
+    if (mergedAt === undefined) return;
+    this.mergedStateByKey.delete(key);
+    this.mergedStateByKey.set(key, {
+      mergedAt,
+      observedAt: existing?.observedAt ?? now,
+    });
+    if (this.mergedStateByKey.size > MAX_TRACKED) {
+      this.mergedStateByKey.delete(this.mergedStateByKey.keys().next().value!);
+    }
+  }
+
   observe(query: PrStatusQuery, result: PrStatusResult): void {
     const fresh = prStatusSignature(result);
     if (fresh === null) return;
     const key = prStatusKey(query);
+    this.recordMergedState(key, result);
     const previous = this.signatures.get(key);
     const signature = query.provider === 'gitlab'
       ? withKnownMrSummary(fresh, previous)
@@ -200,9 +293,11 @@ export class PrFollowWatch {
     this.signatures.set(key, signature);
     if (this.signatures.size > MAX_TRACKED) this.signatures.delete(this.signatures.keys().next().value!);
     const changes = changesBetween(previous, signature, query.provider);
+    if (query.provider === 'github' && (changes.includes('merged') ||
+      (previous === undefined && result.ok && result.status === 'merged'))) {
+      this.scheduleSiblingConflictRefresh(query.owner, query.repo, query.prNumber);
+    }
     if (!changes.length) {
-      // Seed reconciledUpdatedAt on the initial baseline read so later overflow sweeps
-      // do not emit redundant `reconcile` triggers for PRs whose updated_at never moved.
       if (
         previous === undefined &&
         this.deps.autoRunAllowed() &&
@@ -234,7 +329,28 @@ export class PrFollowWatch {
     });
   }
 
-  /** Following may start after CI failed or review arrived. Process existing work once, even if the status never changes. */
+  private scheduleSiblingConflictRefresh(owner: string, repo: string, mergedNumber: number): void {
+    if (!this.deps.autoRunAllowed() || !this.deps.refreshSiblingOpenPrs) return;
+    const repoKey = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+    const existing = this.siblingRefreshTimers.get(repoKey);
+    if (existing) clearTimeout(existing);
+    const generation = this.generation;
+    const delayMs = this.deps.siblingConflictDebounceMs ?? SIBLING_CONFLICT_DEBOUNCE_MS;
+    const timer = runDetached(() => setTimeout(() => {
+      this.siblingRefreshTimers.delete(repoKey);
+      if (generation !== this.generation || !this.deps.autoRunAllowed()) return;
+      void this.deps.refreshSiblingOpenPrs?.({ owner, repo, mergedNumber }).catch((error) => {
+        this.deps.log?.warn?.('pr follow watch sibling conflict refresh failed', {
+          repo: repoKey,
+          mergedNumber,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, Math.max(0, delayMs)));
+    timer.unref?.();
+    this.siblingRefreshTimers.set(repoKey, timer);
+  }
+
   async reconcileInitialMrWork(schedule: Schedule, result: OkStatus): Promise<void> {
     const rule = schedule.prTrigger;
     if (result.provider !== 'gitlab' || result.status !== 'open' || rule?.change !== 'any' ||
@@ -248,16 +364,10 @@ export class PrFollowWatch {
     await this.trigger(rule.url, ['any'], isCurrent, schedule.id, undefined, { signature, actionable });
   }
 
-  /** Snapshot the observer baseline before refreshing an explicit event. */
   observedSignature(query: PrStatusQuery): string | undefined {
     return this.signatures.get(prStatusKey(query));
   }
 
-  /**
-   * Overflow / reconnect reconciliation wakes the PR check when `updated_at` advanced
-   * (or was never reconciled); if `updated_at` is absent, falls back once per bounded window
-   * rather than looping every minute.
-   */
   needsCommentReconcile(query: PrStatusQuery, updatedAt: string | undefined): boolean {
     const key = prStatusKey(query);
     if (updatedAt) {
@@ -282,7 +392,6 @@ export class PrFollowWatch {
     }
   }
 
-  /** An authenticated doorbell may represent a new comment without changing status counts. */
   async notify(url: string, isCurrent: () => boolean = () => true): Promise<void> {
     await this.trigger(url, ['any'], isCurrent);
   }
@@ -291,18 +400,36 @@ export class PrFollowWatch {
     await this.trigger(url, [change], isCurrent);
   }
 
-  private scheduleRetryTimer(): void {
-    // This only checks local scheduler capacity; it makes no GitHub API requests.
-    // A comment must not depend on another status change to be noticed after a busy run.
-    if (!this.retryTimer) {
-      this.retryTimer = setTimeout(() => this.retryPending(), 5_000);
-      this.retryTimer.unref?.();
+  private scheduleRetryTimer(minDelayMs = 0): void {
+    if (this.pending.size === 0) {
+      if (this.retryTimer) clearTimeout(this.retryTimer);
+      this.retryTimer = undefined;
+      this.retryTimerAt = undefined;
+      return;
     }
+    const now = this.now();
+    let earliest = Infinity;
+    for (const entry of this.pending.values()) {
+      if (entry.notBefore < earliest) earliest = entry.notBefore;
+    }
+    const targetAt = Math.max(earliest, now + minDelayMs);
+    if (this.retryTimer && this.retryTimerAt !== undefined && this.retryTimerAt <= targetAt) {
+      return;
+    }
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimerAt = targetAt;
+    this.retryTimer = runDetached(() => setTimeout(() => {
+      this.retryTimer = undefined;
+      this.retryTimerAt = undefined;
+      this.retryPending();
+    }, Math.max(0, targetAt - now)));
+    this.retryTimer.unref?.();
   }
 
   private retryPending(): void {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
+    this.retryTimerAt = undefined;
     if (this.drainingPending) {
       this.retryPendingAgain = true;
       return;
@@ -310,35 +437,48 @@ export class PrFollowWatch {
     if (this.pending.size === 0) return;
     this.drainingPending = true;
     const generation = this.generation;
-    // Drain sequentially and re-check capacity before each schedule so a backlog
-    // cannot burst past maxConcurrentRuns in a single microtask wave.
     void (async () => {
+      let capacityBlocked = false;
       try {
         do {
           this.retryPendingAgain = false;
-          for (const [id, retry] of Array.from(this.pending)) {
+          capacityBlocked = false;
+          const now = this.now();
+          for (const id of Array.from(this.pending.keys())) {
             if (generation !== this.generation) return;
-            if (!this.deps.hasCapacity()) {
-              this.scheduleRetryTimer();
-              return;
+            const entry = this.pending.get(id);
+            if (!entry || entry.notBefore > now) continue;
+            if (!this.deps.hasCapacity(entry.schedule)) {
+              capacityBlocked = true;
+              continue;
             }
             this.pending.delete(id);
-            await retry().catch(() => undefined);
+            await entry.retry().catch(() => undefined);
           }
         } while (this.retryPendingAgain && this.pending.size > 0 && generation === this.generation);
       } finally {
         if (generation === this.generation) {
           this.drainingPending = false;
-          if (this.pending.size > 0 && !this.retryTimer) {
-            this.scheduleRetryTimer();
+          if (this.pending.size > 0) {
+            this.scheduleRetryTimer(capacityBlocked ? CAPACITY_RETRY_MS : 0);
           }
         }
       }
     })();
   }
 
-  private defer(id: string, retry: () => Promise<void>): void {
-    this.pending.set(id, retry);
+  private defer(
+    id: string,
+    retry: () => Promise<void>,
+    opts: { notBefore: number; schedule?: Schedule; targetSessionId?: string; busyDeferred?: boolean },
+  ): void {
+    this.pending.set(id, {
+      retry,
+      notBefore: opts.notBefore,
+      schedule: opts.schedule,
+      targetSessionId: opts.targetSessionId,
+      busyDeferred: opts.busyDeferred,
+    });
     this.scheduleRetryTimer();
   }
 
@@ -359,28 +499,75 @@ export class PrFollowWatch {
     const schedules = (await this.deps.listActive()).filter((schedule) =>
       (!onlyScheduleId || schedule.id === onlyScheduleId) && watchesChange(schedule, url, changes));
     const now = this.now();
+    const knownMerge =
+      mergedAt !== undefined
+        ? { mergedAt, observedAt: now }
+        : ref
+          ? this.mergedStateByKey.get(prStatusKey(ref))
+          : undefined;
     for (const schedule of schedules) {
       if (!isCurrent() || this.generation !== generation) return;
-      if (schedule.status !== 'active' || (schedule.expireAt !== undefined && schedule.expireAt <= now) || (!schedule.prTrigger && (!schedule.recurring || schedule.manual))) continue;
-      if (mergedAt !== undefined) {
-        if (schedule.createdAt >= mergedAt || await this.deps.hasSuccessfulPrRunSince?.(schedule.id, mergedAt)) continue;
-        if (!isCurrent() || this.generation !== generation) return;
+      if (schedule.status !== 'active' || (schedule.expireAt !== undefined && schedule.expireAt <= now) || (!schedule.prTrigger && (!schedule.recurring || schedule.manual))) {
+        this.consecutiveDeferrals.delete(schedule.id);
+        continue;
       }
-      // Explicit App triggers own the event filter and durable queue. Do not run
-      // the same task again through the implicit PR-follow wakeup path.
+      if (knownMerge) {
+        const createdAfterMerge = schedule.createdAt >= knownMerge.mergedAt;
+        if (mergedAt !== undefined && createdAfterMerge) continue;
+        if (!createdAfterMerge && (mergedAt !== undefined || (schedule.recurring && !schedule.manual))) {
+          if (await this.deps.hasSuccessfulPrRunSince?.(schedule.id, knownMerge.mergedAt)) {
+            this.consecutiveDeferrals.delete(schedule.id);
+            continue;
+          }
+          if (!isCurrent() || this.generation !== generation) return;
+          if (
+            mergedAt === undefined &&
+            schedule.recurring &&
+            !schedule.manual &&
+            now - knownMerge.observedAt >= PR_FOLLOW_END_GRACE_MS
+          ) {
+            this.consecutiveDeferrals.delete(schedule.id);
+            continue;
+          }
+        }
+      }
       if (schedule.webhookTrigger?.source?.preset === 'github-app') continue;
       const retry = () => this.trigger(url, changes, isCurrent, schedule.id, mergedAt, mrRecovery);
+      const targetSessionId = schedule.targetSessionId;
+      if (targetSessionId && this.deps.isSessionBusy?.(targetSessionId)) {
+        const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
+        this.consecutiveDeferrals.set(schedule.id, deferCount);
+        this.defer(schedule.id, retry, {
+          notBefore: now + computeDeferredBackoffMs(deferCount),
+          schedule,
+          targetSessionId,
+          busyDeferred: true,
+        });
+        continue;
+      }
+      if (this.deps.inflight(schedule.id) > 0 || !this.deps.hasCapacity(schedule)) {
+        this.defer(schedule.id, retry, {
+          notBefore: now + CAPACITY_RETRY_MS,
+          schedule,
+          targetSessionId,
+        });
+        continue;
+      }
       const last = this.lastTriggered.get(schedule.id);
-      if (this.deps.inflight(schedule.id) > 0 || (last !== undefined && now - last < MIN_RETRIGGER_MS) || !this.deps.hasCapacity()) {
-        this.defer(schedule.id, retry);
+      const minDelay = computeDeferredBackoffMs(this.consecutiveDeferrals.get(schedule.id) ?? 0);
+      if (last !== undefined && now - last < minDelay) {
+        this.defer(schedule.id, retry, {
+          notBefore: last + minDelay,
+          schedule,
+          targetSessionId,
+        });
         continue;
       }
       this.pending.delete(schedule.id);
       this.lastTriggered.set(schedule.id, now);
       const isReconcileOnly = changes.length === 1 && changes[0] === 'reconcile';
       this.deps.log?.info?.('pr follow watch: status changed, running schedule now', { scheduleId: schedule.id, url });
-      // This run belongs to the configured schedule, even if the observing tool call expired.
-      void runTaskActionRequest(() =>
+      void runDetached(() =>
         this.deps.runNow(
           schedule.id,
           {
@@ -393,9 +580,19 @@ export class PrFollowWatch {
           observation,
         ))
         .then(result => {
-          // The next cron tick only checks status. Keep the event after a runner defers its work.
-          if (result?.deferred && isCurrent() && this.generation === generation && !this.pending.has(schedule.id)) {
-            this.defer(schedule.id, retry);
+          if (result?.deferred) {
+            if (isCurrent() && this.generation === generation && !this.pending.has(schedule.id)) {
+              const deferCount = (this.consecutiveDeferrals.get(schedule.id) ?? 0) + 1;
+              this.consecutiveDeferrals.set(schedule.id, deferCount);
+              this.defer(schedule.id, retry, {
+                notBefore: this.now() + computeDeferredBackoffMs(deferCount),
+                schedule,
+                targetSessionId,
+                busyDeferred: true,
+              });
+            }
+          } else {
+            this.consecutiveDeferrals.delete(schedule.id);
           }
         })
         .catch((error) => {

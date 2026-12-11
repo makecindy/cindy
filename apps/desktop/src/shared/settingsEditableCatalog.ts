@@ -2,10 +2,8 @@ import { z } from 'zod';
 import { BROWSER_BACKEND_KINDS } from './browserBackend.js';
 import { SETTINGS_DISPLAY_LOCALES, SETTINGS_READ_SHORTCUT_IDS, SETTINGS_READ_KEY_CODES } from './settingsReadCatalog.js';
 
-/** Display languages every Host accepts. A cloud page offers only these unless the Host lists more. */
 export const CLOUD_SETTINGS_LOCALES = SETTINGS_DISPLAY_LOCALES.slice(0, 6);
 
-/** Fixed, reviewed settings only. This is not an arbitrary file or IPC interface. */
 const bool = z.boolean();
 const int = (min: number, max: number) => z.number().int().min(min).max(max);
 // eslint-disable-next-line no-control-regex
@@ -63,7 +61,7 @@ export const additionalSettingsSchemas = {
   collaboration: z.strictObject({ workerSoftLimit: int(1, 20), workerHardLimit: int(1, 20), workerIdleReleaseMinutes: int(0, 120) }),
   agentResource: z.strictObject({ maxConcurrentCommands: int(0, 64), processPriority: z.enum(['normal', 'low', 'lowest']), capToolchainThreads: bool }),
   gitSafety: z.strictObject({ autoSnapshotEnabled: bool }),
-  memory: z.strictObject({ maker: bool, claudeCode: bool, codex: bool, pi: bool }),
+  memory: z.strictObject({ maker: bool, claudeCode: bool, codex: bool, pi: bool.optional() }),
   claudeCompaction: z.strictObject({ claudeCodeAutoCompactPct: int(50, 95) }),
   piCompaction: z.strictObject({ piAutoCompactPct: int(50, 95) }),
   contacts: z.strictObject({ enabled: bool }),
@@ -79,7 +77,7 @@ export const additionalSettingsSchemas = {
   privacy: z.strictObject({ analyticsEnabled: bool }),
   diagnostics: z.strictObject({ crashAutoUploadEnabled: bool }),
   desktopGeneral: z.strictObject({ themeFamilyId: routeId, theme: z.enum(['system', 'light', 'dark']), locale: z.enum(SETTINGS_DISPLAY_LOCALES), sidebarPinnedMode: z.enum(['text', 'card', 'list']), sidebarMainMode: z.enum(['text', 'list']), ghostPanelRestoreMode: z.enum(['bubble', 'sidebar']) }),
-  desktopChat: z.strictObject({ composerSendShortcut: z.enum(['enter', 'modifier-enter']), webLinkOpenPreference: z.enum(['external', 'sidebar']), localLinkOpenPreference: z.enum(['external', 'sidebar']), streamFadePreference: z.enum(['on', 'off']), promptRecommendationEnabled: bool, messageNavRailEnabled: bool }),
+  desktopChat: z.strictObject({ composerSendShortcut: z.enum(['enter', 'smart', 'modifier-enter']), webLinkOpenPreference: z.enum(['external', 'sidebar']), localLinkOpenPreference: z.enum(['external', 'sidebar']), streamFadePreference: z.enum(['on', 'off']), promptRecommendationEnabled: bool, messageNavRailEnabled: bool }),
   desktopNotifications: z.strictObject({ notificationsEnabled: bool, feishuNotificationsEnabled: bool, swallowActivationClick: bool, networkDebugEnabled: bool }),
   linuxWindow: z.strictObject({ linuxCloseBehavior: z.enum(['quit', 'minimize']).nullable() }),
   telegramBehavior: z.strictObject({ emojiReactions: z.enum(['off', 'minimal', 'expressive']), replyQuoteGroup: z.enum(['off', 'first', 'all']), replyQuoteDm: z.enum(['off', 'first']) }),
@@ -92,12 +90,10 @@ export const additionalSettingsSchemas = {
   botModelChain: z.strictObject({ modelChain: z.array(z.strictObject({ harness: z.enum(['claude', 'codex', 'pi']), providerId: routeId.nullable(), model: routeId, effort: z.enum(['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']), fastMode: bool })).max(5) }),
 } as const;
 export type AdditionalSettingsDomain = keyof typeof additionalSettingsSchemas;
-/** Smart Contacts live in the cindy-contacts plugin; these domains stay in the wire catalog only. */
 export const RETIRED_ADDITIONAL_SETTINGS_DOMAINS = ['contacts', 'contactsSync'] as const satisfies readonly AdditionalSettingsDomain[];
 export const ADDITIONAL_SETTINGS_DOMAINS = Object.keys(additionalSettingsSchemas) as AdditionalSettingsDomain[];
 export const isAdditionalSettingsDomain = (value: unknown): value is AdditionalSettingsDomain =>
   typeof value === 'string' && Object.hasOwn(additionalSettingsSchemas, value);
-/** A domain's schema typed only as an object schema, for code that handles any domain alike. */
 export function additionalSettingsSchema(domain: AdditionalSettingsDomain): z.ZodObject {
   return additionalSettingsSchemas[domain];
 }
@@ -165,7 +161,6 @@ export function normalizeAdditionalSettingsChange(domain: AdditionalSettingsDoma
   return { domain, set: values, clear: cleared.sort() };
 }
 
-/** Validate known persisted leaves without dropping unrelated or future keys. */
 export function validateAdditionalSettingsOverrides(domain: AdditionalSettingsDomain, raw: Record<string, unknown>): void {
   const schema = additionalSettingsSchema(domain);
   schema.partial().parse(Object.fromEntries(Object.entries(raw).filter(([key]) => Object.hasOwn(schema.shape, key))));

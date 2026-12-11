@@ -7,7 +7,6 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { useFoldableExpandedState, __test_internals } from '@/session/expandedBlockMemory';
 
-// Run the real card and its shared state hook; substitute only native chrome.
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
   'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const card = source.statements.find(node => ts.isFunctionDeclaration(node)

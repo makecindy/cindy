@@ -49,9 +49,6 @@ export default {
       about: 'One added account needs login and never borrows the unused default quota',
       data: { singleAdded: 'signed-out' },
     },
-    // 2026-11-11: jsdom and settled screenshots missed an empty quota block
-    // shrinking the clicked row. Hold the real account read and sample browser
-    // geometry on every animation frame, through opening, loading and completion.
     'pending-accounts': {
       about: 'The local row never shrinks while its account list is pending',
       data: { pending: true },
@@ -170,7 +167,6 @@ export default {
       return;
     }
     assert.equal(await accounts.count(), 2);
-    // Every account's bars share one column, whatever each account's own labels and numbers are.
     const bars = await page.getByRole('progressbar').evaluateAll((elements) =>
       elements.map((element) => {
         const box = element.getBoundingClientRect();

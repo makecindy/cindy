@@ -9,5 +9,5 @@ export class GroupToolAuthorizationError extends GroupToolDenial {
   }
 }
 
-export const { registerGroupToolAuthority, authorizeGroupTool, reportGroupTaskCreated } =
+export const { registerGroupToolAuthority, authorizeGroupTool, reportGroupTaskCreated, readGroupToolSource } =
   createGroupToolAuthorityRegistry(temporary => new GroupToolAuthorizationError(temporary));

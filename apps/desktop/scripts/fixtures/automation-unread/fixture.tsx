@@ -5,7 +5,6 @@ import { AutomationSessionGroupItem } from '../../../src/renderer/features/cc-ag
 import type { Session } from '../../../src/renderer/lib/ccAgent.types';
 import { Button } from '../../../src/renderer/components/ui/button';
 const noop = () => {};
-// Relative to now so the 24h recent-run exemption never expires and the scenario stays stable.
 const now = Date.now();
 const sessions = Array.from(
   { length: 8 },

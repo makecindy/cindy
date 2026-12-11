@@ -26,9 +26,6 @@ afterEach(async () => {
 });
 
 describe('resolveUploadFiles', () => {
-  // #6826 output TOCTOU: the real Desktop capability factory must not grant
-  // task-path writes. A valid output name is sufficient to expose the old
-  // path-returning grant; metadata and invocation-owned scratch still work.
   it('grants metadata and temporary output without granting task-path writes', async () => {
     const file = path.join(allowedRoot, 'report.txt');
     await fs.writeFile(file, 'original');
@@ -41,9 +38,6 @@ describe('resolveUploadFiles', () => {
     }, createRecipeFileBroker([allowedRoot], [allowedRoot]));
     expect(await fs.readFile(file, 'utf8')).toBe('original');
   });
-  // #6826 input TOCTOU. Real host open/read entries, unit tier; earlier tests
-  // only validated path strings. Minimum interleaving: replace a checked file
-  // or its parent immediately before open; no unapproved bytes may be read.
   it.each(['file', 'parent'])('rejects a %s replacement before opening input', async kind => {
     const parent = path.join(allowedRoot, 'media');
     await fs.mkdir(parent);
@@ -89,9 +83,6 @@ describe('resolveUploadFiles', () => {
     expect(() => readRecipeInputFileSync(file, [allowedRoot])).toThrow('fixture read failure');
     expect(close).toHaveBeenCalledOnce();
   });
-  // #6826: sanitized temporary upload copies must stay within the invoking
-  // browser task's existing artifact root. Minimum input: one temporary PNG;
-  // the earlier output tests had no subsequent native-upload policy check.
   it('accepts own temporary upload copies without granting another task access', async () => {
     let file = '';
     await withRecipeHost(undefined, async () => {
@@ -112,7 +103,6 @@ describe('resolveUploadFiles', () => {
     ]);
   });
 
-  // 2026-10-30: names inside the roots are not filtered; each upload goes through the task's approval.
   it('rejects files outside the session roots; names inside them are not filtered', async () => {
     const outside = path.join(outsideRoot, 'outside.txt');
     const secret = path.join(allowedRoot, '.env.local');

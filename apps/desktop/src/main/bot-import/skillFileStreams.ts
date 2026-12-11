@@ -10,7 +10,6 @@ export const SKILL_RESOURCE_CHUNK_BYTES = 32 * 1024;
 export type SkillEncoding = 'utf8' | 'utf16le' | 'utf16be' | 'binary';
 export interface SkillStreamFile { name: string; handle: FileHandle; executable: boolean; interpreterLink?: string }
 
-/** Preserve the native interpreter exception, without granting adjacent files. */
 export async function readImportSkillInterpreters(root: string, budget?: ImportReadBudget): Promise<string[]> {
   const interpreters: string[] = [];
   for (const folder of ['.venv', 'venv']) {
@@ -43,8 +42,6 @@ export async function readImportSkillInterpreters(root: string, budget?: ImportR
   return interpreters;
 }
 
-/** Iteration owns each descriptor until the consumer advances. No file list or
- * resource bytes accumulate; links keep the existing canonical subtree policy. */
 export async function* streamImportSkillFiles(root: string, assertOwner: () => void = () => {}): AsyncGenerator<SkillStreamFile> {
   const realRoot = await fs.realpath(root);
   const interpreters = await readImportSkillInterpreters(root);
@@ -91,8 +88,6 @@ export async function* skillFileChunks(handle: FileHandle, assertOwner: () => vo
   }
 }
 
-/** Classify the entire file before projecting it; a binary tail must not turn
- * a previously emitted text prefix into an incorrectly rewritten binary. */
 export async function inspectSkillFile(handle: FileHandle, assertOwner: () => void) {
   const before = await handle.stat(), hash = createHash('sha256');
   const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -113,8 +108,6 @@ export async function inspectSkillFile(handle: FileHandle, assertOwner: () => vo
   return { size: length, hash: hash.digest('hex'), encoding, mtimeMs: after.mtimeMs, ctimeMs: after.ctimeMs };
 }
 
-/** Preview retains only the header. Resource/body size is not a catalog limit;
- * parsing an unbounded YAML header still needs a separate metadata bound. */
 export async function readImportSkillManifest(root: string): Promise<string> {
   const file = path.join(root, 'SKILL.md'), real = await fs.realpath(file);
   if (!inside(await fs.realpath(root), real)) throw new CompanionImportError('SOURCE_LINK_OUTSIDE_FOLDER');
@@ -131,8 +124,6 @@ export async function readImportSkillManifest(root: string): Promise<string> {
         if (text.trim()) return '# Skill';
         bodyOnly = true; continue;
       }
-      // Scan each chunk once, retaining only delimiter overlap. Re-scanning an
-      // ever-growing YAML prefix made a 16 MiB rejection quadratic.
       const scanned = tail + text;
       const end = /\r?\n---\r?\n/.exec(scanned);
       const part = end ? text.slice(0, end.index + end[0].length - tail.length) : text;
@@ -148,8 +139,6 @@ export async function readImportSkillManifest(root: string): Promise<string> {
   } finally { await handle.close(); }
 }
 
-/** Scan dependency identifiers, retaining only matches rather than entire source
- * scripts. This preserves automation selection for Skills with large resources. */
 export async function scanImportSkillReferences(root: string, names: readonly string[], envNames: ReadonlySet<string>): Promise<string> {
   const remaining = new Set(names.filter(Boolean)), found = new Set<string>();
   const patterns = new Map([...remaining].map(name => [name, new RegExp(`${envNames.has(name) ? '\\b' : ''}${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${envNames.has(name) ? '\\b' : ''}`, 'g')]));

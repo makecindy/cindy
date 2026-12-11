@@ -1,4 +1,5 @@
-/** Host-owned native hook bridge. An empty answer defers to Agent permissions. */
+import { createHash } from 'node:crypto';
+
 export interface ToolLifecycleEvent {
   engine: 'claude-code' | 'codex' | 'pi';
   phase: 'call' | 'result';
@@ -7,6 +8,7 @@ export interface ToolLifecycleEvent {
   input: Record<string, unknown>;
   result?: unknown;
   isError?: boolean;
+  retained?: { token: string; chars: number };
 }
 
 export interface ToolLifecycleVerdict {
@@ -15,6 +17,31 @@ export interface ToolLifecycleVerdict {
   input?: Record<string, unknown>;
   result?: unknown;
   additionalContext?: string;
+  degraded?: boolean;
+}
+
+const TOOL_RESULT_REWRITE: Readonly<Record<ToolLifecycleEvent['engine'], 'patch' | 'replace' | false>> = {
+  'pi': 'patch',
+  'claude-code': 'replace',
+  codex: false,
+};
+
+export function canRewriteToolResult(engine: ToolLifecycleEvent['engine']): boolean {
+  return TOOL_RESULT_REWRITE[engine] !== false;
+}
+
+export function toolResultReplacementMode(
+  engine: ToolLifecycleEvent['engine'],
+): 'patch' | 'replace' {
+  return TOOL_RESULT_REWRITE[engine] === 'replace' ? 'replace' : 'patch';
+}
+
+export function mergeToolResult(base: unknown, patch: unknown, mode: 'patch' | 'replace' = 'patch'): unknown {
+  if (mode === 'replace') return patch;
+  const plain = (value: unknown): value is Record<string, unknown> =>
+    !!value && typeof value === 'object' && !Array.isArray(value);
+  if (!plain(patch) || !plain(base)) return patch;
+  return { ...base, ...patch };
 }
 
 export interface ToolLifecycleControl {
@@ -22,7 +49,6 @@ export interface ToolLifecycleControl {
   run(sessionId: string, event: ToolLifecycleEvent, signal?: AbortSignal): Promise<ToolLifecycleVerdict>;
 }
 
-/** Stop before copying oversized native JSON; use JSON's own scalar encoding. */
 export function assertToolLifecycleBudget(value: unknown, limit = 1_048_576): void {
   let remaining = limit;
   const visit = (item: unknown): void => {
@@ -49,8 +75,233 @@ export function assertToolLifecycleBudget(value: unknown, limit = 1_048_576): vo
   visit(value);
 }
 
-/** Reject unsupported transformations instead of silently claiming they applied. */
-export function assertToolLifecycleVerdict(event: ToolLifecycleEvent, verdict: ToolLifecycleVerdict): void {
+export const TOOL_LIFECYCLE_PREVIEW_CHARS = 4_000;
+export const TOOL_LIFECYCLE_PAYLOAD_LIMIT = 1_048_576;
+export const TOOL_LIFECYCLE_FRAME_LIMIT = 8_388_608;
+export const MODEL_REQUEST_PAYLOAD_LIMIT = 4_194_304;
+
+export interface ToolLifecycleRetained {
+  token: string;
+  chars: number;
+}
+
+export interface ToolLifecyclePluginPayload {
+  data: unknown;
+  retained?: ToolLifecycleRetained;
+  keptText?: string;
+}
+
+function sha256Hex(input: string): string {
+  return createHash('sha256').update(input).digest('hex');
+}
+
+export function lifecyclePayloadForPlugin(
+  data: unknown,
+  limit = 1_048_576,
+  sessionId = '',
+  digestHex: (text: string) => string = sha256Hex,
+  frameLimit = 8_388_608,
+  tokenSeed = '',
+): ToolLifecyclePluginPayload {
+  const chars = JSON.stringify(data)?.length ?? 0;
+  if (chars <= limit) return { data };
+  const record = data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  const result = record?.result;
+  const resultRecord = result && typeof result === 'object' && !Array.isArray(result) ? result as Record<string, unknown> : null;
+  const content = resultRecord && 'content' in resultRecord ? resultRecord.content : result;
+  const keptText = retainedToolResultText(content);
+  const previewText = keptText.slice(0, 4_000);
+  const extras: unknown[] = [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string') continue;
+      extras.push(block);
+    }
+  }
+  const previewContent: unknown = Array.isArray(content) || extras.length > 0
+    ? [{ type: 'text', text: previewText }, ...extras]
+    : previewText;
+  let preview: Record<string, unknown> | string = typeof data === 'string' ? previewText : {
+    ...record,
+    result: resultRecord && 'content' in resultRecord
+      ? { ...resultRecord, content: previewContent }
+      : previewContent,
+  };
+  if (typeof preview !== 'string' && (JSON.stringify(preview)?.length ?? 0) > limit) {
+    const boundedResult = preview.result as Record<string, unknown> | undefined;
+    if (boundedResult && 'details' in boundedResult) {
+      preview = { ...preview, result: { ...boundedResult, details: undefined } };
+    }
+    const trimmedInput = shrinkLongestString(preview.input, 4_000);
+    if (trimmedInput) preview = { ...preview, input: trimmedInput };
+    if ((JSON.stringify(preview)?.length ?? 0) > limit) throw new Error('Tool result exceeds the transport budget');
+  }
+  if ((typeof preview === 'string' ? preview.length : JSON.stringify(preview)?.length ?? 0) > frameLimit) {
+    throw new Error('Tool result preview exceeds the transport frame budget');
+  }
+  const toolCallId = typeof record?.toolCallId === 'string' ? record.toolCallId
+    : typeof record?.toolUseId === 'string' ? record.toolUseId : '';
+  return {
+    data: preview,
+    retained: { token: digestHex(sessionId + '\u0000' + toolCallId + '\u0000' + tokenSeed).slice(0, 16), chars: keptText.length },
+    keptText,
+  };
+}
+
+export function shrinkLongestString(value: unknown, keep: number): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  let key: string | undefined;
+  let text = '';
+  for (const [name, field] of Object.entries(record)) {
+    if (typeof field === 'string' && field.length > text.length) {
+      key = name;
+      text = field;
+    }
+  }
+  if (!key || text.length <= keep) return null;
+  return { ...record, [key]: text.slice(0, keep) };
+}
+
+export const MODEL_REQUEST_RETAINED_PREFIX = '__cindy_retained__:';
+
+export interface ModelRequestRetainedItem {
+  token: string;
+  chars: number;
+  preview: string;
+}
+
+export interface CompactedModelRequest {
+  request: Record<string, unknown>;
+  retained?: ModelRequestRetainedItem[];
+  keptTexts: Map<string, string>;
+}
+
+export function compactModelRequestForPlugin(
+  request: Record<string, unknown>,
+  makeToken: (text: string, disambiguator?: number) => string,
+  limit = 4_194_304,
+): CompactedModelRequest {
+  const compactTrigger = Math.min(limit, 1_048_576);
+  const initialChars = JSON.stringify(request)?.length ?? 0;
+  if (initialChars <= compactTrigger) return { request, keptTexts: new Map() };
+
+  const prefix = '__cindy_retained__:';
+  const passes = [
+    { threshold: 4_000, previewChars: 2_000, totalPreviewBudget: 196_608, targetLimit: compactTrigger },
+    { threshold: 512, previewChars: 256, totalPreviewBudget: 65_536, targetLimit: compactTrigger },
+    { threshold: 256, previewChars: 0, totalPreviewBudget: 0, targetLimit: limit },
+  ];
+
+  for (const pass of passes) {
+    const keptTexts = new Map<string, string>();
+    const retained: ModelRequestRetainedItem[] = [];
+    let previewRemaining = pass.totalPreviewBudget;
+
+    const visit = (node: unknown): unknown => {
+      if (typeof node === 'string') {
+        if (node.length <= pass.threshold) return node;
+        let disambiguator = 0;
+        let token = makeToken(node, disambiguator);
+        while (keptTexts.has(token) && keptTexts.get(token) !== node) {
+          disambiguator += 1;
+          token = makeToken(node, disambiguator);
+        }
+        if (!keptTexts.has(token)) {
+          keptTexts.set(token, node);
+          const take = Math.min(pass.previewChars, previewRemaining);
+          const preview = take > 0 ? node.slice(0, take) : '';
+          previewRemaining = Math.max(0, previewRemaining - preview.length);
+          retained.push({ token, chars: node.length, preview });
+        }
+        return prefix + token;
+      }
+      if (Array.isArray(node)) {
+        const out = new Array(node.length);
+        for (let i = 0; i < node.length; i++) out[i] = visit(node[i]);
+        return out;
+      }
+      if (node && typeof node === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+          out[k] = visit(v);
+        }
+        return out;
+      }
+      return node;
+    };
+
+    const compacted = visit(request) as Record<string, unknown>;
+    const frameChars = JSON.stringify({ request: compacted, retained })?.length ?? 0;
+    if (frameChars <= pass.targetLimit) {
+      return { request: compacted, ...(retained.length ? { retained } : {}), keptTexts };
+    }
+  }
+
+  throw new Error('Model request exceeds the transport budget');
+}
+
+export function rehydrateModelRequestPayload(
+  value: unknown,
+  resolveToken: (token: string) => string | undefined,
+): unknown {
+  const prefix = '__cindy_retained__:';
+  const visit = (node: unknown): unknown => {
+    if (typeof node === 'string') {
+      if (node.length === prefix.length + 16 && node.startsWith(prefix)) {
+        const token = node.slice(prefix.length);
+        if (/^[0-9a-f]{16}$/.test(token)) {
+          const original = resolveToken(token);
+          if (original !== undefined) return original;
+        }
+      }
+      return node;
+    }
+    if (Array.isArray(node)) {
+      let changed = false;
+      const out = new Array(node.length);
+      for (let i = 0; i < node.length; i++) {
+        const next = visit(node[i]);
+        if (next !== node[i]) changed = true;
+        out[i] = next;
+      }
+      return changed ? out : node;
+    }
+    if (node && typeof node === 'object') {
+      let changed = false;
+      const entries = Object.entries(node as Record<string, unknown>);
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of entries) {
+        const next = visit(v);
+        if (next !== v) changed = true;
+        out[k] = next;
+      }
+      return changed ? out : node;
+    }
+    return node;
+  };
+  return visit(value);
+}
+
+export function retainedToolResultText(result: unknown): string {
+  const record = result && typeof result === 'object' && !Array.isArray(result) ? result as Record<string, unknown> : null;
+  const content = record && 'content' in record ? record.content : result;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const texts = content
+      .map(block => block && typeof block === 'object' && typeof (block as { text?: unknown }).text === 'string'
+        ? (block as { text: string }).text : null)
+      .filter((text): text is string => text !== null);
+    if (texts.length > 0) return texts.join('\n');
+  }
+  try { return JSON.stringify(content) ?? ''; } catch { return ''; }
+}
+
+export function assertToolLifecycleVerdict(
+  event: ToolLifecycleEvent,
+  verdict: ToolLifecycleVerdict,
+  context: { result?: unknown; bodyReplaced?: boolean } = {},
+): void {
   if (event.phase === 'call' && 'result' in verdict || event.phase === 'result' && ('input' in verdict || verdict.decision === 'ask')) {
     throw new Error('Tool hook action is unavailable in this phase');
   }
@@ -59,10 +310,22 @@ export function assertToolLifecycleVerdict(event: ToolLifecycleEvent, verdict: T
     throw new Error('Pi tool hooks do not support ask or additionalContext');
   }
   if (event.engine === 'claude-code' && event.isError && 'result' in verdict) throw new Error('Claude PostToolUseFailure cannot replace a result');
-  if (event.engine === 'pi' && 'result' in verdict) {
+  if ('result' in verdict && !canRewriteToolResult(event.engine)) {
+    throw new Error(`${event.engine} cannot replace a tool result`);
+  }
+  if (event.engine === 'claude-code' && 'result' in verdict) {
+    const replaced = verdict.result;
+    if (!replaced || typeof replaced !== 'object' || Array.isArray(replaced)) {
+      throw new Error('Claude plugin hooks replace a tool result with the native tool output object');
+    }
+  }
+  if ('result' in verdict && event.engine !== 'claude-code') {
     const result = verdict.result as Record<string, unknown> | null;
     if (!result || typeof result !== 'object' || Array.isArray(result)
       || result.content !== undefined && !Array.isArray(result.content)
       || result.isError !== undefined && typeof result.isError !== 'boolean') throw new Error('Invalid Pi tool_result replacement');
+    if (event.retained && result.content === undefined && context.bodyReplaced !== true) {
+      throw new Error('Previewed tool result was rewritten without content');
+    }
   }
 }

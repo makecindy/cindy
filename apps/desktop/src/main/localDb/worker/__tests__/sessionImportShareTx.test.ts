@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { tx } from '../opHandlers/tx.js';
 
-/** 覆盖 session.importShare 用到的最小表结构(列名与真实 schema 对齐)。 */
 function createTables(db: Database.Database): void {
   db.exec(`
     CREATE TABLE sessions (
@@ -202,7 +201,6 @@ describe('tx session.importShare', () => {
 
   it('mid-batch invalid row → zero writes (transaction rollback)', () => {
     const args = validArgs();
-    // 第二条消息缺 content(类型错) → 事务体校验抛错
     (args.args.messages[1] as Record<string, unknown>).content = 42;
     expect(() => tx(db, args)).toThrow();
     expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });

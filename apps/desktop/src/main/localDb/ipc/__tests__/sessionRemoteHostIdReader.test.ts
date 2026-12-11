@@ -1,9 +1,3 @@
-/**
- * createSessionRemoteHostIdReader 的缓存语义:
- * 查询成功(含行不存在)缓存;DB 异常返回 null 但不缓存——瞬时 DB 失败
- * 不得永久关闭该 session 的 remote ensure 兜底。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -90,12 +84,10 @@ describe('createSessionRemoteHostIdReader', () => {
     h.failNext.value = true;
     await expect(read('s1')).resolves.toBeNull();
 
-    // 瞬时失败后第二次调用必须重新查库,拿到真实 remoteHostId。
     h.row = { remoteHostId: 'host-1' };
     await expect(read('s1')).resolves.toBe('host-1');
     expect(h.selectCalls.count).toBe(1);
 
-    // 成功后才进缓存。
     await expect(read('s1')).resolves.toBe('host-1');
     expect(h.selectCalls.count).toBe(1);
   });

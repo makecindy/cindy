@@ -38,7 +38,6 @@ async function loadGroupHistoryImage(
   assertCurrent();
   if (args.ref.fileId.startsWith('cindy-media://')) {
     const resolved = ports.resolveSafe(args.ref.fileId);
-    // Physical blobs are shared; only the captured account's ledger authorizes access.
     const info = await getBlobInfo(resolved.hash, snapshot.client.drizzle);
     assertCurrent();
     if (!info || !/^image\/(png|jpeg|gif|webp)$/.test(resolved.mimeType)) return null;
@@ -59,7 +58,6 @@ async function loadGroupHistoryImage(
       throw error;
     }
   }
-  // Cache lookup uses the captured account DB; key includes bot, topic and message identity.
   const cacheKey =
     'telegram-history:' +
     createHash('sha256')
@@ -84,7 +82,6 @@ async function loadGroupHistoryImage(
     } catch (error) {
       assertCurrent();
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      // Reclamation can delete the blob after the cache existence check.
     }
   }
   const bytes =
@@ -114,7 +111,6 @@ async function loadGroupHistoryImage(
   return { absPath: stored.absPath, mimeType, ...(needBytes ? { bytes } : {}) };
 }
 
-/** Resolve an authorized group history image to a cached local cindy-media blob file path. */
 export async function resolveGroupHistoryImageFile(
   ports: GroupHistoryImagePorts,
   args: GroupHistoryImageReadArgs,

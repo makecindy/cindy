@@ -1,14 +1,3 @@
-/**
- * git-review device-op 单测:device-link 远程审查(只读)的被控端执行层。
- * 覆盖——
- *   1. op 白名单:未知 op 与写 op(stage / commit / push / open-file)确定性拒绝,
- *      不进 dispatch(只读契约是安全边界,必须有回归)
- *   2. 只读 op 路由:payload 经真实 parse* 校验后到达对应 readReview*;
- *      非法 pathspec 被 parseFileDiffPayload 拦下([INVALID_PARAMS] 原样上抛)
- *   3. 响应编码:小结果明文;大可压缩结果 gzip(resultGz 回读一致);
- *      gzip 后仍超预算 → 结构化 OVERSIZE(不裸炸帧限)
- */
-
 import { randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
@@ -161,7 +150,7 @@ describe('git-review device-op', () => {
   });
 
   it('gzips large compressible results and round-trips through resultGz', async () => {
-    const result = { diff: 'context line\n'.repeat(300_000) }; // ~3.9MB JSON,高度可压缩
+    const result = { diff: 'context line\n'.repeat(300_000) };
     readReviewDataMock.mockResolvedValue(result);
     const res = await handleRemoteOp({ op: 'get', payload: { sessionId: 's1' } });
     expect(res.ok).toBe(true);
@@ -172,7 +161,6 @@ describe('git-review device-op', () => {
   });
 
   it('returns structured OVERSIZE when even gzip cannot fit the frame budget', async () => {
-    // 随机字节的 base64 不可压缩:gzip 后仍远超预算 → OVERSIZE。
     readReviewDataMock.mockResolvedValue({ blob: randomBytes(2_500_000).toString('base64') });
     expect(await handleRemoteOp({ op: 'get', payload: { sessionId: 's1' } })).toEqual({ ok: false, code: 'OVERSIZE' });
   });

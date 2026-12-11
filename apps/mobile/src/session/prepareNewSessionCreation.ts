@@ -1,10 +1,9 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { MobileAuthOwnerGeneration } from "@/auth/authOwnerGeneration";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
-import { formatRemoteError } from "@/device-link/remoteStatus";
 import type { MobileSessionRuntimeOptions } from "./agentCapabilities";
 import { needsHostCreation, type DurableOutboxRecord } from "./durableOutbox";
-import type { MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
+import { incomingShareSlotOrder, type PreparedOutboxAttachment, type MobileLocalAttachmentUploadCandidate } from "./mobileLocalAttachmentUpload";
 import {
   getCurrentMobileOutboxRecords,
   mobileDurableOutbox,
@@ -12,6 +11,7 @@ import {
 } from "./mobileDurableOutbox";
 import { outboxCreationRetryIdentity } from "./cancelledCreationDraft";
 import { buildOutboxItem, createOutboxClientId } from "./sessionOutbox";
+import type { MobileSessionReference } from "./sessionReferences";
 import {
   createNewSessionId,
   holdNewSessionCreationDraft,
@@ -31,11 +31,11 @@ import {
   buildWorktreeCreateRequest,
   parseWorktreeCreateResult,
   formatWorktreeCreateFailure,
+  isMissingRemoteSessionRow,
 } from "./newSessionWorktree";
 import type { WorktreeCreateIntentSnapshot } from "./useNewSessionWorktreeSync";
 import type { RemoteSerializedAttachment, RemoteSession } from "./types";
 
-/** Production services are replaceable at the persistence/transport boundary in unit tests. */
 export const newSessionCreationPreparationServices = {
   getCurrentMobileOutboxRecords,
   mobileDurableOutbox,
@@ -53,7 +53,6 @@ export const newSessionCreationPreparationServices = {
   registerPendingPrecreatedWorktree,
   buildWorktreeCreateRequest,
   parseWorktreeCreateResult,
-  formatRemoteError,
   formatWorktreeCreateFailure,
 };
 export type NewSessionCreationPreparationServices =
@@ -61,6 +60,7 @@ export type NewSessionCreationPreparationServices =
 
 export interface NewSessionCreationPreparationInput {
   effectiveDraft: NewSessionDraft;
+  sessionRefs?: readonly MobileSessionReference[];
   outboxRecoveryRef: RefObject<DurableOutboxRecord | null>;
   selectedDeviceId: string;
   selectedDeviceName: string;
@@ -68,6 +68,7 @@ export interface NewSessionCreationPreparationInput {
   worktreeAccountId: string;
   creatingWorktree: boolean;
   allowDialogueRecovery?: boolean;
+  requiresModelRouteResolution?: boolean;
   worktreeIntent: WorktreeCreateIntentSnapshot;
   isCurrentOwner: () => boolean;
   ensureDeviceAlive: () => boolean;
@@ -80,12 +81,16 @@ export interface NewSessionCreationPreparationInput {
   planModeDraftOn: boolean;
   sendAttachments: RemoteSerializedAttachment[];
   attachmentPreviews: Record<string, string>;
+  pendingSources?: readonly PreparedOutboxAttachment[];
+  attachmentOrder?: readonly number[];
+  attachmentEntry?: { sessionId: string; clientId: string; startedAt: number };
   getUploadedSource: (
     id: string,
   ) => MobileLocalAttachmentUploadCandidate | undefined;
   releaseUploadedSources: (ids: string[]) => void;
   maker: {
     getSession: (sessionId: string) => Promise<RemoteSession | null>;
+    confirmMissingCreationSession?: MobileMakerTransport["confirmMissingCreationSession"];
     worktree: Pick<
       MobileMakerTransport["worktree"],
       "suggestName" | "create" | "discardPrecreated"
@@ -99,61 +104,17 @@ export interface NewSessionCreationPreparationInput {
   onHoldPrecreatedRegistration: (release: () => void) => void;
 }
 
-/**
- * Save the current form and its attachment bytes before any remote worktree effect.
- * The caller retains both existing leases until handoff or its finally block.
- */
-export async function prepareNewSessionCreation(
+export async function reserveNewSessionCreation(
   input: NewSessionCreationPreparationInput,
   services: NewSessionCreationPreparationServices = newSessionCreationPreparationServices,
 ) {
-  let {
-    effectiveDraft,
-    outboxRecoveryRef,
-    selectedDeviceId,
-    selectedDeviceName,
-    authOwnerAtCreate,
-    worktreeAccountId,
-    creatingWorktree,
-    worktreeIntent,
-    isCurrentOwner,
-    ensureDeviceAlive,
-    isWorktreeCreateIntentCurrent,
-    runtimeOptions,
-    prePlanPermissionModeRef,
-    planModeCapability,
-    planModeDraftOn,
-    sendAttachments,
-    attachmentPreviews,
-    getUploadedSource,
-    releaseUploadedSources,
-    maker,
-    t,
-    setError,
-    setDraft,
-    resolveWorktreeCreateErrorKey,
-  } = input;
-  const {
-    getCurrentMobileOutboxRecords,
-    mobileDurableOutbox,
-    retractSubmittedDialogueCreation,
-    outboxCreationRetryIdentity,
-    buildOutboxItem,
-    createNewSessionId,
-    createOutboxClientId,
-    holdNewSessionCreationDraft,
-    holdPrecreatedWorktreeRegistration,
-    persistNewSessionCreationDraft,
-    compensatePrecreatedWorktree,
-    parseDiscardPrecreatedAck,
-    forgetPendingPrecreatedWorktree,
-    registerPendingPrecreatedWorktree,
-    buildWorktreeCreateRequest,
-    parseWorktreeCreateResult,
-    formatRemoteError,
-    formatWorktreeCreateFailure,
-  } = services;
-  let releasePrecreatedRegistration: (() => void) | null = null;
+  const { effectiveDraft, outboxRecoveryRef, selectedDeviceId, selectedDeviceName, authOwnerAtCreate,
+    creatingWorktree, isCurrentOwner, ensureDeviceAlive, runtimeOptions, prePlanPermissionModeRef,
+    planModeCapability, planModeDraftOn, sendAttachments, attachmentPreviews, pendingSources = [],
+    getUploadedSource, releaseUploadedSources, maker, t, setDraft } = input;
+  const { getCurrentMobileOutboxRecords, mobileDurableOutbox, retractSubmittedDialogueCreation,
+    outboxCreationRetryIdentity, buildOutboxItem, createNewSessionId, createOutboxClientId,
+    holdNewSessionCreationDraft, persistNewSessionCreationDraft } = services;
   const previousRecovery = outboxRecoveryRef.current;
   const recovering = previousRecovery
     ? getCurrentMobileOutboxRecords().find(
@@ -173,8 +134,6 @@ export async function prepareNewSessionCreation(
     effectiveDraft.workingDir === previousRecovery.creation.draft.workingDir &&
     effectiveDraft.workingDir !== recovering.creation.draft.workingDir
   ) {
-    // Eligibility and branch preference belong to the old directory. Let the
-    // form probe the restored target before accepting another submission.
     outboxRecoveryRef.current = recovering;
     setDraft((current) => ({
       ...current,
@@ -182,34 +141,49 @@ export async function prepareNewSessionCreation(
     }));
     return;
   }
+  if (recovering?.creation?.cancelled && input.attachmentEntry?.sessionId === recovering.item.sessionId) {
+    throw new Error(t("session.new.worktreeCleanupPending"));
+  }
   const recoveryIdentity = recovering
-    ? outboxCreationRetryIdentity(recovering, createNewSessionId)
+    ? outboxCreationRetryIdentity(recovering, () => input.attachmentEntry?.sessionId ?? createNewSessionId())
     : null;
-  const sessionId = recoveryIdentity?.sessionId ?? createNewSessionId();
+  const sessionId = recoveryIdentity?.sessionId ?? input.attachmentEntry?.sessionId ?? createNewSessionId();
   if (recovering) {
-    // Editing creation parameters is allowed only after the original task is proven absent.
-    let found = false;
+    let found: RemoteSession | null;
     try {
-      found = !!(await maker.getSession(recovering.item.sessionId));
+      found = await maker.getSession(recovering.item.sessionId);
     } catch (error) {
-      if (!formatRemoteError(error).includes("NOT_FOUND")) throw error;
+      if (!isMissingRemoteSessionRow(error)
+        && !await maker.confirmMissingCreationSession?.(recovering.item.sessionId, error)) throw error;
+      found = null;
     }
-    if (!isCurrentOwner()) return;
-    if (found) {
+    if (!isCurrentOwner() || !ensureDeviceAlive()) return;
+    const deletedOriginalReplaced = Boolean(
+      found
+      && found.id === recovering.item.sessionId
+      && found.status === "deleted"
+      && recovering.creation?.cancelled
+      && sessionId !== recovering.item.sessionId,
+    );
+    if (found && !deletedOriginalReplaced) {
+      if (found.id !== recovering.item.sessionId || found.status !== "active") {
+        throw new Error(t("session.screen.firstMessageNotSent"));
+      }
       const latest = getCurrentMobileOutboxRecords().find(
-        (r) =>
-          r.item.clientId === recovering.item.clientId &&
-          r.item.sessionId === recovering.item.sessionId,
+        (r) => r.deviceId === recovering.deviceId
+          && r.item.clientId === recovering.item.clientId
+          && r.item.sessionId === recovering.item.sessionId,
       );
-      if (latest && !latest.prepared)
+      if (latest === recovering && latest.creation && !latest.prepared && !latest.creation.cancelled)
         await mobileDurableOutbox.update(latest, {
           suspended: false,
           state: "queued",
+          error: undefined,
+          creation: { ...latest.creation, editReady: undefined },
         });
       throw new Error(t("session.outbox.taskAlreadyCreated"));
     }
   }
-  const agentKindSnapshot = effectiveDraft.agentKind;
   const deviceIdSnapshot = selectedDeviceId;
   const legacyPlanRestore =
     effectiveDraft.permissionMode === "plan"
@@ -225,12 +199,13 @@ export async function prepareNewSessionCreation(
   if (!isCurrentOwner()) return;
   input.onHoldDurableCreation(holdNewSessionCreationDraft(sessionId));
   const firstMessageClientId =
-    recovering?.item.clientId ?? createOutboxClientId();
+    recovering?.item.clientId ?? input.attachmentEntry?.clientId ?? createOutboxClientId();
   const useDurableCreation = legacyPlanRestore === null;
   if (recovering && !useDurableCreation)
     throw new Error(t("session.outbox.legacyPlanRecovery"));
   let persistSubmittedDialogue: ((draft: NewSessionDraft) => Promise<boolean>) | undefined;
   if (useDurableCreation) {
+    const keepEditable = !!(recovering || input.attachmentEntry || input.requiresModelRouteResolution || effectiveDraft.modelGroup);
     const firstRecord: DurableOutboxRecord = {
       version: 1,
       accountId: authOwnerAtCreate.accountKey,
@@ -238,16 +213,14 @@ export async function prepareNewSessionCreation(
       ...(recoveryIdentity
         ? { storageSessionId: recoveryIdentity.storageSessionId }
         : {}),
-      createdAt: recovering?.createdAt ?? Date.now(),
-      state: recovering ? "failed" : "queued",
-      suspended: !!recovering || creatingWorktree,
+      createdAt: recovering?.createdAt ?? input.attachmentEntry?.startedAt ?? Date.now(),
+      state: keepEditable ? "failed" : "queued",
+      suspended: keepEditable || creatingWorktree,
       uploads: [],
       creation: {
         draft: effectiveDraft,
         deviceName: selectedDeviceName,
-        // Replacing a restored draft does not hand it to the background pipeline.
-        // Keep its recovery intent durable until the creation pipeline takes over.
-        ...(recovering ? { editReady: true } : {}),
+        ...(keepEditable ? { editReady: true } : {}),
         ...(creatingWorktree
           ? { originalWorkingDir: effectiveDraft.workingDir }
           : {}),
@@ -258,16 +231,24 @@ export async function prepareNewSessionCreation(
         clientId: firstMessageClientId,
         sessionId,
         text: effectiveDraft.firstMessage,
+        sessionRefs: input.sessionRefs,
         quotesEncoded: false,
         agentReferences: [],
         pastedTextRanges: [],
         slashCommandRanges: [],
         permissionModeAtSend: effectiveDraft.permissionMode,
+        ...(effectiveDraft.voiceDictation === true ? { voiceDictation: true } : {}),
         readyAttachments: sendAttachments,
         readyPreviews: sendAttachments.map(
           (a) => attachmentPreviews[a.id] ?? null,
         ),
-        claimedUploads: [],
+        attachmentOrder: input.attachmentOrder ?? incomingShareSlotOrder([
+          ...sendAttachments.map(a => getUploadedSource(a.id)?.incomingShareOrder),
+          ...pendingSources.map(({ source }) => source.incomingShareOrder),
+        ]),
+        claimedUploads: pendingSources.map(({ localId, source }) => ({
+          localId, kind: source.kind, previewUri: source.uri, name: source.name, failed: false,
+        })),
       }),
     };
     const save = async (record: DurableOutboxRecord) => {
@@ -275,11 +256,11 @@ export async function prepareNewSessionCreation(
         record,
         recovering,
         getUploadedSource,
+        pendingSources,
         isCurrent: () => isCurrentOwner() && ensureDeviceAlive(),
       });
       if (!saved) return false;
       if (!isCurrentOwner() || !ensureDeviceAlive()) {
-        // An aborted submission must not leave an unhanded-off host-creation intent behind.
         if (needsHostCreation(saved)) {
           await retractSubmittedDialogueCreation(
             {
@@ -299,12 +280,14 @@ export async function prepareNewSessionCreation(
     };
     if (
       input.allowDialogueRecovery &&
+      !input.requiresModelRouteResolution &&
       !recovering &&
       !creatingWorktree &&
       effectiveDraft.workspaceKind === "dialogue" &&
       !effectiveDraft.agentDeviceId &&
       !effectiveDraft.pluginEngine &&
-      sendAttachments.length === 0
+      !effectiveDraft.modelGroup &&
+      !input.attachmentEntry && !pendingSources.length && sendAttachments.length === 0
     ) {
       persistSubmittedDialogue = (draft) =>
         save({
@@ -313,6 +296,25 @@ export async function prepareNewSessionCreation(
         });
     } else if (!(await save(firstRecord))) return;
   }
+  return { sessionId, firstMessageClientId, deviceIdSnapshot, legacyPlanRestore,
+    useDurableCreation, persistSubmittedDialogue };
+}
+
+export async function prepareNewSessionCreation(
+  input: NewSessionCreationPreparationInput,
+  services: NewSessionCreationPreparationServices = newSessionCreationPreparationServices,
+  reserved?: NonNullable<Awaited<ReturnType<typeof reserveNewSessionCreation>>>,
+) {
+  const reservation = reserved ?? await reserveNewSessionCreation(input, services);
+  if (!reservation) return;
+  const { sessionId, useDurableCreation } = reservation;
+  const { outboxRecoveryRef, selectedDeviceId, worktreeAccountId, worktreeIntent,
+    isCurrentOwner, ensureDeviceAlive, isWorktreeCreateIntentCurrent, maker, setError, t, resolveWorktreeCreateErrorKey } = input;
+  const { holdPrecreatedWorktreeRegistration, compensatePrecreatedWorktree, parseDiscardPrecreatedAck,
+    forgetPendingPrecreatedWorktree, registerPendingPrecreatedWorktree, buildWorktreeCreateRequest,
+    parseWorktreeCreateResult, formatWorktreeCreateFailure, createNewSessionId, mobileDurableOutbox } = services;
+  let { effectiveDraft } = input;
+  let releasePrecreatedRegistration: (() => void) | null = null;
   let precreatedWorktree:
     | {
         path: string;
@@ -321,10 +323,6 @@ export async function prepareNewSessionCreation(
         createdAt?: number;
       }
     | undefined;
-  // ㉙ 设备切换中止助手(独立 review P1-2/P1-3):检测到设备已切换 → 已产生远端
-  // 副作用(precreated)走 compensatePrecreatedWorktree——**先 discardPrecreated
-  // 获严格 ACK 才 forget**(forget 删唯一账本,未 discard 就删 = 永久孤儿),
-  // ACK 失败/未知保留 ledger 交 recovery;返回 true 供调用方 return。
   const abortIfDeviceSwitched = async (): Promise<boolean> => {
     if (ensureDeviceAlive()) return false;
     if (precreatedWorktree) {
@@ -351,18 +349,12 @@ export async function prepareNewSessionCreation(
     }
     return true;
   };
-  // —— worktree 两步流第一步(对齐桌面远程流程 NewMakerDraftRoute:远程没有改已建
-  // 会话 workingDir 的通道,顺序反过来 —— 先同步等工作端建好 worktree 拿路径,再以
-  // 该路径 + 同一预生成 sessionId 走乐观管线)。worktree:create 对同 sessionId 重跑
-  // 不幂等,不能放进管线的重试面 —— 失败(业务 {ok:false} / invoke 抛错)一律留在
-  // 表单展示错误,不建会话(草稿原地保留,与桌面远程失败语义一致)。
   if (
     worktreeIntent.applicable &&
     worktreeIntent.enabled &&
     worktreeIntent.eligibility.status === "eligible"
   ) {
     try {
-      // suggest-name 失败不阻断:走 auto- 兜底名(对齐桌面 :1316)。
       if (!isCurrentOwner()) return;
       let suggested: string | null = null;
       try {
@@ -383,9 +375,6 @@ export async function prepareNewSessionCreation(
       releasePrecreatedRegistration =
         holdPrecreatedWorktreeRegistration(sessionId);
       input.onHoldPrecreatedRegistration(releasePrecreatedRegistration);
-      // reservation 必须先于远端副作用持久化。首次写盘失败时绝不调用
-      // worktree:create；volatile 镜像只负责阻止本进程继续制造第二个孤儿，
-      // 不能冒充跨进程保证。
       const reservationRecorded = await registerPendingPrecreatedWorktree(
         worktreeAccountId,
         {
@@ -397,8 +386,6 @@ export async function prepareNewSessionCreation(
         },
       );
       if (!isCurrentOwner()) return;
-      // ㉙ 写盘 reservation 后切设备 → 清掉这份 obligation(reserved 无远端
-      // 目录,不产生孤儿,但会阻塞同设备下次创建的 recovery 直到被回收)。
       if (!ensureDeviceAlive()) {
         await forgetPendingPrecreatedWorktree(worktreeAccountId, {
           sessionId,
@@ -453,11 +440,7 @@ export async function prepareNewSessionCreation(
         originalWorkingDir: effectiveDraft.workingDir,
         createdAt,
       };
-      // ㉙ 远端目录已产生 → 切设备必须走 ledger 补偿(forget + 释放内存持有,
-      // 远端目录留给下次 recovery 对账回收)。
       if (await abortIfDeviceSwitched()) return;
-      // 回包后尽力把 path 补到账本；即使这次更新失败，首次已确认落盘的
-      // recoveryKey reservation 仍足够让重启后的进程从被控端解析真实路径。
       await registerPendingPrecreatedWorktree(worktreeAccountId, {
         sessionId,
         deviceId: selectedDeviceId,
@@ -471,8 +454,6 @@ export async function prepareNewSessionCreation(
       effectiveDraft = { ...effectiveDraft, workingDir: resp.meta.path };
     } catch {
       if (!isCurrentOwner()) return;
-      // invoke 抛错时无法判断工作端是否已经完成创建；保留 reservation，
-      // 交给当前进程重连或下次冷启动按 recoveryKey 精确对账。
       setError(t("session.new.worktreeCleanupPending"));
       return;
     }
@@ -488,16 +469,5 @@ export async function prepareNewSessionCreation(
     outboxRecoveryRef.current = updated;
     if (!isCurrentOwner() || !ensureDeviceAlive()) return;
   }
-  return {
-    effectiveDraft,
-    sessionId,
-    agentKindSnapshot,
-    deviceIdSnapshot,
-    firstMessageClientId,
-    legacyPlanRestore,
-    useDurableCreation,
-    persistSubmittedDialogue,
-    precreatedWorktree,
-    abortIfDeviceSwitched,
-  };
+  return { ...reservation, effectiveDraft, precreatedWorktree, abortIfDeviceSwitched };
 }

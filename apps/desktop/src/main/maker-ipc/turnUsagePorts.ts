@@ -1,23 +1,10 @@
 import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
-/**
- * The functions the turn usage recorders' cores (sessionClaudeTurnUsageCore.ts,
- * sessionCodexTurnUsageCore.ts, sessionPiTurnUsageCore.ts, turnUsageContextCore.ts,
- * piUsageReceiptsCore.ts) take from the process they run in. Electron-free, so the Node Host
- * loads the same recorders and binds its own: its prices, its subscription accounts, its
- * per-task message writes, and empty quota refreshes.
- *
- * Each port has the name and the signature of the import it replaces, so the cores' code is the
- * desktop's unchanged. On the desktop each wrapper (sessionClaudeTurnUsage.ts,
- * sessionCodexTurnUsage.ts, sessionPiTurnUsage.ts, turnUsageContext.ts, piUsageReceipts.ts) binds the
- * ports its own core uses, from the imports the module had before, so its import graph is the one it
- * had. A port called before it is bound throws. The pure helpers that came through the same imports are ports too, so the desktop keeps
- * the very functions it imported (and a test that replaces a module replaces them as before).
- */
 type DesktopAuthAdapters = typeof import('../maker-host/auth-adapters.js');
 type DesktopCodexAccountAuth = typeof import('../maker-host/codex-account-auth.desktop.js');
 type DesktopCodexProxyHost = typeof import('../maker-host/codex-proxy-host.desktop.js');
 type DesktopClaudeAccountUsage = typeof import('../usage/claudeAccountUsage.js');
 type DesktopProviderAccountUsage = typeof import('../maker-host/provider-account-usage.js');
+type DesktopSubscriptionCapacity = typeof import('../usage/subscriptionCapacityRuntime.js');
 type DesktopUsageRefresh = typeof import('./usage.js');
 type DesktopSchedule = typeof import('./schedule.js');
 type DesktopModelPricing = typeof import('../usage/modelPricing.js');
@@ -45,6 +32,7 @@ export interface TurnUsagePorts {
   triggerCodexAccountUsageRefresh: DesktopUsageRefresh['triggerCodexAccountUsageRefresh'];
   triggerXaiSubscriptionUsageRefresh: DesktopUsageRefresh['triggerXaiSubscriptionUsageRefresh'];
   recordProviderAccountActivity: DesktopProviderAccountUsage['recordProviderAccountActivity'];
+  recordSubscriptionCapacityTurn: DesktopSubscriptionCapacity['recordSubscriptionCapacityTurn'];
   rebroadcastTodaySpend: UsageBroadcasterCore['rebroadcastTodaySpend'];
   recordModelTurnUsage: UsageBroadcasterCore['recordModelTurnUsage'];
   recordTurnSpend: UsageBroadcasterCore['recordTurnSpend'];
@@ -58,7 +46,6 @@ export interface TurnUsagePorts {
 
 let ports: Partial<TurnUsagePorts> = {};
 
-/** Bind some of the ports (each desktop wrapper binds the ones its core uses). */
 export function bindTurnUsagePorts(next: Partial<TurnUsagePorts>): void {
   ports = { ...ports, ...next };
 }
@@ -90,6 +77,7 @@ export const triggerClaudeSubscriptionUsageRefresh = port('triggerClaudeSubscrip
 export const triggerCodexAccountUsageRefresh = port('triggerCodexAccountUsageRefresh', () => undefined);
 export const triggerXaiSubscriptionUsageRefresh = port('triggerXaiSubscriptionUsageRefresh', () => undefined);
 export const recordProviderAccountActivity = port('recordProviderAccountActivity', () => undefined);
+export const recordSubscriptionCapacityTurn = port('recordSubscriptionCapacityTurn', () => false);
 export const rebroadcastTodaySpend = port('rebroadcastTodaySpend', () => Promise.resolve());
 export const recordModelTurnUsage = port('recordModelTurnUsage', () => Promise.resolve());
 export const recordTurnSpend = port('recordTurnSpend', () => Promise.resolve());

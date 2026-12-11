@@ -79,11 +79,13 @@ describe('reconcileMineRegistry', () => {
         authorId: 'team-new',
         origin: 'published',
       }),
+      { strict: true },
     );
     expect(registryService.updateInstall).not.toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
       expect.objectContaining({ version: expect.anything() }),
+      { strict: true },
     );
   });
 
@@ -110,6 +112,7 @@ describe('reconcileMineRegistry', () => {
         folderHash: 'server-folder-hash',
         origin: 'published',
       }),
+      { strict: true },
     );
     expect(computeFolderHash).not.toHaveBeenCalled();
   });
@@ -136,6 +139,7 @@ describe('reconcileMineRegistry', () => {
         folderHash: 'current-folder-hash',
         origin: 'published',
       }),
+      { strict: true },
     );
   });
 });

@@ -1,10 +1,5 @@
 import assert from 'node:assert/strict';
 
-// PR #8799: a persistent copy button must not cover the first line. Existing
-// Markdown fixtures do not exercise code-block layout. This UI/e2e fixture uses
-// real MarkdownRenderer text rectangles (including highlighted spans), since
-// jsdom cannot observe overlap. A single long plain-text line is the minimum
-// failing input; short and highlighted blocks protect the adjacent render paths.
 const longLine = 'const message = "' + 'readable_code_'.repeat(12) + '";';
 const multiline = longLine + '\n  console.log(message);\n\n// 保留缩进和换行';
 

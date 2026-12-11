@@ -1,18 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：effectiveModelGroupsConfig(设置页、选择器、伙伴、接替读到的那份配置)——哪些供应商自动合成一条
- *   供应商路由、每个模型由哪些成员提供；再把展开出来的路由交给 pickModelGroupCandidate 与 computeModelGroupSwitchOffer，
- *   看开任务选谁、出问题时换到谁并带着什么思考深度。
- * - 规则依据：2026-11-24 用户裁决「按供应商聚合」(shared/modelGroups.ts 的 ModelGroupSourceRoute)；
- *   docs/product-rules/model-groups.md §4.5「出问题时自动换来源」对每条路由生效。
- * - 现有覆盖缺口：pick.test.ts、switchOffer.test.ts 只用手写的按模型路由；供应商路由的合成与展开没有测试，
- *   展开出来的路由能不能被接替认出来也没有。
- * - 最小失败输入：同一家只连了一个供应商却合成了路由；转接多家的付费入口被自动合进去；组织下发的连接把模型写成
- *   「byok-连接名/模型」、转接入口写成「厂商/模型」时与订阅里的同一个模型对不上；隐藏、改选法、关掉自动换来源没有落到展开出来的路由上；
- *   接替时把思考深度退回默认档；一家只剩一个连接后，已绑定这条路由的任务找不到路由、接不上剩下的那个。
- * - tier：unit，纯函数与注入依赖，不读文件、不启动 Electron。
- * - 实测耗时：单独运行约 1 秒（pnpm exec vitest run src/main/model-groups/__tests__/sourceRoutes.test.ts）。
- */
 import { describe, expect, it } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
@@ -25,8 +10,10 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import { pickModelGroupCandidate } from '../pick.js';
+import { createModelGroupResolver } from '../resolver.js';
 import { effectiveModelGroupsConfig } from '../sourceRoutes.js';
 import { computeModelGroupSwitchOffer } from '../switchOffer.js';
+import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
 const view = (id: string, name: string, agent: string, modelIds: string[], extra: Record<string, unknown> = {}) => ({
   id, name, source: 'builtin', agents: [agent], auth: { method: 'api-key' }, connected: true, routing: { [agent]: {} },
@@ -37,10 +24,8 @@ const view = (id: string, name: string, agent: string, modelIds: string[], extra
   ...extra,
 }) as unknown as ProviderView;
 
-// 订阅(内置 OpenAI)、组织下发的同一家连接、转接多家的付费入口、另一家。
 const SUBSCRIPTION = view('openai', 'OpenAI', 'codex', ['gpt-6-luna', 'gpt-5.5']);
 const ORGANIZATION = view('byok-1', 'OpenAI-Codex', 'codex', ['byok-codex/gpt-6-luna'], { source: 'organization', logoKind: 'openai-spectrum' });
-// 转接入口把模型写成「厂商/模型」。
 const GATEWAY = view('xd', 'Cindy AI', 'codex', ['openai/gpt-6-luna'], { logoKind: 'xd' });
 const OTHER = view('anthropic', 'Anthropic', 'claude-code', ['claude-opus-5']);
 const AGENTS = ['claude-code', 'codex', 'pi'];
@@ -51,14 +36,10 @@ const childrenOf = (config: ModelGroupsConfig, parentId: string) => config.route
 const sources = (candidates: readonly ModelGroupCandidate[]) => candidates.map((item) => `${item.providerId}:${item.model}`);
 
 describe('provider routes', () => {
-  // 2026-11-25 用户反馈：自动合好的路由选了「按顺序」「按权重」，却没有地方调先后和权重。成员是谁仍自动定，
-  // 用户排的先后、填的权重、暂停的成员单独存，合成时按它来，并带进每个模型展开出的路由。
-  // 失效后果：调了不生效，或调过之后新连上的成员不见了。最小输入：同一家两个连接，存的顺序与连接顺序相反。
   it('keeps the order, weight and pause the user set on an automatic route, and still adds new members', () => {
     const config = effective({ routes: [], autoStrategy: { 'auto:openai': 'weighted' },
       autoSources: { 'auto:openai': [{ providerId: 'byok-1', weight: 5 }, { providerId: 'gone' }] } },
     [GATEWAY, SUBSCRIPTION, ORGANIZATION, OTHER]);
-    // 存的顺序在前(已经不在的那个不出现)，没排过的成员跟在后面。
     expect(config.sourceRoutes?.[0].sources).toEqual([{ providerId: 'byok-1', weight: 5 }, { providerId: 'openai' }]);
     const shared = childrenOf(config, 'auto:openai').find((route) => route.candidates.length === 2)!;
     expect(shared.candidates.map((candidate) => [candidate.providerId, candidate.weight ?? 1])).toEqual([['byok-1', 5], ['openai', 1]]);
@@ -67,8 +48,6 @@ describe('provider routes', () => {
     expect(childrenOf(paused, 'auto:openai').every((route) => route.candidates.filter((candidate) => candidate.providerId === 'openai').every((candidate) => candidate.off === true))).toBe(true);
   });
 
-  // 2026-11-26 用户要求补齐：合并整个供应商的路由也能加例外(时段改走、带图只用能看图的来源)，对它展开出的每个模型都生效。
-  // 失效后果：例外存了但选路时不看，或目标路由删掉后还指着它。最小输入：一条自己建的、一条自动合成的，各带一条时段例外。
   it('carries the exceptions of a provider route into every model it expands into, and drops them with their target', () => {
     const night = { when: { type: 'hours' as const, from: 22, to: 6 }, use: { type: 'route' as const, routeId: 'cheap' } };
     const cheap = { id: 'cheap', name: 'Cheap', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'xd', model: 'openai/gpt-6-luna' }] };
@@ -80,7 +59,6 @@ describe('provider routes', () => {
     const config = effective(stored, [GATEWAY, SUBSCRIPTION, ORGANIZATION]);
     expect(childrenOf(config, 'mine').every((route) => JSON.stringify(route.exceptions) === JSON.stringify([night]))).toBe(true);
     expect(childrenOf(config, 'auto:openai').every((route) => route.exceptions?.length === 2)).toBe(true);
-    // 目标路由删掉：两处的时段例外都去掉，图片例外留着。
     const pruned = normalizeModelGroupsConfig({ ...stored, routes: [] });
     expect(pruned.sourceRoutes?.[0].exceptions).toBeUndefined();
     expect(pruned.autoExceptions).toEqual({ 'auto:openai': [{ when: { type: 'image' }, use: 'vision' }] });
@@ -89,23 +67,19 @@ describe('provider routes', () => {
   it('combines providers of one brand automatically and expands the route per model', () => {
     const own = { id: 'mine', name: 'Mine', strategy: 'order' as const, candidates: [] };
     const config = effective({ routes: [own] }, [GATEWAY, SUBSCRIPTION, ORGANIZATION, OTHER]);
-    // 付费入口与只连了一个的那一家都不自动合。
     expect(config.sourceRoutes).toEqual([{
       id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
       sources: [{ providerId: 'openai' }, { providerId: 'byok-1' }],
     }]);
-    // 用户排的路由在前；展开出来的每条都指回那条供应商路由。
     expect(config.routes[0]).toEqual(own);
     const children = childrenOf(config, 'auto:openai');
     expect(children.every((route) => route.parent?.name === 'OpenAI' && route.strategy === 'expiring')).toBe(true);
-    // 两家都有的模型有两个来源(组织连接的「byok-连接名/」前缀不算模型的一部分)；只有订阅有的只有一个来源。
     expect(children.map((route) => sources(route.candidates))).toEqual([
       ['openai:gpt-6-luna', 'byok-1:byok-codex/gpt-6-luna'],
       ['openai:gpt-5.5'],
     ]);
   });
 
-  // 2026-11-25 用户反馈：两个朋友各分享了一个 Claude，合不到一起。分享各是各的账号，即使供应商同名也都是成员。
   it('combines the same provider shared by two people, with each share as its own member', () => {
     const shared = view('anthropic', 'Anthropic', 'claude-code', ['claude-opus-5']);
     const config = effectiveModelGroupsConfig({ routes: [] }, {
@@ -119,10 +93,6 @@ describe('provider routes', () => {
     expect(childrenOf(config, 'auto:anthropic').map((route) => route.candidates.map((item) => item.agentDeviceId))).toEqual([['share:a', 'share:b']]);
   });
 
-  // 2026-11-27 用户反馈：本机 OpenAI 有 A、B 两个账号，自己的另两台电脑各登着 A、B，自动路由却列成本机加两台电脑三个成员，
-  // 同一份配额被当成两个来源(按额度挑时重复计算，A 满了还会换到另一台电脑上的 A)。只差账号集合是否完全相等的旧规则合不掉它们。
-  // 失效后果：另一台电脑上的同一个账号仍是成员。最小输入：本机两个账号，两台电脑各一个其中的账号；另有一台登着别的账号、
-  // 一台登着同一个账号但多一个本机没有的模型——这两台都要留下。
   it('leaves out another computer whose accounts are all already in a member on this computer', () => {
     const accounts = (keys: string[], models = ['gpt-6-luna', 'gpt-5.5']) =>
       view('openai', 'OpenAI', 'codex', models, { subscriptionAccountKeys: keys });
@@ -136,24 +106,20 @@ describe('provider routes', () => {
       ]),
     });
     expect(config.sourceRoutes?.[0].sources).toEqual([
-      { providerId: 'openai' }, { providerId: 'byok-1' },
-      { providerId: 'openai', agentDeviceId: 'other' }, { providerId: 'openai', agentDeviceId: 'newer' },
+      { providerId: 'openai' },
+      { providerId: 'byok-1' },
+      { providerId: 'openai', agentDeviceId: 'other' },
+      { providerId: 'openai', agentDeviceId: 'newer' },
     ]);
     const where = childrenOf(config, 'auto:openai').flatMap((route) => route.candidates.map((item) => item.agentDeviceId ?? 'local'));
     expect(where).not.toContain('laptop');
     expect(where).not.toContain('mini');
-    // newer 因多了 gpt-6-sol 保留为成员，但在本机已覆盖的 gpt-6-luna / gpt-5.5 上不再重复展开同一账号。
     const byModel = new Map(childrenOf(config, 'auto:openai').map((route) => [route.name, route.candidates.map((item) => item.agentDeviceId ?? 'local')]));
     expect(byModel.get('GPT-6-SOL')).toEqual(['newer']);
     expect(byModel.get('GPT-6-LUNA')).not.toContain('newer');
     expect(byModel.get('GPT-5.5')).not.toContain('newer');
   });
 
-  // 2026-11-28 用户验收反馈：真实多机下 另一台电脑 关闭了 Fast（allowFast: false / supportsFastMode: false）而本机开启了 Fast，
-  // 且远端历史自定义连接带有不同目录元数据（effortsUnknown、imageModels 差异）或多了 1 个旧型号（gpt-5.3-codex-spark）。
-  // 失效后果：此前复用浏览列表的 subscriptionModelsCoveredBy 对 allowFast 做严格相等 ===，导致 另一台电脑 无法被去重；
-  // 仅靠成员级去重也让多 1 个旧型号的远端在共同模型上重复成为候选。
-  // 最小输入：本机池 [A, B]（allowFast: true、含 imageModels）+ laptop [A]（allowFast: false、无 imageModels）+ mini [B]（多 1 个旧模型）。
   it('deduplicates across Fast policy and metadata differences and avoids duplicate candidates on shared models', () => {
     const local = view('openai', 'OpenAI', 'codex', ['gpt-6.2-sol', 'gpt-6.2-astra'], {
       subscriptionAccountKeys: ['acct-a', 'acct-b'],
@@ -194,10 +160,6 @@ describe('provider routes', () => {
     expect(expanded.get('GPT-5.3-CODEX-SPARK')).toEqual(['mini']);
   });
 
-  // 2026-11-27 review(Greptile P1)：去重不能让已停用(off: true)或本机无法运行对应引擎的成员充当保留方，
-  // 否则会把远端唯一可用的来源删掉，导致已选路由无可用候选。
-  // 失效后果：远端 laptop 被错误滤除，展开后无可用候选。最小输入：本机 [A, B] + 远端 laptop [A]，分别测试本机被停用、本机缺 codex 引擎、
-  // 以及本机 codex 经 available 判定不可用三种情况——laptop 都必须保留并展开为可用候选。
   it('keeps a covered remote computer when the local member is turned off or cannot run the engine', () => {
     const accounts = (keys: string[]) => view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], { subscriptionAccountKeys: keys });
     const local = accounts(['acct-a', 'acct-b']);
@@ -240,9 +202,6 @@ describe('provider routes', () => {
     expect(config.routes).toEqual([]);
   });
 
-  // 2026-11-27 dash 发现：「Claude · sub3」的账号已并回 Anthropic 的账号池，这个空壳仍被算成第二个成员，
-  // 同一个登录在路由里占两格。失效后果：一家只有一个真正的供应商时也合出路由，或同一个账号重复参与选路。
-  // 最小输入：一个有账号的供应商 + 一个账号已并进它的空壳(subscriptionPoolAlias)。
   it('does not count a provider whose account was merged into another provider as a separate member', () => {
     const shell = view('openai-sub-1', 'OpenAI · second', 'codex', ['gpt-6-luna'], { logoKind: 'openai', subscriptionPoolAlias: true });
     expect(effective({ routes: [] }, [SUBSCRIPTION, shell]).sourceRoutes).toBeUndefined();
@@ -261,41 +220,29 @@ describe('provider routes', () => {
     expect(modelGroupAutoSwitchFor(config, { type: 'route', id: children[0].id })).toBe(false);
   });
 
-  // 2026-11-29 用户裁决：一条供应商路由下显示哪些模型可以在路由上设置；「不显示」与「停用」是两件事。
-  // 显示只管模型选择器里列不列：默认跟着成员的显示开关，那一步由选择器判断(界面那一侧才有这些开关)；展开这里只带上
-  // 用户在路由里单独定的——定为不显示的照样展开、来源一个不少(已经选了它的任务还要按 id 解析)，只标为隐藏；定为显示的
-  // 标上 shown，选择器不再按成员的开关收起它。成员里停用的模型才是真的用不了：那个成员不成为来源，参与的成员都停用了
-  // 就不展开，另记在 stoppedModels 里。这两项只在本机用，不随配置发给手机和别的电脑。
-  // 失效后果：路由下定的显示／不显示不生效；不显示后已选它的任务找不到路由；停用的模型被当成只是不显示。
-  // 最小输入：同一家两个连接共两个模型，路由上一个定为不显示、一个定为显示；另有一个成员停用了模型。
   it('carries what the user set to show or hide on a provider route into its models, and keeps disabled apart from hidden', () => {
     const views = [SUBSCRIPTION, ORGANIZATION];
     const before = childrenOf(effective({ routes: [] }, views), 'auto:openai');
     expect(before.map((route) => [route.name, route.parent?.model, route.hidden, route.shown])).toEqual([
       ['GPT-6-LUNA', 'gpt-6-luna', undefined, undefined], ['GPT-5.5', 'gpt-5.5', undefined, undefined],
     ]);
-    // 已经不提供的模型记录留着；定为不显示的那一条还在、id 与来源不变。
     const config = effective({ routes: [], autoModelShown: { 'auto:openai': { 'gpt-5.5': true, 'gpt-6-luna': false, 'no-longer-offered': false } } }, views);
     expect(config.sourceRoutes?.[0]).toMatchObject({ id: 'auto:openai', modelShown: { 'gpt-5.5': true, 'gpt-6-luna': false, 'no-longer-offered': false } });
     expect(config.sourceRoutes?.[0].hidden).toBeUndefined();
     const children = childrenOf(config, 'auto:openai');
     expect(children.map((route) => [route.id, route.hidden, route.shown])).toEqual([[before[0].id, true, undefined], [before[1].id, undefined, true]]);
     expect(sources(children[0].candidates)).toEqual(sources(before[0].candidates));
-    // 发给手机和别的电脑的：不显示的那一条不带，点名显示的带着标记；路由上的设置与停用名单留在本机。
     const remote = modelGroupsConfigForRemote(config, { includeSourceRoutes: true });
     expect(remote.expandedRoutes?.map((route) => [route.id, route.shown])).toEqual([[before[1].id, true]]);
     expect(remote.sourceRoutes?.[0]).not.toHaveProperty('modelShown');
-    // 停用是另一回事：停用它的成员不成为来源；参与的成员都停用了就不展开，记在 stoppedModels 里，路由上的开关也打不开它。
     const memberStops = view('openai', 'OpenAI', 'codex', ['gpt-6-luna', 'gpt-5.5']);
     for (const model of (memberStops.models as Record<string, { disabled?: boolean }[]>).codex) model.disabled = true;
     const stoppedConfig = effective({ routes: [], autoModelShown: { 'auto:openai': { 'gpt-5.5': true } } }, [memberStops, ORGANIZATION]);
     expect(childrenOf(stoppedConfig, 'auto:openai').map((route) => [route.parent?.model, sources(route.candidates)])).toEqual([['gpt-6-luna', ['byok-1:byok-codex/gpt-6-luna']]]);
     expect(stoppedConfig.sourceRoutes?.[0].stoppedModels).toEqual([{ model: 'gpt-5.5', name: 'GPT-5.5' }]);
     expect(modelGroupsConfigForRemote(stoppedConfig, { includeSourceRoutes: true }).sourceRoutes?.[0]).not.toHaveProperty('stoppedModels');
-    // 被取消参与的成员停用了什么不算：到它那里启用也不会让这条路由多一个能用的来源。
     expect(effective({ routes: [], autoSources: { 'auto:openai': [{ providerId: 'openai', off: true }] } }, [memberStops, ORGANIZATION])
       .sourceRoutes?.[0].stoppedModels).toBeUndefined();
-    // 自己建的路由存在路由上；读取与保存都留着，只在本机读取时带的 stoppedModels 不存。
     const own = normalizeModelGroupsConfig({ routes: [],
       sourceRoutes: [{ id: 'combo', name: 'GPT anywhere', strategy: 'order', sources: [{ providerId: 'xd' }, { providerId: 'openai' }],
         modelShown: { 'gpt-6-luna': false, 'gpt-5.5': 'yes', '': true }, stoppedModels: [{ model: 'x', name: 'X' }] }] });
@@ -312,7 +259,6 @@ describe('provider routes', () => {
     }, [GATEWAY, SUBSCRIPTION]);
     const [shared, subscriptionOnly] = childrenOf(config, 'combo');
     expect(shared).toMatchObject({ name: 'GPT-6-LUNA', strategy: 'order', effort: 'high', parent: { id: 'combo', name: 'GPT anywhere' } });
-    // 「openai/gpt-6-luna」与订阅里的「gpt-6-luna」是同一个模型：两个成员都在这一条里。
     expect(shared.candidates.map((item) => [item.providerId, item.off === true])).toEqual([['xd', true], ['openai', false]]);
     expect(sources(subscriptionOnly.candidates)).toEqual(['openai:gpt-5.5']);
   });
@@ -321,7 +267,6 @@ describe('provider routes', () => {
     const config = effective({ routes: [] }, [SUBSCRIPTION, ORGANIZATION]);
     const child = childrenOf(config, 'auto:openai')[0];
     const facts = child.candidates.map(() => ({ available: true, modelName: 'GPT-6-LUNA', sourceName: 'x', windows: null }));
-    // 新任务：两个成员都能用、都读不到额度时取列表里的第一个(订阅)。
     const picked = pickModelGroupCandidate(child, facts, { now: 0 });
     expect(picked.index).toBe(0);
 
@@ -332,7 +277,6 @@ describe('provider routes', () => {
       isShared: () => false,
       hasGoal: async () => false,
       config: () => stored,
-      // 与真实解析同一约定：思考深度与 Fast 只在那个成员支持时带回来。
       candidateFacts: async (route, context) => route.candidates.map((_, index) => ({
         ...facts[index], ...(context?.effort ? { effort: context.effort } : {}), ...(context?.fastMode ? { fastMode: context.fastMode } : {}),
       })),
@@ -344,24 +288,18 @@ describe('provider routes', () => {
     await expect(offerFor(config)).resolves.toMatchObject({
       groupName: 'OpenAI', providerId: 'byok-1', model: 'byok-codex/gpt-6-luna', effort: 'high', fastMode: true,
     });
-    // 用户关掉了这条供应商路由的「出问题时自动换来源」：不接替。
     await expect(offerFor(effective({ routes: [], autoSwitchOff: ['auto:openai'] }, [SUBSCRIPTION, ORGANIZATION]))).resolves.toBeNull();
   });
 
-  // 2026-11-26 review(MagicLizi P1)：任务经自动合成的路由落到订阅 A，A 断开后这一家只剩 B，路由不再列出；
-  // 已经绑定了这条路由的任务要照样解析到 B、由 B 接替，关掉「出问题时自动换来源」时仍不接替。
-  // 失效后果：B 明明能用却接不上(按已存的 id 找不到路由)。最小输入：两个连接，绑定后其中一个断开。
   it('keeps a selected automatic route resolvable to the remaining member after the other connection drops', async () => {
     const both = effective({ routes: [] }, [SUBSCRIPTION, ORGANIZATION]);
     const bound = childrenOf(both, 'auto:openai').find((route) => route.candidates.length === 2)!;
     const first = bound.candidates[0];
     const dropped = [{ ...SUBSCRIPTION, connected: false } as ProviderView, ORGANIZATION];
     const catalog = { views: dropped, agents: AGENTS, available: () => true };
-    // 列表与设置页读的那份不再列出这条路由。
     const listed = effectiveModelGroupsConfig({ routes: [] }, catalog);
     expect(listed.sourceRoutes).toBeUndefined();
     expect(listed.routes.some((route) => route.id === bound.id)).toBe(false);
-    // 按已选的路由解析的那份：同一个 id 找得到，只剩 B，隐藏、不进 sourceRoutes。
     const forSelected = (stored: ModelGroupsConfig) => effectiveModelGroupsConfig(stored, catalog, { forSelected: true });
     const kept = forSelected({ routes: [] });
     expect(kept.sourceRoutes).toBeUndefined();
@@ -382,9 +320,6 @@ describe('provider routes', () => {
     await expect(offerFor({ routes: [], autoSwitchOff: ['auto:openai'] })).resolves.toBeNull();
   });
 
-  // 2026-11-27 用户反馈(ACP 插件执行引擎如 Antigravity 无法加入智能路由，含本机插件与分享给自己的)：
-  // 本机 Antigravity 与分享来的 Antigravity 归同一家自动合成供应商路由，按模型展开出 agentKind='acp' 候选；
-  // 停用的本机引擎、未开启远程调用的远端引擎、被关掉的模型均不进入候选。
   it('merges local and shared ACP plugin engines into an automatic route and expands their models', () => {
     const localAgy = {
       key: 'antigravity:agy',
@@ -439,7 +374,6 @@ describe('provider routes', () => {
       { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-neon' },
       { agentKind: 'acp', providerId: 'acp-plugin:_ns__local__antigravity:agy', model: 'gemini-4-neon', agentDeviceId: 'share:dash-agy' },
     ]);
-    // 手动创建的供应商路由可混放内置供应商与 ACP 插件引擎。
     const manual = effectiveModelGroupsConfig({
       routes: [],
       sourceRoutes: [{
@@ -457,12 +391,6 @@ describe('provider routes', () => {
     expect(mixChildren.some((item) => item.candidates.some((c) => c.model === 'local-only'))).toBe(false);
   });
 
-  // 2026-11-29 用户裁决：Antigravity 里的 Claude、GPT 自动算进 Anthropic、OpenAI 的合并路由，只在同名的模型上参与，
-  // 每个来源可以单独开关(与一个模型有几个引擎可跑是同一件事)。依据 docs/product-rules/model-groups.md §3.5「别家引擎里同名的模型」。
-  // 覆盖缺口：此前只有同一家的连接才自动合，跨品牌的同名模型没有测试。
-  // 失效后果：Antigravity 的 Gemini 混进 Anthropic 路由、或它的 Claude 没被用上；用户关掉它后又被自动打开；
-  // 用户把它拖到最前面后路由改名叫 Antigravity；引擎里停用了 Claude 却仍被路由选中。
-  // 最小输入：一个 Anthropic 连接 + 一个带 Gemini、Claude、GPT 的插件引擎 + OpenAI 的两个连接。
   it('counts the same-named models of another brand\'s plugin engine as a source of the brand\'s route, and nothing else of it', async () => {
     const agy = {
       key: 'antigravity:agy',
@@ -484,12 +412,10 @@ describe('provider routes', () => {
     const catalog = (views: ProviderView[], engine: Record<string, unknown> = agy) =>
       ({ views, agents: AGENTS, pluginEngines: [engine as never], available: () => true });
     const out = effectiveModelGroupsConfig({ routes: [] }, catalog([OTHER, SUBSCRIPTION, ORGANIZATION]));
-    // 一个 Anthropic 连接 + 引擎里的 Claude 就合成一条；只有一个引擎，它自己那一家不成路由。
     expect(out.sourceRoutes?.map((route) => [route.id, route.name, route.sources])).toEqual([
       ['auto:anthropic', 'Anthropic', [{ providerId: 'anthropic' }, { providerId: AGY, sameModelsOnly: true }]],
       ['auto:openai', 'OpenAI', [{ providerId: 'openai' }, { providerId: 'byok-1' }, { providerId: AGY, sameModelsOnly: true }]],
     ]);
-    // 只在同名的模型上参与：引擎的 Gemini 不进任何一条，名字用这一家自己的叫法。
     expect(childrenOf(out, 'auto:anthropic').map((item) => [item.name, sources(item.candidates)])).toEqual([
       ['CLAUDE-OPUS-5', ['anthropic:claude-opus-5', `${AGY}:claude-opus-5`]],
     ]);
@@ -499,7 +425,6 @@ describe('provider routes', () => {
     ]);
     expect(out.routes.some((route) => route.candidates.some((candidate) => candidate.model === 'gemini-4-neon'))).toBe(false);
 
-    // 用户把它拖到最前面并关掉：先后与开关照他存的来，路由仍叫这一家的名字，模型名也仍是这一家的。
     const moved = effectiveModelGroupsConfig(normalizeModelGroupsConfig({
       routes: [], autoSources: { 'auto:anthropic': [{ providerId: AGY, off: true, sameModelsOnly: true }, { providerId: 'anthropic' }] },
     }), catalog([OTHER]));
@@ -513,13 +438,10 @@ describe('provider routes', () => {
       ]],
     ]);
 
-    // 引擎里把 Claude 停用了：它不再是 Anthropic 的来源，一个连接也就不成路由；也不算这条路由里「已停用的模型」。
     const stopped = effectiveModelGroupsConfig({ routes: [] },
       catalog([OTHER, SUBSCRIPTION, ORGANIZATION], { ...agy, disabledModels: [{ id: 'claude-opus-5', displayName: 'Claude Opus 5 (Thinking)' }] }));
     expect(stopped.sourceRoutes?.map((route) => [route.id, route.sources.length, route.stoppedModels])).toEqual([['auto:openai', 3, undefined]]);
 
-    // 只有一个 Anthropic 连接和借出 Claude 的引擎：连接断开后列表不再出现，已选任务仍按原展开 id 找到引擎接替。
-    // 真实入口 effectiveModelGroupsConfig(forSelected)；此前「只并同名模型」来源缺少品牌成员时不展开。Tier: unit。
     const original = effectiveModelGroupsConfig({ routes: [] }, catalog([OTHER]));
     const selectedId = childrenOf(original, 'auto:anthropic')[0]!.id;
     const disconnected = catalog([{ ...OTHER, connected: false } as ProviderView]);
@@ -544,16 +466,10 @@ describe('provider routes', () => {
     });
     expect(replacement).toMatchObject({ providerId: AGY, model: 'claude-opus-5' });
 
-    // 这一家自己一个连接都没有：引擎里的同名模型不会凭空合出一条路由。
     expect(effectiveModelGroupsConfig({ routes: [] }, catalog([])).sourceRoutes).toBeUndefined();
-    // 转接多家的按量入口不是一家，不收同名模型。
     expect(effectiveModelGroupsConfig({ routes: [] }, catalog([GATEWAY])).sourceRoutes).toBeUndefined();
   });
 
-  // 2026-11-28 用户裁决：路由选项里不出现再次合并的嵌套自动来源（无两层自动）。
-  // 本机多账号订阅池直接拆平为单账号来源，可逐个开关/排序/权重，并按单账号与本机并集对同账号远端去重。
-  // 失效后果：多账号池被包成单个 opaque 成员或无法单独关掉其中一个账号。
-  // 最小输入：本机 OpenAI 2 个账号 + OpenAI-Codex + 同账号远端 另一台电脑 + 带旧型号的远端 Mac mini + 分享来源。
   it('flattens local multi-account pools into individual toggleable route sources and deduplicates covered remotes', () => {
     const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6.2-sol', 'gpt-6.2-astra'], {
       subscriptionAccountKeys: ['acct-a', 'acct-b'],
@@ -591,7 +507,6 @@ describe('provider routes', () => {
       ]),
       available: () => true,
     });
-    // 本机 2 个账号拆平为 2 个独立来源；另一台电脑 被本机 default 覆盖而剔除；mini 因多了旧型号保留；分享与 BYOK 各自独立。
     expect(config.sourceRoutes?.[0]?.sources).toEqual([
       { providerId: 'openai', accountId: 'default' },
       { providerId: 'openai', accountId: 'second' },
@@ -599,7 +514,6 @@ describe('provider routes', () => {
       { providerId: 'openai-remote-b', agentDeviceId: 'mini' },
       { providerId: 'openai', agentDeviceId: 'share:alex' },
     ]);
-    // 共同模型 gpt-6.2-sol 上 mini 的重复配额被剔除，只剩 4 个不重不漏的扁平来源。
     const expanded = new Map(childrenOf(config, 'auto:openai').map((route) => [route.name, route.candidates]));
     expect(expanded.get('GPT-6.2-SOL')?.map((c) => [c.providerId, c.accountId ?? null, c.agentDeviceId ?? null])).toEqual([
       ['openai', 'default', null],
@@ -609,7 +523,52 @@ describe('provider routes', () => {
     ]);
     expect(expanded.get('GPT-5.3-CODEX-SPARK')?.map((c) => c.agentDeviceId)).toEqual(['mini']);
 
-    // 单独关掉第 2 个本机账号：只停用该账号，第 1 个账号与其余来源照常启用。
+    const apiKey = view('openai-api', 'OpenAI API', 'codex', ['gpt-6.2-sol'], {
+      source: 'user',
+      logoKind: 'openai',
+      access: { kind: 'api' },
+    });
+    const reordered = effectiveModelGroupsConfig({
+      routes: [],
+      autoSources: {
+        'auto:openai': [
+          { providerId: 'byok-1', tier: 'primary' },
+          { providerId: 'openai', accountId: 'default', tier: 'secondary' },
+        ],
+      },
+    }, {
+      views: [apiKey, byok, localOpenAi],
+      localAccounts,
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(reordered.sourceRoutes?.[0]?.sources).toEqual([
+      { providerId: 'byok-1', tier: 'primary' },
+      { providerId: 'openai', accountId: 'default', tier: 'secondary' },
+      { providerId: 'openai-api' },
+      { providerId: 'openai', accountId: 'second' },
+    ]);
+    const reorderedCandidates = childrenOf(reordered, 'auto:openai').find((r) => r.name === 'GPT-6.2-SOL')?.candidates;
+    expect(reorderedCandidates?.map((c) => [c.providerId, c.accountId ?? null, c.tier ?? null])).toEqual([
+      ['byok-1', null, 'primary'],
+      ['openai', 'default', 'secondary'],
+      ['openai-api', null, null],
+      ['openai', 'second', null],
+    ]);
+    const defaultSorted = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [apiKey, byok, localOpenAi],
+      localAccounts,
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(defaultSorted.sourceRoutes?.[0]?.name).toBe('OpenAI');
+    expect(defaultSorted.sourceRoutes?.[0]?.sources).toEqual([
+      { providerId: 'openai-api' },
+      { providerId: 'byok-1' },
+      { providerId: 'openai', accountId: 'default' },
+      { providerId: 'openai', accountId: 'second' },
+    ]);
+
     const withSecondOff = effectiveModelGroupsConfig({
       routes: [],
       autoSources: {
@@ -637,7 +596,6 @@ describe('provider routes', () => {
       ['byok-1', null, false],
     ]);
 
-    // 仅本机一个供应商但有 2 个账号时，也直接拆平合成单层 auto:openai，不再留两层自动。
     const twoAccountsOnly = effectiveModelGroupsConfig({ routes: [] }, {
       views: [localOpenAi],
       localAccounts,
@@ -649,7 +607,6 @@ describe('provider routes', () => {
       { providerId: 'openai', accountId: 'second' },
     ]);
 
-    // 手动建的供应商路由若仍引用未拆平的本机多账号供应商，读取时同样拆平并继承开关与权重。
     const manualFlattened = effectiveModelGroupsConfig({
       routes: [],
       sourceRoutes: [{
@@ -669,10 +626,6 @@ describe('provider routes', () => {
     ]);
   });
 
-  // PR #13634 review, unit: a provider was split into account sources only while two accounts were
-  // unpaused. Pausing one in the account pool turned the other back into a whole-provider source, so the
-  // off switch, weight and position the user saved on that account no longer matched and it ran again.
-  // Minimal input: two accounts, the route turns the first off, then the second is paused in the pool.
   it('keeps an account source and its saved off switch when the other account of the pool is paused', () => {
     const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6.2-sol'], { subscriptionAccountKeys: ['acct-a', 'acct-b'] });
     const byok = view('byok-1', 'OpenAI-Codex', 'codex', ['byok-codex/gpt-6.2-sol'], { source: 'organization', logoKind: 'openai-spectrum' });
@@ -704,10 +657,412 @@ describe('provider routes', () => {
       ['openai', 'default', true],
     ]);
   });
+
+  it('strips single-account details and copy suffixes from auto-merged source route names', () => {
+    const xaiLocal = view('xai-1', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+    });
+    const xaiRemote = view('xai', 'xAI', 'pi', ['grok-4.7'], { logoKind: 'xai', remoteInvocationEnabled: true });
+    const openaiCopy = view('openai-2', 'OpenAI · alice@corp.com (2)', 'codex', ['gpt-6-luna'], {
+      logoKind: 'openai',
+      openAiAccount: { source: 'oauth', identity: 'alice@corp.com' },
+    });
+    const openaiByok = view('byok-1', 'OpenAI-Codex', 'codex', ['byok-codex/gpt-6-luna'], {
+      source: 'organization',
+      logoKind: 'openai-spectrum',
+    });
+    const agyAccount = {
+      key: '_root__cindy-antigravity-acp:agy~ab12cd34',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy~ab12cd34',
+      ghostId: 'cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity · alice',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    const agyRemote = {
+      ...agyAccount,
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      name: 'Antigravity',
+    };
+    const config = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal, openaiCopy, openaiByok],
+      pluginEngines: [agyAccount],
+      remote: new Map([['mac-2', [xaiRemote]]]),
+      remotePluginEngines: new Map([['share:s1', [agyRemote]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:xai')?.name).toBe('xAI');
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:openai')?.name).toBe('OpenAI');
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:antigravity')?.name).toBe('Antigravity');
+  });
+
+  it('does not auto-merge same-account local and remote xAI connections across different ids', () => {
+    const xaiLocal = view('xai-local', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+      subscriptionAccountKeys: ['xai:dashhuang@gmail.com'],
+      imageModels: [{ id: 'xai/grok-imagine', name: 'Grok Imagine' }],
+    });
+    const xaiMiniSame = view('xai-mini', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+      remoteInvocationEnabled: true,
+    });
+    const sameAccountConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal],
+      remote: new Map([['mac-mini', [xaiMiniSame]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(sameAccountConfig.sourceRoutes?.find((r) => r.id === 'auto:xai')).toBeUndefined();
+
+    const localSuspended = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [{ ...xaiLocal, suspended: true }],
+      remote: new Map([['mac-mini', [xaiMiniSame]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(localSuspended.sourceRoutes?.find((r) => r.id === 'auto:xai')).toBeUndefined();
+
+    const xaiMiniOther = view('xai-work', 'xAI · work@xd.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'work@xd.com' },
+      remoteInvocationEnabled: true,
+    });
+    const diffAccountConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal],
+      remote: new Map([['mac-mini', [xaiMiniOther]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(diffAccountConfig.sourceRoutes?.find((r) => r.id === 'auto:xai')).toMatchObject({
+      name: 'xAI',
+      sources: [{ providerId: 'xai-local' }, { providerId: 'xai-work', agentDeviceId: 'mac-mini' }],
+    });
+  });
+
+  it('flattens a multi-account local plugin engine into an automatic source route with per-account controls', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agy = {
+      key: '_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      providerId: agyProviderId,
+      name: 'Antigravity',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'claude-opus-5', displayName: 'Claude Opus 5' },
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    const accounts = [
+      { id: 'a1', label: 'a1@example.test', usable: true },
+      { id: 'a2', label: 'a2@example.test', usable: true, supportedModelIds: new Set(['gemini-4-neon']) },
+      { id: 'a3', label: 'a3@example.test', usable: true },
+      { id: 'paused', label: 'paused@example.test', paused: true, usable: true },
+    ];
+    const stored: ModelGroupsConfig = {
+      routes: [],
+      autoStrategy: { 'auto:antigravity': 'weighted' },
+      autoSources: {
+        'auto:antigravity': [
+          { providerId: agyProviderId, accountId: 'a3', weight: 4 },
+          { providerId: agyProviderId, accountId: 'a1', off: true },
+        ],
+      },
+    };
+    const config = effectiveModelGroupsConfig(stored, {
+      views: [OTHER],
+      pluginEngines: [agy],
+      localAccounts: new Map([[agyProviderId, accounts]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    const agyRoute = config.sourceRoutes?.find((r) => r.id === 'auto:antigravity');
+    expect(agyRoute).toEqual({
+      id: 'auto:antigravity',
+      name: 'Antigravity',
+      strategy: 'weighted',
+      auto: true,
+      sources: [
+        { providerId: agyProviderId, accountId: 'a3', weight: 4 },
+        { providerId: agyProviderId, accountId: 'a1', off: true },
+        { providerId: agyProviderId, accountId: 'a2' },
+      ],
+    });
+    const agyChildren = childrenOf(config, 'auto:antigravity');
+    const opus = agyChildren.find((r) => r.candidates[0]?.model === 'claude-opus-5')!;
+    const gemini = agyChildren.find((r) => r.candidates[0]?.model === 'gemini-4-neon')!;
+    expect(opus.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'claude-opus-5', weight: 4 },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'claude-opus-5', off: true },
+    ]);
+    expect(gemini.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon', weight: 4 },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon', off: true },
+      { agentKind: 'acp', providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+    ]);
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+      { providerId: 'anthropic' },
+      { providerId: agyProviderId, sameModelsOnly: true },
+    ]);
+    const singleAccount = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [OTHER],
+      pluginEngines: [agy],
+      localAccounts: new Map([[agyProviderId, [accounts[0]!]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(singleAccount.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+  });
+
+  it('skips paused or emptied local plugin engine account pools while keeping selected-route failover to remote', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyLocal = {
+      key: '_root__cindy-antigravity-acp:agy',
+      ghostId: '_root__cindy-antigravity-acp',
+      harnessId: 'agy',
+      providerId: agyProviderId,
+      name: 'Antigravity-HH',
+      availability: { state: 'available' as const },
+      models: [
+        { id: 'claude-opus-5', displayName: 'Claude Opus 5' },
+        { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      ],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+    };
+    const agyRemote = {
+      ...agyLocal,
+      name: 'Antigravity_新加坡云',
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+
+    const bothHealthy = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [OTHER],
+      pluginEngines: [agyLocal],
+      localAccounts: new Map([[agyProviderId, [{ id: 'default', label: 'hh@example.test', paused: false, usable: true }]]]),
+      remotePluginEngines: new Map([['cloud-sg', [agyRemote]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    const geminiId = childrenOf(bothHealthy, 'auto:antigravity').find((r) => r.name === 'Gemini 4 Neon')!.id;
+    expect(geminiId).toBeTruthy();
+
+    const singlePausedCatalog = {
+      views: [OTHER],
+      pluginEngines: [agyLocal],
+      localAccounts: new Map([[agyProviderId, [{ id: 'default', label: 'hh@example.test', paused: true, usable: false }]]]),
+      remotePluginEngines: new Map([['cloud-sg', [agyRemote]]]),
+      agents: AGENTS,
+      available: () => true,
+    };
+    const singlePausedPublic = effectiveModelGroupsConfig({ routes: [] }, singlePausedCatalog);
+    expect(singlePausedPublic.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+    expect(singlePausedPublic.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+      { providerId: 'anthropic' },
+      { providerId: agyProviderId, agentDeviceId: 'cloud-sg', sameModelsOnly: true },
+    ]);
+
+    const singlePausedForSelected = effectiveModelGroupsConfig({ routes: [] }, singlePausedCatalog, { forSelected: true });
+    const keptGemini = singlePausedForSelected.routes.find((r) => r.id === geminiId);
+    expect(keptGemini).toMatchObject({
+      id: geminiId,
+      hidden: true,
+      candidates: [{ agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' }],
+    });
+
+    for (const pool of [
+      [
+        { id: 'a1', label: 'a1@example.test', paused: true, usable: false },
+        { id: 'a2', label: 'a2@example.test', paused: true, usable: false },
+      ],
+      [],
+    ]) {
+      const cfg = effectiveModelGroupsConfig({ routes: [] }, {
+        ...singlePausedCatalog,
+        localAccounts: new Map([[agyProviderId, pool]]),
+      }, { forSelected: true });
+      expect(cfg.sourceRoutes?.find((r) => r.id === 'auto:antigravity')).toBeUndefined();
+      expect(cfg.routes.find((r) => r.id === geminiId)?.candidates).toEqual([
+        { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
+      ]);
+    }
+
+    const splitModelsConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [OTHER],
+      pluginEngines: [agyLocal],
+      localAccounts: new Map([[agyProviderId, [
+        { id: 'active-gemini', label: 'g@example.test', paused: false, usable: true, supportedModelIds: new Set(['gemini-4-neon']) },
+        { id: 'paused-claude', label: 'c@example.test', paused: true, usable: false, supportedModelIds: new Set(['claude-opus-5']) },
+      ]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(splitModelsConfig.sourceRoutes?.find((r) => r.id === 'auto:anthropic')).toBeUndefined();
+
+    const manualStored: ModelGroupsConfig = {
+      routes: [],
+      sourceRoutes: [{
+        id: 'manual-agy',
+        name: 'My Agy',
+        strategy: 'order',
+        sources: [
+          { providerId: agyProviderId, accountId: 'paused-slot', weight: 3 },
+          { providerId: agyProviderId, accountId: 'removed-slot' },
+          { providerId: agyProviderId },
+          { providerId: agyProviderId, agentDeviceId: 'cloud-sg' },
+        ],
+      }],
+    };
+    const manualConfig = effectiveModelGroupsConfig(manualStored, singlePausedCatalog);
+    expect(manualConfig.sourceRoutes?.find((r) => r.id === 'manual-agy')?.sources).toEqual(manualStored.sourceRoutes![0]!.sources);
+    const manualGemini = childrenOf(manualConfig, 'manual-agy').find((r) => r.name === 'Gemini 4 Neon');
+    expect(manualGemini?.candidates).toEqual([
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
+    ]);
+
+    const turnResolverFor = (cfg: ModelGroupsConfig, remoteEngines = [agyRemote]) => createModelGroupResolver({
+      config: () => cfg,
+      recordDecision: () => undefined,
+      views: async () => [OTHER],
+      pluginEngines: () => [agyLocal],
+      localPluginEngineAvailable: () => false,
+      remoteInvocable: () => true,
+      agents: () => AGENTS,
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSourceCounts: () => new Map(),
+      locations: async () => ({ status: 'complete', locations: [{ kind: 'remote-device', agentDeviceId: 'cloud-sg', name: '新加坡云' }] }),
+      remoteViews: async () => ({ stale: false, views: [] }),
+      remotePluginEngines: async () => remoteEngines,
+      scope: () => 'owner-a',
+      now: () => 1_000_000,
+    });
+    const boundLocalKey = modelGroupCandidateKey({ agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' });
+    const turnResolver = turnResolverFor(singlePausedForSelected);
+    const switched = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => singlePausedForSelected,
+        candidateFacts: (r, ctx, opts) => turnResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy',
+      {
+        source: 'user',
+        agentKind: 'acp',
+        providerId: agyProviderId,
+        model: 'gemini-4-neon',
+        sdkSessionId: 'native-1',
+        lastTurnEndedAt: 950_000,
+      },
+    );
+    expect(switched).toMatchObject({
+      action: 'switch',
+      cause: 'preflight-unavailable',
+      selection: { type: 'route', id: geminiId },
+      target: { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cloud-sg', model: 'gemini-4-neon' },
+      crossLocation: true,
+    });
+    const readOnlyLane = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => singlePausedForSelected,
+        candidateFacts: (r, ctx, opts) => turnResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy-readonly',
+      {
+        source: 'bot',
+        agentKind: 'acp',
+        providerId: agyProviderId,
+        model: 'gemini-4-neon',
+        readOnlyLocal: true,
+        sdkSessionId: 'native-1',
+        lastTurnEndedAt: 950_000,
+      },
+    );
+    expect(readOnlyLane).not.toMatchObject({ action: 'switch' });
+
+    const boundRemoteKey = modelGroupCandidateKey({
+      agentKind: 'acp',
+      providerId: agyProviderId,
+      agentDeviceId: 'cloud-sg',
+      model: 'gemini-4-neon',
+    });
+    const settledAfterSwitch = await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundRemoteKey, at: 1_000_000 }),
+        config: () => singlePausedForSelected,
+        candidateFacts: (r, ctx, opts) => turnResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_001_000,
+      },
+      'sess-agy',
+      {
+        source: 'user',
+        agentKind: 'acp',
+        providerId: agyProviderId,
+        agentDeviceId: 'cloud-sg',
+        model: 'gemini-4-neon',
+        sdkSessionId: 'native-sg-1',
+        lastTurnEndedAt: 1_000_500,
+      },
+    );
+    expect(settledAfterSwitch).toEqual({ action: 'keep', reason: 'cache-warm' });
+
+    const autoOffForSelected = effectiveModelGroupsConfig(
+      { routes: [], autoSwitchOff: ['auto:antigravity'] },
+      singlePausedCatalog,
+      { forSelected: true },
+    );
+    const autoOffResolver = turnResolverFor(autoOffForSelected);
+    expect(await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => autoOffForSelected,
+        candidateFacts: (r, ctx, opts) => autoOffResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy',
+      { source: 'user', agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+    )).toEqual({ action: 'keep', reason: 'auto-switch-off' });
+
+    const remoteMissingModel = { ...agyRemote, models: [{ id: 'claude-opus-5', displayName: 'Claude Opus 5' }] };
+    const noAlternativeCfg = effectiveModelGroupsConfig({ routes: [] }, {
+      ...singlePausedCatalog,
+      remotePluginEngines: new Map([['cloud-sg', [remoteMissingModel]]]),
+    }, { forSelected: true });
+    const noAltResolver = turnResolverFor(noAlternativeCfg, [remoteMissingModel]);
+    expect(await evaluateModelGroupBeforeSend(
+      {
+        readBinding: () => ({ selection: { type: 'route', id: geminiId }, pickedKey: boundLocalKey, at: 900_000 }),
+        config: () => noAlternativeCfg,
+        candidateFacts: (r, ctx, opts) => noAltResolver.candidateFacts(r, ctx, opts),
+        now: () => 1_000_000,
+      },
+      'sess-agy',
+      { source: 'user', agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+    )).toEqual({ action: 'keep', reason: 'route-missing' });
+  });
 });
 
-// Unit: current placement must not add old connection names alongside the
-// real slots. Preserve the per-account controls introduced by #13658.
 it.each(['subscription', 'mixed'] as const)('lists each real %s account once and restores a detached connection', kind => {
   const aliases = [view('old-openai', 'Old subscription', 'codex', ['gpt-6-luna'], { logoKind: 'openai', subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' }),
     ...(kind === 'mixed' ? [view('old-key', 'Old Key', 'codex', ['gpt-6-luna'], { logoKind: 'openai', subscriptionPoolAlias: true, subscriptionPoolTarget: 'openai' })] : [])];
@@ -724,4 +1079,219 @@ it.each(['subscription', 'mixed'] as const)('lists each real %s account once and
   expect(shared.candidates.map(({ providerId, accountId, off, weight }) => ({ providerId, accountId, ...(off ? { off } : {}), ...(weight ? { weight } : {}) }))).toEqual(selected);
   const split = read(aliases.map(alias => ({ ...alias, subscriptionPoolAlias: undefined, subscriptionPoolTarget: undefined })), accounts.slice(0, 1));
   expect(split.sourceRoutes?.find(route => route.auto)?.sources.some(source => source.providerId === aliases[0].id)).toBe(true);
+});
+
+it('does not inherit whole-provider tier overrides onto merged pay-as-you-go API key pool accounts', () => {
+  const localOpenAi = view('openai', 'OpenAI', 'codex', ['gpt-6-luna'], { subscriptionAccountKeys: ['acct-a'] });
+  const localAccounts = new Map([['openai', [
+    { id: 'default', label: 'first@example.com', accountKey: 'acct-a', usable: true },
+    { id: 'key-member', label: 'API Key', apiConnectionId: 'openai-api', usable: true },
+  ]]]);
+  const autoConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: { 'auto:openai': [{ providerId: 'openai', tier: 'primary' }] },
+  }, {
+    views: [localOpenAi],
+    localAccounts,
+    agents: AGENTS,
+    available: () => true,
+  });
+  expect(autoConfig.sourceRoutes?.find((r) => r.id === 'auto:openai')?.sources).toEqual([
+    { providerId: 'openai', accountId: 'default', tier: 'primary' },
+    { providerId: 'openai', accountId: 'key-member' },
+  ]);
+
+  const manualConfig = effectiveModelGroupsConfig({
+    routes: [],
+    sourceRoutes: [{
+      id: 'manual-openai', name: 'Manual OpenAI', strategy: 'expiring',
+      sources: [{ providerId: 'openai', tier: 'primary' }],
+    }],
+  }, {
+    views: [localOpenAi],
+    localAccounts,
+    agents: AGENTS,
+    available: () => true,
+  });
+  expect(manualConfig.sourceRoutes?.find((r) => r.id === 'manual-openai')?.sources).toEqual([
+    { providerId: 'openai', accountId: 'default', tier: 'primary' },
+    { providerId: 'openai', accountId: 'key-member' },
+  ]);
+});
+
+it('keeps remote Anthropic pool devices in auto:anthropic when subscriptionAccountKeys are absent and routes to/away from B per toggle', () => {
+  const models = ['claude-sonnet-4-6', 'claude-opus-4-6'];
+  const claudeView = (extra: Record<string, unknown> = {}) => view('anthropic', 'Anthropic', 'claude-code', models, {
+    auth: { method: 'oauth', native: 'claude' },
+    logoKind: 'anthropic',
+    ...extra,
+  });
+  const localPoolA = claudeView({ subscriptionAccountPool: 'anthropic' });
+  const remotePoolB = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    remoteInvocationEnabled: true,
+    subscriptionAccount: { source: 'local', identity: 'acc1@example.test' },
+  });
+  const localAccountsA = new Map([['anthropic', [
+    { id: 'default', label: 'acc1@example.test', usable: true },
+    { id: 'acc-2', label: 'acc2@example.test', usable: true },
+  ]]]);
+  const catalogA = {
+    views: [localPoolA],
+    localAccounts: localAccountsA,
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]]]),
+    available: () => true,
+  };
+
+  const configA = effectiveModelGroupsConfig({ routes: [] }, catalogA);
+  expect(configA.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+  ]);
+  const sonnetDefault = childrenOf(configA, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  expect(sonnetDefault.candidates.map((c) => [c.providerId, c.accountId ?? null, c.agentDeviceId ?? null])).toEqual([
+    ['anthropic', 'default', null],
+    ['anthropic', 'acc-2', null],
+    ['anthropic', null, 'device-b'],
+  ]);
+
+  const factsOf = (candidates: readonly ModelGroupCandidate[]) => candidates.map((candidate) => ({
+    candidate,
+    available: true,
+    modelName: candidate.model,
+    sourceName: candidate.agentDeviceId ? 'Anthropic · device-b' : 'Anthropic',
+    windows: [],
+  }));
+  const onlyBConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default', off: true },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b' },
+      ],
+    },
+  }, catalogA);
+  const sonnetOnlyB = childrenOf(onlyBConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedB = pickModelGroupCandidate(sonnetOnlyB, factsOf(sonnetOnlyB.candidates), { now: 1_000_000 });
+  expect(pickedB.index).not.toBeNull();
+  expect(sonnetOnlyB.candidates[pickedB.index!]).toMatchObject({ providerId: 'anthropic', agentDeviceId: 'device-b' });
+
+  const bOffConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default' },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b', off: true },
+      ],
+    },
+  }, catalogA);
+  const sonnetBOff = childrenOf(bOffConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedWithoutB = pickModelGroupCandidate(sonnetBOff, factsOf(sonnetBOff.candidates), { now: 1_000_000 });
+  expect(pickedWithoutB.index).not.toBeNull();
+  expect(sonnetBOff.candidates[pickedWithoutB.index!]).toMatchObject({ providerId: 'anthropic', accountId: 'default' });
+  expect(sonnetBOff.candidates[pickedWithoutB.index!]?.agentDeviceId).toBeUndefined();
+
+  const allOffConfig = effectiveModelGroupsConfig({
+    routes: [],
+    autoSources: {
+      'auto:anthropic': [
+        { providerId: 'anthropic', accountId: 'default', off: true },
+        { providerId: 'anthropic', accountId: 'acc-2', off: true },
+        { providerId: 'anthropic', agentDeviceId: 'device-b', off: true },
+      ],
+    },
+  }, catalogA);
+  const sonnetAllOff = childrenOf(allOffConfig, 'auto:anthropic').find((r) => r.parent?.model === 'claude-sonnet-4-6')!;
+  const pickedNone = pickModelGroupCandidate(sonnetAllOff, factsOf(sonnetAllOff.candidates), { now: 1_000_000 });
+  expect(pickedNone.index).toBeNull();
+
+  const singleLocalVsRemotePool = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [claudeView()],
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]]]),
+    available: () => true,
+  });
+  expect(singleLocalVsRemotePool.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic' },
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+  ]);
+
+  const remoteSingleOtherEmail = claudeView({
+    remoteInvocationEnabled: true,
+    subscriptionAccount: { source: 'local', identity: 'acc4@example.test' },
+  });
+  const localPoolVsSingleRemote = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [localPoolA],
+    localAccounts: localAccountsA,
+    agents: AGENTS,
+    remote: new Map([['device-c', [remoteSingleOtherEmail]]]),
+    available: () => true,
+  });
+  expect(localPoolVsSingleRemote.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', agentDeviceId: 'device-c' },
+  ]);
+
+  const twoRemotePools = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [],
+    agents: AGENTS,
+    remote: new Map([['device-b', [remotePoolB]], ['device-c', [remotePoolB]]]),
+    available: () => true,
+  });
+  expect(twoRemotePools.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', agentDeviceId: 'device-b' },
+    { providerId: 'anthropic', agentDeviceId: 'device-c' },
+  ]);
+
+  const verifiedLocalB = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    subscriptionAccountKeys: ['c1', 'c2', 'c3'],
+  });
+  const verifiedRemoteA = claudeView({
+    subscriptionAccountPool: 'anthropic',
+    subscriptionAccountKeys: ['c1', 'c2'],
+    remoteInvocationEnabled: true,
+  });
+  const verifiedCoveredOnB = effectiveModelGroupsConfig({ routes: [] }, {
+    views: [verifiedLocalB],
+    localAccounts: new Map([['anthropic', [
+      { id: 'default', label: 'acc1@example.test', accountKey: 'c1', usable: true },
+      { id: 'acc-2', label: 'acc2@example.test', accountKey: 'c2', usable: true },
+      { id: 'acc-3', label: 'acc3@example.test', accountKey: 'c3', usable: true },
+    ]]]),
+    agents: AGENTS,
+    remote: new Map([['device-a', [verifiedRemoteA]]]),
+    available: () => true,
+  });
+  expect(verifiedCoveredOnB.sourceRoutes?.find((r) => r.id === 'auto:anthropic')?.sources).toEqual([
+    { providerId: 'anthropic', accountId: 'default' },
+    { providerId: 'anthropic', accountId: 'acc-2' },
+    { providerId: 'anthropic', accountId: 'acc-3' },
+  ]);
+});
+
+it('applies autoName overrides to automatic smart providers and expanded children, and reverts when cleared', () => {
+  const views = [
+    view('openai', 'OpenAI', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+    view('openai-work', 'OpenAI Work', 'codex', ['gpt-6.2'], { logoKind: 'openai' }),
+  ];
+  const custom = effective({ routes: [], autoName: { 'auto:openai': '工作池 (2)' } }, views);
+  const autoRoute = custom.sourceRoutes?.find((r) => r.id === 'auto:openai');
+  expect(autoRoute).toMatchObject({ id: 'auto:openai', name: '工作池 (2)', auto: true, customName: true });
+  expect(childrenOf(custom, 'auto:openai')[0]?.parent).toMatchObject({ id: 'auto:openai', name: '工作池 (2)' });
+  expect(modelGroupsConfigForRemote(custom, { includeSourceRoutes: true }).sourceRoutes?.[0]).toMatchObject({
+    id: 'auto:openai',
+    name: '工作池 (2)',
+    customName: true,
+  });
+
+  const reverted = effective({ routes: [] }, views);
+  const defaultRoute = reverted.sourceRoutes?.find((r) => r.id === 'auto:openai');
+  expect(defaultRoute).toMatchObject({ id: 'auto:openai', name: 'OpenAI', auto: true });
+  expect(defaultRoute?.customName).toBeUndefined();
 });

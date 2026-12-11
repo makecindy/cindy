@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
 import { Folder } from 'lucide-react';
@@ -6,6 +7,8 @@ import { Folder } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import type { Session } from '@/lib/ccAgent.types';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '../../../../shared/ipcError';
 import { sessionMoveFailureFeedback } from '../../../../shared/worktreeMoveGuardError';
@@ -14,26 +17,32 @@ import type {
   PreparedProjectFromTask,
 } from '../../../../shared/projectsRoot';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+  askRunningTaskMove,
+  isTaskTurnRunning,
+  moveTaskAfterTurn,
+  taskMoveMembers,
+} from './runningTaskMove';
+import { moveTaskNow } from './taskMoveDispatch';
 
 type NameError = 'nameTaken' | 'nameInvalid' | null;
 
-/**
- * Create a folder under the projects root and move the task there. Main owns the whole
- * transaction (check → folder → dialogue files → register → move → roll back on failure).
- */
 export function NewProjectFromTaskDialog({
-  sessionId,
+  task,
   onOpenChange,
   onCreated,
 }: {
-  sessionId: string;
+  task: Pick<Session, 'id' | 'orcaRole'>;
   onOpenChange: (open: boolean) => void;
   onCreated: (result: CreateProjectFromTaskResult) => void;
 }) {
   const { t } = useTranslation();
+  const { confirmThree } = useConfirmDialog();
+  const sessionId = task.id;
   const api = window.electronAPI.createProjectFromTask;
   const [prepared, setPrepared] = useState<PreparedProjectFromTask | null>(null);
   const [name, setName] = useState('');
+  const [confirming, setConfirming] = useState(false);
   const [parentDir, setParentDir] = useState('');
   const [remember, setRemember] = useState(false);
   const [nameError, setNameError] = useState<NameError>(null);
@@ -65,7 +74,7 @@ export function NewProjectFromTaskDialog({
 
   useEffect(() => {
     if (prepared) nameInputRef.current?.focus();
-  }, [prepared]);
+  }, [confirming, prepared]);
 
   const root = prepared?.root;
   const atRoot = !!root && parentDir === root.path;
@@ -82,31 +91,64 @@ export function NewProjectFromTaskDialog({
     }
   };
 
+  const reportFailure = (error: unknown, inline: boolean) => {
+    const code = extractIpcError(error)?.code;
+    const nameProblem: NameError =
+      code === 'ALREADY_EXISTS' ? 'nameTaken' : code === 'INVALID_PARAMS' ? 'nameInvalid' : null;
+    if (nameProblem) {
+      if (inline) setNameError(nameProblem);
+      else toast.error(t(`ccAgent.sidebar.newProjectDialog.${nameProblem}`));
+      return;
+    }
+    const feedback = sessionMoveFailureFeedback('newProject', error);
+    const key =
+      feedback.level === 'warning' ? feedback.key : 'ccAgent.sidebar.newProjectDialog.failed';
+    if (feedback.level === 'warning') toast.warning(t(key));
+    else toast.error(t(key));
+  };
+
   const submit = async () => {
     if (!prepared || !name.trim() || submitting.current) return;
     submitting.current = true;
     setCreating(true);
     setNameError(null);
+    const request = { sessionId, name: name.trim(), parentDir, remember: showRemember && remember };
     try {
-      const result = await api.create({ sessionId, name: name.trim(), parentDir, remember: showRemember && remember });
+      const members = await taskMoveMembers(task);
       if (!mounted.current) return;
-      onCreated(result);
-      onOpenChange(false);
+      if (isTaskTurnRunning(members)) {
+        flushSync(() => setConfirming(true));
+        const choice = await askRunningTaskMove(confirmThree, t, request.name);
+        if (!choice || !mounted.current) return;
+        onOpenChange(false);
+        moveTaskAfterTurn({
+          sessionId,
+          memberIds: members,
+          localTask: task,
+          choice,
+          name: request.name,
+          t,
+          move: async () => onCreated(await api.create(request)),
+          onFailed: (error) => reportFailure(error, false),
+        });
+        return;
+      }
+      await moveTaskNow(sessionId, null, async () => {
+        if (!mounted.current) return;
+        const result = await api.create(request);
+        if (!mounted.current) return;
+        onCreated(result);
+        onOpenChange(false);
+      });
     } catch (error) {
       if (!mounted.current) return;
-      const code = extractIpcError(error)?.code;
-      if (code === 'ALREADY_EXISTS') setNameError('nameTaken');
-      else if (code === 'INVALID_PARAMS') setNameError('nameInvalid');
-      else {
-        const feedback = sessionMoveFailureFeedback('newProject', error);
-        const key =
-          feedback.level === 'warning' ? feedback.key : 'ccAgent.sidebar.newProjectDialog.failed';
-        if (feedback.level === 'warning') toast.warning(t(key));
-        else toast.error(t(key));
-      }
+      reportFailure(error, true);
     } finally {
       submitting.current = false;
-      if (mounted.current) setCreating(false);
+      if (mounted.current) {
+        setConfirming(false);
+        setCreating(false);
+      }
     }
   };
 
@@ -120,7 +162,7 @@ export function NewProjectFromTaskDialog({
       : undefined;
 
   return (
-    <Dialog.Root open onOpenChange={(open) => !submitting.current && onOpenChange(open)}>
+    <Dialog.Root open={!confirming} onOpenChange={(open) => !submitting.current && onOpenChange(open)}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content

@@ -1,14 +1,3 @@
-/**
- * 外部主题导入的颜色解析与派生工具（纯函数，无 IO / 无 DOM）。
- *
- * 只服务 theme-import：把 VSCode 主题 JSON 与 Obsidian theme.css 里出现的各种
- * 颜色写法归一成 RGB，再按 Cindy token 需要的两种形态输出——hex（`--surface`
- * 一类）与 HSL 三元组（`--surface-hsl` 一类，消费点写 `hsl(var(--xxx))`）。
- *
- * 算法与 `renderer/themes/__tests__/cindyThemes.test.ts` 的 parseHex / hslToRgb
- * 同源（sRGB + WCAG 相对亮度），保证导入产物与既有主题的对比度口径一致。
- */
-
 export interface Rgb {
   r: number;
   g: number;
@@ -25,7 +14,6 @@ function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
-/** 展开 3/4/6/8 位 hex，返回 `{ rgb6, alpha }` 对。 */
 function expandHexFull(body: string): { rgb6: string; alpha: number } | null {
   if (body.length === 3 || body.length === 4) {
     const rgb = body.slice(0, 3).split('').map((c) => c + c).join('');
@@ -41,7 +29,6 @@ function expandHexFull(body: string): { rgb6: string; alpha: number } | null {
   return null;
 }
 
-/** 展开 hex 并剥离 alpha（向后兼容的快捷路径）。 */
 function expandHex(body: string): string | null {
   const result = expandHexFull(body);
   return result ? result.rgb6 : null;
@@ -57,7 +44,6 @@ function parseHex(raw: string): Rgb | null {
   return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
 }
 
-/** HSL(0-360, 0-1, 0-1) → RGB。 */
 export function hslToRgb(h: number, s: number, l: number): Rgb {
   const c = (1 - Math.abs(2 * l - 1)) * s;
   const hp = (((h % 360) + 360) % 360) / 60;
@@ -79,7 +65,6 @@ export function hslToRgb(h: number, s: number, l: number): Rgb {
   };
 }
 
-/** 单个数值分量；`percent` 必须记住——rgb() 的百分号通道与原值量纲不同。 */
 interface NumericComponent {
   value: number;
   percent: boolean;
@@ -123,13 +108,10 @@ function parseFunctional(raw: string): Rgb | null {
   const nums = parseNumberList(m[2]);
   if (!nums || nums.some((n) => !Number.isFinite(n.value))) return null;
   if (fn.startsWith('rgb')) {
-    // 百分号通道是 0-100% 映射到 0-255，不能当原值用：`rgb(100%, 0%, 0%)`
-    // 是纯红，按原值会解析成 {r:100} 这个几乎全黑的暗红。
     const channel = ({ value, percent }: NumericComponent): number =>
       clamp255(percent ? (value * 255) / 100 : value);
     return { r: channel(nums[0]), g: channel(nums[1]), b: channel(nums[2]) };
   }
-  // hsl()：色相支持 deg/rad/grad/turn，饱和度与亮度按百分比取值。
   return hslToRgb(
     angleToDegrees(nums[0]),
     clamp01(nums[1].value / 100),
@@ -137,11 +119,6 @@ function parseFunctional(raw: string): Rgb | null {
   );
 }
 
-/**
- * 解析一个 CSS 颜色字面量。支持 hex(3/4/6/8 位)、`rgb()/rgba()`、`hsl()/hsla()`。
- * 不支持 `color-mix()` / `var()` / 命名色等需要上下文或色彩空间转换的写法——
- * 返回 null，由调用方计入「无法解析」报告，绝不猜值。
- */
 export function parseCssColor(raw: string | undefined | null): Rgb | null {
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
@@ -149,7 +126,6 @@ export function parseCssColor(raw: string | undefined | null): Rgb | null {
   return parseHex(value) ?? parseFunctional(value);
 }
 
-/** alpha-over 合成：将一个带透明度的前景色合成到不透明底色上，产出实色。 */
 export function compositeOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
   const a = clamp01(alpha);
   return {
@@ -159,10 +135,6 @@ export function compositeOver(fg: Rgb, alpha: number, bg: Rgb): Rgb {
   };
 }
 
-/**
- * 解析颜色并在有 alpha 时合成到 `over`。用于将半透明覆盖色（如
- * `#ffffff0a`）转成实色 token 值。`over` 为 null 时退化为 `parseCssColor`。
- */
 export function parseCssColorComposited(
   raw: string | undefined | null,
   over: Rgb | null,
@@ -170,7 +142,6 @@ export function parseCssColorComposited(
   if (typeof raw !== 'string') return null;
   const value = raw.trim();
   if (value.length === 0) return null;
-  // 先尝试 hex（可能带 alpha）。
   const hexMatch = HEX_RE.exec(value);
   if (hexMatch) {
     const full = expandHexFull(hexMatch[1]);
@@ -181,7 +152,6 @@ export function parseCssColorComposited(
     if (full.alpha < 1 && over) return compositeOver(rgb, full.alpha, over);
     return rgb;
   }
-  // 函数式 rgba/hsla。
   const fnMatch = /^(rgba?|hsla?)\(([^)]*)\)$/i.exec(value);
   if (!fnMatch) return null;
   const fn = fnMatch[1].toLowerCase();
@@ -206,7 +176,6 @@ export function parseCssColorComposited(
   return rgb;
 }
 
-/** RGB → 小写 6 位 hex（与 colors.ts 既有默认值的书写形态一致）。 */
 export function toHex({ r, g, b }: Rgb): string {
   const hex = ((clamp255(r) << 16) | (clamp255(g) << 8) | clamp255(b))
     .toString(16)
@@ -214,10 +183,6 @@ export function toHex({ r, g, b }: Rgb): string {
   return `#${hex}`;
 }
 
-/**
- * RGB → `"H S% L%"` 三元组（Cindy `-hsl` token 的形态，消费点写
- * `hsl(var(--xxx))`）。分量四舍五入取整，与既有主题里手写的三元组同格式。
- */
 export function toHslTriplet({ r, g, b }: Rgb): string {
   const rn = clamp255(r) / 255;
   const gn = clamp255(g) / 255;
@@ -237,12 +202,10 @@ export function toHslTriplet({ r, g, b }: Rgb): string {
   return `${Math.round(h)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%`;
 }
 
-/** `rgba(r, g, b, a)` 形态（既有主题的 drop-overlay-bg 就是这个书写形态）。 */
 export function toRgbaString({ r, g, b }: Rgb, alpha: number): string {
   return `rgba(${clamp255(r)}, ${clamp255(g)}, ${clamp255(b)}, ${alpha})`;
 }
 
-/** WCAG 相对亮度。 */
 export function relativeLuminance({ r, g, b }: Rgb): number {
   const channel = (v: number): number => {
     const n = clamp255(v) / 255;
@@ -251,7 +214,6 @@ export function relativeLuminance({ r, g, b }: Rgb): number {
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
 }
 
-/** WCAG 对比度（1–21）。 */
 export function contrastRatio(a: Rgb, b: Rgb): number {
   const la = relativeLuminance(a);
   const lb = relativeLuminance(b);
@@ -260,12 +222,10 @@ export function contrastRatio(a: Rgb, b: Rgb): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-/** 背景是否偏暗——用于在源主题没声明 light/dark 时判定主题类型。 */
 export function isDarkBackground(rgb: Rgb): boolean {
   return relativeLuminance(rgb) < 0.2;
 }
 
-/** 朝白/黑方向线性插值：amount>0 提亮，amount<0 压暗（0–1 比例）。 */
 export function shade(rgb: Rgb, amount: number): Rgb {
   const target = amount >= 0 ? 255 : 0;
   const t = Math.abs(clamp01(Math.abs(amount)));
@@ -276,7 +236,6 @@ export function shade(rgb: Rgb, amount: number): Rgb {
   };
 }
 
-/** 两色线性混合（t=0 取 a，t=1 取 b）。 */
 export function mix(a: Rgb, b: Rgb, t: number): Rgb {
   const k = clamp01(t);
   return {

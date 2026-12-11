@@ -1,8 +1,3 @@
-/**
- * findLatestAssistantTranscriptUuid：会话关闭（如远程电脑断线）后，内存里的「最后一条
- * assistant uuid」被清掉；重发的第一条用户消息靠这个查询从库里补回 transcriptParentUuid。
- * 口径与内存值一致：顶层 assistant（有 uuid、没有 parentUuid），跳过已回退行与清空边界之前的行。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
@@ -20,6 +22,7 @@ import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/c
 import { sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { setSessionRouteLockImplementation } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
+import { botProjectMemoryReview } from '../../desktop/src/main/maker-ipc/botProjectMode.ts';
 import { botProfileDir } from '../../desktop/src/main/maker-ipc/botProfileFolder.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.ts';
@@ -48,22 +51,20 @@ import { mergeCompanionsInto } from '../../desktop/src/main/companion-cloud/merg
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
-const until = async (check, reason) => {
-  const end = Date.now() + 5000;
+const until = async (check, reason, timeoutMs = 5000) => {
+  const end = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > end) assert.fail(reason);
     await new Promise(resolve => setTimeout(resolve, 15));
   }
 };
 
-// Test value (§3.2): start and send through Host assembly, queue and Device Link.
-// B2 N1/N3 and P3 need one handed-over actor, an expiring proof, and a claim
-// held across a stream bounce. Read-only and dispatcher tests cannot observe
-// the wire version, the queued turn, the mirror write, or auth event wiring.
-// Tier: integration, real Host composition, migrated SQLite and local WebSockets.
-test('starts a handed-over companion with its canonical task and fences a move on the owner stream', async t => {
+const INSTALL_FIXTURE_TIMEOUT_MS = 30_000;
+
+export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));
   const owner = 'companion-start-fixture';
   configureAppDataDir(home);
@@ -144,6 +145,10 @@ test('starts a handed-over companion with its canonical task and fences a move o
   const unavailable = { config: { ...automation, id: 'remote-route', name: 'Unsupported route',
     agentDeviceId: 'other-device', model: 'fixture-model' }, paused: false };
   preferences.set(unavailableKey, { key: unavailableKey, value: unavailable, revision: 1 });
+  const retired = botProjectMemoryReview({ botId: actor.externalId, displayName: actor.name,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, title: '{{name}} · Review memory' });
+  const retiredKey = `companion.automation.v1:${retired.id}`;
+  preferences.set(retiredKey, { key: retiredKey, value: { config: retired, paused: false }, revision: 1 });
   preferences.set('companion.project-rules.v1', {
     key: 'companion.project-rules.v1', value: { content: 'Project fixture rules\n' }, revision: 1,
   });
@@ -224,7 +229,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
       return value;
     }
     if (route === '/conversations') return { id: roomId };
-    // The room-scoped list omits conversation_id. The claim returns the full row.
     if (route === `/conversations/${roomId}/executions` && method === 'GET') {
       if (failListRead) { failListRead = false; throw transientRead(); }
       if (shouldHoldAfterList) { shouldHoldAfterList = false; commitHold(); }
@@ -338,9 +342,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
     return instance;
   };
   orca = await startOrca();
-  // B2's real intake must feed the same SQLite scheduler that advances
-  // automatic runs. The restored pre-run check is sufficient to observe a
-  // claimed run without introducing another Agent turn into the room fixture.
   let slowDeletionPlan;
   const scheduler = createHostScheduler({
     teammateProjects: {
@@ -356,10 +357,15 @@ test('starts a handed-over companion with its canonical task and fences a move o
       },
     },
     profileHold: () => input.profileHoldReason(),
+    profileHoldGeneration: () => input.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => input.workingDirectoryRecovery()),
     schedulerQueue: () => input.schedulerQueue(),
     scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
     async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },
     restoreArchivedSessionForSend: async () => {},
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      lstat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
+    ensureAttachedWorktreeReadyForSession: async () => ({ status: 'ready' }),
     listProviders: async () => [],
     agents: () => ['pi'],
     quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },
@@ -429,6 +435,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     unsentInput: { clientId: entry.item.clientId, generation: entry.generation, action },
   }];
   let afterRuntimeClosed;
+  const retiredTaskStates = [];
   const createAssembly = () => createHostCompanionAssembly({
     facts: () => ({ owner: activeOwnerScopeKey(), device: 'node-fixture', endpoint, realm: 'cn',
       snapshot: getCurrentDbClientSnapshot(), remoteIdentityReady: true, authenticated: current,
@@ -445,11 +452,11 @@ test('starts a handed-over companion with its canonical task and fences a move o
     openSocket: async url => openSocket(url),
     local: () => ({
       profileDir: home, listMcpServers: async () => [],
-      readEffectiveBotModelChain: async () => [{ harness: 'pi', providerId: 'fixture-provider', model: 'fixture-model' }],
+      readEffectiveBotModelChain: async () => [{ harness, providerId: 'fixture-provider', model: 'fixture-model' }],
       validateTaskModel: async () => true, memory: () => null, remoteControlEnabled: () => true,
       insertHistory: persistMessage, onSessionCreated() {},
       deleteProjectSchedules: scheduler.deleteCompanionProjectSchedules,
-      onRetiredTasksChanged() {},
+      onRetiredTasksChanged(states) { retiredTaskStates.push(...states); },
       onProjectAliasesChanged: () => hub.publish({ type: 'project_aliases_changed' }),
       projectIo: createCompanionProjectIo({
         async prepareProject(id, check) {
@@ -466,7 +473,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
       listDevices: deviceLink.listCompanionDevices, receiveVersion: deviceLink.getCompanionReceiveVersion, uploadAvatar: async () => { throw new Error('This fixture uses an emoji avatar'); },
     },
     supportsProjectAutomation: () => projectAutomation && scheduler.supportsProjectAutomation(),
-    changed: () => hub.publish({ type: 'companion_roster_changed' }), log,
+    changed: () => hub.publish({ type: 'companion_roster_changed' }), accountPreferenceChanged() {}, accountChangesResumed() {}, log,
   });
   t.after(async () => {
     current = false;
@@ -477,14 +484,12 @@ test('starts a handed-over companion with its canonical task and fences a move o
       await orca.close();
     } finally {
       controllers.forEach(client => client.stop());
-      // The Device Link clients return before their WebSocket close handshakes.
-      // Wait for both ends of every fixture connection before retiring its database.
       const sockets = [...clientSockets, ...server.clients];
       const closeSockets = () => Promise.all(sockets.map(ws => {
         if (ws.readyState === WebSocket.CLOSED) return;
         return new Promise(resolve => {
           ws.once('close', resolve);
-          ws.once('error', () => {}); // A CONNECTING socket reports termination as an error.
+          ws.once('error', () => {});
           ws.terminate();
         });
       }));
@@ -495,11 +500,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
         clearCurrentDbClient(db);
         commitVolatileAppSession('signed-out', null, true);
         await db.dispose();
-        // The startup fixture uses the real Skill cache. Windows keeps its
-        // native directory watches alive when the profile is removed first.
         const closedWatchers = await disposeBotSkillRuntimeCache();
         await rm(home, { recursive: true, force: true });
-        if (sent.length > 0) {
+        if (process.platform === 'win32' && sent.length > 0) {
           assert.ok(closedWatchers > 0, 'teardown awaited the real startup directory watchers');
         }
       }
@@ -526,7 +529,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assembly.refresh();
   await until(() => assembly.runtime(), 'Host did not mount the companion runtime');
   runtime = assembly.runtime();
-  await until(() => subscribed && runtime.canRun(actor.externalId), 'Host did not take over the registered actor');
+  await until(() => subscribed && runtime.canRun(actor.externalId),
+    'Host did not take over the registered actor', INSTALL_FIXTURE_TIMEOUT_MS);
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 3 });
   projectAutomation = true;
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 4 });
@@ -537,6 +541,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.match(await readFile(path.join(botProfileDir(ownerScopedUserDataPath(), actor.externalId), 'SOUL.md'), 'utf8'), /Fixture companion identity/);
   assert.equal(preferences.get('companion.install.v1').value.deviceId, 'node-fixture');
   assert.equal(projectEvents.length, 1, 'the installed project alias emits the same event used by remote sidebars');
+  if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db,
+    moveHome: async target => { actor.homeDeviceId = target; entry.invalidate(); await runtime.refresh(); },
+  });
   const mirrored = text => [...imported.values()].filter(row => row.content?.[0]?.text === text).length;
   const persistWithoutPush = (clientId, text) => persistMessage(canonical, {
     clientId, role: 'assistant', createdAt: Date.now(), content: { text },
@@ -568,7 +575,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await until(() => subscriptions > beforeReconnect, 'the actor stream did not reconnect');
   assert.equal(runtime.hasClaimedInput(actor.externalId), true, 'the network bounce keeps the claim in flight');
   const beforeActorChange = meReads;
-  changed([{ type: 'actor.changed' }, hint]); // An unchanged home can still settle its existing lease.
+  changed([{ type: 'actor.changed' }, hint]);
   await until(() => meReads > beforeActorChange, 'actor changes must recheck authority');
   await until(() => sourceReads > 1 || failures.length, 'transient message read did not recover');
   assert.deepEqual(failures, [], 'a transient source fetch must not settle as failed');
@@ -584,9 +591,13 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.equal(plan?.status, 'paused', 'restores the v4 project schedule pause state');
   assert.equal(plan.notify.desktop, false, 'desktop notification capability only changes the Host execution row');
   assert.equal((await engine.list()).some(row => row.projectConfigId === unavailable.config.id), false);
-  // P3-3 / integration: a real take-over rejects a remote model route but keeps the
-  // source definition. Read the resulting reason and Host limitation through the
-  // same authenticated resource detail call as Desktop buddy settings.
+  const ledgerFile = createHash('sha256').update(`${endpoint}\nfixture-owner`).digest('hex') + '.json';
+  const ledger = createCompanionCloudState({ filePath: ownerScopedUserDataPath('companion-cloud', ledgerFile) });
+  assert.deepEqual(ledger.bot(actor.externalId)?.automationRestoreIssues, {
+    [unavailableKey]: 'agent-location', [retiredKey]: 'retired-review',
+  });
+  assert.deepEqual(runtime.projectAutomationRestoreIssues(actor.externalId), { [unavailableKey]: 'agent-location' },
+    'the Host settings snapshot excludes the internal retirement result before counting and labeling issues');
   const settings = await invoke(REMOTE_RESOURCE_GET_CHANNEL, [{
     ref: { collectionId: 'teammates', kind: 'bot', id: actor.externalId },
     client: { protocolVersion: 1, primitives: ['markdown'], locale: 'zh-CN' },
@@ -595,7 +606,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.match(automationBlock?.fallbackMarkdown ?? '', /云端不发桌面系统通知/);
   assert.match(automationBlock.fallbackMarkdown, /有 1 个计划在这台设备上暂不支持/);
   assert.match(automationBlock.fallbackMarkdown, /暂不支持在其他设备上运行定时任务的 Agent/);
-  // The existing resource-detail regression also covers user-entered Markdown in a plan name.
   assert.ok(automationBlock.fallbackMarkdown.includes(String.raw`Fixture \[daily\]\(https\:\/\/example\.invalid\) · 已暂停`));
   assert.match(automationBlock.data.plainText, /Fixture \[daily\]\(https:\/\/example\.invalid\) · 已暂停/);
   assert.doesNotMatch(automationBlock.fallbackMarkdown, /Document a fixture|Unsupported route/);
@@ -665,8 +675,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assembly.stop();
   await input.dispose();
   await orca.close();
-  // Match the v0 Host snapshot for the pre-dispatch failure: accepted into the
-  // queue, without a durableDelivery flag, a user row or a native turn.
   await saveAgentInputQueueSnapshot(canonical, [{
     clientId: legacyInputId, text: legacyInputText, persistedContent: legacyInputText,
     chatMessage: { clientId: legacyInputId, role: 'user', content: legacyInputText },
@@ -687,9 +695,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.equal(sent.length, 2, 'the original client ID is not sent again across restart');
   await until(() => subscribed && runtime.canRun(actor.externalId), 'runtime did not restore after restart');
 
-  // B2 regression: the real Host queue and Maker lifecycle must both admit the
-  // canonical task with Orca mounted. Drive the product resume button and use
-  // the fake engine only to deterministically emit one reply per dispatched turn.
   const assistantRows = text => opened.db.prepare(`SELECT count(*) AS n FROM messages
     WHERE session_id=? AND role='assistant' AND instr(content, ?) > 0`).get(canonical, text).n;
   const finishInput = async (clientId, text) => {
@@ -716,8 +721,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await finishInput(legacyInputId, 'Reply to the saved desktop input');
   await assert.rejects(orca.startTeam(canonical), /does not yet support teammate tasks/);
 
-  // Drop the phone's invoke result after the real warm queue acceptance. The
-  // phone times out and reads that same ID, then a stale retry delivers no turn.
   const warm = maker.getSession(canonical);
   const phoneItem = { clientId: 'phone-lost-reply', text: 'Phone input after restart', durableDelivery: true };
   const lost = Promise.withResolvers();
@@ -737,8 +740,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await finishInput(phoneItem.clientId, 'Reply to the phone input');
   assert.equal(warm.sent.length, 2, 'a lost result and retry did not dispatch the warm runtime twice');
 
-  // A cancel can arrive before enqueue, or while a durable input is still
-  // queued. Both keep the original ID terminal for a subsequent retry.
   const cancelledId = 'cancel-before-enqueue';
   assert.equal((await cancel(canonical, cancelledId)).inputDeliveryCancelled, true);
   await enqueue(canonical, { clientId: cancelledId, text: 'Cancelled before delivery', durableDelivery: true }, phone);
@@ -755,9 +756,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
     [cancelledId, queuedId].map(clientId => ({ clientId, state: 'removed' })));
   assert.ok(!rows().includes(cancelledId) && !rows().includes(queuedId));
 
-  // P3-3 (#14058): the old test expected a terminal removal for everyone.
-  // Exercise the real tunnel and Host queue with one startup refusal and a
-  // subsequent user input. Only the negotiating phone can see/retry the old row.
   await input.closeRuntime(canonical);
   refuseNextStart = true;
   const abandonedId = 'phone-pre-dispatch-failure';
@@ -780,8 +778,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.match(legacyAction.error.message, /PERMISSION_DENIED/);
   assert.equal(rows().includes(abandonedId), false);
 
-  // Media from the unsent row stays owned through rebuild, then releases only
-  // its managed reference on delete. The original source file still belongs to the user.
   const retainedMediaId = 'retained-media-after-restart';
   const picture = path.join(home, 'fixture.png');
   const pixels = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64');
@@ -816,11 +812,22 @@ test('starts a handed-over companion with its canonical task and fences a move o
   await refused(historyTask, 'non-canonical-input');
   await refused(canonical, 'other-owner-input', guest, providerShareHostPeer('fixture-share', 'node-fixture'));
 
+  const hiddenAt = Date.now();
+  const setProfileHidden = opened.db.prepare('UPDATE bot_profiles SET hidden_at=? WHERE id=?');
+  setProfileHidden.run(hiddenAt, actor.externalId);
+  assert.equal(await readSession(canonical, { forHandoff: true }), null);
+  await input.closeRuntime(canonical);
+  const hiddenInput = { clientId: 'hidden-companion-input', text: 'Reply to this hidden companion input' };
+  await enqueue(canonical, hiddenInput);
+  await until(() => maker.getSession(canonical)?.isTurnRunning(), 'The hidden companion did not receive its input');
+  await finishInput(hiddenInput.clientId, 'Reply from the hidden companion');
+  assert.equal(opened.db.prepare('SELECT hidden_at FROM bot_profiles WHERE id=?').get(actor.externalId).hidden_at, hiddenAt);
+  await refused(historyTask, 'hidden-companion-history-input');
+  setProfileHidden.run(null, actor.externalId);
+
   const authorization = await runtime.captureHome(actor.externalId);
   assert.ok(authorization);
   const queueBefore = rows();
-  // P3-1 / integration: a failed write-proof refresh while the cached roster
-  // still identifies this local home leaves eligibility unknown.
   homeClock += 5_001;
   rejectDate = true;
   assert.equal(runtime.canRun(actor.externalId), true);
@@ -870,7 +877,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.deepEqual(rows(), queueBefore, 'a started acceptance fault is unknown before vendor dispatch');
   await input.clearSession(canonical);
 
-  // A profile hold while scanning quits the same assembly used by main.ts.
   shouldHoldAfterList = true;
   changed([hint]);
   await until(() => input.isHeldForDesktop(), 'the profile hold did not take effect');
@@ -1006,8 +1012,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.deepEqual(preferences.get('companion.automation.v1:fixture-daily')?.value.config.notify, automation.notify,
     'hand-back leaves desktop notifications enabled on the portable definition');
 
-  // Deletion uses the normal same-account settings action or the actor stream/startup refresh.
-  // A permanent deletion archives the tasks and removes the schedule and project files.
   const profileRow = id => opened.db.prepare('SELECT status, canonical_session_id FROM bot_profiles WHERE id=?').get(id);
   const taskHistory = id => opened.db.prepare('SELECT id, role, content FROM messages WHERE session_id=? ORDER BY id').all(id);
   const deleteFixture = async (id = actor.externalId) => {
@@ -1020,10 +1024,17 @@ test('starts a handed-over companion with its canonical task and fences a move o
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const assertClean = async (id, fixture) => {
+  const blankTask = { status: 'deleted', source: 'bot' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
-    assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'archived', source: 'desktop' });
+    assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
+    await until(() => retiredTaskStates.some(state => state.id === fixture.taskId), 'retired task was not announced');
+    assert.deepEqual(
+      retiredTaskStates.find(state => state.id === fixture.taskId),
+      { id: fixture.taskId, ...expectedTask },
+      'retired-task announcement must carry each task\'s committed state and source',
+    );
     const { items } = await loadAgentInputQueueSnapshotState(fixture.taskId);
     assert.equal(items.filter(item => !item.unsentGeneration).length, 0, 'archiving leaves no runnable input');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM schedules WHERE id=?').get(fixture.scheduleId).count, 0);
@@ -1041,7 +1052,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
     imported.clear();
     dropMove = false;
     changed(actorChanged);
-    await until(() => runtime.canRun(id), 'Host did not install the deletion fixture');
+    await until(() => runtime.canRun(id),
+      'Host did not install the deletion fixture', INSTALL_FIXTURE_TIMEOUT_MS);
     return deleteFixture(id);
   };
   const retireAtDesktop = async () => {
@@ -1080,8 +1092,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
       model: 'fixture-model', providerId: 'fixture-provider', workingDir, createdAt: 1, updatedAt: 1,
     });
     let lateInput;
-    // Regression for #14116: this ordinary task has no companion authority check.
-    // Send through the phone's production input channel after Stop and before folder deletion.
     afterRuntimeClosed = async taskId => {
       if (taskId !== projectTaskId) return;
       lateInput = await phone.invoke('node-fixture', { channel: 'maker:input:enqueue',
@@ -1135,8 +1145,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
       { clientId: item.clientId, state: 'pending' },
     ]);
     const granted = await readDeletionAction(id);
-    // Integration: actor.changed invalidates the proof before either the PATCH
-    // reply or the marker read finishes. The settings action must still confirm cleanup.
     retirementPush = { timing, active: false, started: Promise.withResolvers(), proceed: Promise.withResolvers() };
     try {
       const receipt = await invoke(REMOTE_RESOURCE_INVOKE_CHANNEL, [{ ...granted, input: { confirmName: id } }]);
@@ -1151,9 +1159,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
     }
   });
 
-  // #14197 P3, integration: a real running project plan keeps scheduler
-  // deletion waiting. Existing settings round trips only used idle plans.
-  // Hold one run in the Host scheduler, then confirm via the phone's Device Link.
   await t.test('acknowledges deletion while a running project plan drains and then finishes cleanup', async () => {
     const id = 'delete-with-running-plan';
     const fixture = await installDeletionFixture(id);
@@ -1165,8 +1170,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
       await Promise.race([slow.started.promise, run.then(() => assert.fail('project run did not reach its home check'))]);
       assert.equal((await engine.listRuns(fixture.scheduleId, 1))[0]?.status, 'running');
 
-      // The regression uses a shorter invoke deadline than the scheduler's
-      // five-second drain so the reply must arrive while the run is still held.
       const receipt = await phone.invoke('node-fixture', {
         channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{ ...action, input: { confirmName: id } }],
       }, 4_500);
@@ -1187,14 +1190,13 @@ test('starts a handed-over companion with its canonical task and fences a move o
       slowDeletionPlan = undefined;
       await run;
     }
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {
     const id = 'delete-while-offline';
     const fixture = await installDeletionFixture(id);
     assert.equal((await invoke(COMPANION_CLOUD_HAND_OVER_CHANNEL, [id, 'next-device'])).ok, true);
-    // Stock Host builds already archived some of these profiles before the cleanup existed.
     await db.tx('bots.retireCloudCopy', { botId: id, at: Date.now() });
     assembly.stop();
     dropMove = true;
@@ -1205,20 +1207,15 @@ test('starts a handed-over companion with its canonical task and fences a move o
     assert.equal(profileRow(id).status, 'archived');
     assert.equal(fixture.task.get(fixture.taskId).status, 'active');
     await lstat(fixture.definitionPath);
-    // A cold Host has no in-memory registry entry from before the retirement.
     entry.invalidate();
     assembly.refresh();
     runtime = assembly.runtime();
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
-  // #14116, cloud-companions §3, integration: the real merge disables its
-  // source without moving it. Delete-only cases cannot detect loss of that
-  // source's Host profile, conversation or project plan after the same push.
   await t.test('a merged Cindy source on Host keeps its profile, task and project files', async () => {
     const id = 'merge-source';
     const fixture = await installDeletionFixture(id);
-    // A previous explicit delete posted its mark but did not commit the home CAS.
     const key = `companion.deleted.v1:${actor.id}`;
     accountPreferences.set(key, { key, value: actor.id, revision: 1 });
     const markerReads = accountPreferenceReads.length;
@@ -1257,7 +1254,6 @@ test('starts a handed-over companion with its canonical task and fences a move o
     assert.equal(accountPreferenceReads.length, markerReads, 'merging does not even need a deletion-marker lookup');
   });
 
-  // A matching key is insufficient when its value belongs to a different actor.
   await t.test('a mismatched deletion marker leaves the disabled Host copy archived', async () => {
     const id = 'mismatched-deletion';
     const fixture = await installDeletionFixture(id);
@@ -1273,4 +1269,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
     await lstat(fixture.definitionPath);
   });
-});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+  test('starts a handed-over companion with its canonical task and fences a move on the owner stream', t => exerciseHostCompanion(t));

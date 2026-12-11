@@ -9,9 +9,7 @@ export interface OversizedBody {
   filePath: string;
   bytes: number;
   signal: AbortSignal;
-  /** The upstream limit is unknown: externalize all eligible attachments once. */
   upstreamRejected?: boolean;
-  /** Account for decoded/published file allocation overhead while recovery is active. */
   reserveAttachment?: () => Promise<void>;
 }
 
@@ -22,15 +20,10 @@ export interface RecoveredAttachment {
 }
 
 export interface AttachmentKeeper {
-  /** Prepare a path without publishing files or references. */
   prepare(attachment: RecoveredAttachment): Promise<string>;
-  /** Publish the prepared batch; undo its own partial writes if it fails. */
   commit(): Promise<void>;
 }
 
-// Reserve room for the request, tokenized strings, decoded files and publication.
-// All concurrent recoveries share this budget; it is based on free disk, not an
-// arbitrary attachment size. Leave 256 MiB available to the rest of the app.
 const DISK_RESERVE_BYTES = 256 * 1024 * 1024;
 let reservedDiskBytes = 0;
 let diskAdmission: Promise<unknown> = Promise.resolve();
@@ -46,7 +39,6 @@ async function reserveDisk(bytes: number): Promise<number> {
   return operation;
 }
 
-/** Share the existing recovery quota with controller-side attachment transfers. */
 export async function reserveAttachmentTransferDisk(bytes: number): Promise<() => void> {
   await reserveDisk(bytes);
   let released = false;
@@ -55,7 +47,6 @@ export async function reserveAttachmentTransferDisk(bytes: number): Promise<() =
   };
 }
 
-/** Normal requests remain byte-for-byte unchanged. Only overflow spills to disk. */
 export async function collectRecoverableBody(
   req: Readable,
   limit: number,
@@ -118,11 +109,6 @@ export async function collectRecoverableBody(
   }
 }
 
-/**
- * The in-memory counterpart of collectRecoverableBody for one complete message
- * (a WebSocket request): spool it, then run the same overflow-only recovery.
- * Returns null when recovery cannot bring the message within targetBytes.
- */
 export async function recoverOversizedMessage(
   message: Buffer,
   targetBytes: number,
@@ -156,12 +142,6 @@ interface StringPart { path: string; start: number; bytes: number; prefix: strin
 interface TokenizedBody { json: string; parts: Map<string, StringPart> }
 const STRING_MEMORY_BYTES = 64 * 1024;
 
-/**
- * Index attachment and long JSON strings as ranges in the request spool before
- * JSON.parse (not one temporary file per small string). No image or oversized
- * request is materialized in RAM. Random markers cannot collide with input text.
- * The original request file is retained until recovery has completely finished.
- */
 async function tokenizeStrings(body: OversizedBody, limit: number): Promise<TokenizedBody> {
   const prefix = `cindy-spilled-${randomUUID()}-`;
   const parts = new Map<string, StringPart>();
@@ -197,7 +177,6 @@ async function tokenizeStrings(body: OversizedBody, limit: number): Promise<Toke
     body.signal.throwIfAborted();
     const text = String(chunk);
     let start = 0;
-    // Scan only JSON delimiters, not every base64 character.
     const delimiters = /["\\]/g;
     let match: RegExpExecArray | null;
     while ((match = delimiters.exec(text))) {
@@ -214,7 +193,6 @@ async function tokenizeStrings(body: OversizedBody, limit: number): Promise<Toke
         start = index + 1;
       } else {
         if (escaped && index === start) { escaped = false; continue; }
-        // An escape only affects the immediately following character.
         if (escaped) escaped = false;
         if (match[0] === '\\') {
           append(text.slice(start, index + 1));
@@ -291,7 +269,6 @@ function findCandidates(value: unknown, parts: Map<string, StringPart>, result: 
   }
 }
 
-/** Decode canonical base64 incrementally; never accept Node's permissive truncation. */
 async function decodeAttachment(part: StringPart, dest: string, signal: AbortSignal): Promise<string | undefined> {
   if (!part.bytes) throw new Error('Invalid attachment base64');
   const file = await open(dest, 'wx', 0o600);
@@ -303,8 +280,6 @@ async function decodeAttachment(part: StringPart, dest: string, signal: AbortSig
     for await (const raw of createReadStream(part.path, { encoding: 'utf8', start: part.start, end: part.start + part.bytes - 1 })) {
       signal.throwIfAborted();
       let chunk = String(raw);
-      // Native JSON encoders use unescaped base64. Refuse other representations
-      // rather than silently producing a corrupted local attachment.
       if (chunk.includes('\\')) throw new Error('Unsupported escaped attachment encoding');
       if (!started) {
         prefix += chunk;
@@ -342,7 +317,6 @@ async function decodeAttachment(part: StringPart, dest: string, signal: AbortSig
   } finally { await file.close(); }
 }
 
-/** Only called after a real byte overflow. Original native history is never edited. */
 export async function recoverInlineAttachments(
   body: OversizedBody,
   targetBytes: number,
@@ -354,7 +328,6 @@ export async function recoverInlineAttachments(
     const { json, parts } = await tokenizeStrings(body, targetBytes);
     const value: unknown = JSON.parse(json);
     const candidates: Candidate[] = [];
-    // Only model-visible conversation content; never tool schemas or instructions.
     if (record(value)) {
       if (Array.isArray(value.input)) findCandidates(value.input, parts, candidates);
       if (Array.isArray(value.messages)) findCandidates(value.messages, parts, candidates);
@@ -380,7 +353,6 @@ export async function recoverInlineAttachments(
       replaced++;
     }
     if (!replaced || estimatedBytes > targetBytes) return null;
-    // Restore every untouched string exactly; the recovered body remains bounded.
     let output = JSON.stringify(value);
     for (const [marker, part] of parts) {
       const needle = JSON.stringify(marker);

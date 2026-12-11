@@ -3,15 +3,6 @@ import { getLocales } from "expo-localization";
 
 import { getManualLocaleOverride } from "@/i18n/appLanguage";
 
-/**
- * 登录域多语文案 catalog(zh-CN/zh-TW/en/ja/ko)。
- * 生效语言 = 设置里手动选择的语言(appLanguage override)优先,否则按系统
- * locale 解析:zh-Hant/TW/HK/MO → zh-TW，zh-Hans/CN/SG → zh-CN;
- * ja → ja,ko → ko,兜底 en。
- * catalog 必须保持单一 messages 常量、locale 块内联的普通对象字面量形态——
- * check-login-i18n-parity.mjs 靠结构化 tokenizer 静态提取 locale/key 集合,
- * 拆常量或改引用形态会让 parity 门失效。
- */
 export type LoginLocale = SupportedLocale;
 
 const messages = {
@@ -25,6 +16,7 @@ const messages = {
     signupCreateDescSocial: "用這個 {provider} 帳號註冊",
     signupScan: "掃碼登入",
     signupScanDesc: "電腦已登入？掃電腦上的 QR 碼",
+    scanPrompt: "電腦已登入？{action}",
     qrWaitingTitle: "等待電腦允許",
     qrWaitingSubtitle: "請在電腦上點「允許」，完成後手機會自動登入。",
     qrRegionTitle: "切換到{edition}？",
@@ -169,6 +161,7 @@ const messages = {
     signupCreateDescSocial: "以此 {provider} 名籍註籍",
     signupScan: "掃碼登門",
     signupScanDesc: "電腦已登門乎？掃電腦之碼",
+    scanPrompt: "電腦已登門乎？{action}",
     qrWaitingTitle: "待電腦許之",
     qrWaitingSubtitle: "請於電腦點「許」，既許，手機自登門。",
     qrRegionTitle: "易為{edition}乎？",
@@ -313,6 +306,7 @@ const messages = {
     signupCreateDescSocial: "以此 {provider} 名籍注籍",
     signupScan: "扫码登门",
     signupScanDesc: "电脑已登门乎？扫电脑之码",
+    scanPrompt: "电脑已登门乎？{action}",
     qrWaitingTitle: "待电脑许之",
     qrWaitingSubtitle: "请于电脑点「许」，既许，手机自登门。",
     qrRegionTitle: "易为{edition}乎？",
@@ -457,6 +451,7 @@ const messages = {
     signupCreateDescSocial: "用这个 {provider} 账号注册",
     signupScan: "扫码登录",
     signupScanDesc: "电脑已登录？扫电脑上的二维码",
+    scanPrompt: "电脑已登录？{action}",
     qrWaitingTitle: "等待电脑允许",
     qrWaitingSubtitle: "请在电脑上点「允许」，完成后手机会自动登录。",
     qrRegionTitle: "切换到{edition}？",
@@ -486,10 +481,10 @@ const messages = {
     ssoRequired: "该组织要求使用企业 SSO 登录。",
     ssoEntry: "使用企业 SSO 登录",
     consentStatement:
-      "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私协议</privacy>",
-    consentDialogTitle: "服务条款和隐私协议",
+      "我已阅读并同意 <terms>服务条款</terms> 和 <privacy>隐私政策</privacy>",
+    consentDialogTitle: "服务条款和隐私政策",
     consentDialogBody:
-      "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私协议</privacy>",
+      "请阅读并同意 Cindy 的以下协议后继续：<terms>服务条款</terms>、<privacy>隐私政策</privacy>",
     consentAgree: "同意",
     consentDisagree: "暂不同意",
     ssoOrgTitle: "企业 SSO 登录",
@@ -601,6 +596,7 @@ const messages = {
     signupCreateDescSocial: "Sign up with this {provider} account",
     signupScan: "Scan to sign in",
     signupScanDesc: "Signed in on a computer? Scan its code",
+    scanPrompt: "Signed in on a computer? {action}",
     qrWaitingTitle: "Waiting for your computer",
     qrWaitingSubtitle: "Click Allow on your computer. Your phone signs in automatically.",
     qrRegionTitle: "Switch to {edition}?",
@@ -749,6 +745,138 @@ const messages = {
     configIssueAuthBaseUrl:
       "The sign-in service address must be an http(s) URL.",
   },
+  "id": {
+    signupTitle: "Belum punya akun Cindy",
+    signupSubtitle: "{target} belum terdaftar di Cindy. Sebelumnya masuk dengan cara lain? Kembali dan pilih cara itu.",
+    signupSubtitleSocial: "Akun {provider} ini belum terdaftar di Cindy. Sebelumnya masuk dengan cara lain? Kembali dan pilih cara itu.",
+    signupCreate: "Buat akun baru",
+    signupCreateDescEmail: "Daftar dengan email ini",
+    signupCreateDescPhone: "Daftar dengan nomor telepon ini",
+    signupCreateDescSocial: "Daftar dengan akun {provider} ini",
+    signupScan: "Pindai untuk masuk",
+    signupScanDesc: "Sudah masuk di komputer? Pindai kodenya",
+    scanPrompt: "Sudah masuk di komputer? {action}",
+    qrWaitingTitle: "Menunggu komputermu",
+    qrWaitingSubtitle: "Klik Izinkan di komputermu. Ponselmu masuk otomatis.",
+    qrRegionTitle: "Beralih ke {edition}?",
+    qrRegionSubtitle: "Cindy di komputermu adalah {edition}. Akun dan data tidak dibagikan antar edisi.",
+    qrRegionSwitch: "Beralih dan masuk",
+    qrRegionSwitchDesc: "Pakai akun di komputermu",
+    qrRegionStay: "Jangan beralih",
+    qrRegionStayDesc: "Kembali dan masuk dengan cara lain",
+    editionCn: "edisi Tiongkok",
+    editionGlobal: "edisi Global",
+    providerWechat: "WeChat",
+    title: "Masuk ke Cindy",
+    restoringSession: "Memulihkan sesi kamu",
+    phonePlaceholder: "Nomor telepon",
+    emailPlaceholder: "Alamat email",
+    invalidEmail: "Masukkan alamat email yang valid",
+    invalidPhone: "Masukkan nomor telepon yang valid",
+    continue: "Lanjutkan",
+    apple: "Lanjutkan dengan Apple",
+    google: "Lanjutkan dengan Google",
+    wechat: "Lanjutkan dengan WeChat",
+    chooseMethod: "Pilih cara masuk",
+    orgDetected: "{email} milik \"{org}\"",
+    enterpriseLogin: "Masuk dengan identitas kerja",
+    personalLogin: "Masuk dengan akun pribadi",
+    emailCode: "Kirim kode lewat email",
+    ssoRequired: "Organisasimu mewajibkan SSO perusahaan.",
+    ssoEntry: "Masuk dengan SSO perusahaan",
+    consentStatement: "Saya setuju dengan <terms>Ketentuan Layanan</terms> dan <privacy>Kebijakan Privasi</privacy>",
+    consentDialogTitle: "Ketentuan Layanan & Kebijakan Privasi",
+    consentDialogBody: "Baca dan setujui <terms>Ketentuan Layanan</terms> dan <privacy>Kebijakan Privasi</privacy> Cindy untuk melanjutkan.",
+    consentAgree: "Setuju",
+    consentDisagree: "Nanti saja",
+    ssoOrgTitle: "SSO perusahaan",
+    ssoOrgSubtitle: "Masukkan ID perusahaan, slug organisasi, atau domain terverifikasi untuk melanjutkan dengan SSO.",
+    ssoOrgPlaceholder: "ID perusahaan, slug, atau domain",
+    ssoOrgHint: "Tidak tahu penanda masuk perusahaannya? Tanya adminmu.",
+    ssoOrgDetected: "Pilih koneksi SSO untuk \"{org}\"",
+    realmConsentTitle: "Hubungkan ke wilayah perusahaanmu",
+    realmConsentPersonalTitle: "Masuk perusahaan tersedia",
+    realmConsentPersonalBodyCn: "Perusahaan ditemukan di Tiongkok Daratan.\nPakai SSO atau lanjutkan dengan akunmu.",
+    realmConsentPersonalBodyGlobal: "Perusahaan ditemukan di wilayah Global.\nPakai SSO atau lanjutkan dengan akunmu.",
+    realmConsentEnterpriseLogin: "SSO perusahaan",
+    realmConsentContinuePersonal: "Lanjutkan pribadi",
+    realmConsentBodyCn: "Perusahaanmu ada di Tiongkok Daratan.\nLanjutkan: hubungkan Cindy ke wilayah ini.",
+    realmConsentBodyGlobal: "Perusahaanmu ada di wilayah Global.\nLanjutkan: hubungkan Cindy ke wilayah ini.",
+    realmConsentAgree: "Lanjutkan masuk",
+    realmConsentDisagree: "Batal",
+    ssoVerificationTitle: "Verifikasi identitas kerjamu",
+    ssoVerificationSubtitle: "Masuk pertama kali perlu memverifikasi kontak yang dikembalikan penyedia identitasmu: {target}.",
+    enterCode: "Masukkan kode verifikasi",
+    codeSentTo: "Kami mengirim kode ke",
+    codePlaceholder: "Kode 6 digit",
+    signIn: "Masuk",
+    resendCode: "Kirim ulang kode",
+    captchaTitle: "Pemeriksaan keamanan",
+    captchaFailed: "Pemeriksaan keamanan tidak dapat dimuat. Periksa jaringanmu lalu coba lagi.",
+    captchaRetry: "Coba lagi",
+    captchaCancel: "Batal",
+    resendCountdown: "Kirim ulang tersedia dalam {n} dtk",
+    chooseAccount: "Pilih akun",
+    chooseAccountSubtitle: "Pilih akun pribadi atau organisasi yang akan dipakai.",
+    personalAccount: "Akun pribadi",
+    bindPhoneTitle: "Verifikasi nomor teleponmu",
+    bindPhoneSubtitle: "Nomor telepon terverifikasi diperlukan untuk menyelesaikan proses masuk.",
+    bindEmailTitle: "Verifikasi emailmu",
+    bindEmailSubtitle: "Alamat email terverifikasi diperlukan untuk menyelesaikan proses masuk.",
+    sendCode: "Kirim kode",
+    back: "Kembali",
+    cancel: "Batal",
+    browserTitle: "Selesaikan proses masuk di browser",
+    browserSubtitle: "Kamu akan kembali ke Cindy otomatis.",
+    working: "Memproses…",
+    configTitle: "Konfigurasi masuk belum lengkap",
+    accountDeletionPendingTitle: "Akun dijadwalkan dihapus",
+    accountDeletionProcessingTitle: "Penghapusan akun sedang berjalan",
+    accountDeletionCompletedTitle: "Akun dihapus",
+    accountDeletionPendingCopy: "Dijadwalkan dihapus permanen pada {date}. Masuk sekarang untuk membatalkan penghapusan.",
+    accountDeletionProcessingCopy: "Akun masuk Cindy-mu sedang dihapus dan akan dihapus permanen setelah prosesnya selesai.",
+    accountDeletionCompletedCopy: "Akun masuk Cindy-mu sudah dihapus.",
+    accountDeletionDismiss: "Mengerti",
+    accountDeletionSettingsAction: "Hapus akun",
+    accountDeletionScreenTitle: "Hapus akun",
+    accountDeletionLoading: "Memeriksa status akun…",
+    accountDeletionUnavailableTitle: "Tindakan ini tidak tersedia",
+    accountDeletionUnavailableCopy: "Kembali ke Pengaturan dan coba lagi nanti.",
+    accountDeletionVerifyTitle: "Verifikasi kepemilikan akun",
+    accountDeletionCodeSent: "Kami mengirim kode ke {target}. Berlaku 10 menit.",
+    accountDeletionAcknowledgeA11y: "Menyetujui dampak penghapusan akun",
+    accountDeletionAcknowledgeCopy: "Saya paham: ponsel ini langsung keluar; klien lain keluar saat sesi masuknya tidak lagi berlaku; masuk dalam 30 hari membatalkan penghapusan; setelah itu akun masuk Cindy dihapus permanen dan tidak dapat dipulihkan.",
+    accountDeletionConfirmingA11y: "Mengonfirmasi penghapusan akun",
+    accountDeletionConfirmA11y: "Konfirmasi penghapusan akun",
+    accountDeletionConfirming: "Mengonfirmasi",
+    accountDeletionConfirm: "Hapus akun",
+    accountDeletionBeforeTitle: "Sebelum menghapus akunmu",
+    accountDeletionImpactCurrentClient: "Ponsel ini langsung keluar. Klien lain keluar saat sesi masuknya tidak lagi berlaku.",
+    accountDeletionImpactGrace: "Akun memasuki masa tunggu 30 hari. Masuk selama masa ini membatalkan penghapusan.",
+    accountDeletionImpactPermanent: "Setelah masa tunggu, akun masuk Cindy dihapus permanen.",
+    accountDeletionAppleNotice: "Jika kamu memakai Masuk dengan Apple, kamu mungkin juga perlu berhenti memakai Cindy di pengaturan Apple ID-mu.",
+    accountDeletionCodeWillSend: "Kami akan mengirim kode ke {target}.",
+    accountDeletionSendingCode: "Mengirim",
+    accountDeletionErrorChallenge: "Kode verifikasi salah atau kedaluwarsa. Coba lagi.",
+    accountDeletionErrorAttempts: "Terlalu banyak percobaan verifikasi. Kirim kode baru.",
+    accountDeletionErrorRate: "Terlalu banyak permintaan. Coba lagi nanti.",
+    accountDeletionErrorPending: "Akun sudah dijadwalkan dihapus.",
+    accountDeletionErrorProcessing: "Penghapusan akun sedang berjalan.",
+    accountDeletionErrorUnavailable: "Tindakan ini sedang tidak tersedia.",
+    accountDeletionErrorNetwork: "Periksa koneksimu lalu coba lagi.",
+    accountDeletionErrorFallback: "Tindakan tidak selesai. Coba lagi nanti.",
+    accountDeletionRestoredTitle: "Akun dipulihkan",
+    accountDeletionRestoredCopy: "Proses masuk ini membatalkan penghapusan akun. Akun masuk Cindy-mu akan dipertahankan.",
+    errorFallback: "Proses masuk tidak selesai. Coba lagi.",
+    renderErrorTitle: "Layar Ini Tidak Dapat Ditampilkan",
+    renderErrorSubtitle: "Jika memuat ulang tidak membantu, buka lagi Cindy.",
+    renderErrorAction: "Muat Ulang Layar",
+    endpointGateTitle: "Konfigurasi server tidak dapat dimuat",
+    endpointGateSubtitle: "Periksa koneksi jaringanmu lalu coba lagi ({reason})",
+    endpointGateResetToDev: "Kembali ke Dev",
+    retry: "Coba lagi",
+    configIssueAuthBaseUrl: "Alamat layanan masuk harus berupa URL http(s).",
+  },
   ja: {
     signupTitle: "Cindy アカウントがありません",
     signupSubtitle: "{target} は Cindy に未登録です。以前は別の方法でログインしましたか？戻って選んでください。",
@@ -759,6 +887,7 @@ const messages = {
     signupCreateDescSocial: "この {provider} アカウントで登録",
     signupScan: "スキャンしてログイン",
     signupScanDesc: "PC でログイン済み？コードをスキャン",
+    scanPrompt: "PC でログイン済み？{action}",
     qrWaitingTitle: "PC の許可を待っています",
     qrWaitingSubtitle: "PC で「許可」をクリックすると、スマホが自動でログインします。",
     qrRegionTitle: "{edition}に切り替えますか？",
@@ -916,6 +1045,7 @@ const messages = {
     signupCreateDescSocial: "이 {provider} 계정으로 가입",
     signupScan: "스캔해 로그인",
     signupScanDesc: "컴퓨터에 로그인되어 있나요? 코드를 스캔",
+    scanPrompt: "컴퓨터에 로그인되어 있나요? {action}",
     qrWaitingTitle: "컴퓨터의 허용을 기다리는 중",
     qrWaitingSubtitle: "컴퓨터에서 허용을 클릭하면 휴대폰이 자동으로 로그인합니다.",
     qrRegionTitle: "{edition}으로 전환할까요?",
@@ -1070,6 +1200,7 @@ const messages = {
     signupCreateDescSocial: "Regístrate con esta cuenta de {provider}",
     signupScan: "Escanear para entrar",
     signupScanDesc: "¿Sesión iniciada en un computador?",
+    scanPrompt: "¿Sesión iniciada en un computador? {action}",
     qrWaitingTitle: "Esperando a tu computador",
     qrWaitingSubtitle: "Haz clic en Permitir en tu computador y el teléfono iniciará sesión.",
     qrRegionTitle: "¿Cambiar a la {edition}?",
@@ -1201,6 +1332,7 @@ const messages = {
     signupCreateDescSocial: "S'inscrire avec ce compte {provider}",
     signupScan: "Scanner pour se connecter",
     signupScanDesc: "Connecté sur un ordinateur ?",
+    scanPrompt: "Connecté sur un ordinateur ? {action}",
     qrWaitingTitle: "En attente de l'ordinateur",
     qrWaitingSubtitle: "Cliquez sur Autoriser sur votre ordinateur. Le téléphone se connecte ensuite.",
     qrRegionTitle: "Changer d'édition ?",
@@ -1332,6 +1464,7 @@ const messages = {
     signupCreateDescSocial: "Mit diesem {provider}-Konto registrieren",
     signupScan: "Code scannen",
     signupScanDesc: "Am Computer angemeldet? Code scannen",
+    scanPrompt: "Am Computer angemeldet? {action}",
     qrWaitingTitle: "Warte auf deinen Computer",
     qrWaitingSubtitle: "Klicke am Computer auf „Erlauben“. Dein Handy meldet sich dann an.",
     qrRegionTitle: "Zur {edition} wechseln?",
@@ -1463,6 +1596,7 @@ const messages = {
     signupCreateDescSocial: "Registar com esta conta {provider}",
     signupScan: "Ler para iniciar sessão",
     signupScanDesc: "Já tem sessão num computador?",
+    scanPrompt: "Já tem sessão num computador? {action}",
     qrWaitingTitle: "A aguardar o computador",
     qrWaitingSubtitle: "Clique em Permitir no computador e o telemóvel inicia sessão.",
     qrRegionTitle: "Mudar para a {edition}?",
@@ -1594,6 +1728,7 @@ const messages = {
     signupCreateDescSocial: "Cadastrar com esta conta {provider}",
     signupScan: "Escanear para entrar",
     signupScanDesc: "Já entrou em um computador?",
+    scanPrompt: "Já entrou em um computador? {action}",
     qrWaitingTitle: "Aguardando o computador",
     qrWaitingSubtitle: "Clique em Permitir no computador e o celular entra sozinho.",
     qrRegionTitle: "Mudar para a {edition}?",
@@ -1719,27 +1854,17 @@ const messages = {
 
 export type LoginMessageKey = keyof (typeof messages)["zh-CN"];
 
-// 编译期 parity 闸:任一 locale 缺 key 在此行报 typecheck 错;多余 key 由
-// loginMessages.test.ts 的 key 全集一致断言 + parity 脚本双向兜底。
 export const loginMessages: Record<
   LoginLocale,
   Record<LoginMessageKey, string>
 > = messages;
 
-/**
- * 纯函数:BCP 47 languageTag → 登录 locale。
- * 中文按脚本/区域选择 zh-TW 或 zh-CN；zh-TW 仅影响客户端文案，不改变 auth wire locale;
- * ja / ko 前缀直取;其余兜底 en。大小写不敏感。
- * 文言(zh-Hant-x-lzh / zh-Hans-x-lzh)只能在设置里手动选择,系统语言永不解析到它
- * (zh-Hant → zh-TW,zh-Hans → zh-CN)。
- */
 export function resolveLoginLocale(
   languageTag: string | null | undefined,
 ): LoginLocale {
   return resolveSystemLocale(languageTag);
 }
 
-/** 生效语言:设置里的手动选择优先,未选择时跟随系统语言。 */
 export function getLoginLanguage(): LoginLocale {
   return (
     getManualLocaleOverride() ??
@@ -1747,12 +1872,6 @@ export function getLoginLanguage(): LoginLocale {
   );
 }
 
-/**
- * 透传给 auth server 的 ui locale。**钳制在旧值域 zh-CN | en**(与既有 catalog
- * 的 wire 行为逐字节一致):server 侧 ui_locale 对 ja/ko 的容忍度未验证,
- * 本支边界=只动文案层,不改发往服务端的取值〔lead 裁决 2026-07-20:钳制即本
- * 批次终态,放开为独立后续项已由 lead 登记跟踪〕。
- */
 export function getAuthLocale(): "zh-CN" | "en" {
   const locale = getLoginLanguage();
   return locale === "zh-CN" ||
@@ -1767,7 +1886,6 @@ export function loginText(key: LoginMessageKey): string {
   return loginMessages[getLoginLanguage()][key];
 }
 
-/** 登录错误码 → 多语文案(与 catalog 同一 locale 解析;导出供 parity/闸门测试)。 */
 export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
   INVALID_CODE: {
     "zh-CN": "验证码无效或已过期。",
@@ -1775,6 +1893,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "驗證碼無效或已逾期。",
     "zh-Hans-x-lzh": "验证码无效或已逾期。",
     en: "The verification code is invalid or expired.",
+    "id": "Kode verifikasi tidak valid atau sudah kedaluwarsa.",
     ja: "認証コードが無効か、有効期限が切れています。",
     ko: "인증 코드가 유효하지 않거나 만료되었습니다.",
 
@@ -1790,6 +1909,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "所書之格式有誤。",
     "zh-Hans-x-lzh": "所书之格式有误。",
     en: "Please check the information you entered.",
+    "id": "Periksa kembali informasi yang kamu masukkan.",
     ja: "入力内容の形式が正しくありません。",
     ko: "입력한 내용의 형식이 올바르지 않습니다.",
 
@@ -1805,6 +1925,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "操作過頻，請稍後再試。",
     "zh-Hans-x-lzh": "操作过频，请稍后再试。",
     en: "Too many attempts. Please wait and try again.",
+    "id": "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.",
     ja: "操作が多すぎます。しばらく待ってから再試行してください。",
     ko: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
 
@@ -1820,6 +1941,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "此電子郵件所屬企業，須以 SSO 登門。",
     "zh-Hans-x-lzh": "此电子邮件所属企业，须以 SSO 登门。",
     en: "This organization requires SSO sign-in.",
+    "id": "Organisasi ini mewajibkan masuk lewat SSO.",
     ja: "この組織は SSO ログインが必要です。",
     ko: "이 조직은 SSO 로그인이 필요합니다.",
 
@@ -1835,6 +1957,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登入服務所返之結果無從辨識，請稍後再試。",
     "zh-Hans-x-lzh": "登录服务所返之结果无从辨识，请稍后再试。",
     en: "The sign-in service returned an unrecognized result. Try again later.",
+    "id": "Layanan masuk mengembalikan hasil yang tidak dikenali. Coba lagi nanti.",
     ja: "ログインサービスから認識できない結果が返されました。しばらくしてから再試行してください。",
     ko: "로그인 서비스에서 알 수 없는 결과를 반환했습니다. 잠시 후 다시 시도해 주세요.",
 
@@ -1850,6 +1973,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登入服務暫不可用，請稍後再試。",
     "zh-Hans-x-lzh": "登录服务暂不可用，请稍后重试。",
     en: "The sign-in service is temporarily unavailable. Try again later.",
+    "id": "Layanan masuk sedang tidak tersedia. Coba lagi nanti.",
     ja: "ログインサービスは一時的に利用できません。しばらくしてからお試しください。",
     ko: "로그인 서비스를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
 
@@ -1865,6 +1989,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "請先完成安全驗證。",
     "zh-Hans-x-lzh": "请先完成安全验证。",
     en: "Please complete the security check first.",
+    "id": "Selesaikan pemeriksaan keamanan dulu.",
     ja: "先にセキュリティチェックを完了してください。",
     ko: "먼저 보안 확인을 완료해 주세요.",
 
@@ -1880,6 +2005,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "安全驗證未通過，請再試。",
     "zh-Hans-x-lzh": "安全验证未通过，请再试。",
     en: "Security check failed. Please try again.",
+    "id": "Pemeriksaan keamanan gagal. Coba lagi.",
     ja: "セキュリティチェックに失敗しました。もう一度お試しください。",
     ko: "보안 확인에 실패했습니다. 다시 시도해 주세요.",
 
@@ -1895,6 +2021,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "安全驗證服務暫不可用，請稍後再試。",
     "zh-Hans-x-lzh": "安全验证服务暂不可用，请稍后再试。",
     en: "The security check is temporarily unavailable. Please try again later.",
+    "id": "Pemeriksaan keamanan sedang tidak tersedia. Coba lagi nanti.",
     ja: "セキュリティチェックは一時的に利用できません。しばらくしてから再試行してください。",
     ko: "보안 확인 서비스를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
 
@@ -1910,6 +2037,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登入授權已過期，請重新發起。",
     "zh-Hans-x-lzh": "登录授权已过期，请重新发起。",
     en: "The authorization expired. Please start again.",
+    "id": "Otorisasi sudah kedaluwarsa. Mulai lagi.",
     ja: "ログインの認可の有効期限が切れました。もう一度やり直してください。",
     ko: "로그인 인증이 만료되었습니다. 다시 시도해 주세요.",
 
@@ -1925,6 +2053,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "身分之擇已過期，請重新登門。",
     "zh-Hans-x-lzh": "身份之择已过期，请重新登门。",
     en: "Account selection expired. Please sign in again.",
+    "id": "Pemilihan akun kedaluwarsa. Masuk lagi.",
     ja: "アカウント選択の有効期限が切れました。再度ログインしてください。",
     ko: "계정 선택이 만료되었습니다. 다시 로그인해 주세요.",
 
@@ -1940,6 +2069,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "綁定流程已過期，請重新登門。",
     "zh-Hans-x-lzh": "绑定流程已过期，请重新登门。",
     en: "Verification expired. Please sign in again.",
+    "id": "Verifikasi kedaluwarsa. Masuk lagi.",
     ja: "認証手続きの有効期限が切れました。再度ログインしてください。",
     ko: "인증 절차가 만료되었습니다. 다시 로그인해 주세요.",
 
@@ -1955,6 +2085,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hans-x-lzh": "注籍之确认已逾时，请再登门。",
     "zh-Hant-x-lzh": "註籍之確認已逾時，請再登門。",
     en: "Sign-up confirmation expired. Sign in again.",
+    "id": "Konfirmasi pendaftaran kedaluwarsa. Masuk lagi.",
     ja: "登録の確認期限が切れました。もう一度ログインしてください。",
     ko: "가입 확인이 만료되었습니다. 다시 로그인하세요.",
     "de": "Die Registrierungsbestätigung ist abgelaufen. Melde dich erneut an.",
@@ -1969,6 +2100,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hans-x-lzh": "此码已失效，请于电脑更新再扫。",
     "zh-Hant-x-lzh": "此碼已失效，請於電腦更新再掃。",
     en: "This code is no longer valid. Refresh it on your computer and scan again.",
+    "id": "Kode ini tidak berlaku lagi. Segarkan di komputermu lalu pindai lagi.",
     ja: "コードが無効です。PC で更新してもう一度スキャンしてください。",
     ko: "코드가 유효하지 않습니다. 컴퓨터에서 새로고침한 뒤 다시 스캔하세요.",
     "de": "Der Code ist ungültig. Aktualisiere ihn am Computer und scanne erneut.",
@@ -1983,6 +2115,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hans-x-lzh": "此码已逾时，请于电脑更新再扫。",
     "zh-Hant-x-lzh": "此碼已逾時，請於電腦更新再掃。",
     en: "The code expired. Refresh it on your computer and scan again.",
+    "id": "Kodenya kedaluwarsa. Segarkan di komputermu lalu pindai lagi.",
     ja: "コードの有効期限が切れました。PC で更新してもう一度スキャンしてください。",
     ko: "코드가 만료되었습니다. 컴퓨터에서 새로고침한 뒤 다시 스캔하세요.",
     "de": "Der Code ist abgelaufen. Aktualisiere ihn am Computer und scanne erneut.",
@@ -1997,6 +2130,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hans-x-lzh": "电脑拒此登门。",
     "zh-Hant-x-lzh": "電腦拒此登門。",
     en: "Sign-in was denied on your computer.",
+    "id": "Masuk ditolak di komputermu.",
     ja: "PC でログインが拒否されました。",
     ko: "컴퓨터에서 로그인을 거부했습니다.",
     "de": "Die Anmeldung wurde am Computer abgelehnt.",
@@ -2011,6 +2145,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hans-x-lzh": "此码已用或已失效，请于电脑更新再试。",
     "zh-Hant-x-lzh": "此碼已用或已失效，請於電腦更新再試。",
     en: "This code was already used or expired. Refresh it on your computer and try again.",
+    "id": "Kode ini sudah dipakai atau kedaluwarsa. Segarkan di komputermu lalu coba lagi.",
     ja: "コードは使用済みか無効です。PC で更新してもう一度お試しください。",
     ko: "코드가 이미 사용되었거나 만료되었습니다. 컴퓨터에서 새로고침한 뒤 다시 시도하세요.",
     "de": "Der Code wurde bereits verwendet oder ist abgelaufen. Aktualisiere ihn am Computer.",
@@ -2025,6 +2160,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hans-x-lzh": "暂不能易版，请察网络再试。",
     "zh-Hant-x-lzh": "暫不能易版，請察網路再試。",
     en: "Can't switch editions right now. Check your network and try again.",
+    "id": "Belum bisa berganti edisi saat ini. Periksa jaringanmu lalu coba lagi.",
     ja: "現在、版を切り替えられません。ネットワークを確認してもう一度お試しください。",
     ko: "지금은 에디션을 전환할 수 없습니다. 네트워크를 확인한 뒤 다시 시도하세요.",
     "de": "Die Edition kann gerade nicht gewechselt werden. Prüfe dein Netzwerk.",
@@ -2039,6 +2175,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hans-x-lzh": "此非相应之 Cindy 登门码。",
     "zh-Hant-x-lzh": "此非相應之 Cindy 登門碼。",
     en: "This isn't the right Cindy sign-in code.",
+    "id": "Ini bukan kode masuk Cindy yang benar.",
     ja: "対応する Cindy のログインコードではありません。",
     ko: "올바른 Cindy 로그인 코드가 아닙니다.",
     "de": "Das ist nicht der passende Cindy-Anmeldecode.",
@@ -2053,6 +2190,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登入狀態校驗未成，請重新登門。",
     "zh-Hans-x-lzh": "登录状态校验未成，请重新登门。",
     en: "Sign-in state validation failed. Please try again.",
+    "id": "Validasi status masuk gagal. Coba lagi.",
     ja: "ログイン状態の検証に失敗しました。もう一度お試しください。",
     ko: "로그인 상태 검증에 실패했습니다. 다시 시도해 주세요.",
 
@@ -2068,6 +2206,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "客戶端區域與登入服務不符。",
     "zh-Hans-x-lzh": "客户端区域与登录服务不符。",
     en: "This app does not match the authentication region.",
+    "id": "Aplikasi ini tidak cocok dengan wilayah autentikasi.",
     ja: "このアプリはログインサービスのリージョンと一致しません。",
     ko: "이 앱은 로그인 서비스 지역과 일치하지 않습니다.",
 
@@ -2083,6 +2222,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "網路連線未成，請察網路後再試。",
     "zh-Hans-x-lzh": "网络连接未成，请察网络后再试。",
     en: "Could not connect. Check your network and try again.",
+    "id": "Tidak dapat terhubung. Periksa jaringanmu lalu coba lagi.",
     ja: "ネットワークに接続できません。接続を確認してから再試行してください。",
     ko: "네트워크에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도해 주세요.",
 
@@ -2098,6 +2238,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登入請求逾時，請再試。",
     "zh-Hans-x-lzh": "登录请求逾时，请再试。",
     en: "The sign-in request timed out. Please try again.",
+    "id": "Permintaan masuk habis waktu. Coba lagi.",
     ja: "ログイン要求がタイムアウトしました。もう一度お試しください。",
     ko: "로그인 요청 시간이 초과되었습니다. 다시 시도해 주세요.",
 
@@ -2113,6 +2254,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登門已取消。",
     "zh-Hans-x-lzh": "登门已取消。",
     en: "Sign-in was cancelled.",
+    "id": "Proses masuk dibatalkan.",
     ja: "ログインをキャンセルしました。",
     ko: "로그인이 취소되었습니다.",
 
@@ -2128,6 +2270,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "此登門之法尚未設妥。",
     "zh-Hans-x-lzh": "此登门之法尚未设妥。",
     en: "This sign-in method is not configured yet.",
+    "id": "Metode masuk ini belum dikonfigurasi.",
     ja: "このログイン方法はまだ設定されていません。",
     ko: "이 로그인 방법은 아직 설정되지 않았습니다.",
 
@@ -2143,6 +2286,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "此裝置不可用此登門之法。",
     "zh-Hans-x-lzh": "此设备不可用此登门之法。",
     en: "This sign-in method is unavailable on this device.",
+    "id": "Metode masuk ini tidak tersedia di perangkat ini.",
     ja: "このデバイスではこのログイン方法を利用できません。",
     ko: "이 기기에서는 이 로그인 방법을 사용할 수 없습니다.",
 
@@ -2158,6 +2302,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登入服務一時不可用，請稍後再試。",
     "zh-Hans-x-lzh": "登录服务一时不可用，请稍后再试。",
     en: "The sign-in service is temporarily unavailable.",
+    "id": "Layanan masuk sedang tidak tersedia.",
     ja: "ログインサービスは一時的に利用できません。しばらくしてからお試しください。",
     ko: "로그인 서비스를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
 
@@ -2173,6 +2318,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "本機登入之錄不可復，請再登門。",
     "zh-Hans-x-lzh": "本机登录之录不可复，请再登门。",
     en: "Your saved sign-in could not be restored. Sign in again.",
+    "id": "Sesi masuk yang tersimpan tidak dapat dipulihkan. Masuk lagi.",
     ja: "保存されたログイン情報を復元できませんでした。再度ログインしてください。",
     ko: "저장된 로그인 정보를 복원할 수 없습니다. 다시 로그인해 주세요.",
     es: "No se pudo restaurar tu inicio de sesión guardado. Vuelve a iniciar sesión.",
@@ -2187,6 +2333,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "登入已失效，請再登門。",
     "zh-Hans-x-lzh": "登录已失效，请再登门。",
     en: "Your session expired. Sign in again.",
+    "id": "Sesi kamu sudah berakhir. Masuk lagi.",
     ja: "ログインの有効期限が切れました。もう一度ログインしてください。",
     ko: "세션이 만료되었습니다. 다시 로그인해 주세요.",
     es: "Tu sesión ha caducado. Vuelve a iniciar sesión.",
@@ -2201,6 +2348,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "此名籍不可用，已辭出。",
     "zh-Hans-x-lzh": "此名籍不可用，已辞出。",
     en: "This account is unavailable. You have been signed out.",
+    "id": "Akun ini tidak tersedia. Kamu sudah dikeluarkan.",
     ja: "このアカウントは利用できません。ログアウトしました。",
     ko: "이 계정을 사용할 수 없습니다. 로그아웃되었습니다.",
 
@@ -2216,6 +2364,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "未尋得此企業，或此企業未啟 SSO 登入。",
     "zh-Hans-x-lzh": "未寻得此企业，或此企业未启 SSO 登录。",
     en: "Company not found, or it has no SSO connection enabled.",
+    "id": "Perusahaan tidak ditemukan, atau belum mengaktifkan koneksi SSO.",
     ja: "会社が見つからないか、SSO ログインが有効になっていません。",
     ko: "회사를 찾을 수 없거나 SSO 로그인이 활성화되어 있지 않습니다.",
 
@@ -2231,6 +2380,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "此企業標識並存於兩區域，請詢企業管理員處置。",
     "zh-Hans-x-lzh": "此企业标识并存于两区域，请询企业管理员处置。",
     en: "This enterprise identifier exists in both regions. Contact your administrator.",
+    "id": "Penanda perusahaan ini ada di kedua wilayah. Hubungi administratormu.",
     ja: "この企業識別子は両方の地域に存在します。管理者にお問い合わせください。",
     ko: "이 기업 식별자가 두 지역에 모두 존재합니다. 관리자에게 문의하세요.",
 
@@ -2246,6 +2396,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "一時無從確認企業所在區域，請察網路後再試。",
     "zh-Hans-x-lzh": "一时无从确认企业所在区域，请察网络后再试。",
     en: "Cindy cannot verify the enterprise region right now. Check your connection and retry.",
+    "id": "Cindy belum bisa memverifikasi wilayah perusahaan. Periksa koneksimu lalu coba lagi.",
     ja: "企業の地域を現在確認できません。ネットワークを確認して再試行してください。",
     ko: "현재 기업 지역을 확인할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
 
@@ -2261,6 +2412,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "此企業身分未提供有效電子郵件，請詢企業管理員察其 IdP 設定。",
     "zh-Hans-x-lzh": "此企业身份未提供有效电子邮件，请询企业管理员察其 IdP 设置。",
     en: "Your work identity did not provide a valid email. Ask your admin to check the IdP configuration.",
+    "id": "Identitas kerjamu tidak memberikan email yang valid. Minta admin memeriksa konfigurasi IdP.",
     ja: "企業 ID に有効なメールアドレスが提供されていません。管理者に IdP 設定の確認をご依頼ください。",
     ko: "기업 신원에 유효한 이메일이 제공되지 않았습니다. 관리자에게 IdP 설정 확인을 요청하세요.",
 
@@ -2276,6 +2428,7 @@ export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
     "zh-Hant-x-lzh": "企業身分驗證已過期，請重新發起 SSO 登入。",
     "zh-Hans-x-lzh": "企业身份验证已过期，请重新发起 SSO 登录。",
     en: "Work identity verification expired. Start SSO sign-in again.",
+    "id": "Verifikasi identitas kerja kedaluwarsa. Mulai masuk SSO lagi.",
     ja: "企業 ID の確認期限が切れました。再度 SSO ログインを開始してください。",
     ko: "기업 신원 확인이 만료되었습니다. SSO 로그인을 다시 시작하세요.",
 

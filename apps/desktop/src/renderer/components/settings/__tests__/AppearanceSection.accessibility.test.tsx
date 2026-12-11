@@ -111,14 +111,24 @@ vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamily
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
 describe('AppearanceSection accessibility', () => {
-  // Unit: the appearance action must take the user to an editable task draft;
-  // existing mode/font coverage never exercised a creation entry.
   it('opens the theme creation draft from the named theme action', async () => {
     themeCreation.navigate.mockClear();
     themeCreation.prepareDraft.mockResolvedValue('prepared');
     render(<AppearanceSection />);
     fireEvent.click(screen.getByRole('button', { name: 'settings.appearance.createTheme.label' }));
-    await waitFor(() => expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new'));
+    await waitFor(() =>
+      expect(themeCreation.navigate).toHaveBeenCalledWith('/cc-agent/new', {
+        state: expect.objectContaining({
+          workspacePrompt: 'dialogue',
+          workspaceTargetRequest: expect.objectContaining({
+            deviceId: null,
+            deviceName: null,
+            workingDir: null,
+            explicitNoProject: true,
+          }),
+        }),
+      }),
+    );
   });
 
   it('keeps the user in appearance settings when the creation Skill is unavailable', async () => {

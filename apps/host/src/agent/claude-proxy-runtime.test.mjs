@@ -1,16 +1,3 @@
-/*
- * 测试价值（放行表第 24 行，24a）
- * - 可观察结果：Host 的 Claude 与 Pi 回环代理（claude-proxy-runtime.ts，用桌面的共用核心）：
- *   只监听 127.0.0.1；入站只放行 Pi 会话 token、当前网关 key 与本运行时发给自家 CLI 的密钥，
- *   其余（含公开的占位常量）一律 401，且模拟上游一次请求都收不到；运行时密钥在路由前换成
- *   占位常量，上游永远看不到它；订阅路线交给 Codex 运行时的订阅桥，没有 Codex 运行时时在本地明确拒绝，都不落到网关；运行时关闭后它服务过的
- *   任务的路由登记、Pi token 都读不到，新运行时换新密钥、旧密钥被拒；Auto 分类器请求失败时
- *   错误原样回给调用方，不变成成功。
- * - 规则依据：放行表第 24 行与第二节（Host 的回环代理要求入站凭据；关闭时按任务 id 清登记）。
- * - 最小失败输入：门不检查或放在路由之后；占位常量被放行；订阅路线回落网关；关闭不清登记；
- *   密钥不随运行时更换。
- * - tier：integration（真实代理与本机 HTTP 服务；假 key，不调模型，HOME 不读）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -27,8 +14,6 @@ import { readClaudeSessionRoute } from '../../../desktop/src/main/maker-host/cla
 import { authenticatePiProxySession } from '../../../desktop/src/main/maker-host/pi-proxy-session-auth.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 const GATEWAY_KEY = 'fake-gateway-key';
@@ -112,21 +97,17 @@ test('the Host loopback proxy listens on 127.0.0.1 and admits only the credentia
   assert.equal(env.requests.length, 0);
   assert.equal(env.upgrades(), 0);
 
-  // The gateway key Cindy gave the gateway lane: forwarded unchanged.
   assert.equal((await post(runtime, { 'x-api-key': GATEWAY_KEY })).status, 200);
   assert.equal(env.requests.at(-1).headers['x-api-key'], GATEWAY_KEY);
-  // The runtime secret: routed as the provider placeholder; the gateway route then carries the gateway key.
   const secret = runtime.inboundSecret();
   assert.equal(Buffer.from(secret, 'base64url').length, 32);
   assert.equal((await post(runtime, { 'x-api-key': secret })).status, 200);
   assert.equal(env.requests.at(-1).headers['x-api-key'], GATEWAY_KEY);
   assert.ok(env.requests.every(request => !JSON.stringify(request.headers).includes(secret)), 'the secret never leaves the Host');
-  // A Pi process with its registered session token.
   const release = runtime.registerPiProxySession('task-pi', 'pi-token-fixture');
   t.after(release);
   assert.equal((await post(runtime, { 'x-cindy-pi-session-id': 'task-pi', 'x-cindy-pi-session-token': 'pi-token-fixture' })).status, 200);
   assert.equal(env.requests.length, 3);
-  // An admitted upgrade reaches the WebSocket resolver, which declines it (HTTP fallback).
   assert.equal(await upgradeStatus(runtime.endpoint(), [`x-api-key: ${GATEWAY_KEY}`]), 'HTTP/1.1 426 Upgrade Required');
   assert.equal(env.upgrades(), 0);
 });
@@ -165,7 +146,6 @@ test('with the subscription bridge, the proxy hands ChatGPT routes to it and nev
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ bridged: lane }));
   };
-  // The Codex runtime's bridge (codex-runtime.ts), reduced to the handlers the proxy asks for.
   const subscriptions = {
     bridge: {
       getResponsesBridgeHandler: () => ({ handle: async ({ res }) => answer(res, 'claude') }),
@@ -188,7 +168,6 @@ test('with the subscription bridge, the proxy hands ChatGPT routes to it and nev
   assert.equal(pi.status, 200);
   assert.deepEqual(await pi.json(), { bridged: 'pi' });
   assert.deepEqual(calls, ['claude', 'pi']);
-  // A Claude model still goes to the gateway, and the inbound gate still runs first.
   assert.equal((await post(runtime, { 'x-api-key': GATEWAY_KEY })).status, 200);
   assert.equal(env.requests.length, 1);
   assert.equal((await post(runtime, {}, { model: 'chatgpt/gpt-5.4', max_tokens: 8, messages: [] })).status, 401);
@@ -219,9 +198,6 @@ test('closing the runtime forgets the route records and Pi tokens of its tasks; 
   assert.equal((await post(second, { 'x-api-key': oldGatewaySecret })).status, 401);
 });
 
-// The Claude CLI of a gateway session holds the gateway secret, not the key. Each request goes out
-// with the key current when it arrives, routed as the desktop routes a CLI holding the key, so a key
-// change does not stop a running task. The secret stops working with its owner and its runtime.
 test('a gateway request carries the key current when it arrives, through a key change; an owner change refuses it', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const env = await fixture(t, 'claude-proxy-gateway-secret');
@@ -231,24 +207,19 @@ test('a gateway request carries the key current when it arrives, through a key c
   assert.notEqual(secret, runtime.inboundSecret());
   env.tasks.set('sdk-key', 'task-key');
   env.tasks.set('sdk-secret', 'task-secret');
-  // Routed as the desktop routes a CLI holding the key: the same route record as the key itself.
   assert.equal((await post(runtime, { 'x-api-key': GATEWAY_KEY, 'x-claude-code-session-id': 'sdk-key' })).status, 200);
   assert.equal((await post(runtime, { 'x-api-key': secret, 'x-claude-code-session-id': 'sdk-secret' })).status, 200);
   assert.equal(env.requests.at(-1).headers['x-api-key'], GATEWAY_KEY);
   assert.equal(readClaudeSessionRoute('task-secret'), readClaudeSessionRoute('task-key'));
   assert.equal(readClaudeSessionRoute('task-secret'), 'gateway');
-  // The key changes while the CLI keeps the same secret: its next request goes out with the new key.
   env.setGatewayKey('fixture-gateway-key-2');
   assert.equal((await post(runtime, { 'x-api-key': secret })).status, 200);
   assert.equal(env.requests.at(-1).headers['x-api-key'], 'fixture-gateway-key-2');
   assert.equal((await post(runtime, { 'x-api-key': GATEWAY_KEY })).status, 401, 'the replaced key is no longer admitted');
-  // Without a gateway key there is nothing to send: refused, as a request without credentials.
   env.setGatewayKey(null);
   assert.equal((await post(runtime, { 'x-api-key': secret })).status, 401);
   env.setGatewayKey(GATEWAY_KEY);
   assert.equal((await post(runtime, { 'x-api-key': secret })).status, 200);
-  // Pi is admitted by its session token, not by a key, so a key change does not make the Host refuse
-  // a running Pi task. Its gateway request keeps the key Pi holds, routed as on the desktop.
   const releasePi = runtime.registerPiProxySession('task-pi-key', 'pi-key-token');
   t.after(releasePi);
   const pi = { 'x-cindy-pi-session-id': 'task-pi-key', 'x-cindy-pi-session-token': 'pi-key-token', 'x-api-key': GATEWAY_KEY };
@@ -257,7 +228,6 @@ test('a gateway request carries the key current when it arrives, through a key c
   assert.equal((await post(runtime, pi)).status, 200);
   assert.equal(env.requests.at(-1).headers['x-api-key'], GATEWAY_KEY);
   env.setGatewayKey(GATEWAY_KEY);
-  // Another owner: the secret of the previous owner's runtime is refused.
   configureHostOwner({ userDataDir: env.profile, ownerId: 'claude-proxy-gateway-secret-next' });
   const before = env.requests.length;
   assert.equal((await post(runtime, { 'x-api-key': secret })).status, 401);

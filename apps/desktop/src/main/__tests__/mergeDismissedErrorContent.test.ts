@@ -1,8 +1,3 @@
-/**
- * error-tail-banner:mergeDismissedIntoErrorContent 纯函数单测(规则 14)。
- * dismiss-error IPC 的业务体 —— 保证「忽略」错误行时原字段不丢、异常输入不炸。
- */
-
 import { describe, expect, it } from 'vitest';
 import { mergeDismissedIntoErrorContent } from '../../shared/interruptedTurn.js';
 

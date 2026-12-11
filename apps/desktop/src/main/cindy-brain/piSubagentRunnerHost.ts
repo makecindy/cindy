@@ -9,7 +9,6 @@ import type {
 
 import { killPiSubagentRunnerPid, resolvePiSubagentRunnerLaunchPaths } from './piSubagentRunnerLaunchCore.js';
 
-/** Launch a durable PI Subagent runner through Electron's supported Node service. */
 export function spawnPiSubagentRunner(
   request: PiSubagentRunnerLaunchRequest,
   fork: typeof utilityProcess.fork = utilityProcess.fork,

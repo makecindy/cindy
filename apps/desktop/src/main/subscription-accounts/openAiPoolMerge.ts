@@ -7,7 +7,8 @@ import { withLocalProviderGroupAccounts, type ProviderGroupConfig } from '../../
 import { listProviderGroupBindings } from '../provider-group/bindings.desktop.js';
 import { openAiAccountGroupKind } from '../../shared/openAiAccountGroup.js';
 import { apiKeyMemberForConnection, apiKeyPoolMembers, migratedLocalAccountGroup, pendingNativePoolImport, saveApiKeyPoolMembers } from './apiKeyMembers.js';
-import { accountProviderId, placeSubscriptionAccount, providerAccounts, readMergedProviderAccount, resolveSubscriptionPoolProvider, writeProviderStrategy } from './placement.js';
+import { accountProviderId, placeSubscriptionAccount, providerAccounts, readMergedProviderAccount, renameCreatedSubscriptionProvider, resolveSubscriptionPoolProvider, writeProviderStrategy } from './placement.js';
+import { subscriptionBrandName } from '../../shared/subscriptionProviderName.js';
 import { readPool, updatePool } from './store.js';
 import { isNativeProviderAuthBound, isNativeProviderAuthSharedSystemCredential } from '../maker-host/nativeProviderAuthBinding.js';
 
@@ -27,9 +28,6 @@ function connectionKind(id: string) {
 export async function mergeOpenAiPoolConnections(source: string, target: string, assertCurrent: () => void) {
   await withProviderGroupMutation(async () => {
     assertCurrent();
-    // The catalog was checked before waiting for the management lock. A source
-    // already moved elsewhere, or a destination that became an alias, cannot be
-    // used by this now-stale operation.
     if (readMergedProviderAccount(source) || readMergedProviderAccount(target)) {
       throw new Error('Providers cannot be merged');
     }
@@ -44,6 +42,14 @@ export async function mergeOpenAiPoolConnections(source: string, target: string,
       if (providerAccounts('openai', pool?.accounts ?? [], source).length
         || apiKeyPoolMembers(source).some(member => member.connectionId !== source)) throw new Error('The source has other accounts');
       await saveApiKeyPoolMembers(target, [{ connectionId: source }], assertCurrent, undefined, undefined, undefined, true);
+      assertCurrent();
+      if (resolveSubscriptionPoolProvider(target)?.created) {
+        const identities = providerAccounts('openai', readPool('openai')?.accounts ?? [], target)
+          .map((account) => account.lastConfirmedIdentity)
+          .filter((value): value is string => Boolean(value));
+        await renameCreatedSubscriptionProvider(target, subscriptionBrandName('openai'), { onlyIfGenerated: true, identities });
+        assertCurrent();
+      }
       return;
     }
     if (from !== 'subscription' || to !== 'apiKey' || source === 'openai')
@@ -55,7 +61,6 @@ export async function mergeOpenAiPoolConnections(source: string, target: string,
   });
 }
 
-/** The legacy flat group is an import source only. The canonical pool controls local, owner and guest picks. */
 export async function migrateLegacyOpenAiPool(providerId: string, previous: ProviderGroupConfig) {
   const assertOwner = captureProviderManagementScope();
   await withProviderGroupMutation(async () => {
@@ -89,8 +94,6 @@ export async function migrateLegacyOpenAiPool(providerId: string, previous: Prov
     });
     const native = sources.flatMap(source => source.native);
     const byId = new Map(sources.flatMap(({ member, native }) => native.map(id => [id, member] as const)));
-    // First record the destination and its keys. Replaying an interrupted import
-    // repeats only metadata writes, never auth, quota or task dispatch.
     const keys = sources.filter(source => !source.native.length).map(({ member }) => ({
       connectionId: member.providerId, weight: member.weight, limit: member.limit,
       limitSet: member.limitSet, paused: member.paused,
@@ -122,6 +125,14 @@ export async function migrateLegacyOpenAiPool(providerId: string, previous: Prov
     }));
     await saveApiKeyPoolMembers(providerId, keys, assertCurrent, sources.flatMap(({ member, native }) =>
       native.length ? native : [member.providerId]), legacyBindings, previous.autoSwitch);
+    assertCurrent();
+    if (native.length + keys.length >= 2 && resolveSubscriptionPoolProvider(providerId)?.created) {
+      const identities = providerAccounts('openai', readPool('openai')?.accounts ?? [], providerId)
+        .map((account) => account.lastConfirmedIdentity)
+        .filter((value): value is string => Boolean(value));
+      await renameCreatedSubscriptionProvider(providerId, subscriptionBrandName('openai'), { onlyIfGenerated: true, identities });
+      assertCurrent();
+    }
   });
 }
 

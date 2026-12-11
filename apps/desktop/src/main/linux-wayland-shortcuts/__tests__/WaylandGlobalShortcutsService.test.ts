@@ -42,11 +42,6 @@ function createFakeChild() {
   };
 }
 
-// 依据：大项 B v2 — Linux Wayland 需通过 org.freedesktop.portal.GlobalShortcuts 承载语音按住说话全局快捷键，
-// 并在桌面未提供 portal（如 Ubuntu 24.04 GNOME 46）时如实报告 portalAvailable=false，不做死循环重试或调用 PATH 命令。
-// 覆盖缺口：仓库原有快捷键体系仅覆盖 Electron globalShortcut 与 macOS/Windows 原生监听器，无 Wayland portal 适配与测试。
-// 最小失败输入：Wayland 环境下启动 service，分别模拟 portal 缺失与完整 Bind/Activated/Deactivated/ShortcutsChanged 流程。
-// tier: unit。
 describe('WaylandGlobalShortcutsService', () => {
   it('converts VoiceInputShortcut to XDG preferred_trigger format', () => {
     expect(
@@ -116,7 +111,6 @@ describe('WaylandGlobalShortcutsService', () => {
       portalAvailable: false,
       triggers: {},
     });
-    // Subsequent configure fails cleanly without respawning.
     const cfg = await service.configureShortcuts([
       { id: 'voice-input', description: 'Voice', preferredTrigger: 'ALT+space' },
     ]);
@@ -173,7 +167,6 @@ describe('WaylandGlobalShortcutsService', () => {
       triggers: { 'voice-input': 'Alt+Space' },
     });
 
-    // Configure voice-input via BindShortcuts.
     const bindPromise = service.configureShortcuts([
       { id: 'voice-input', description: 'Voice', preferredTrigger: 'ALT+space' },
     ]);
@@ -205,7 +198,6 @@ describe('WaylandGlobalShortcutsService', () => {
       },
     });
 
-    // Non-allowlisted IDs (including region-screenshot) are ignored; voice-input signals dispatch cleanly.
     fake.stdout.write(JSON.stringify({ type: 'activated', id: 'region-screenshot', timestamp: 11 }) + '\n');
     fake.stdout.write(JSON.stringify({ type: 'activated', id: 'voice-input', timestamp: 22 }) + '\n');
     fake.stdout.write(JSON.stringify({ type: 'deactivated', id: 'voice-input', timestamp: 800 }) + '\n');
@@ -213,7 +205,6 @@ describe('WaylandGlobalShortcutsService', () => {
     expect(voiceActivated).toHaveBeenCalledWith(22);
     expect(voiceDeactivated).toHaveBeenCalledWith(800);
 
-    // ShortcutsChanged updates cached triggers and notifies subscribers.
     fake.stdout.write(
       JSON.stringify({
         type: 'shortcuts-changed',

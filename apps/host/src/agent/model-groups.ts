@@ -18,12 +18,17 @@ import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
+import { codexSource, subscriptionAccountUsageWindows } from '../../../desktop/src/main/menubar/collect.js';
+import type { MenubarWindowInput } from '../../../desktop/src/main/menubar/snapshot.js';
 import {
   recordFailedSessionRuntimeFallbackCandidate,
   type SessionRuntimeProfile,
 } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import type { ModelGroupRecovery } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.js';
-import type { RunModelGroupBeforeSendSessionRow } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
+import {
+  describeModelGroupTurnSwitchCause,
+  type RunModelGroupBeforeSendSessionRow,
+} from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
 import {
   createAutoUsageProfileStore,
   readLocalAutoUsageSamples,
@@ -32,6 +37,7 @@ import {
   createModelGroupHandlers,
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
+import type { ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
@@ -48,10 +54,70 @@ import {
   isModelGroupRecoverySource,
   type ModelGroupSwitchOfferSessionRow,
 } from '../../../desktop/src/main/model-groups/switchOffer.js';
-import type { ModelGroupTurnDecisionSwitch } from '../../../desktop/src/main/model-groups/turnRouting.js';
+import type {
+  ModelGroupTurnDecisionSwitch,
+  ModelGroupTurnSwitchNoteDetail,
+} from '../../../desktop/src/main/model-groups/turnRouting.js';
 import { createAuxiliaryRouteRefs } from '../../../desktop/src/main/utility-model/auxiliaryRouteRefsCore.js';
 
+import { quotaWindowsScheduleState } from '../../../desktop/src/main/provider-group/usage.js';
+import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
+import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { readCodexAccountUsageSnapshot } from '../../../desktop/src/main/usageBroadcasterCore.js';
+import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.js';
+
 const log = createLogger('host-model-groups');
+
+function modelGroupWindows(windows: readonly MenubarWindowInput[]) {
+  return windows.map(({ usedPercent, resetsAtMs, windowMinutes }) =>
+    ({ usedPercent, resetAtMs: resetsAtMs, windowMs: windowMinutes * 60_000 }));
+}
+
+async function readLocalSubscriptionQuota(
+  view: ProviderView,
+  accountId: string | undefined,
+  now: number,
+  model: string,
+): Promise<ModelGroupLocalSubscriptionQuota | null> {
+  const ref = resolveSubscriptionPoolProvider(view.id);
+  if (ref?.kind !== 'openai' || ref.apiKey) return null;
+  const pool = await readDefaultSubscriptionPoolView(view.id, { localView: true });
+  const wholePool = !accountId && pool.accounts.length > 1;
+  const soleAccount = pool.accounts.length === 1 || (!accountId && !pool.configured);
+  const members = pool.accounts.filter(account => !accountId || account.id === accountId);
+  const eligible = members.filter(account => !account.paused && (account.status === 'ready' || account.status === 'limited'));
+  if (eligible.length === 0 && (pool.configured || accountId)) return { available: false, credits: false };
+
+  const readStandalone = async (): Promise<ModelGroupLocalSubscriptionQuota | null> => {
+    const snapshot = await readCodexAccountUsageSnapshot(view.id);
+    if (!snapshot) return null;
+    const usage = codexSource(view, snapshot, now, model);
+    return {
+      credits: usage.creditsUnlimited || (usage.credits ?? 0) > 0, windows: modelGroupWindows(usage.windows),
+      ...(soleAccount ? { soleAccount: true } : {}),
+    };
+  };
+  if (eligible.length === 0) return readStandalone();
+
+  const choices = await Promise.all(eligible.map(async account => {
+    const windows = modelGroupWindows(subscriptionAccountUsageWindows('openai', account.usage, now, model));
+    const credits = account.usage?.codex?.credits;
+    const balance = credits?.balance == null ? Number.NaN : Number(credits.balance);
+    const fact = !account.apiKey && !account.usage && account.id === ref.ownAccount ? await readStandalone() : null;
+    const quota = fact ?? {
+      windows,
+      ...(soleAccount ? { soleAccount: true as const } : {}),
+      credits: !account.apiKey && (credits?.unlimited === true
+        || (credits?.hasCredits === true && (!Number.isFinite(balance) || balance > 0))),
+    };
+    return { quota, state: quotaWindowsScheduleState(quota.windows ?? [], now) };
+  }));
+  const quota = (choices.find(choice => !choice.state.limited)
+    ?? choices.find(choice => choice.quota.credits)
+    ?? choices.reduce((earliest, choice) =>
+      (choice.state.resetAtMs ?? Infinity) < (earliest.state.resetAtMs ?? Infinity) ? choice : earliest)).quota;
+  return wholePool ? { ...quota, credits: false } : quota;
+}
 
 export interface HostModelGroupsPorts {
   listProviderViews(): Promise<ProviderView[]>;
@@ -62,6 +128,7 @@ export interface HostModelGroupsPorts {
   readPendingSessionTarget?: ModelGroupHandlersPorts['readPendingSessionTarget'];
   markPendingModelGroupPick?: ModelGroupHandlersPorts['markPendingModelGroupPick'];
   onBindingChanged?(sessionId: string): void;
+  isProfileHeld?(): boolean;
 }
 
 function parseCreatedAtMs(value: unknown): number | null {
@@ -82,10 +149,6 @@ async function readUserMessageAt(sessionId: string, clientId: string): Promise<n
   return parseCreatedAtMs(row?.createdAt);
 }
 
-/**
- * Node Host assembly of Smart Routing (`model-groups`), built over the exact same
- * pure-Node cores as Desktop (`runtimeCore`, `handlersCore`, `sessionStart`, `auxiliaryRouteRefsCore`).
- */
 export function createHostModelGroups(ports: HostModelGroupsPorts) {
   const locale = () => Intl.DateTimeFormat().resolvedOptions().locale;
   const i18n = createMainI18n(() => [locale()]);
@@ -125,8 +188,9 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       lastTurnEndedAt: sessions.lastTurnEndedAt,
       contextTokens: sessions.contextTokens,
       scheduledModelBaseline: sessions.scheduledModelBaseline,
+      permissionMode: sessions.permissionMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    if (!row || row.scheduledModelBaseline) return null;
+    if (!row) return null;
     return {
       source: row.source,
       agentKind: row.agentKind,
@@ -139,6 +203,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       sdkSessionId: row.sdkSessionId,
       lastTurnEndedAt: row.lastTurnEndedAt,
       contextTokens: row.contextTokens,
+      scheduledModelBaseline: row.scheduledModelBaseline,
+      permissionMode: row.permissionMode,
     };
   }
 
@@ -151,12 +217,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     scope: () => activeOwnerScopeKey(),
     localViews: () => ports.listProviderViews(),
     localAgents: () => ports.listLocalAgents(),
+    localPluginEngineAvailable: () => false,
     harnessInstalled: async (agent, agentDeviceId) => {
       if (agentDeviceId) return false;
       const makerAgent = agent === 'cc' ? 'claude-code' : agent;
       return ports.listLocalAgents().includes(makerAgent);
     },
     quotaWindows: async () => new Map(),
+    localSubscriptionQuota: (view, accountId, now, _quota, model) => readLocalSubscriptionQuota(view, accountId, now, model).catch(() => null),
     usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
     runningSessions: () => ports.runningSessions(),
     onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
@@ -194,6 +262,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     isDeviceLink: () => isDeviceLinkInvoke(),
     deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
+    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
     routeNotePorts,
@@ -208,7 +277,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         log.warn('model group start commit failed', { error: String(error) });
       }
     },
-    bind: (sessionId, selection, pickedKey) => bindModelGroupSession(sessionId, selection, pickedKey),
+    bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
     writeNote: (sessionId, note, { clientId, anchorClientId }) => {
       void (async () => {
         const userAt = await readUserMessageAt(sessionId, anchorClientId).catch(() => null);
@@ -230,10 +299,12 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const auxRefs = createAuxiliaryRouteRefs({
     resolveLocalRoute: (request) => runtime.resolver.resolve(request),
+    mayResolve: () => ports.isProfileHeld?.() !== true,
   });
 
   registerModelGroupStartBridge({
     resolve: (request) => runtime.resolver.resolve(request),
+    commit: (decisionId) => runtime.resolver.commit(decisionId),
     refresh: () => runtime.refreshAutoModelGroupRoutes({ waitRemote: false }),
     prepare: sessionStart.prepare,
     attach: sessionStart.attach,
@@ -255,6 +326,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         binding,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
     } catch {
@@ -271,7 +343,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       if (!row || !isModelGroupRecoverySource(row.source)) return null;
       const binding = await readModelGroupBindingForDispatch(sessionId);
       if (!binding) return null;
-      const projected = projectModelGroupSessionBinding({
+      const project = () => projectModelGroupSessionBinding({
         binding,
         config: readModelGroupsConfigForSelected(),
         current: {
@@ -280,8 +352,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
           model: row.model ?? createOpts?.model ?? null,
           agentDeviceId: row.agentDeviceId ?? null,
         },
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: ports.readPendingSessionTarget?.(sessionId) ?? null,
       });
+      let projected = project();
+      if (!projected) {
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: true }).catch(() => undefined);
+        projected = project();
+      }
       if (!projected) return null;
       return projected.autoSwitch ? 'enabled' : 'disabled';
     } catch {
@@ -363,10 +441,16 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     };
   }
 
-  function describeTurnSwitchCause(cause: ModelGroupTurnDecisionSwitch['cause']): string {
-    if (cause === 'preflight-unavailable') return i18n.t('modelGroups.turnSwitch.preflightUnavailable' as never) as string;
-    if (cause === 'image-input') return i18n.t('modelGroups.turnSwitch.imageInput' as never) as string;
-    return i18n.t('modelGroups.turnSwitch.cacheExpired' as never) as string;
+  function describeTurnSwitchCause(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string {
+    return describeModelGroupTurnSwitchCause(
+      (key) => i18n.t(key as never) as string,
+      cause,
+      detail,
+    );
+  }
+
+  function commitTurnRoutePick(decisionId: string): void {
+    runtime.resolver.commit(decisionId);
   }
 
   return {
@@ -378,7 +462,9 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readFallbackCandidate,
     readBeforeSendSessionRow,
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
+    commitTurnRoutePick,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
     subagentRouteMembers: (routeId: string) =>
       auxRefs.localRouteCandidatesInPickOrder(routeId)

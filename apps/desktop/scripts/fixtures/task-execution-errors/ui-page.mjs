@@ -7,9 +7,14 @@ export default {
   real: 'Live ErrorBanner, failed automation banner, historical error card, subagent error notice, ErrorNotice, localized details and redaction',
   notCovered: 'Live scheduler execution, host transport and new-task navigation; covered separately by targeted tests',
   cases: {
+    'plugin-resume-timeout': { about: 'A cold ACP resume timeout lets the user retry the retained message' },
+    'moved-source-unavailable': { about: '#17191: the moved Pi task needs a connected model source', viewport: { width: 360, height: 240 } },
+    'unsent-recovery': { about: '#14826: a retained queue head is unsent, at phone width', viewport: { width: 320, height: 300 } },
+    'started-recovery': { about: '#14826: the same error after acceptance remains an interrupted reply', viewport: { width: 320, height: 300 } },
     'catalog-unconfirmed': { about: 'Unconfirmed model catalog retains the saved selection at 320 px', viewport: { width: 320, height: 440 } },
     'pr-dns': { about: 'Remote PR check DNS failure and actual probe time', viewport: { width: 320, height: 300 } },
     'pre-run-blocked': { about: '#10609: a confirmed startup check block explains that execution did not begin', viewport: { width: 320, height: 300 } },
+    'embedded-schedule': { about: 'Embedded task failure keeps its warning without actions that replace the main route', viewport: { width: 320, height: 300 } },
     default: { about: 'Historical automatic execution failure' },
     narrow: { about: 'Automatic execution failure at 320 px', viewport: { width: 320, height: 540 } },
     history: { about: 'Historical task execution error' },
@@ -26,6 +31,36 @@ export default {
     'plugin-sign-in-narrow': { about: '2026-11-30: plugin engine sign-in action at 320 px', viewport: { width: 320, height: 540 } },
   },
   async check(page, ui) {
+    if (ui.case === 'plugin-resume-timeout') {
+      assert.ok(await page.getByText(await ui.t('chat.remoteError.PLUGIN_ENGINE_RESUME_TIMEOUT'), { exact: true }).isVisible());
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '1');
+      return;
+    }
+    if (ui.case === 'moved-source-unavailable') {
+      assert.ok(await page.getByText(await ui.t('newChat.sourceDisconnected.description'), { exact: true }).isVisible());
+      assert.ok(await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).isVisible());
+      return;
+    }
+    if (ui.case === 'unsent-recovery' || ui.case === 'started-recovery') {
+      const key = ui.case === 'unsent-recovery' ? 'chat.errorBanner.messageNotSent' : 'chat.errorBanner.replyFailed';
+      assert.ok(await page.getByText(await ui.t(key), { exact: true }).isVisible());
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
+      assert.equal(await page.locator('[data-retry-count]').getAttribute('data-retry-count'), '1');
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw'), exact: true }).click();
+      assert.ok(await page.getByText(/REHYDRATE_FAILED/).isVisible());
+      return;
+    }
+    if (ui.case === 'embedded-schedule') {
+      const notice = page.getByTestId('unread-failed-schedule-banner');
+      assert.ok(await notice.isVisible());
+      assert.equal(await notice.getByRole('button', { name: await ui.t('ccAgent.sidebar.inbox.health.actions.resolveWithAi'), exact: true }).count(), 0);
+      const show = notice.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw'), exact: true });
+      await show.click();
+      assert.ok(await notice.getByText(/provider identity does not match/).isVisible());
+      assert.equal(await notice.getByRole('button', { name: await ui.t('chat.errorBanner.diagnose'), exact: true }).count(), 0);
+      return;
+    }
     if (ui.case === 'pre-run-blocked') {
       const notice = page.getByTestId('unread-failed-schedule-banner');
       assert.ok(await notice.getByText(await ui.t('chat.unreadFailedScheduleBanner.preRunBlocked'), { exact: true }).isVisible());

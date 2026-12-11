@@ -58,10 +58,6 @@ export interface PreviewAction {
   disabled?: boolean;
 }
 
-/**
- * 预览里的图标按钮。iOS 上在按钮组里画成 SwiftUI 原生按钮(`systemImage` 是它的
- * SF Symbol,玻璃、按压与禁用效果都由系统绘制);其它平台用 lucide 图标画同样的按钮。
- */
 export function PreviewIconButton({
   label,
   icon: Icon,
@@ -79,7 +75,6 @@ export function PreviewIconButton({
   disabled?: boolean;
   testID?: string;
   hint?: string;
-  /** 图标旁的文字(如视频下载进度);不传时只显示图标。 */
   title?: string;
 }) {
   const { colors } = useTheme();
@@ -116,7 +111,6 @@ export function PreviewIconButton({
   );
 }
 
-/** React Native 画法的点按热区:按下时加一层按压色(非 iOS,或查找栏这类不在按钮组里的按钮)。 */
 function PreviewPressable({
   accessibilityLabel,
   accessibilityHint,
@@ -151,12 +145,6 @@ function PreviewPressable({
   );
 }
 
-/**
- * 一组浮动按钮(关闭、更多、底部工具、附件集合导航、查看器工具行)。iOS 上是一枚
- * SwiftUI 原生的可交互玻璃胶囊(App 里能用原生的都用原生,用户定稿 2026-11-07):
- * 玻璃随背后内容变亮变暗、图标跟着换色、按下的液态反馈都由系统负责,不压底色。
- * 其它平台整组一枚主题实色胶囊。
- */
 export function PreviewGlassGroup({
   children,
   style,
@@ -169,7 +157,6 @@ export function PreviewGlassGroup({
   return <View style={[styles.glass, styles.glassFallback, style]}>{children}</View>;
 }
 
-/** 按钮组里不可点的文字(PDF 页码)。 */
 export function PreviewToolLabel({ text }: { text: string }) {
   const styles = useThemedStyles(makeStyles);
   if (useContext(PreviewNativeGroupContext)) return <NativePreviewLabel text={text} />;
@@ -180,7 +167,6 @@ export function PreviewToolLabel({ text }: { text: string }) {
   );
 }
 
-/** 查看器自己的工具行(页码、缩放、查找等):透明行里一枚居中的玻璃胶囊。 */
 export function PreviewToolbar({ children }: { children: ReactNode }) {
   const styles = useThemedStyles(makeStyles);
   return (
@@ -190,7 +176,6 @@ export function PreviewToolbar({ children }: { children: ReactNode }) {
   );
 }
 
-/** Always reachable, including when the content hides its playback/gesture chrome. */
 export function PreviewHeader({
   name,
   showTitle = true,
@@ -218,8 +203,6 @@ export function PreviewHeader({
   const styles = useThemedStyles(makeStyles);
   const [menu, setMenu] = useState(false);
   const afterClose = useRef<(() => void) | null>(null);
-  // 「文件信息」始终在「更多」里:标题只显示一行,被截断的完整文件名要有地方看
-  // (没有 detail 时只显示文件名)。
   const menuActions: readonly PreviewAction[] = [
     {
       key: "preview.fileInfo",
@@ -299,7 +282,6 @@ export function PreviewHeader({
                 icon={Ellipsis}
                 systemImage="ellipsis"
                 label={t("message.attachmentPreview.more")}
-                // 系统菜单接管点按;没有系统菜单的旧包退回底部面板。
                 onPress={nativeMenu ? () => {} : () => setMenu(true)}
                 testID="preview.more"
               />
@@ -356,15 +338,9 @@ export function PreviewHeader({
   );
 }
 
-/** 预览顶栏(关闭 / 文件名 / 更多)在安全区之下占的高度。 */
 export const PREVIEW_HEADER_HEIGHT = 64;
-/** 底部每一行玻璃胶囊(类型工具、附件集合)占的高度。 */
 export const PREVIEW_FOOTER_ROW_HEIGHT = 56;
 
-/**
- * 底栏的载入胶囊:内容还在载入时整条底栏只显示它,不摆一排点不动的工具
- * (用户定稿 2026-10-31,2026-11-06 收进共享外壳)。与工具胶囊同高,载入完成换回工具时不跳。
- */
 export function PreviewLoadingPill({
   label,
   testID,
@@ -393,11 +369,6 @@ export function PreviewLoadingPill({
   );
 }
 
-/**
- * 底部浮动工具。传 `loading` 时整条工具胶囊换成载入胶囊,子节点不渲染。
- * 手机不放附件集合的上一项 / 下一项(用户定稿 2026-11-07):图片与视频在看图器里左右滑动
- * 切换,其它附件关掉预览再点下一个。
- */
 export function PreviewFooter({
   children,
   loading,
@@ -473,7 +444,6 @@ const makeStyles = (colors: ThemeColors) =>
       borderColor: colors.border,
       borderWidth: StyleSheet.hairlineWidth,
     },
-    // 文件名的玻璃和文件名一样宽、居中;过长时最宽占满中间一栏(宽屏限 560pt)再截断。
     titleSlot: { flex: 1, minWidth: 0, alignItems: "center" },
     titleCapsule: {
       maxWidth: "100%",

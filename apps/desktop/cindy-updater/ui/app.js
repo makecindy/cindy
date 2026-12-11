@@ -1,4 +1,3 @@
-// Tauri 2 globals exposed via `withGlobalTauri: true` in tauri.conf.json.
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
@@ -60,15 +59,10 @@ function applyStatus(payload) {
       els.fill.dataset.state = "determinate";
       const raw = typeof payload.progress === "number" && payload.progress >= 0 ? payload.progress : 0;
       const pct = Math.min(100, Math.max(0, raw));
-      // Skip the 200ms transition when the bar is moving BACKWARDS
-      // (cross-phase reset 100→0 read as a glitch otherwise). Forward
-      // motion keeps the smooth fill animation.
       const current = parseFloat(els.fill.style.width) || 0;
       if (pct < current) {
         els.fill.classList.add("no-transition");
         els.fill.style.width = `${pct}%`;
-        // Flush the no-transition write before re-enabling animation,
-        // otherwise the next forward step would also snap.
         void els.fill.offsetWidth;
         els.fill.classList.remove("no-transition");
       } else {
@@ -77,12 +71,7 @@ function applyStatus(payload) {
     }
   }
 
-  // Close button only appears in terminal states — there's nothing to abort
-  // mid-update without leaving the install dir half-rewritten.
   els.btnQuit.hidden = phase !== "done" && phase !== "failed";
-  // In-process retry keeps this flag set between the click and the next
-  // installer event. Any later status, including another Failed, belongs to
-  // the new attempt.
   retrying = false;
   canRetry = phase === "failed" && payload.can_retry === true;
   els.btnRetry.hidden = !canRetry;
@@ -95,8 +84,6 @@ els.btnRetry.addEventListener("click", async () => {
   retrying = true;
   els.btnRetry.hidden = true;
   els.btnRetry.disabled = true;
-  // Hide Close until the worker reports a terminal state. retry_update returns
-  // before the worker finishes; quitting here would kill an in-flight install.
   els.btnQuit.hidden = true;
 
   try {

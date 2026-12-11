@@ -133,14 +133,31 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it('rejects a revoked queued write before posting it to the worker', async () => {
+    const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
+    try {
+      await transport.send('exec', { sql: 'CREATE TABLE labels (name TEXT NOT NULL)' });
+      const active = transport.send('query', { sql: 'SELECT 1' });
+      let enabled = true;
+      const revoked = new Error('Plugin disabled');
+      const result = transport.send('exec', { sql: "INSERT INTO labels VALUES ('Queued')" }, undefined, () => {
+        if (!enabled) throw revoked;
+      }).then(() => null, error => error);
+      enabled = false;
+      await active;
+      const error = await result;
+      const rows = await transport.send('query', { sql: 'SELECT name FROM labels' });
+      expect({ error, rows }).toEqual({ error: revoked, rows: [] });
+    } finally {
+      await transport.close();
+    }
+  });
+
   it('counts queue wait against the RPC timeout budget and correlates late replies', async () => {
     const transport = new WorkerThreadTransport({
       useInlineWorker: true,
       maxInFlightRpcs: 1,
       maxQueuedRpcs: 1,
-      // Leave enough startup/scheduling headroom for Windows worker threads;
-      // the assertion below still verifies that queue wait consumes the
-      // request's total budget.
       rpcTimeoutMs: 500,
     });
     const diagnostics: unknown[] = [];
@@ -158,8 +175,6 @@ describe('WorkerThreadTransport', () => {
         message: expect.stringMatching(/RPC timeout: op="sleep" id=\d+/),
       });
       expect(Date.now() - startedAt).toBeLessThan(700);
-      // #12828: an already-posted, late response used to lose its timing
-      // when this same budget check removed the pending request.
       const id = Number((failure as Error).message.match(/id=(\d+)/)?.[1]);
       expect(diagnostics).toContainEqual(expect.objectContaining({
         event: 'rpc.timeout', id, queueMs: expect.any(Number), workerTiming: 'unknown',

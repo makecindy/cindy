@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { getEffectiveAppShortcuts, type AppShortcutId } from '../../../../shared/appShortcuts';
 import {
   EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
   type WaylandGlobalShortcutsStatus,
@@ -53,6 +54,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'remote' }) }
 vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }) }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('../VoiceConversationGlobalSettingsCard', () => ({ VoiceConversationGlobalSettingsCard: () => null }));
 vi.mock('../VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: () => null }));
 vi.mock('../VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: () => null }));
 vi.mock('@/hooks/useVoiceInputModelSelection', () => ({
@@ -100,7 +102,8 @@ vi.mock('@/hooks/useXboxGamepad', () => ({
   }),
 }));
 vi.mock('@/lib/appShortcutStore', () => ({
-  getAppShortcutCombos: () => [],
+  getAppShortcutCombos: (id: AppShortcutId) =>
+    getEffectiveAppShortcuts({}, mocks.platform, [], mocks.linuxX11).get(id) ?? [],
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: () => ({}),
   getAppShortcutLinuxX11: () => mocks.linuxX11,
@@ -117,15 +120,6 @@ function VoiceInputWrapper() {
   return <VoiceInputSection modelSelection={useVoiceInputModelSelection()} />;
 }
 
-/**
- * 依据：大项 B v2（叠在 #14032 + #13932 之上）— Linux 三态统一模型：
- * 1) X11：沿用 #14032 / #13932 的交互式快捷键配置；
- * 2) Wayland 有 GlobalShortcuts portal：展示当前触发键与可用系统配置按钮，绝不显示「Wayland 暂不支持」；
- * 3) Wayland 无 portal（如 Ubuntu 24.04 GNOME 46）：如实说明不可用且零死按钮。
- * 覆盖缺口：已有 KeyboardShortcutsSection / VoiceInputSection 测试未覆盖 Linux 三态联动。
- * 最小失败输入：platform='linux' 下分别传入 X11、Wayland+portal、Wayland 无 portal 状态。
- * tier: unit/jsdom。
- */
 describe('Linux three-state global shortcuts settings UI', () => {
   function installElectronApi(): void {
     const settings = getDefaultVoiceInputSettings('linux', undefined, {

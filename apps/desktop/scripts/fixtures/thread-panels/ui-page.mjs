@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Layout regression: a long source message used to be capped at 192px in a second
-// scroller. jsdom cannot measure that failure; keep this in the Electron UI tier.
 export default {
   name: 'thread-panels', entry: './fixture.tsx', viewport: { width: 960, height: 640 },
   real: 'BotDmThreadPanel, ChatThreadPanel, shared ThreadPanel/ThreadPanelRoot, BotGroupTimelineItem, Markdown, wallpaper, theme and translations',
@@ -12,18 +10,25 @@ export default {
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
   },
   cases: {
-    'group-actions': { about: 'PR #9182: topic toolbars sit outside both bubble sides without overlapping read receipts' },
+    'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
+    'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
     'group-cache-pending': { about: 'Reopen a thread before its delayed image cache finishes; retain the image and newer text' },
     default: { about: 'Private topic opening with the same long source message' },
+    unavailable: { about: 'Client mode explains why private topics are unavailable without offering retry' },
     failed: { about: 'Private topic failure keeps the entire source and retry reachable' },
-    'group-narrow': { about: '2026-10-29: 320px topic preserves bubble width, readable table columns and bounded file chips', viewport: { width: 640, height: 800 } },
+    'group-narrow': { about: '320px topic keeps wide tables, attachments and the read receipt usable', viewport: { width: 640, height: 800 } },
     'composer-attachments': { about: 'Review regression: multiline group draft and 分工 must not clip attachment removal', viewport: { width: 800, height: 650 } },
   },
   async ready(page) { await page.locator('textarea, aside [data-bot-group-message-id="root"], aside [data-dm-thread-root]').first().waitFor(); },
   async check(page, ui) {
-    // Real DOM geometry (UI tier): older scenarios had no narrow table/file or draft attachment.
+    if (ui.case === 'unavailable') {
+      await page.getByText(await ui.t('bots.dmThread.clientUnavailable'), { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: await ui.t('bots.retry') }).count(), 0);
+      await ui.capture('unavailable');
+      return;
+    }
     if (ui.case === 'composer-attachments') {
       await page.locator('textarea').fill(Array(12).fill('Multiline draft with an attachment.').join('\n'));
       await page.getByRole('button', { name: await ui.t('bots.groupChat.composer.more'), exact: true }).click();
@@ -41,28 +46,59 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case === 'group-member-mention') {
+      const textarea = panel.locator('textarea');
+      const avatars = panel.getByTestId('bot-group-author-avatar-mention');
+      const names = panel.getByTestId('bot-group-author-name-mention');
+      await avatars.first().waitFor();
+      await avatars.first().hover();
+      assert.equal(await page.locator('[data-bot-group-mention-card]').count(), 0, 'no hover card on author avatar');
+      await avatars.first().click();
+      assert.equal(await textarea.inputValue(), '@林安 ');
+      await names.nth(1).click();
+      assert.equal(await textarea.inputValue(), '@林安 @Aster ');
+      await ui.capture('after-click-mention');
+      await names.first().click({ button: 'right' });
+      const menu = page.getByTestId('bot-group-member-context-menu');
+      await menu.waitFor();
+      await ui.capture('member-context-menu-human');
+      await page.keyboard.press('Escape');
+      await menu.waitFor({ state: 'detached' });
+      await names.nth(1).click({ button: 'right' });
+      await menu.waitFor();
+      await ui.capture('member-context-menu-bot');
+      await page.keyboard.press('Escape');
+      return;
+    }
     if (ui.case === 'group-actions') {
-      // UI tier: old in-flow topic CSS put actions inside the bubble over the read mark.
-      // Existing long-root/table cases had no own-message receipt. No source-string assertions.
       await panel.getByTestId('read-receipt').first().waitFor();
-      // Review #4559581985: long self mask messages (with/without reactions) used to
-      // lose their menu beyond the panel edge. Exercise real geometry and menu hit testing.
-      for (const id of ['root', 'reply-bot', 'reply-self', 'reply-mask-reactions', 'reply-mask']) {
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self"] [data-testid="read-receipt"]').count(), 1, 'merged self block keeps one header read receipt');
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self"] [data-testid="read-receipt"]').getAttribute('data-read'), 'false', 'header read receipt tracks the latest reply in the merged block');
+      assert.equal(await panel.locator('[data-bot-group-message-id="reply-self-continued"] [data-testid="read-receipt"]').count(), 0, 'continued self reply renders no duplicate bottom read receipt');
+      for (const id of ['root', 'reply-bot', 'reply-self', 'reply-self-continued', 'reply-mask-reactions', 'reply-mask']) {
         const message = panel.locator(`[data-bot-group-message-id="${id}"]`);
         await message.hover();
         const toolbar = message.locator('[data-bot-group-message-actions]');
         await toolbar.waitFor({ state: 'visible' });
         const geometry = await message.evaluate(el => {
-          const bubble = el.querySelector('[data-testid="bot-group-self-bubble"], [data-testid="bot-group-bubble"]').getBoundingClientRect();
+          const body = el.querySelector('[data-thread-bare]');
+          const bodyStyle = getComputedStyle(body);
+          const bodyBox = body.getBoundingClientRect();
+          const colBox = body.parentElement.getBoundingClientRect();
+          const articleBox = el.querySelector('article').getBoundingClientRect();
           const actions = el.querySelector('[data-bot-group-message-actions]').getBoundingClientRect();
           const receipt = el.querySelector('[data-testid="read-receipt"]')?.getBoundingClientRect();
-          const panel = el.closest('aside').getBoundingClientRect();
-          const self = !!el.querySelector('[data-testid="bot-group-self-bubble"]');
-          return { outside: self ? actions.right <= bubble.left : actions.left >= bubble.right,
-            top: Math.abs(actions.top - bubble.top), insidePanel: actions.left >= panel.left && actions.right <= panel.right,
-            separate: !receipt || actions.right <= receipt.left || actions.left >= receipt.right || actions.bottom <= receipt.top || actions.top >= receipt.bottom };
+          const panelBox = el.closest('aside').getBoundingClientRect();
+          return {
+            bare: bodyStyle.borderTopWidth === '0px' && bodyStyle.backgroundColor === 'rgba(0, 0, 0, 0)',
+            fullWidth: Math.abs(colBox.width - bodyBox.width) <= 1,
+            topRight: actions.top >= articleBox.top - 10 && actions.top <= articleBox.top + 2 && Math.abs(actions.right - articleBox.right) <= 2,
+            insidePanel: actions.left >= panelBox.left && actions.right <= panelBox.right,
+            separate: !receipt || actions.right <= receipt.left || actions.left >= receipt.right || actions.bottom <= receipt.top || actions.top >= receipt.bottom,
+          };
         });
-        assert.ok(geometry.outside && geometry.top < 2, 'toolbar uses main-chat outer top alignment');
+        assert.ok(geometry.bare && geometry.fullWidth, `${id}: thread row renders without outer bubble and fills column width`);
+        assert.ok(geometry.topRight, `${id}: toolbar aligns to top-right of the thread row`);
         assert.ok(geometry.insidePanel && geometry.separate, `${id}: toolbar fits the topic and does not overlap the read receipt`);
         await ui.capture(id);
         const more = message.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true });
@@ -122,6 +158,16 @@ export default {
       return;
     }
     if (ui.case === 'group-narrow') {
+      const ownReply = panel.locator('[data-bot-group-message-id="narrow-self"]');
+      const receipt = ownReply.getByTestId('read-receipt');
+      await ownReply.hover();
+      const bounds = await receipt.boundingBox();
+      assert.ok(bounds && bounds.width >= 24 && bounds.height >= 24, 'read receipt retains its 24px hit area');
+      await receipt.click();
+      await page.getByRole('dialog').getByText(/Fixture reader/).waitFor();
+      await page.keyboard.press('Escape');
+      await ownReply.getByRole('link', { name: 'https://example.com/report?run=alpha', exact: true }).waitFor();
+      await ui.capture('narrow-receipt');
       const bubble = panel.getByTestId('bot-group-bubble');
       await bubble.waitFor();
       const layout = await bubble.evaluate(el => {
@@ -129,31 +175,26 @@ export default {
         const column = el.parentElement.parentElement.getBoundingClientRect();
         const files = [...el.querySelectorAll('[data-testid="bot-group-message-attachments"] button, [data-testid="bot-group-message-attachments"] [role="status"]')];
         const table = el.querySelector('table'), cell = table.querySelector('tbody td');
-        const toolbar = el.querySelector('[data-bot-group-message-actions]').getBoundingClientRect();
+        const article = el.closest('article');
+        const toolbar = article.querySelector('[data-bot-group-message-actions]').getBoundingClientRect();
         return { unused: column.width - box.width, toolbarWidth: toolbar.width,
-          filesInside: files.length === 2 && files.every(file => file.getBoundingClientRect().right <= box.right - 10),
+          filesInside: files.length === 2 && files.every(file => file.getBoundingClientRect().right <= box.right + 1),
           cellWidth: cell.getBoundingClientRect().width,
           tableScrolls: table.parentElement.scrollWidth > table.parentElement.clientWidth,
-          actionsOutside: toolbar.left >= box.right && toolbar.right <= el.closest('aside').getBoundingClientRect().right };
+          actionsInsidePanel: toolbar.left >= el.closest('aside').getBoundingClientRect().left && toolbar.right <= el.closest('aside').getBoundingClientRect().right + 1 };
       });
-      // PR #9182 restores the main-chat side rail; table/file readability remains required.
-      assert.ok(layout.unused >= layout.toolbarWidth + 6, 'topic reserves room for the outer toolbar');
-      assert.ok(layout.filesInside, 'loaded and pending file chips stay inside the bubble');
-      assert.ok(layout.cellWidth > 50 && layout.tableScrolls, 'table keeps readable columns and scrolls inside the bubble');
-      // #11312 follow-up: the markdown inline-code wrap must not leak into
-      // thread table cells. Those cells deliberately stay `overflow-wrap: normal`
-      // so wide columns scroll instead of splitting a date/id/domain into single
-      // characters. Regression fails here: `code` painted one char per line.
+      assert.ok(Math.abs(layout.unused) <= 1, 'bare topic content spans the full column width');
+      assert.ok(layout.filesInside, 'loaded and pending file chips stay within the content column');
+      assert.ok(layout.cellWidth > 50 && layout.tableScrolls, 'table keeps readable columns and scrolls inside the content column');
       assert.ok(await panel.locator('table code').evaluateAll(codes => codes.length > 0
         && codes.every(code => {
           const style = getComputedStyle(code);
           const cell = code.closest('td');
           const cellWidth = cell.getBoundingClientRect().width;
           const codeWidth = code.getBoundingClientRect().width;
-          // A code box must not collapse to one character nor overflow its cell.
           return style.overflowWrap === 'normal' && codeWidth > 8 && codeWidth <= cellWidth + 1;
         })), 'inline code inside thread table cells keeps cell wrapping semantics');
-      assert.ok(layout.actionsOutside, 'message actions stay outside the bubble and inside the panel');
+      assert.ok(layout.actionsInsidePanel, 'message actions stay inside the panel');
       assert.ok(await panel.locator('table').evaluate(table => {
         const scroller = table.parentElement;
         scroller.scrollLeft = scroller.scrollWidth;
@@ -162,7 +203,7 @@ export default {
       await ui.capture('table-end');
       await panel.locator('table').evaluate(table => { table.parentElement.scrollLeft = 0; });
       await bubble.hover();
-      await panel.getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true }).click();
+      await panel.locator('[data-bot-group-message-id="root"]').getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true }).click();
       await page.getByRole('menuitem', { name: await ui.t('chat.messageActionBar.copy'), exact: true }).waitFor();
       await page.keyboard.press('Escape');
       const follow = panel.locator('[data-thread-follow]');

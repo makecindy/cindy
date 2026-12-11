@@ -1,10 +1,3 @@
-/**
- * repairStreamingMarkdown.test.ts
- * ---------------------------------------------------------------------------
- * 流式 markdown 临时修复:未闭合围栏补闭合、未配对强调符补齐、半截图片/链接
- * 降级为文本,以及一系列"不该修"的保守边界。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import { repairStreamingMarkdown } from '../repairStreamingMarkdown';

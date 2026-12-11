@@ -1,4 +1,3 @@
-// Coordinates are CSS pixels on this viewing device. Preserve the existing 100-card LRU.
 type Measurement = [key: string, width: number, height: number];
 const limit = 100;
 export function parseMcpAppMeasurements(raw: string | null): Measurement[] {
@@ -25,8 +24,6 @@ export class McpAppMeasuredHeights {
     if (initial !== undefined) this.restore(initial);
   }
 
-  // Mobile can measure before its account storage is ready. Those newer entries
-  // keep their order and take precedence over the older persisted snapshot.
   restore(initial: string | null): void {
     if (this.disposed || this.hydrated) return;
     const older = parseMcpAppMeasurements(initial).filter(([key]) => !this.entries.has(key));
@@ -77,7 +74,7 @@ export class McpAppMeasuredHeights {
     this.firstChange = undefined;
     this.writing = true;
     try { await this.write([...this.entries.values()], changes); }
-    catch { /* An unavailable layout cache must not block the task or retry in a loop. */ }
+    catch { }
     finally { this.writing = false; this.schedule(); }
   }
 

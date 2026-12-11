@@ -1,7 +1,20 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
+  ACTION_INVOKE_TIMEOUTS_MS,
   canCoalesceRemoteListing,
   DL_SESSION_HANDOFF_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  FILE_PEER_CHANNEL,
+  INVOKE_TIMEOUT_OVERRIDES_MS,
+  isBackgroundInvoke,
+  isInteractiveInvoke,
+  isPeerResetRetryableInvoke,
+  PROVIDER_GROUP_REMOTE_CHANNEL,
+  PROVIDER_SHARE_GROUP_STATUS_REQUEST,
+  REMOTE_AGENT_CHANNEL,
+  REMOTE_DESKTOP_CHANNEL,
+  REMOTE_INVOKE_ALLOWLIST,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
   isCompletedInvokeRetryableReadChannel,
@@ -12,7 +25,6 @@ import {
 } from '../index.js';
 
 describe('remote invoke policy boundaries', () => {
-  // Group display hints cannot alter task/permission RPC priority or retry safety.
   it('demotes only explicit group display reads without changing live routing and mutation semantics', () => {
     for (const request of [
       { action: 'view', display: 'roster' }, { action: 'view', display: { memberKey: 'member', details: true } },
@@ -30,7 +42,7 @@ describe('remote invoke policy boundaries', () => {
 
   it.each(['desktop', 'mobile'] as const)('allows a repository clone to finish on %s without replaying project creation', (platform) => {
     const channel = 'sidebar-settings:set-project-info';
-    expect(resolveRemoteInvokeTimeoutMs(channel, [{ create: true, repositoryUrl: 'https://gitlab.com/a/b' }], platform)).toBe(360_000);
+    expect(resolveRemoteInvokeTimeoutMs(channel, [{ create: true, repositoryUrl: 'https://gitlab.com/a/b' }], platform)).toBe(61 * 60_000);
     expect(resolveRemoteInvokeTimeoutMs(channel, [{ create: true }], platform)).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs(channel, [{ repositoryUrl: 'https://gitlab.com/a/b' }], platform)).toBeUndefined();
     expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
@@ -71,8 +83,6 @@ describe('remote invoke policy boundaries', () => {
     expect(isCompletedInvokeRetryableReadChannel('maker:predict-prompt')).toBe(false);
   });
 
-  // 2026-11-18: two Codex create-session calls took 41.6s/42.4s on the host and both
-  // controllers gave up at 30s while the host was still creating the task.
   it('waits for a slow agent start on both controllers instead of timing out at 30s', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:create-session', [{}], 'desktop')).toBe(120_000);
     expect(resolveRemoteInvokeTimeoutMs('maker:create-session', [{}], 'mobile')).toBe(120_000);
@@ -117,12 +127,78 @@ describe('remote invoke policy boundaries', () => {
     expect(isPeerResetRetryableReadChannel(channel)).toBe(false);
   });
 
+  it('keeps remote resource listings, model catalog reads and project icon reads at background priority so foreground task reads are not starved', () => {
+    for (const channel of [
+      'maker:remote-resources:manifest',
+      'maker:remote-resources:list',
+      'maker:model-catalog:read',
+      'ghosts:composer-list',
+      'sidebar-settings:get-project-auto-icon',
+      'sidebar-settings:get-project-icon-image',
+    ]) {
+      expect(isBackgroundInvoke(channel)).toBe(true);
+      expect(resolveInvokePriority(channel)).toBe('background');
+      expect(isInteractiveInvoke(channel)).toBe(false);
+    }
+    for (const channel of ['local-db:sessions:patch-meta', 'maker:schedule:mark-run-read']) {
+      expect(isInteractiveInvoke(channel)).toBe(true);
+      expect(resolveInvokePriority(channel, true)).toBe('interactive');
+      expect(isBackgroundInvoke(channel)).toBe(false);
+    }
+    expect(isPeerResetRetryableReadChannel('maker:model-catalog:read')).toBe(false);
+    expect(isCompletedInvokeRetryableReadChannel('maker:model-catalog:read')).toBe(false);
+    expect(resolveInvokePriority('local-db:messages:view')).toBe('foreground');
+    expect(resolveInvokePriority('local-db:sessions:list')).toBe('foreground');
+  });
+
+  it('defaults remote-desktop screens to background and only demotes capabilities with an explicit hint', () => {
+    const capabilities = [{ op: 'capabilities' }];
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, true, capabilities)).toBe('background');
+    for (const op of ['screens', 'capabilities'] as const) {
+      expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, false, [{ op }])).toBe('foreground');
+      expect(isInteractiveInvoke(REMOTE_DESKTOP_CHANNEL, [{ op }])).toBe(false);
+      expect(isPeerResetRetryableInvoke(REMOTE_DESKTOP_CHANNEL, [{ op }])).toBe(false);
+      expect(canCoalesceRemoteListing({ channel: REMOTE_DESKTOP_CHANNEL, args: [{ op }] })).toBe(false);
+    }
+    const screens = [{ op: 'screens' }];
+    expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, screens)).toBe(true);
+    expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, screens)).toBe('background');
+    for (const args of [
+      capabilities,
+      [{ op: 'offer' }],
+      [{ op: 'answer' }],
+      [{ op: 'start' }],
+      [{ op: 'stop' }],
+      [{ op: 'input' }],
+      [{ op: 'heartbeat' }],
+      [{ op: 'credential', version: 1, kind: 'status' }],
+      [{ op: 'ice' }],
+      [{ op: 'frame' }],
+      [{ op: 'permissions', action: 'check' }],
+      [{ op: 'screenShape' }],
+      [{ op: 'windowAction', action: 'list' }],
+      [{ op: 'clipboard', action: 'copy' }],
+      undefined,
+      [],
+      [null],
+      [['screens']],
+      ['screens'],
+    ]) {
+      expect(isBackgroundInvoke(REMOTE_DESKTOP_CHANNEL, args)).toBe(false);
+      expect(resolveInvokePriority(REMOTE_DESKTOP_CHANNEL, undefined, args)).toBe('foreground');
+    }
+  });
+
   it('keeps mobile execution budgets and desktop defaults separate', () => {
     expect(resolveRemoteInvokeTimeoutMs('maker:send', [], 'mobile')).toBe(30_000);
     expect(resolveRemoteInvokeTimeoutMs('maker:send', [], 'desktop')).toBeUndefined();
     expect(resolveRemoteInvokeTimeoutMs('maker:schedule:list', [], 'mobile')).toBe(40_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'heartbeat' }], 'mobile')).toBe(5_000);
     expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'heartbeat' }], 'desktop')).toBe(59_000);
+    for (const platform of ['desktop', 'mobile'] as const) {
+      expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice', retire: true }], platform)).toBe(8_000);
+      expect(resolveRemoteInvokeTimeoutMs('device-link:remote-desktop:v1', [{ op: 'ice' }], platform)).toBe(59_000);
+    }
     expect(resolveRemoteInvokeTimeoutMs('unknown:read', [], 'mobile')).toBeUndefined();
   });
   it('gives the read-only task copy estimate a longer budget than other copy requests', () => {
@@ -134,13 +210,6 @@ describe('remote invoke policy boundaries', () => {
     expect(budget('caps')).toBe(30_000);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, ...)。
-  //   仅 control-session 的 compact 使用 11 分钟预算，其它 handoff / session-control 动作保持 65 秒，不放开自动重试。
-  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md（跨电脑 compact 超时防误报 REMOTE_RESULT_UNKNOWN）。
-  // - 现有覆盖缺口：此前 handoff 通道仅有静态 65 秒测试，未覆盖按动作区分 compact 预算。
-  // - 最小失败输入：{ action: 'control-session', control: { action: 'compact' } } vs pause / set-runtime。
-  // - tier：unit（纯函数，<5ms）。
   it.each(['desktop', 'mobile'] as const)('gives cross-computer handoff compact the 11-minute budget on %s while keeping other actions at 65s', (platform) => {
     expect(resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, [{ action: 'control-session', sessionId: 's', control: { action: 'compact' } }], platform)).toBe(11 * 60_000);
     for (const args of [
@@ -154,17 +223,29 @@ describe('remote invoke policy boundaries', () => {
     expect(isCompletedInvokeRetryableReadChannel(DL_SESSION_HANDOFF_CHANNEL)).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：normalizeRemoteListingArgsKey / isControllerCoalescibleListingChannel / resolveMaxControllerInvokeWaitMs。
-  //   同义默认参数合并为同一键、fresh 标记单独提取而不拆裂缓存键，不同 limit / status / includePinned / tagCatalog / 未知选项严格隔离。
-  // - Bug／规则依据：64 帧可靠窗口积压事故（6 条重复 sessions:list 大结果占 1385 KiB）；protocol-compatibility.md 与参数语义隔离。
-  // - 现有覆盖缺口：旧测试只测布尔 canCoalesceRemoteListing，未覆盖参数规范化、wire 编码位隔离与跨平台最大等待上限。
-  // - 最小失败输入：等价默认参数 [20,'all',{includePinned:false}] vs []，以及仅差 includePinned / status / limit / tagCatalog 的参数对。
-  // - tier：unit（纯函数表驱动，<5ms）。
   it('normalizes equivalent session listing args while isolating distinct filters and wire flags', () => {
     expect(isControllerCoalescibleListingChannel('local-db:sessions:list')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:get-capabilities')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(true);
     expect(isControllerCoalescibleListingChannel('maker:schedule:list-sidebar-index-runs')).toBe(true);
-    expect(isControllerCoalescibleListingChannel('maker:provider:list')).toBe(false);
+    expect(isControllerCoalescibleListingChannel('ghosts:composer-list')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:model-catalog:read')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-agent-commands')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-agent-skills')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-available-agents')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:list-plugin-engines')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('maker:remote-resources:manifest')).toBe(true);
+    expect(isControllerCoalescibleListingChannel('local-db:sessions:get')).toBe(false);
+    expect(isControllerCoalescibleListingChannel('maker:send')).toBe(false);
+
+    const claudeCap = normalizeRemoteListingArgsKey('maker:get-capabilities', ['claude-code']);
+    const codexCap = normalizeRemoteListingArgsKey('maker:get-capabilities', ['codex']);
+    expect(claudeCap).toEqual({ key: 'maker:get-capabilities\u0000["claude-code"]', fresh: false });
+    expect(codexCap?.key).not.toBe(claudeCap?.key);
+    const baseProviders = normalizeRemoteListingArgsKey('maker:provider:list', []);
+    const capProviders = normalizeRemoteListingArgsKey('maker:provider:list', [{ capabilities: ['provider-logo-kinds-v2'] }]);
+    expect(baseProviders).toEqual({ key: 'maker:provider:list\u0000[]', fresh: false });
+    expect(capProviders?.key).not.toBe(baseProviders?.key);
 
     const base = normalizeRemoteListingArgsKey('local-db:sessions:list', []);
     expect(base).toEqual({ key: 'local-db:sessions:list\u0000[20,"all",false]', fresh: false });
@@ -198,5 +279,277 @@ describe('remote invoke policy boundaries', () => {
     const keys = new Set(distinctCases.map((args) => normalizeRemoteListingArgsKey('local-db:sessions:list', args)?.key));
     expect(keys.size).toBe(distinctCases.length);
     expect(keys.has(base!.key)).toBe(false);
+
+    const scheduleFull = normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', []);
+    expect(scheduleFull).toEqual({ key: 'maker:schedule:list-sidebar-index-runs\u0000[]', fresh: false });
+    for (const equiv of [undefined, [undefined], [null], [{}], [{ compact: false }]]) {
+      expect(normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', equiv)).toEqual(scheduleFull);
+    }
+    const scheduleCompact = normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
+    expect(scheduleCompact).toEqual({
+      key: 'maker:schedule:list-sidebar-index-runs\u0000[{"compact":true}]',
+      fresh: false,
+    });
+    expect(scheduleCompact!.key).not.toBe(scheduleFull!.key);
+    expect(
+      normalizeRemoteListingArgsKey('maker:schedule:list-sidebar-index-runs', [{ compact: true }], {
+        preserveWireEncodingFlags: false,
+      }),
+    ).toEqual(scheduleCompact);
+
+    expect(normalizeRemoteListingArgsKey('maker:provider:list', [{ liveShareCatalog: true }])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:provider:list', [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:model-catalog:read', [{ op: 'locations' }])).toEqual({
+      key: 'maker:model-catalog:read\u0000[{"op":"locations"}]',
+      fresh: false,
+    });
+    expect(normalizeRemoteListingArgsKey('maker:model-catalog:read', [{ op: 'retry-share-directory', agentDeviceId: 'share:a' }])).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'share:a',
+        channel: 'maker:provider:list',
+        args: [{ liveShareCatalog: true }],
+      }]),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'share:a',
+        channel: 'maker:provider:list',
+        args: [{ [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true }],
+      }]),
+    ).toBeNull();
+    expect(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        channel: 'maker:provider:list',
+        args: [],
+        op: 'read',
+        agentDeviceId: 'dev-a',
+      }]),
+    ).toEqual(
+      normalizeRemoteListingArgsKey('maker:model-catalog:read', [{
+        op: 'read',
+        agentDeviceId: 'dev-a',
+        channel: 'maker:provider:list',
+        args: [],
+      }]),
+    );
+    expect(canCoalesceRemoteListing({ channel: 'maker:model-catalog:read', args: [{ op: 'retry-share-directory', agentDeviceId: 'share:a' }] })).toBe(false);
+
+    const skillBase = normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo' }]);
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo', forceReload: false }])).toEqual(skillBase);
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', { workingDir: '/repo', forceReload: true }])).toEqual({
+      key: skillBase!.key,
+      fresh: true,
+    });
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo', forceReload: true }] })).toBe(false);
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo' }] })).toBe(true);
+
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]))
+      .toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', null])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', new Date()])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', null])).toBeNull();
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', new Date()])).toBeNull();
+
+    const composerA = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['b', 'a', 'b'], omitIcons: false }]);
+    const composerASame = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { knownIcons: ['a', 'b'], iconRefs: 1 }]);
+    const composerB = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-b', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+    const composerOmit = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a', { iconRefs: 1, omitIcons: true, knownIcons: ['a', 'b'] }]);
+    const composerLegacy = normalizeRemoteListingArgsKey('ghosts:composer-list', ['/repo-a']);
+    expect(composerA).toEqual(composerASame);
+    expect(composerB?.key).not.toBe(composerA?.key);
+    expect(composerOmit?.key).not.toBe(composerA?.key);
+    expect(composerLegacy?.key).not.toBe(composerA?.key);
+    for (const invalidComposerArgs of [
+      [null],
+      [null, { iconRefs: 1 }],
+      ['/repo-a', null],
+      ['/repo-a', {}],
+      ['/repo-a', { omitIcons: false }],
+      ['/repo-a', { knownIcons: [] }],
+      ['/repo-a', new Date()],
+      ['/repo-a', { iconRefs: 1, knownIcons: Array.from({ length: 513 }, () => 'a'.repeat(32)) }],
+    ]) {
+      expect(normalizeRemoteListingArgsKey('ghosts:composer-list', invalidComposerArgs)).toBeNull();
+      expect(canCoalesceRemoteListing({ channel: 'ghosts:composer-list', args: invalidComposerArgs })).toBe(false);
+    }
+  });
+});
+
+describe('properties from fix history', () => {
+  const SPECIAL_CHANNELS = [
+    TASK_MIGRATION_CHANNEL,
+    REMOTE_AGENT_CHANNEL,
+    DL_VOICE_CALL_CHANNEL,
+    PROVIDER_GROUP_REMOTE_CHANNEL,
+    FILE_PEER_CHANNEL,
+    REMOTE_DESKTOP_CHANNEL,
+    DL_SESSION_HANDOFF_CHANNEL,
+    'maker:mcp-apps:v1',
+    'maker:remote-resources:invoke',
+    'sidebar-settings:set-project-info',
+    'maker:schedule:list',
+    'device-link:subscribe',
+  ];
+  const channelArb = fc.oneof(
+    fc.constantFrom(...SPECIAL_CHANNELS),
+    fc.constantFrom(...REMOTE_INVOKE_ALLOWLIST),
+    fc.constantFrom(...Object.keys(INVOKE_TIMEOUT_OVERRIDES_MS)),
+    fc.string({ maxLength: 24 }).filter((name) => !(name in Object.prototype)),
+  );
+  const weird = fc.oneof(
+    fc.constant(undefined),
+    fc.constant(null),
+    fc.boolean(),
+    fc.integer(),
+    fc.double(),
+    fc.string({ maxLength: 8 }),
+    fc.constant([]),
+  );
+  const requestArb = fc.oneof(
+    weird,
+    fc.record(
+      {
+        op: fc.oneof(
+          fc.constantFrom('poll', 'call', 'reply', 'close', 'open', 'push', 'upload', 'start', 'audio', 'ping',
+            'end', 'interrupt', 'heartbeat', 'ice', 'open-session', 'set-muted', 'screens', 'capabilities'),
+          weird,
+        ),
+        action: fc.oneof(
+          fc.constantFrom('receive', 'estimate', 'view', 'manage-share', 'stream-rpc', 'control-session', 'pick'),
+          weird,
+        ),
+        method: fc.oneof({ arbitrary: fc.constantFrom('send', 'steer', 'abort', 'requestGracefulStop', 'stopBackgroundTask', 'read'), weight: 3 }, weird),
+        timeoutMs: fc.oneof(fc.integer({ min: -10, max: 2 ** 40 }), fc.double(), weird),
+        collectionId: fc.oneof({ arbitrary: fc.constantFrom('bot-groups', 'pi-kernel', 'x'), weight: 3 }, weird),
+        actionId: fc.oneof({ arbitrary: fc.constantFrom('send', 'install', 'x'), weight: 3 }, weird),
+        create: fc.oneof({ arbitrary: fc.constant(true), weight: 3 }, weird),
+        repositoryUrl: fc.oneof({ arbitrary: fc.constant('https://example.com/r.git'), weight: 3 }, weird),
+        retire: fc.oneof({ arbitrary: fc.constant(true), weight: 3 }, weird),
+        display: fc.oneof({ arbitrary: fc.constant('roster'), weight: 3 }, weird),
+        command: fc.oneof(fc.record({ action: fc.oneof({ arbitrary: fc.constant('quota-account'), weight: 3 }, weird) }), weird),
+        control: fc.oneof(fc.record({ action: fc.oneof({ arbitrary: fc.constant('compact'), weight: 3 }, weird) }), weird),
+        payload: fc.oneof(
+          fc.record({ json: fc.oneof(fc.record({ type: fc.constantFrom('interaction', 'callback', 'error', 'data') }), weird) }),
+          weird,
+        ),
+        waitMs: fc.oneof(fc.integer({ min: 0, max: 60_000 }), weird),
+      },
+      { requiredKeys: [] },
+    ),
+  );
+  const argsArb = fc.oneof(fc.constant(undefined), { arbitrary: fc.array(requestArb, { minLength: 1, maxLength: 3 }), weight: 6 });
+
+  it('property: every controller wait fits inside the host orphan/outbox ceiling, on both controllers', () => {
+    const hostCeilingMs = Math.max(30_000, ...Object.values(INVOKE_TIMEOUT_OVERRIDES_MS), ...ACTION_INVOKE_TIMEOUTS_MS);
+    fc.assert(
+      fc.property(channelArb, argsArb, fc.constantFrom('desktop' as const, 'mobile' as const), (channel, args, platform) => {
+        const timeout = resolveRemoteInvokeTimeoutMs(channel, args as unknown[] | undefined, platform);
+        if (timeout === undefined) return;
+        expect(Number.isFinite(timeout) && timeout > 0).toBe(true);
+        expect(timeout).toBeLessThanOrEqual(hostCeilingMs);
+      }),
+      { seed: 0x6c01, numRuns: 5000 },
+    );
+  });
+
+  it('property: priority is total, a hint never demotes an interactive write, and recovery/retryable reads are never parked', () => {
+    fc.assert(
+      fc.property(channelArb, argsArb, fc.constantFrom(undefined, true, false), (channel, args, hint) => {
+        const list = args as unknown[] | undefined;
+        const priority = resolveInvokePriority(channel, hint, list);
+        expect(['interactive', 'foreground', 'background']).toContain(priority);
+        const interactive = isInteractiveInvoke(channel, list);
+        if (interactive) expect(priority).toBe('interactive');
+        expect(interactive && isBackgroundInvoke(channel, list)).toBe(false);
+        if (isPeerResetRetryableInvoke(channel, list)) expect(interactive).toBe(false);
+        if (isCompletedInvokeRetryableReadChannel(channel)) {
+          expect(resolveInvokePriority(channel, undefined, list)).not.toBe('background');
+        }
+      }),
+      { seed: 0x6c02, numRuns: 5000 },
+    );
+  });
+
+  const SESSION_LIST = 'local-db:sessions:list';
+  function handlerView(args: unknown[], preserveWire: boolean) {
+    const [limit, status, options] = args;
+    const n = typeof limit === 'number' ? limit : Number(limit);
+    const cap = !Number.isFinite(n) || n <= 0 ? 20 : Math.min(Math.max(Math.floor(n), 1), 1_000);
+    const opts = options && typeof options === 'object' ? (options as Record<string, unknown>) : {};
+    const extras = Object.fromEntries(
+      Object.entries(opts).filter(([key, value]) => value !== undefined
+        && !((key === 'fresh' || key === 'includePinned') && typeof value === 'boolean')
+        && !(!preserveWire && key === 'tagCatalog' && value === 1)),
+    );
+    return {
+      cap,
+      status: status === 'active' || status === 'archived' ? status : 'all',
+      includePinned: opts.includePinned === true,
+      extras: JSON.stringify(Object.keys(extras).sort().map((key) => [key, extras[key]])),
+    };
+  }
+  const listingArgsArb = fc.tuple(
+    fc.constantFrom(undefined, null, 20, 1, 0, -3, 1.7, 50, 1_000, 1_001, 1e9, Number.NaN, Number.POSITIVE_INFINITY, '20'),
+    fc.constantFrom(undefined, null, 'all', 'active', 'archived', 'bogus', 3),
+    fc.oneof(
+      fc.constantFrom(undefined, null, [] as unknown),
+      fc.record(
+        {
+          fresh: fc.oneof(fc.boolean(), fc.constant('yes')),
+          includePinned: fc.oneof(fc.boolean(), fc.constant(1)),
+          tagCatalog: fc.constantFrom(1, 0, true),
+          workdir: fc.constantFrom('/repo-a', '/repo-b'),
+          before: fc.record({ updatedAt: fc.integer({ min: 0, max: 3 }), id: fc.constantFrom('a', 'b') }),
+        },
+        { requiredKeys: [] },
+      ),
+    ),
+  ).map(([limit, status, options]) => [limit, status, options] as unknown[]);
+
+  it('property: a session-list coalescing key is shared only by reads the host answers identically', () => {
+    fc.assert(
+      fc.property(listingArgsArb, listingArgsArb, fc.boolean(), (left, right, preserveWire) => {
+        const options = { preserveWireEncodingFlags: preserveWire };
+        const a = normalizeRemoteListingArgsKey(SESSION_LIST, left, options);
+        const b = normalizeRemoteListingArgsKey(SESSION_LIST, right, options);
+        if (a) expect(a.key.length).toBeLessThanOrEqual(4 * 1024);
+        if (a && b && a.key === b.key) expect(handlerView(left, preserveWire)).toEqual(handlerView(right, preserveWire));
+        if (a) {
+          const opts = left[2] && typeof left[2] === 'object' && !Array.isArray(left[2]) ? (left[2] as Record<string, unknown>) : undefined;
+          expect(a.fresh).toBe(opts?.fresh === true);
+        }
+      }),
+      { seed: 0x6c03, numRuns: 1500 },
+    );
+  });
+
+  it('property: default spellings of the same session read share a key and arbitrary args never throw', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(undefined, null, 20),
+        fc.constantFrom(undefined, null, 'all'),
+        fc.constantFrom(undefined, null, {}, { includePinned: false }, { tagCatalog: 1 }, { fresh: true, includePinned: false }),
+        fc.array(fc.anything({ withBigInt: true }), { maxLength: 4 }),
+        fc.constantFrom(
+          SESSION_LIST,
+          'maker:get-capabilities',
+          'maker:provider:list',
+          'ghosts:composer-list',
+          'maker:model-catalog:read',
+          'maker:list-agent-commands',
+          'maker:list-agent-skills',
+          'maker:send',
+        ),
+        (limit, status, options, junk, channel) => {
+          expect(normalizeRemoteListingArgsKey(SESSION_LIST, [limit, status, options])?.key)
+            .toBe(normalizeRemoteListingArgsKey(SESSION_LIST, [])?.key);
+          expect(() => normalizeRemoteListingArgsKey(channel, junk)).not.toThrow();
+        },
+      ),
+      { seed: 0x6c04, numRuns: 600 },
+    );
   });
 });

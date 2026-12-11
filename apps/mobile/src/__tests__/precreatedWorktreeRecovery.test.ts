@@ -56,7 +56,6 @@ describe('precreated worktree recovery ledger', () => {
       },
       isSessionClaimed: async () => false,
     });
-    // The original create is delivered after cancellation's ACK, without a create ACK on mobile.
     if (!cancelled.has(RESERVATION.sessionId)) directories.add(RESERVATION.sessionId);
     expect(result).toMatchObject({ recovered: 1 });
     expect(discardPrecreated).not.toHaveBeenCalled();
@@ -150,7 +149,6 @@ describe('precreated worktree recovery ledger', () => {
       registerPendingPrecreatedWorktree(ACCOUNT, RESERVATION),
     ).resolves.toBe(true);
 
-    // 清掉所有进程内镜像，模拟 App 被系统杀掉后重新启动。
     __testing.resetVolatileLedgers();
     await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([
       RESERVATION,
@@ -209,7 +207,6 @@ describe('precreated worktree recovery ledger', () => {
       }),
     ).resolves.toBe(false);
 
-    // App 退出会丢掉带 path 的 volatile 镜像；磁盘上的首次 reservation 仍可恢复。
     __testing.resetVolatileLedgers();
     await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([
       RESERVATION,
@@ -286,7 +283,6 @@ describe('precreated worktree recovery ledger', () => {
     ).resolves.toBe(false);
     expect(storage.size).toBe(0);
 
-    // 下一次显式读取从 volatile ledger 找回 obligation，并在存储恢复后补写。
     await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([
       RECORD,
     ]);
@@ -367,6 +363,50 @@ describe('precreated worktree recovery ledger', () => {
     ).resolves.toBe(false);
     await expect(listPendingPrecreatedWorktrees('')).resolves.toEqual([]);
     expect(storage.size).toBe(0);
+  });
+
+  it('only removes the ledger if an editor finishes cleanup while recovery probes the host', async () => {
+    await registerPendingPrecreatedWorktree(ACCOUNT, RECORD);
+    let released = false;
+    const cancelPrecreated = vi.fn();
+    const onDiscarded = vi.fn();
+    const result = await recoverPendingPrecreatedWorktrees(ACCOUNT, {
+      discardPrecreated: vi.fn(),
+      openLink: vi.fn(async () => undefined),
+      isSessionClaimed: async () => {
+        released = true;
+        return false;
+      },
+      isLocallyReleased: () => released,
+      cancelPrecreated,
+      onDiscarded,
+    });
+    expect(result).toMatchObject({ recovered: 1, deferred: 0, retained: 0 });
+    expect(cancelPrecreated).not.toHaveBeenCalled();
+    expect(onDiscarded).not.toHaveBeenCalled();
+    await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([]);
+  });
+
+  it('preserves the worktree if a creation takes ownership while recovery probes the host', async () => {
+    await registerPendingPrecreatedWorktree(ACCOUNT, RECORD);
+    let owned = false;
+    const cancelPrecreated = vi.fn();
+    const onDiscarded = vi.fn();
+    const result = await recoverPendingPrecreatedWorktrees(ACCOUNT, {
+      discardPrecreated: vi.fn(),
+      openLink: vi.fn(async () => undefined),
+      isSessionClaimed: async () => {
+        owned = true;
+        return false;
+      },
+      shouldDefer: () => owned,
+      cancelPrecreated,
+      onDiscarded,
+    });
+    expect(result).toMatchObject({ deferred: 1, retained: 0, recovered: 0 });
+    expect(cancelPrecreated).not.toHaveBeenCalled();
+    expect(onDiscarded).not.toHaveBeenCalled();
+    await expect(listPendingPrecreatedWorktrees(ACCOUNT)).resolves.toEqual([RECORD]);
   });
 
   it('recovers successfully and defers records owned by a live creation task', async () => {

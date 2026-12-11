@@ -7,9 +7,7 @@ import { errorPayload, okPayload } from './_payload.js';
 
 export type CreateTaskWorktreeCallback = (params: {
   callerSessionId: string;
-  /** Repository to branch from when the task's working directory is not the repository itself. */
   repoDir?: string;
-  /** Explicit base branch or remote ref to branch the worktree from. */
   baseRef?: string;
 }) => Promise<
   ControlResult<
@@ -18,10 +16,10 @@ export type CreateTaskWorktreeCallback = (params: {
       branch: string;
       baseRepo: string;
       sourceBranch: string;
-      /** False when the task already had a managed worktree; it is returned unchanged. */
       created: boolean;
-      /** Set when the remote default branch could not be refreshed, so the base may be out of date. */
       staleBaseReason?: string;
+      temporaryLocation?: true;
+      multiboxWarnings?: string[];
     },
     string
   >
@@ -42,6 +40,12 @@ const DESCRIPTION =
   'is returned with a warning); a local branch or commit is used as it currently exists locally. A ref ' +
   'that does not resolve fails instead of falling back to the default branch. send_to_session accepts ' +
   'the same base_ref for a new task\'s worktree. Local tasks only.';
+
+export const TEMPORARY_LOCATION_WARNING =
+  'The repository is inside a system temporary folder that the operating system clears on its own ' +
+  '(for example a scratchpad under /tmp), so this worktree and its uncommitted changes can disappear ' +
+  'without notice. Tell the user; for work that should last, clone the repository into a regular ' +
+  'folder and create the worktree there.';
 
 export function registerCreateTaskWorktreeTool(
   registry: XdtHelperToolRegistry,
@@ -77,11 +81,12 @@ export function registerCreateTaskWorktreeTool(
     },
     handler: async ({ repo_dir, base_ref }) => {
       const context = deps.getSessionContext();
+      if (!context.sessionId && context.hostCaller?.kind === 'plugin')
+        return errorPayload('UNSUPPORTED_CAPABILITY', 'A task worktree belongs to the calling task; plugins have none.');
       if (!context.sessionId)
         return errorPayload('NO_SESSION_CONTEXT', `No ${BRAND_NAME} task is bound to this call.`);
       if (context.remoteHostId)
         return errorPayload('UNSUPPORTED_CAPABILITY', 'Task worktrees can only be created for local tasks.');
-      // The worktree belongs to the task; a subagent must not bind one on the parent's behalf.
       if (context.mcpCallerKind === 'descendant')
         return errorPayload('ROOT_REQUIRED', 'Ask the parent agent to create the task worktree.');
       const result = await deps.createTaskWorktree({
@@ -90,22 +95,27 @@ export function registerCreateTaskWorktreeTool(
         ...(base_ref ? { baseRef: base_ref } : {}),
       });
       if (!result.ok) return errorPayload(result.errorCode, result.message);
+      const multiboxWarnings = result.multiboxWarnings?.filter((w) => w.trim().length > 0) ?? [];
+      const warnings = [
+        result.staleBaseReason
+          ? `Could not refresh ${base_ref ? 'base_ref' : 'the remote default branch'} from its remote ` +
+            `(${result.staleBaseReason}). This worktree ` +
+            `starts from ${result.sourceBranch} as it exists locally and may be behind the remote. ` +
+            `Tell the user, and fetch and merge the remote ${base_ref ? '' : 'default '}branch once the network is available.`
+          : null,
+        result.temporaryLocation ? TEMPORARY_LOCATION_WARNING : null,
+        ...multiboxWarnings.map((w) => `Multibox: ${w}`),
+      ].filter((warning): warning is string => warning !== null);
       return okPayload({
         worktree_path: result.worktreePath,
         branch: result.branch,
         base_repo: result.baseRepo,
         source_branch: result.sourceBranch,
         created: result.created,
-        ...(result.staleBaseReason
-          ? {
-              base_fetched: false,
-              warning:
-                `Could not refresh ${base_ref ? 'base_ref' : 'the remote default branch'} from its remote ` +
-                `(${result.staleBaseReason}). This worktree ` +
-                `starts from ${result.sourceBranch} as it exists locally and may be behind the remote. ` +
-                `Tell the user, and fetch and merge the remote ${base_ref ? '' : 'default '}branch once the network is available.`,
-            }
-          : {}),
+        ...(result.staleBaseReason ? { base_fetched: false } : {}),
+        ...(result.temporaryLocation ? { temporary_location: true } : {}),
+        ...(multiboxWarnings.length > 0 ? { multibox_warnings: multiboxWarnings } : {}),
+        ...(warnings.length > 0 ? { warning: warnings.join(' ') } : {}),
       });
     },
   });

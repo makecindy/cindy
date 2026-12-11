@@ -22,7 +22,6 @@ export type ComparisonPlan = {
   action?: Pick<ComparisonOffer, 'action' | 'disabled' | 'onSelect'>;
 };
 
-/** Catalog amounts and availability come from the server; this component only presents them. */
 export function PlanComparison({
   plans,
   freeAction,
@@ -41,8 +40,6 @@ export function PlanComparison({
   const selected = plans.map((plan) => {
     const entry =
       plan.offers.find((entry) => entry.offer.code === plan.defaultOfferCode) ?? plan.offers[0];
-    // Each displayed price and its terms must describe the same available offer.
-    // Keep currencies and billing periods separate; current contracts use their snapshot.
     const groups = new Map<string, BillingCatalogOffer[]>();
     for (const offer of plan.purchasableOffers?.length
       ? plan.purchasableOffers

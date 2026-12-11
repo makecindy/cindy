@@ -145,8 +145,6 @@ describe('useComposerSendFocusRestore', () => {
       voiceLocked: false,
     });
     act(() => editor.view.dom.blur());
-    // dispatchSend captures a second time after the lock stole focus; this must
-    // not overwrite the intent captured while the composer was still focused.
     act(() => {
       hook.result.current();
     });
@@ -175,7 +173,6 @@ describe('useComposerSendFocusRestore', () => {
     });
     act(() => editor.view.dom.blur());
 
-    // The send lock has settled, but voice input still owns the typing lock.
     hook.rerender({
       sendDispatchInFlight: false,
       allowTypeDuringSend: false,

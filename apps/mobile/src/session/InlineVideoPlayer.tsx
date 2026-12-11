@@ -8,10 +8,10 @@ import { useTheme } from '@/theme';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { VideoDownloadButton } from './VideoDownloadButton';
 import { NativeVideoPlayer } from './NativeVideoPlayer';
+import { ChatMediaTint } from './ChatMediaTint';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 import { isDirectPreviewableMediaUrl, type ResolveRemoteMediaFn } from './remoteMedia';
 
-/** Prepare a paused first frame; an explicit tap starts playback in the message. */
 export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen }: {
   url: string;
   label: string;
@@ -41,7 +41,6 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   useEffect(() => {
     if (!active) {
       pending.current?.abort(); pending.current = null; setLoading(false);
-      // A cancelled preparation must not hand an old play tap to a future source.
       if (!source) setStarted(false);
     }
   }, [active, source]);
@@ -81,8 +80,6 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     if (active && canPreparePreview && !source && !failed) void prepare();
   }, [active, canPreparePreview, source, failed, prepare]);
   const ratio = videoSize ? videoSize.width / videoSize.height : 16 / 9;
-  // Fit the actual picture, rather than putting every movie in a black 16:9 box.
-  // Tall clips shrink proportionally instead of consuming the entire message list.
   const previewWidth = Math.min(width, 480);
   const height = Math.min(previewWidth / ratio, previewWidth * 4 / 3);
   const frame = { width: Math.min(previewWidth, height * ratio), height, borderRadius: radius.container, overflow: 'hidden' as const };
@@ -95,6 +92,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         style={[frame, { flex: 0, backgroundColor: colors.surface }]} testID="message.inlineVideo"
         onError={() => { releaseSource.current?.(); releaseSource.current = undefined; setSource(null); setFailed(true); }} />
     </View> : null}
+    {source && !started ? <ChatMediaTint /> : null}
     {!started || !source ? <Pressable accessibilityRole="button"
       accessibilityLabel={`${t('message.richAnswer.playVideo')} ${label}`}
       testID="message.inlineVideoPlay" onPress={() => {
@@ -102,7 +100,6 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
         setStarted(true);
         if (!source) void prepare();
       }} style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', gap: spacing.sm }]}>
-      {/* Media-overlay contrast stays readable over either a light or dark frame. */}
       <View style={{ width: 56, height: 56, borderRadius: radius.pill, backgroundColor: colors.mediaPlayBackground, alignItems: 'center', justifyContent: 'center' }}>
         <Play size={iconSize.lg} strokeWidth={iconStroke.regular} color={colors.mediaPlayForeground} fill={colors.mediaPlayForeground} />
       </View>

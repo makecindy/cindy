@@ -1,13 +1,3 @@
-/**
- * Codex fork 清洗与活尾巴测量。
- *
- * 超长订阅会话的 remote compaction v2 会把「上次 compact 之后」的 rollout
- * 整段发给 chatgpt.com。工具输出里的内联截图按 token 很便宜、按字节极大，
- * 于是出现 token 未满窗但压缩请求发不完的死锁。
- *
- * 清洗必须替换工具输出里的超大 data URI、不能删整行，以保住 call/output 配对。
- * 最近一轮的图也不能豁免：实测死锁尾巴就是最后一次 compact 之后的截图。
- */
 import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
 import { once } from 'node:events';
@@ -19,29 +9,18 @@ import {
 } from '@cindy/maker-shared';
 import { CodexHistoryRecoveryRequiredError } from './history-recovery.js';
 
-/** 与 compaction-storm 同族的终态 reason：磁盘实测活尾巴过大，不是普通 timeout。 */
 export const CODEX_HISTORY_OVERSIZED_REASON = 'codex_history_oversized';
 
-/** 活尾巴超过这个字节数才有资格进入历史过大判定。 */
 export const CODEX_LIVE_TAIL_OVERSIZED_BYTES = 8 * 1024 * 1024;
 
-/** 预计清洗后仍超过这个值时，不把「瘦身」误报成可靠恢复。 */
 export const CODEX_PROJECTED_LIVE_TAIL_MAX_BYTES = 8 * 1024 * 1024;
 
-/** 内联 data URI 达到这个字符数才替换。小图标留下。 */
 export const CODEX_INLINE_IMAGE_STRIP_MIN_CHARS = 64 * 1024;
 
-/** 扫描保护：历史过大判定不应无界读取异常文件。 */
 export const CODEX_ROLLOUT_SCAN_MAX_BYTES = 256 * 1024 * 1024;
 
-/** 单行上限：必须在拼出完整字符串之前截断，不能等 readline 整行进内存。 */
 export const CODEX_ROLLOUT_LINE_MAX_BYTES = 16 * 1024 * 1024;
 
-/**
- * The fork app-server may keep its rollout handle briefly after retirement on
- * Windows. Retry only the atomic replacement, long enough to outlive the
- * transport's five-second force-kill grace period.
- */
 export const CODEX_ROLLOUT_REPLACE_MAX_ATTEMPTS = 61;
 export const CODEX_ROLLOUT_REPLACE_RETRY_MS = 100;
 
@@ -52,7 +31,6 @@ export class CodexRolloutScanLimitError extends Error {
   }
 }
 
-/** 只吃 base64 本体，不把后面的明文一起吞掉。空白也不能进字符集。 */
 const INLINE_IMAGE_DATA_OPTIONS: InlineBase64DataUrlOptions = {
   headerPattern: /^image\/[a-zA-Z0-9.+-]+$/,
   payloadMode: 'strict-padding',
@@ -134,10 +112,6 @@ export function hasUnsafeForkRolloutPayload(line: string): boolean {
   }
 }
 
-/**
- * Rollout 的压缩边界不是 app-server item type：真实文件使用顶层 compacted，
- * 并在 event_msg 中补一条 context_compacted。未知形态不猜，继续累加而不是清零。
- */
 export function isCompactionBoundaryLine(line: string): boolean {
   try {
     const parsed: unknown = JSON.parse(line);
@@ -160,7 +134,6 @@ function imageBytesInLine(line: string): number {
   forEachInlineBase64DataUrl(line, INLINE_IMAGE_DATA_OPTIONS, (start, end) => {
     const length = end - start;
     if (length >= CODEX_INLINE_IMAGE_STRIP_MIN_CHARS) {
-      // Every matched byte in `data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}` is ASCII.
       total += length;
     }
   });
@@ -175,10 +148,6 @@ function rewriteDataUrisInText(text: string): string {
   });
 }
 
-/**
- * 超大 data URI 不能留在 image_url 里：Responses 会按 URL 校验，占位字符串会 400。
- * 结构化 input_image 改成 input_text；普通字符串输出才原位替换。
- */
 function isInputImageBlock(value: Record<string, unknown>): boolean {
   return value.type === 'input_image' || value.type === 'inputImage';
 }
@@ -274,7 +243,6 @@ export function measureRolloutLiveTailBytesFromText(text: string): number {
   return measureRolloutLiveTailStatsFromText(text).tailBytes;
 }
 
-/** 是否有足够的可剥离证据，不把普通大文本历史误报为图片病。 */
 export function isOversizedLiveTailStats(stats: RolloutLiveTailStats): boolean {
   return stats.rewrittenLines > 0 &&
     stats.tailBytes > CODEX_LIVE_TAIL_OVERSIZED_BYTES &&
@@ -447,7 +415,6 @@ export interface SanitizeCodexForkRolloutInPlaceOptions {
   replaceRetryMs?: number;
 }
 
-/** Never rewrite files whose byte offsets and ordinals are owned by the native thread store. */
 export async function assertCodexRolloutRewriteSupported(filePath: string): Promise<void> {
   for await (const line of iterateRolloutLines(filePath)) {
     if (!line.trim()) continue;
@@ -455,15 +422,12 @@ export async function assertCodexRolloutRewriteSupported(filePath: string): Prom
     try {
       record = JSON.parse(line);
     } catch {
-      // Corrupt history is also recovered from Cindy's transcript, never rewritten in place.
       throw new CodexHistoryRecoveryRequiredError();
     }
     if (isRecord(record) && (
       Object.hasOwn(record, 'ordinal') ||
       (isRecord(record.payload) && (
         Object.hasOwn(record.payload, 'history_base') ||
-        // Legacy sanitization cannot preserve the meaning of encrypted agent messages.
-        // Explicit recovery must use Cindy's readable transcript instead.
         (record.type === 'response_item' && record.payload.type === 'agent_message' &&
           Array.isArray(record.payload.content) && record.payload.content.some((part) =>
             isRecord(part) && part.type === 'encrypted_content'))
@@ -491,7 +455,6 @@ function parseForkSessionMeta(line: string): ForkSessionMeta | null {
   }
 }
 
-/** Read native identity without loading or rewriting the account's history. */
 export async function readCodexRolloutModelProvider(filePath: string, threadId: string): Promise<string | undefined> {
   for await (const line of iterateRolloutLines(filePath)) {
     const meta = parseForkSessionMeta(line);
@@ -565,11 +528,6 @@ async function replaceRolloutWithRetry(
   }
 }
 
-/**
- * Replace an unloaded fork child's rollout without exposing a partial file at
- * its canonical path. The staging file is a sibling so the final rename stays
- * on one filesystem and is atomic.
- */
 export async function sanitizeCodexForkRolloutFileInPlace(
   filePath: string,
   opts: SanitizeCodexForkRolloutInPlaceOptions = {},

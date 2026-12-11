@@ -83,8 +83,6 @@ export default {
     }, result);
     assert.equal(pixels.width, pixels.height);
     assert.ok(pixels.width > 0 && pixels.width < 400);
-    // At a centered crop the split is 50%. A 45px rightward image drag must
-    // move the split right by 45 / viewport diameter in the exported pixels.
     const diameter = Math.min(240, box.width - 48, box.height - 48);
     assert.ok(
       Math.abs(pixels.greenFraction - (0.5 + 45 / diameter)) < 0.04,

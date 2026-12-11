@@ -1,7 +1,3 @@
-/**
- * FORGE_GUIDE · Cindy Connection 凭证章节存在性。
- * source:'oidc-token' 是插件作者可见的 manifest 契约，手册必须与校验器同步。
- */
 import { describe, expect, it } from 'vitest';
 
 import { FORGE_GUIDE } from '../forge.js';

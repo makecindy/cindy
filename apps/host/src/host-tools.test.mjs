@@ -28,9 +28,6 @@ import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 
-// Unit: existing installation and business confirmations use the Host's
-// window-bound confirmation bridge; a different paired controller, disconnection
-// or stale owner must never become an affirmative owner decision.
 test('plugin confirmations bind the reply to the selected authenticated controller', async () => {
   const confirmations = createHostConfirmations({ current: () => true });
   const first = [], second = [];
@@ -80,9 +77,6 @@ test('disconnect, plugin stop and owner change cancel only their own pending con
   } finally { disconnect(); confirmations.close(); }
 });
 
-// Unit: Node's real provider assembly must dispatch installed declarations
-// without a separate approval. Prior coverage required first-use/per-call UI.
-// Minimal input is terminal_list; it creates no PTY or command process.
 test('Node provider assembly uses installation authority without supplementary confirmation', async () => {
   const database = { drizzle: {} };
   setCurrentDbClient(database, 'owner');
@@ -121,9 +115,25 @@ test('Node provider assembly uses installation authority without supplementary c
   } finally { disconnect(); confirmations.close(); service.close(); clearCurrentDbClient(database); }
 });
 
-// Unit: a headless plugin must read the owner's existing tasks through the
-// production helper provider, not a plugin-only list or a fabricated Session.
-// The minimal failure is one approved history group and one persisted task.
+test('Host exposes card tools only while this owner has a Feishu connection', () => {
+  let connected = false;
+  let current = true;
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner',
+    current: () => current, hasFeishuConnection: () => connected,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => null,
+    getSession: () => undefined, confirmations: createHostConfirmations({ current: () => current }), t: key => key,
+  });
+  const card = service.providers.find(provider => provider.name === 'cindy_feishu_bot');
+  const enabled = () => card.isEnabled({ agentKind: 'pi', workingDir: '' });
+  try {
+    assert.equal(enabled(), false);
+    connected = true;
+    assert.equal(enabled(), true);
+    current = false;
+    assert.equal(enabled(), false);
+  } finally { service.close(); }
+});
+
 test('Node history provider reads the current owner database and refuses a stale owner', async () => {
   let ownerCurrent = true;
   let afterRead = () => {};
@@ -159,9 +169,6 @@ test('Node history provider reads the current owner database and refuses a stale
   } finally { service.close(); confirmations.close(); clearCurrentDbClient(database); }
 });
 
-// Unit: §29 only exposes services supplied by this execution host. A Node
-// launcher without the scheduler port must report unsupported rather than
-// invite retry. The gateway still checks whether the plugin is enabled first.
 test('Node reports an unavailable scheduler as unsupported by the execution environment', async () => {
   const ghost = { enabled: true, dir: '/fixture/scheduler', approvedHostToolGroups: ['scheduler'],
     approval: { state: 'approved', revision: 'r1' }, manifest: { schemaVersion: 3,
@@ -181,9 +188,6 @@ test('Node reports an unavailable scheduler as unsupported by the execution envi
   } finally { service.close(); confirmations.close(); }
 });
 
-// #9825 A/B, unit: use the production Node gateway and discovery executor, not
-// forwarded caller metadata. The Node plugin connection is not assembled;
-// no Node observation runtime may be constructed, while Desktop retains its path.
 test('Node plugins cannot create computer snapshots or execute, while Desktop plugins retain the provider', async () => {
   const database = { drizzle: {} };
   setCurrentDbClient(database, 'owner');
@@ -253,10 +257,6 @@ test('negotiated HTTP event streams deliver one live owner dialog without puttin
     onEvent: event => { received.push(event); if (event.channel === 'ghosts:confirm-request') prompted(event.payload); },
   });
   await ready;
-  // Unit with loopback HTTP: a legitimate business confirmation must report
-  // refusal when the writer cannot deliver, even if a reply arrives. Host tool
-  // calls no longer initiate this UI. Exercise both writable states without
-  // timing-dependent slow-network sleeps or executing a command.
   const write = eventResponse.write;
   for (const initial of [1024 * 1024 + 1, 0]) {
     let buffered = initial;
@@ -274,7 +274,6 @@ test('negotiated HTTP event streams deliver one live owner dialog without puttin
     assert.equal(await confirmations.confirm({ ghostId: 'demo', ghostName: 'Demo', body: 'Confirm selected business operation?',
       confirmText: null, cancelText: null, danger: false }), false);
   }
-  // A false write result whose buffer already drained can still deliver.
   Object.defineProperty(eventResponse, 'writableLength', { configurable: true, get: () => 0 });
   eventResponse.write = function (data, ...rest) { write.call(this, data, ...rest); return false; };
   const answer = confirmations.confirm({ ghostId: 'demo', ghostName: 'Demo', body: 'Run?',
@@ -289,17 +288,7 @@ test('negotiated HTTP event streams deliver one live owner dialog without puttin
   assert.equal(received[0].type, 'plugin_push');
 });
 
-// Test value (engineering-conventions §3.2)
-// - Production entry and observable result: the Host's cindy_helper provider from createHostToolService,
-//   called the way an engine calls it (toHostTools(...).call). get_capabilities({ scope: 'help' }) returns
-//   the desktop's product help (index, then a full document) instead of HELP_UNAVAILABLE.
-// - Rule: release table row 22 (cindy_helper ports); the desktop passes productHelpDocs: HELP_KNOWLEDGE
-//   (mcp-providers.ts). Without it an agent on the Host answers "where is X / how do I" without the docs.
-// - Coverage gap: the tests above call plugin host tools and history; none reads get_capabilities.
-// - Minimal failing input: the Host xdtHelper deps without productHelpDocs.
-// - Tier: unit, in process with an in-memory SQLite task row; no engine or network.
 test('the Host cindy_helper serves the desktop product help to agents', async () => {
-  // An ordinary active task of the current owner, in the real tables the helper's authorizer and surface read.
   const sqlite = new Database(':memory:');
   for (const table of [sessions, botSessionLinks, botProfiles]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
@@ -311,7 +300,6 @@ test('the Host cindy_helper serves the desktop product help to agents', async ()
   const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner', current: () => true,
     owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => null,
     getSession: () => undefined, confirmations, t: key => key,
-    // As main.ts: the input coordinator's facts for the calling turn, here an owner-typed turn.
     taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) } });
   const agent = service.providers.find(p => p.name === 'cindy_helper').toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'task' });
   const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
@@ -326,10 +314,6 @@ test('the Host cindy_helper serves the desktop product help to agents', async ()
   } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
 });
 
-// Test value (engineering-conventions §3.2): release-table 22b. The actual
-// Host cindy_helper provider must route a local Agent's runtime get/set through
-// the same control service used by Device Link. Without the assembly these two
-// calls fail with UNSUPPORTED_CAPABILITY before reaching the service.
 test('the Host cindy_helper uses its local session control service for runtime get and set', async () => {
   const sqlite = new Database(':memory:');
   for (const table of [sessions, botSessionLinks, botProfiles]) {
@@ -373,9 +357,6 @@ test('the Host cindy_helper uses its local session control service for runtime g
   } finally { await agent.close(); service.close(); confirmations.close(); clearCurrentDbClient(database); sqlite.close(); }
 });
 
-// Integration: the Node provider previously exposed no project callbacks. Exercise
-// its actual MCP dispatch, shared core, isolated SQLite and temporary directories;
-// no Electron shim, credentials, Git service or real user paths are involved.
 test('Node AI tools create, inspect and edit the complete project profile in the current owner', async t => {
   const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-project-tools-')));
   configureHostOwner({ userDataDir: profile, ownerId: 'projects-owner' });
@@ -400,9 +381,13 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   };
   const changes = [];
   const confirmations = createHostConfirmations({ current: () => current });
+  const plugin = { enabled: true, dir: path.join(profile, 'project-tools'),
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: { schemaVersion: 3, id: 'project-tools', name: 'Project tools', version: '1.0.0',
+      kind: 'chip', entry: 'main.js', agent: { hostTools: ['control'] } } };
   const toolOptions = { profileDir: profile, ownerId: 'projects-owner', current: () => current,
     owner: () => getActiveDataOwnerPushStamp(), deviceId: () => 'this-host', onProjectsChanged: catalogChanged => { changes.push(catalogChanged); },
-    getGhost: () => null, getSession: () => undefined, confirmations, t: key => key,
+    getGhost: id => id === 'project-tools' ? plugin : null, getSession: () => undefined, confirmations, t: key => key,
     taskActions: { input: () => ({ key: 'input', ownerInput: true, boundary: 'input' }) },
   };
   const service = createHostToolService({ ...toolOptions, profileHold });
@@ -441,8 +426,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   assert.ok(list.projects.some(item => item.working_dir === created.working_dir));
   assert.equal((await call('update_project_info', { project_key: created.project_key, field: 'profile', value: { directories: [] } })).ok, true);
   assert.deepEqual((await call('get_project_info', { project_key: created.project_key })).project.directories, []);
-  // Integration: drive the same four service assemblies as serve. A boolean hold loses
-  // the drain reason here even when an outer HTTP gate would independently refuse.
   await t.test('assembled helper and project writes see queue release and recovery', async t => {
     const fixture = profileReleaseFixture(t);
     const services = bindHostProfileServices(fixture.queue);
@@ -471,9 +454,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     await writeProject();
     assert.equal(changes.length, pushes + 2);
   });
-  // §3.2 integration: the MCP entry bypassed the HTTP profile hold. A running task with
-  // a valid owner must get the service's refusal for each new project write. The original
-  // case covered an owner change only. Use the actual profile and SQLite bytes to catch writes.
   await t.test('profile hold refuses project writes and still serves project reads', async () => {
     const before = await snapshot();
     const beforePushes = changes.length;
@@ -499,8 +479,6 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     assert.equal((await call('get_project_info', { project_key: created.project_key })).project.name, 'Updated');
     held = null;
   });
-  // §3.2 integration: the existing entry-held case has no native-confirmation await
-  // or project lock. A request admitted before either wait must leave every profile file intact.
   const holdMessage = 'HOST_PROFILE_IN_USE_BY_DESKTOP: The desktop window is using this profile.';
   await t.test('HTTP project settings recheck profile hold after native confirmation', async () => {
     const before = await snapshot();
@@ -568,8 +546,39 @@ test('Node AI tools create, inspect and edit the complete project profile in the
     assert.equal(changes.length, beforePushes);
   });
   assert.equal((await call('update_project_info', { project_key: created.project_key, field: 'name', value: 'Updated' })).ok, true);
+  const pluginCall = async (tool, args) => body(await service.request('project-tools', {
+    type: 'host-tool-request', server: 'cindy_helper', tool, args,
+  }, () => true));
+  const expectedName = 'Plugin updated';
+  const nameChange = { project_key: created.project_key, field: 'name', value: expectedName };
+  const pluginProject = await pluginCall('get_project_info', { project_key: created.project_key });
+  assert.equal(pluginProject.project?.name, 'Updated', JSON.stringify(pluginProject));
+  held = holdMessage;
+  assert.equal((await pluginCall('update_project_info', nameChange)).errorCode, 'PRECONDITION_FAILED');
+  held = null;
+  const pluginWrite = await pluginCall('update_project_info', nameChange);
+  assert.equal(pluginWrite.ok, true, JSON.stringify(pluginWrite));
+  await t.test('plugin project removal rechecks approval inside the visibility lock', async t => {
+    const open = fs.open;
+    const lock = ownerScopedUserDataPath('sidebar-settings.json.lock');
+    const mockedOpen = t.mock.method(fs, 'open', async (file, ...args) => {
+      const handle = await open(file, ...args);
+      if (file === lock && args[0] === 'wx') plugin.enabled = false;
+      return handle;
+    });
+    try {
+      assert.equal((await pluginCall('remove_project', { working_dir: created.working_dir })).errorCode, 'PERMISSION_DENIED');
+      assert.equal(plugin.enabled, false);
+    } finally {
+      mockedOpen.mock.restore();
+      plugin.enabled = true;
+    }
+    const projects = await pluginCall('list_projects', { include_hidden: false });
+    assert.ok(projects.projects.some(item => item.working_dir === created.working_dir), JSON.stringify(projects));
+  });
   current = false;
   const stale = await call('update_project_info', { project_key: created.project_key, field: 'name', value: 'Wrong owner' });
   assert.equal(stale.ok, false);
-  assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, 'Updated');
+  assert.equal((await pluginCall('update_project_info', { ...nameChange, value: 'Wrong owner' })).errorCode, 'PERMISSION_DENIED');
+  assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, expectedName);
 });

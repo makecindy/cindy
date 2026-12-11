@@ -1,6 +1,3 @@
-/**
- * attachmentOssRef.test.ts — 出方向附件 OSS 引用串编解码契约。
- */
 import { describe, it, expect } from 'vitest';
 import {
   buildAttachmentOssRef,
@@ -48,7 +45,6 @@ describe('attachmentOssRef', () => {
     );
     expect(isAttachmentOssRef(legacy)).toBe(true);
     expect(parseAttachmentOssRef(legacy)).toEqual(ref);
-    // 生成面只出新 scheme
     expect(buildAttachmentOssRef(ref).startsWith(`${ATTACH_OSS_SCHEME}://m/`)).toBe(true);
   });
 });

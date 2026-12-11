@@ -11,11 +11,17 @@ vi.mock('@/lib/annotationBurnIn', () => ({
 }));
 
 const {
+  SHARE_AVATAR_FALLBACK_ATTR,
+  SHARE_DEFERRED_IMAGE_SRC_ATTR,
   SHARE_EXCLUDE_ATTR,
+  SHARE_IDENTITY_ATTR,
   SHARE_MESSAGE_ATTR,
   SHARE_PENDING_IMAGE_ATTR,
   SHARE_SESSION_ATTR,
   SHARE_SOURCE_ATTR,
+  SHARE_SPEAKER_ATTR,
+  SHARE_CONTINUED_ATTR,
+  SHARE_STRIP_CLASS_ATTR,
   ShareImageTooLargeError,
   appendShareMessages,
   assertShareImageReadableSize,
@@ -83,7 +89,6 @@ describe('stripMessageSources', () => {
 });
 
 describe('prepareShareMessageClone', () => {
-  // 只发 $指令 的用户消息:气泡内只有插件标注行,气泡本身也打了来源标记。
   const chipOnlyMessage = () =>
     root(`
       <div ${SHARE_MESSAGE_ATTR}="m1" data-user-msg-id="m1">
@@ -142,8 +147,29 @@ describe('prepareShareMessageClone', () => {
     expect(img?.hasAttribute(SHARE_PENDING_IMAGE_ATTR)).toBe(false);
     expect(img?.style.display).toBe('');
     expect(img?.style.maxWidth).toBe('480px');
-    // 原节点不受影响,流里照旧等加载完成。
     expect(node.querySelector('img')?.style.display).toBe('none');
+  });
+
+  it('恢复延迟图片地址时仅接受安全图片协议且不作用于非 img 元素', () => {
+    const node = root(`
+      <div ${SHARE_MESSAGE_ATTR}="media-2">
+        <img class="ok" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="cindy-media://blobs/a.png" style="display: none;" />
+        <img class="remote" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="cindy-remote-media://dev-1/blobs/a.png" style="display: none;" />
+        <img class="legacy" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="xdt-image://session/shot.png" style="display: none;" />
+        <img class="meta" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}='https://example.com/a"<b>.png?x=1&amp;y=2' style="display: none;" />
+        <img class="bad" ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="javascript:alert(1)" style="display: none;" />
+        <iframe ${SHARE_PENDING_IMAGE_ATTR} ${SHARE_DEFERRED_IMAGE_SRC_ATTR}="https://example.com/frame"></iframe>
+      </div>
+    `).firstElementChild as HTMLElement;
+    const clone = prepareShareMessageClone(node);
+    expect(clone?.querySelector('img.ok')?.getAttribute('src')).toBe('cindy-media://blobs/a.png');
+    expect(clone?.querySelector('img.remote')?.getAttribute('src')).toBe('cindy-remote-media://dev-1/blobs/a.png');
+    expect(clone?.querySelector('img.legacy')?.getAttribute('src')).toBe('xdt-image://session/shot.png');
+    expect(clone?.querySelector('img.meta')?.getAttribute('src')).toBe(
+      'https://example.com/a%22%3Cb%3E.png?x=1&y=2',
+    );
+    expect(clone?.querySelector('img.bad')?.hasAttribute('src')).toBe(false);
+    expect(clone?.querySelector('iframe')?.hasAttribute('src')).toBe(false);
   });
 });
 
@@ -154,7 +180,6 @@ describe('appendShareMessages', () => {
         ? `<div><div ${SHARE_SOURCE_ATTR}><button aria-expanded="false">GitHub</button></div></div>`
         : `<div><p>${text}</p></div>`,
     ).firstElementChild as HTMLElement;
-  // 序列里每项 = [消息在可选序列中的位置, 正文(null = 只剩插件标注)]
   const assemble = (items: Array<[number, string | null]>) => {
     const stage = document.createElement('div');
     const ids = items.map(([index]) => `m${index}`);
@@ -273,8 +298,6 @@ describe('redactTextNodes', () => {
 });
 
 describe('inlineCloneImages', () => {
-  // Unit regression: production Vite chunks resolve bundled avatars to file:
-  // URLs; the existing relative-asset case cannot catch their silent removal.
   it('keeps packaged avatar bytes but does not fetch local files outside renderer assets', async () => {
     vi.stubGlobal('window', { location: new URL('file:///Applications/Cindy.app/Contents/Resources/app.asar/.vite/renderer/main_window/index.html') });
     isImageBytesReachable.mockReturnValue(false);
@@ -408,6 +431,17 @@ describe('assertShareImageReadableSize', () => {
 });
 
 describe('expandScrollableBlocks', () => {
+  it('sizes an offscreen user tile from the image first decoded in the export clone', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<span data-user-image-tile style="height:104px;width:139px"><img></span>';
+    const img = root.querySelector('img')!;
+    Object.defineProperties(img, { naturalWidth: { value: 400 }, naturalHeight: { value: 2000 } });
+    expandScrollableBlocks(root);
+    expect(img.parentElement!.style.width).toBe('73px');
+    expect(img.style.objectPosition).toBe('top');
+    expect(img.style.objectFit).toBe('cover');
+  });
+
   function withSize(
     el: HTMLElement,
     size: { scrollWidth: number; clientWidth: number; scrollHeight: number; clientHeight: number },
@@ -555,5 +589,54 @@ describe('buildShareImageFooter', () => {
     const footer = buildShareImageFooter({ logoSrc: 'logo.png' });
     const imgs = Array.from(footer.querySelectorAll('img'));
     expect(imgs.map((el) => el.getAttribute('src'))).toEqual(['logo.png']);
+  });
+});
+
+describe('group share speaker identity and alignment', () => {
+  it('strips selection-only margins, reveals identity after gaps, and keeps adjacent same-speaker spacers', () => {
+    const makeRow = (id: string, speaker: string, stripClass: string, text: string) => {
+      const article = document.createElement('article');
+      article.className = `flex ${stripClass}`;
+      article.setAttribute(SHARE_SPEAKER_ATTR, speaker);
+      article.setAttribute(SHARE_STRIP_CLASS_ATTR, stripClass);
+      article.innerHTML =
+        `<time ${SHARE_IDENTITY_ATTR}="continued-only">10:00</time>` +
+        `<span ${SHARE_IDENTITY_ATTR}="show" style="display: none" class="author-badge">${speaker}</span>` +
+        `<span ${SHARE_IDENTITY_ATTR}="spacer" style="display: none" class="author-spacer"></span>` +
+        `<p>${text}</p>`;
+      article.setAttribute(SHARE_MESSAGE_ATTR, id);
+      return article;
+    };
+
+    const m1 = makeRow('m1', 'self:me', 'ml-10', 'First self');
+    const m2 = makeRow('m2', 'self:me', 'ml-10', 'Adjacent self');
+    const m4 = makeRow('m4', 'self:me', 'ml-10', 'After gap self');
+    const m5 = makeRow('m5', 'bot:cindy', 'ml-8', 'Cindy reply');
+    m2.setAttribute(SHARE_CONTINUED_ATTR, '');
+    m4.setAttribute(SHARE_CONTINUED_ATTR, '');
+    const stage = document.createElement('div');
+    const orderInAll = new Map([['m1', 0], ['m2', 1], ['m3', 2], ['m4', 3], ['m5', 4]]);
+
+    const appended = appendShareMessages(stage, [m1, m2, m4, m5], ['m1', 'm2', 'm4', 'm5'], orderInAll);
+    expect(appended).toBe(4);
+    const articles = Array.from(stage.querySelectorAll('article'));
+    expect(articles.every((el) => !el.classList.contains('ml-10') && !el.classList.contains('ml-8'))).toBe(true);
+    expect(stage.querySelectorAll(`[${SHARE_IDENTITY_ATTR}]`)).toHaveLength(0);
+    expect(articles[0]?.querySelector('.author-badge')?.getAttribute('style')).toBe('');
+    expect(articles[0]?.querySelector('.author-spacer')).toBeNull();
+    expect(articles[1]?.querySelector('.author-badge')).toBeNull();
+    expect(articles[1]?.querySelector('.author-spacer')?.getAttribute('style')).toBe('');
+    expect(articles[1]?.parentElement).toBe(articles[0]?.parentElement);
+    expect(articles[2]?.parentElement).not.toBe(articles[1]?.parentElement);
+    expect(articles[2]?.querySelector('.author-badge')?.getAttribute('style')).toBe('');
+    expect(articles[3]?.querySelector('.author-badge')?.getAttribute('style')).toBe('');
+  });
+
+  it('replaces an unreachable avatar image with its initial fallback instead of an empty circle', async () => {
+    const container = document.createElement('div');
+    container.innerHTML = `<span class="avatar"><img src="blob:unreachable" ${SHARE_AVATAR_FALLBACK_ATTR}="A" /></span>`;
+    await inlineCloneImages(container);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('.avatar')?.textContent).toBe('A');
   });
 });

@@ -1,12 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Integration tests for Desktop Markdown document preview image viewing:
- * - Exercises real TextLightbox + real MarkdownRenderer + MarkdownCarouselBlock
- *   + ImageLightbox (without mocking MarkdownRenderer).
- * - Value: catches regressions in local/relative/HTML/carousel image rendering,
- *   remote session cindy-remote-media:// rewriting, document-level gallery
- *   navigation, and Escape layer ordering (ImageLightbox closes before TextLightbox).
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -82,7 +74,6 @@ describe('TextLightbox Markdown document image preview', () => {
       await vi.runOnlyPendingTimersAsync();
     });
 
-    // Carousel starts on slide 1/2 (Dark 1) and renders normalized ../ HTML image too.
     expect(document.querySelector('[data-markdown-carousel-counter]')?.textContent).toBe('1 / 2');
     const imgsBefore = Array.from(document.querySelectorAll('img')).map((el) => ({
       alt: el.getAttribute('alt'),
@@ -99,14 +90,12 @@ describe('TextLightbox Markdown document image preview', () => {
       },
     ]);
 
-    // Switch carousel to slide 2/2 (Light 1).
     fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.media.nextImage') }));
     expect(document.querySelector('[data-markdown-carousel-counter]')?.textContent).toBe('2 / 2');
     expect(screen.getByAltText('Light 1').getAttribute('src')).toBe(
       `xdt-file://local/?path=${encodeURIComponent('/Users/dash/.gemini/screenshots/01-light.png')}`,
     );
 
-    // Click Light 1 → opens ImageLightbox stacked above TextLightbox with all 3 document images.
     fireEvent.click(screen.getByRole('button', { name: 'Light 1' }));
     await act(async () => {
       await vi.runOnlyPendingTimersAsync();
@@ -114,10 +103,8 @@ describe('TextLightbox Markdown document image preview', () => {
 
     const layers = document.querySelectorAll('[data-lightbox-layer]');
     expect(layers.length).toBeGreaterThanOrEqual(2);
-    // Gallery has 3 images (Dark 1, Light 1, Banner), opened at 2 / 3.
     expect(screen.getByText('2 / 3')).toBeTruthy();
 
-    // First Escape closes ImageLightbox ONLY; TextLightbox stays open.
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(250);
@@ -125,7 +112,6 @@ describe('TextLightbox Markdown document image preview', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(document.querySelector('[data-text-lightbox-overlay]')).not.toBeNull();
 
-    // Second Escape closes TextLightbox.
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(250);

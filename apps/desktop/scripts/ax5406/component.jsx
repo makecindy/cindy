@@ -1,4 +1,3 @@
-// Real component graph, synthetic props, no preload or live backend.
 import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
@@ -18,7 +17,6 @@ const options = Object.fromEntries(new URLSearchParams(location.search));
 const stats = window.ax5406Stats = { mutations: 0, commits: 0, errors: [], component: 'MessageStream', renderedRows: 0 };
 addEventListener('error', event => stats.errors.push(String(event.error?.stack || event.message)));
 addEventListener('unhandledrejection', event => stats.errors.push(String(event.reason?.stack || event.reason)));
-// No recursive proxy: missing IPC capabilities remain missing, not silently successful.
 let accessibilityEnabled = options.accessibility === 'on';
 const accessibilityListeners = new Set();
 window.ax5406Accessibility = enabled => {
@@ -70,8 +68,6 @@ function Fixture() {
       height: scroller?.clientHeight, scrollHeight: scroller?.scrollHeight,
       fontFamily: getComputedStyle(document.body).fontFamily };
     stats.domTextLength = items?.textContent.length || 0;
-    // Verify the experiment's actual computed row styles on every commit, before AX work.
-    // All compared policies run these same reads. This is diagnostic overhead.
     if (options.policy && options.policy !== 'production') {
       const activeIds = new Set(messages.filter(m => m.isStreaming).map(m => m.clientId));
       const counts = { auto: 0, visible: 0, activeAuto: 0 };
@@ -149,7 +145,6 @@ function Fixture() {
       }
       frame = requestAnimationFrame(tick);
     }
-    // Allow initial render and native AX tree registration before changing props.
     const timer = setTimeout(() => { frame = requestAnimationFrame(tick); }, 1200);
     return () => { clearTimeout(timer); cancelAnimationFrame(frame); };
   }, []);

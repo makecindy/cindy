@@ -12,12 +12,6 @@ type NativeProps = {
 const NativeSource = requireOptionalNativeModule('CindyComposerMorph')
   ? requireNativeView<NativeProps>('CindyComposerMorph', 'CindyComposerMorphSource') : null;
 
-/**
- * Hosts the floating new-task button. Native takes the touch: the circle starts
- * stretching into the composer pill on touch-down, opens on touch-up inside and
- * springs back on a slide-off. `onAction` receives the handoff origin; the
- * button's own onPress stays for VoiceOver activation (no morph).
- */
 export function ComposerMorphSource({ disabled, onAction, style, children }: {
   disabled: boolean; onAction(origin?: ComposerMorphOrigin): void; style?: StyleProp<ViewStyle>; children: ReactNode;
 }) {

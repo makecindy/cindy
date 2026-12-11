@@ -1,9 +1,3 @@
-/**
- * Device-code sign-in on the phone: the screen only shows a code and a link.
- * The owner copies the code and opens the link here, where their browser is
- * already signed in; nothing is typed into the window. The link is checked
- * again (https, shown origin) before it is opened.
- */
 import { useState } from "react";
 import { Linking, View } from "react-native";
 import * as Clipboard from "expo-clipboard";

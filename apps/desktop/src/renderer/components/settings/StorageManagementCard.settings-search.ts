@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const storageManagementCardSettings = defineSettings({
   aboutStorageRemoteMediaLabel: {
     id: 'settings.about.storage.remoteMediaLabel',
@@ -46,6 +45,15 @@ export const storageManagementCardSettings = defineSettings({
     titleKey: 'settings.about.storage.mediaSectionTitle',
     sectionKey: 'settings.tabs.storage',
     descriptionKey: 'settings.about.storage.mediaSectionHint',
+  },
+  aboutStorageLocationsSectionTitle: {
+    id: 'settings.about.storage.locationsSectionTitle',
+    fallbackTargetId: 'settings-panel-storage',
+    tab: 'storage',
+    targetId: 'settings-search-settings-about-storage-locationsSectionTitle',
+    titleKey: 'settings.about.storage.locationsSectionTitle',
+    sectionKey: 'settings.tabs.storage',
+    descriptionKey: 'settings.about.storage.locationsSectionHint',
   },
   aboutStorageCleanupLabel: {
     id: 'settings.about.storage.cleanupLabel',

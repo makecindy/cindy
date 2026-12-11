@@ -258,7 +258,6 @@ class GlobalShortcutsClient:
             )
             returned_path = reply.unpack()[0]
             if isinstance(returned_path, str) and returned_path != expected_path:
-                # Re-subscribe if a non-standard portal chose a different request path.
                 if state["sub_id"] is not None:
                     self.bus.signal_unsubscribe(state["sub_id"])
                 state["path"] = returned_path
@@ -549,13 +548,11 @@ class GlobalShortcutsClient:
 
 
 def run_self_test():
-    # 1. Bus sender sanitization and request path formatting.
     assert sanitize_bus_sender(":1.42") == "1_42"
     assert sanitize_bus_sender("1.42") is None
     assert sanitize_bus_sender(":1.42/bad") is None
     assert make_request_path(":1.42", "cindy_req_1") == "/org/freedesktop/portal/desktop/request/1_42/cindy_req_1"
 
-    # 2. Strict shortcut request parsing and allowlist enforcement.
     good = parse_request_line(
         json.dumps(
             {
@@ -574,14 +571,12 @@ def run_self_test():
     assert good is not None and good["id"] == 3 and len(good["shortcuts"]) == 1
     assert parse_request_line('{"id":4,"op":"list"}') == {"id": 4, "op": "list"}
     assert parse_request_line('{"id":5,"op":"close"}') == {"id": 5, "op": "close"}
-    # Non-allowlisted shortcut IDs (including region-screenshot), duplicates, and unknown ops rejected.
     assert parse_request_line('{"id":6,"op":"bind","shortcuts":[{"id":"arbitrary","description":"x"}]}') is None
     assert parse_request_line('{"id":61,"op":"bind","shortcuts":[{"id":"region-screenshot","description":"x"}]}') is None
     assert parse_request_line('{"id":7,"op":"bind","shortcuts":[{"id":"voice-input","description":"a"},{"id":"voice-input","description":"b"}]}') is None
     assert parse_request_line('{"id":8,"op":"exec"}') is None
     assert parse_request_line("not-json") is None
 
-    # 3. Portal shortcut normalization drops non-allowlisted IDs.
     normalized = normalize_portal_shortcuts(
         [
             ("region-screenshot", {"description": "Screenshot", "trigger_description": "Alt+Shift+A"}),
@@ -593,7 +588,6 @@ def run_self_test():
         {"id": "voice-input", "description": "Voice", "triggerDescription": "Alt+Space"},
     ]
 
-    # 4. Signal filtering rejects foreign sessions and non-allowlisted shortcut IDs.
     sess = "/org/freedesktop/portal/desktop/session/1_42/cindy_gs_abc"
     assert parse_portal_activation_signal("Activated", (sess, "voice-input", 1234), sess) == {
         "type": "activated",
