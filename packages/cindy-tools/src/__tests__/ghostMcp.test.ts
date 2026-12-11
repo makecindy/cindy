@@ -2066,6 +2066,10 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
 
 const GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS = 8_000;
 
+function rosterRows(text: string): Array<{ id: string; recall?: string; brief?: string }> {
+  return text.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+}
+
 describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
   it('preserves root and organization identities in both prompt and tool roster', async () => {
     const { buildGhostRosterPrompt, formatGhostRoster } = await import('../ghost/mcpServer');
@@ -2115,7 +2119,8 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     const many = formatGhostRoster(
       Array.from({ length: 20 }, (_, i) => ({ id: `g${i}`, name: `G${i}` })),
     );
-    expect(many.split("\n").filter((line) => line.startsWith("{"))).toHaveLength(16);
+    expect(rosterRows(many)).toHaveLength(20);
+    expect(rosterRows(many).filter(row => row.recall !== undefined)).toHaveLength(16);
 
     const worstCase = formatGhostRoster(
       Array.from({ length: 16 }, (_, i) => ({
@@ -2131,6 +2136,83 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     expect(
       worstCase.split("\n").filter((line) => line.startsWith("{")),
     ).toHaveLength(16);
+    const fullLines = worstCase.split("\n").filter(line => line.includes('"recall":'));
+    expect(fullLines.length).toBeLessThan(16);
+    expect(fullLines.join("\n").length).toBeLessThanOrEqual(4700);
+    expect(rosterRows(worstCase).some(row => row.brief === "x".repeat(40))).toBe(true);
+  });
+
+  it("prioritizes three recent installs, scored usage, old usage, then installation time", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const now = 10 * 24 * 60 * 60 * 1000;
+    const used = Array.from({ length: 10 }, (_, i) => [`used-${i}`, {
+      score: i + 1, lastUsedAt: now - 20,
+    }] as const);
+    const ranking = new Map<string, { score: number; lastUsedAt?: number; installedAt?: number }>([
+      ...used,
+      ["recent-a", { score: 0, installedAt: now - 1 }],
+      ["recent-b", { score: 0, installedAt: now - 2 }],
+      ["recent-c", { score: 0, installedAt: now - 3 }],
+      ["recent-d", { score: 0, installedAt: now - 4 }],
+      ["recent-e", { score: 0, installedAt: now - 5 }],
+      ["tied-newer", { score: 1, lastUsedAt: now - 10 }],
+      ["used-long-ago", { score: 0, lastUsedAt: 1 }],
+      ["installed", { score: 0, installedAt: 1 }],
+    ]);
+    const items = [...ranking.keys(), "aaa-unused"].reverse().map(id => ({ id, name: id }));
+    const rows = rosterRows(formatGhostRoster(items, { ranking, now }));
+    expect(rows.filter(row => row.recall !== undefined).map(row => row.id)).toEqual([
+      "recent-a", "recent-b", "recent-c", "recent-d", "tied-newer",
+      ...used.map(([id]) => id), "used-long-ago",
+    ]);
+    expect(rows.filter(row => row.brief !== undefined).map(row => row.id)).toEqual([
+      "aaa-unused", "installed", "recent-e",
+    ]);
+  });
+
+  it("limits recent promotion to three plugins and applies the score tie-breaker before old installs", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const now = Date.UTC(2026, 11, 11);
+    const filler = Array.from({ length: 12 }, (_, i) => [`used-${i}`, { score: 2, lastUsedAt: now - 10 }] as const);
+    const ranking = new Map<string, { score: number; lastUsedAt?: number; installedAt?: number }>([
+      ...filler,
+      ...["a", "b", "c", "d"].map((id, i) => [id, { score: 0, installedAt: now - i }] as const),
+      ["old-use", { score: 1, lastUsedAt: now - 20 }],
+      ["new-use", { score: 1, lastUsedAt: now - 10 }],
+    ]);
+    const rows = rosterRows(formatGhostRoster([...ranking.keys()].map(id => ({ id, name: id })), { ranking, now }));
+    expect(rows.filter(row => row.brief !== undefined).map(row => row.id)).toEqual(["d", "old-use"]);
+    const later = rosterRows(formatGhostRoster([...ranking.keys()].map(id => ({ id, name: id })), {
+      ranking, now: now + 7 * 24 * 60 * 60 * 1000,
+    }));
+    expect(later.filter(row => row.brief !== undefined).map(row => row.id)).toEqual(["c", "d"]);
+  });
+
+  it("retains pending full entries when possible and bounds the entire roster with an accurate omission count", async () => {
+    const { formatGhostRoster } = await import("../ghost/mcpServer");
+    const items = Array.from({ length: 90 }, (_, i) => ({
+      id: `plugin-${String(i).padStart(2, "0")}`,
+      name: "n".repeat(28),
+      command: "/run",
+      recall: "<使用说明>。".concat("x".repeat(GHOST_MANIFEST_SUMMARY_MAX_CHARS)),
+    }));
+    const brief = (item: { id: string }) => item.id.endsWith("1") ? "简明说明" : undefined;
+    const text = formatGhostRoster(items, { readBrief: brief });
+    const rows = rosterRows(text);
+    const full = rows.filter(row => row.recall !== undefined);
+    const short = rows.filter(row => row.brief !== undefined);
+    expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+    expect(full.length).toBeGreaterThan(16);
+    expect(short.some(row => row.brief === "简明说明")).toBe(true);
+    expect(short.some(row => row.brief === "<使用说明>。")).toBe(true);
+    expect(text).toContain("\\u003c使用说明\\u003e");
+    expect(text).not.toContain("<使用说明>");
+    expect(rows.length).toBeLessThan(items.length);
+    expect(text).toContain(`另有 ${items.length - rows.length} 个插件未列出，用 ghost_list 查看`);
+    expect(rows).toEqual([...full, ...short]);
+    expect(full.map(row => row.id)).toEqual(full.map(row => row.id).sort());
+    expect(short.map(row => row.id)).toEqual(short.map(row => row.id).sort());
+    expect(formatGhostRoster([...items].reverse(), { readBrief: brief })).toBe(text);
   });
 
   it("只注入 ghost_list 描述;ghost_info / ghost_call 描述不带花名册", () => {

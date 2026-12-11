@@ -63,6 +63,8 @@ import { createAsyncQueue } from '../shared/async-queue.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import type { Logger } from '../../interfaces/logger.js';
 import { Session } from '../../session.js';
+import { buildClaudeSystemPromptAppend } from '../claude-code/index.js';
+import { formatGhostRoster, truncateGhostRosterBrief } from '../../../../cindy-tools/src/ghost/mcpServer.js';
 
 type Handler = (params: AcpRecord) => unknown;
 
@@ -3542,6 +3544,24 @@ describe('AcpAgent (the acp engine)', () => {
     await handle.setModel?.('default');
     expect(handle.model).toBe('first');
     await handle.close();
+  });
+
+  it('shares compressed and fallback roster text with the native Claude briefing', () => {
+    const hot = Array.from({ length: 16 }, (_, i) => ({
+      id: `plugin-${String(i).padStart(2, '0')}`, name: `Plugin ${i}`, recall: '完整召回说明',
+    }));
+    const short = { id: 'short', name: 'Short', recall: '归档整理任务。' };
+    const fallback = { id: 'fallback', name: 'Fallback', recall: '可以同步；可以导出。'.concat('字'.repeat(40)) };
+    const roster = formatGhostRoster([...hot, short, fallback], {
+      ranking: new Map(hot.map(item => [item.id, { score: 1, lastUsedAt: 0 }])),
+      readBrief: item => item === short ? '任务归档。' : truncateGhostRosterBrief(item.recall ?? ''),
+    });
+    expect(roster).toContain(JSON.stringify({ id: 'short', name: 'Short', brief: '任务归档。' }));
+    expect(roster).toContain(JSON.stringify({ id: 'fallback', name: 'Fallback', brief: '可以同步；可以导出。' }));
+    const acp = renderPluginEngineCapabilityBriefing({ pluginRoster: roster, skills: [] }, ['cindy']);
+    const native = buildClaudeSystemPromptAppend({ ghostRosterPrompt: roster });
+    expect(acp).toBe(roster);
+    expect(native).toBe([buildClaudeSystemPromptAppend({}), acp].filter(Boolean).join('\n\n'));
   });
 
   it('defuses slash-command mentions in host briefings and handoffs without touching paths, URLs or user text', async () => {

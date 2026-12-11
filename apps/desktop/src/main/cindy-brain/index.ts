@@ -934,6 +934,7 @@ import {
   capturePluginUsageOperationReporter,
   currentPluginUsageService,
   initializePluginUsageForegroundAdmission,
+  notePluginRosterInstallation,
   invalidatePluginUsageEnabledSample,
   sampleEnabledPluginsOnForegroundInput,
   shouldSamplePluginUsageForegroundInput,
@@ -8489,8 +8490,14 @@ function throwUninstallError(rejection: UninstallRejection): never {
 
 export const installAndDock = createDesktopGhostPackageInstaller({
   captureCommitNotification: () => {
-    const ownerId = getActiveAppSession().dataOwnerId;
-    return ghost => notifyHostRosterChanged('install', [installedGhostStoragePart(ghost)], ownerId);
+    const { dataOwnerId, generation } = getActiveAppSession();
+    return (ghost, fresh) => {
+      const instanceKey = installedGhostStoragePart(ghost);
+      notifyHostRosterChanged('install', [instanceKey], dataOwnerId);
+      const current = getActiveAppSession();
+      if (fresh && current.dataOwnerId === dataOwnerId && current.generation === generation)
+        return notePluginRosterInstallation(instanceKey);
+    };
   },
   reject: rejection => throwInstallError(rejection),
   rememberAddition: instanceKey => recordGhostAdded(instanceKey),
