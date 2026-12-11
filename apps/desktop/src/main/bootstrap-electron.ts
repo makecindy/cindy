@@ -595,7 +595,7 @@ import { registerHostSettingsIpc } from './host-settings/ipc.js';
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
-import { createLocalDbMaintenanceIpcHandlers } from './localDb/ipc/maintenance';
+import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
   createDialogueWorkspaceHandlers,
   checkDialogueDirectoryWritable,
@@ -613,7 +613,6 @@ import {
 } from './buddy-workspace-settings.js';
 import { writeDbSlimmingDevRelaunchSignal } from './localDb/devDbSlimmingRelaunch';
 import {
-  cancelDbSlimmingStartupProgress,
   getDbSlimmingStartupProgress,
   subscribeDbSlimmingStartupProgress,
 } from './localDb/dbSlimmingStartupState';
@@ -624,9 +623,8 @@ import {
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
 import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMigration';
 import { WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/workspaceMigration';
-import { createWorkspaceMigrationIpcHandlers } from './workspace-migration/ipc';
+import { createWorkspaceMigrationCommands } from './workspace-migration/ipc';
 import {
-  getWorkspaceMigrationStartupProgress,
   subscribeWorkspaceMigrationStartupProgress,
 } from './workspace-migration/startupState';
 import { companionHomes, isCompanionShadowed } from './companion-cloud/homes';
@@ -942,6 +940,7 @@ import { registerLocalThemesIpc } from './local-themes/register';
 import { registerCindyFileIpc } from './cindy-files/register';
 import {
   registerRemoteSshIpc,
+  registerRemoteSshInstallCommandIpc,
   probeRemoteWorkingDirectory,
   disposeRemoteSshPool,
   startAutoConnectHostsBackground,
@@ -1864,8 +1863,8 @@ function installHostClientMode(): boolean {
         if (!peer) throw new Error('[PRECONDITION_FAILED] Review window unavailable');
         return windowReviewStart(event, document, readMemberOwner, args[0], request => ipcProxy.invoke(entry, [{ ...request, peer }], document), () => platformClient?.id);
       }
-      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:switch-focus'
-        || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
+      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:project-label'
+        || entry.channel === 'maker:worker:switch-focus' || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
         const pick = entry.channel === 'maker:worker:project-context' ? memberProjectPicks.get(document.signal) : undefined;
         const pickedProject = pick && args[1] === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
           ? pick.root : undefined;
@@ -7648,6 +7647,7 @@ const registerIpcHandlers = () => {
       } catch (err) {
         console.error('[bootstrap-electron] failed to register file-browser IPC', err);
       }
+      registerRemoteSshInstallCommandIpc();
       return;
     }
     setBotConversationConnectionsReader(async (botId) => {
@@ -7761,6 +7761,7 @@ const registerIpcHandlers = () => {
       registerFileBrowserDeviceOp();
       configureProjectDirectoryProbe((...args) => probeRemoteWorkingDirectory(...args));
       registerRemoteSshIpc();
+      registerRemoteSshInstallCommandIpc();
       void startAutoConnectHostsBackground().catch((err) => {
         createLogger('remote-ssh:auto-connect').warn('startAutoConnectHostsBackground threw', {
           error: String(err),
@@ -9825,7 +9826,7 @@ const registerIpcHandlers = () => {
       });
     }
 
-    const localDbMaintenanceHandlers = createLocalDbMaintenanceIpcHandlers({
+    const localDbMaintenanceHandlers = createDbMaintenanceCommands({
       captureOwner: () => {
         const ownerId = getActiveAppSession().dataOwnerId;
         if (!ownerId || isAppSessionBoundaryPending()) return null;
@@ -9962,7 +9963,7 @@ const registerIpcHandlers = () => {
     });
     ipcMain.handle('local-db:maintenance:cancel-startup', (event) => {
       assertTrustedAppRendererEvent(event);
-      return { cancelled: cancelDbSlimmingStartupProgress() };
+      return localDbMaintenanceHandlers.cancelStartup();
     });
     subscribeDbSlimmingStartupProgress((progress) => {
       const target = mainWindowRef;
@@ -9984,7 +9985,7 @@ const registerIpcHandlers = () => {
       target.webContents.send(DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
     });
 
-    const workspaceMigrationHandlers = createWorkspaceMigrationIpcHandlers({
+    const workspaceMigrationHandlers = createWorkspaceMigrationCommands({
       captureOwner: () => {
         const ownerId = getActiveAppSession().dataOwnerId;
         if (!ownerId || isAppSessionBoundaryPending()) return null;
@@ -10087,12 +10088,12 @@ const registerIpcHandlers = () => {
     });
     ipcMain.handle('local-db:bots:workspace-migration:startup-progress', (event) => {
       assertTrustedAppRendererEvent(event);
-      return getWorkspaceMigrationStartupProgress();
+      return workspaceMigrationHandlers.startupProgress();
     });
-    subscribeWorkspaceMigrationStartupProgress((progress) => {
+    subscribeWorkspaceMigrationStartupProgress(() => {
       const target = mainWindowRef;
       if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-      target.webContents.send(WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
+      target.webContents.send(WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, workspaceMigrationHandlers.startupProgress());
     });
   }
 

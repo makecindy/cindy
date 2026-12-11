@@ -48,6 +48,7 @@ export interface ModelGroupCandidateFacts {
   providerType?: string | null;
   payAsYouGo?: boolean;
   credits?: true;
+  soleSubscriptionAccount?: true;
   running?: number;
   effort?: string;
   fastMode?: true | 'ultrafast';
@@ -56,6 +57,7 @@ export interface ModelGroupCandidateFacts {
 export interface ModelGroupPick {
   index: number | null;
   trace: ModelGroupTraceEntry[];
+  creditsExcludedIndices?: number[];
   image?: 'applied' | 'fallback';
   weightStep?: RouteWeightStep;
 }
@@ -349,7 +351,8 @@ export function pickModelGroupCandidate(
       group: candidate.via?.key ?? null,
       innerHeadroom: innerUsesHeadroom ? remaining : null,
       payAsYouGo,
-      credits: fact?.credits === true,
+      credits: fact?.credits === true && candidate.allowCredits === true,
+      creditsExcluded: fact?.credits === true && candidate.allowCredits !== true,
       innerTier,
       outerTier,
       tier: outerTier,
@@ -452,16 +455,22 @@ export function pickModelGroupCandidate(
   let picked: Row | null = null;
   let why: ModelGroupTraceWhy = 'only';
   let weightStep: RouteWeightStep | undefined;
+  let creditsExcludedIndices: number[] | undefined;
   const credited = ready.length === 0 ? usable.filter((row) => row.limited && row.credits) : [];
   if (ready.length > 0) {
     ({ picked, why, weightStep } = pickAmong(ready));
   } else if (credited.length > 0) {
     ({ picked, weightStep } = pickAmong(credited));
     why = 'creditsFallback';
-  } else if (usable.length > 0) {
-    picked = usable.reduce((best, row) =>
-      (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
-    why = usable.length === 1 ? 'only' : 'soonest';
+  } else {
+    const recovering = usable.filter((row) => !row.creditsExcluded);
+    if (recovering.length > 0) {
+      picked = recovering.reduce((best, row) =>
+        (row.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? row : best);
+      why = usable.length === 1 ? 'only' : 'soonest';
+    } else if (usable.length > 0) {
+      creditsExcludedIndices = usable.map((row) => row.index);
+    }
   }
 
   if (picked?.group && why === 'only' && (groupSize.get(picked.group) ?? 0) > 1) why = innerWhy.get(picked.group) ?? why;
@@ -530,6 +539,7 @@ export function pickModelGroupCandidate(
   return {
     index: picked?.index ?? null,
     trace,
+    ...(creditsExcludedIndices ? { creditsExcludedIndices } : {}),
     ...(options.needsImage ? { image: anyVision ? 'applied' as const : 'fallback' as const } : {}),
     ...(weightStep ? { weightStep } : {}),
   };

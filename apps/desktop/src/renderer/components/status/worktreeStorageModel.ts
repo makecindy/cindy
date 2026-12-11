@@ -297,9 +297,7 @@ export function computeWorktreeStorageViewModel(params: {
   const isDiskCritical = freeRatio !== null && freeRatio < WORKTREE_DISK_CRITICAL_FREE_RATIO;
 
   const shouldShowReclaimHighlight =
-    reclaimableItems.length > 0 &&
-    (reclaimableBytes >= WORKTREE_RECLAIM_HIGHLIGHT_BYTES ||
-      (reclaimableItems.length >= 2 && reclaimableBytes > 0));
+    reclaimableItems.length > 0 && reclaimableBytes >= WORKTREE_RECLAIM_HIGHLIGHT_BYTES;
 
   const hasAnyWorktrees = inUseItems.length + reclaimableItems.length > 0;
   const shouldRenderTrigger = isWorktreeSession
