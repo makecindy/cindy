@@ -65,7 +65,7 @@ vi.mock('../privacyInput', () => ({
 vi.mock('electron', () => ({
   app: { focus: vi.fn() },
   powerMonitor: new EventEmitter(),
-  powerSaveBlocker: { start: () => 1, stop: vi.fn() },
+  powerSaveBlocker: { start: () => 1, stop: vi.fn(), isStarted: () => true },
   ipcMain: { handle: vi.fn() },
   dialog: { showMessageBox: state.confirm },
   BrowserWindow: class extends EventEmitter {
@@ -145,8 +145,12 @@ import {
   onLocalPrivacyScreenChange,
   resetLocalPrivacyScreenPresenceForTests,
 } from '../privacyScreenPresence';
-import { AWAY_GUARD_GET_STATE_CHANNEL, AWAY_GUARD_PREVIEW_CHANNEL } from '../../../shared/awayGuard';
-import { registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
+import {
+  AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_ENABLED_CHANNEL,
+} from '../../../shared/awayGuard';
+import { coverRemoteDesktopExit, registerAwayGuardIpc, startAwayGuard } from '../awayGuardService';
 import { ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
@@ -760,14 +764,22 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
       msSinceOwnerInput: () => Infinity,
     });
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }), writeEnabled: vi.fn(), writeDelay: vi.fn(),
+      read: () => ({ enabled, delaySeconds: 30 }),
+      writeEnabled: (next) => { enabled = next; },
+      writeDelay: vi.fn(),
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
+    const setEnabled = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_SET_ENABLED_CHANNEL)![1];
     const event = {} as Electron.IpcMainInvokeEvent;
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
     expect(away.shortcutEnabled()).toBe(true);
     enabled = false;
     expect(away.shortcutEnabled()).toBe(false);
+    await expect(coverRemoteDesktopExit()).rejects.toThrow('DESKTOP_PRIVACY_DISABLED');
+    const lockBeforeDisable = away.lock.mock.calls.length;
+    await setEnabled(event, false);
+    await settle();
+    expect(away.lock).toHaveBeenCalledTimes(lockBeforeDisable);
     enabled = true;
     away.permission.mockResolvedValue('missing');
     await away.shortcut();
@@ -861,6 +873,20 @@ it('ties the shortcut to the toggle, reports refused access, and recovers failur
     await settle();
     expect(slow.destroyed).toBe(true);
     expect(away.lock).toHaveBeenCalledTimes(lateCalls);
+
+    enabled = true;
+    await coverRemoteDesktopExit();
+    const covered = state.windows.at(-1);
+    expect(covered.destroyed).toBe(false);
+    away.helperLock.mockResolvedValueOnce(true);
+    await setEnabled(event, false);
+    await settle();
+    expect(enabled).toBe(false);
+    expect(away.helperLock).toHaveBeenCalled();
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('unlock-screen');
+    await settle();
+    expect(covered.destroyed).toBe(true);
   } finally {
     away.quit();
     powerMonitor.removeAllListeners();

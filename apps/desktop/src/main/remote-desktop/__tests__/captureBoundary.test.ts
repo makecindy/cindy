@@ -83,6 +83,9 @@ const h = vi.hoisted(() => ({
     process.platform === 'win32' ? 'ready' : undefined,
   ),
   lockState: vi.fn(async (): Promise<'locked' | 'unlocked' | 'unavailable'> => 'unlocked'),
+  lockDesktopScreen: vi.fn(async () => {}),
+  awayEnabled: false,
+  coverRemoteDesktopExit: vi.fn(async () => {}),
   iceConfig: vi.fn(async (): Promise<any[]> => [
     { urls: ['turn:relay.example.test:3478'], username: 'temporary', credential: 'test-only' },
   ]),
@@ -310,6 +313,7 @@ vi.mock('../inputHost', () => ({
       h.inputFailure = onFailure;
     }
     stop = vi.fn();
+    release = vi.fn(async () => {});
     input = h.hostInput;
     start = h.startInput;
   },
@@ -318,8 +322,18 @@ vi.mock('../inputHost', () => ({
   setDesktopDisplayMode: vi.fn(),
   readDesktopInputPermission: vi.fn(),
   readDesktopLockState: h.lockState,
+  lockDesktopScreen: h.lockDesktopScreen,
   requestDesktopInputPermission: vi.fn(),
 }));
+vi.mock('../awayGuardService', async (original) => {
+  const actual = await original<typeof import('../awayGuardService')>();
+  return {
+    ...actual,
+    privacyScreenEnabled: () => actual.privacyScreenAvailable() && h.awayEnabled,
+    coverRemoteDesktopExit: (...args: Parameters<typeof actual.coverRemoteDesktopExit>) =>
+      h.coverRemoteDesktopExit(...args),
+  };
+});
 vi.mock('../permissions', () => ({
   RemoteDesktopPermissionsService: class {
     constructor(deps: any) {
@@ -2870,3 +2884,26 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
   await expect(readyOffer).resolves.toBe('answer');
   expect(h.lockState).not.toHaveBeenCalled();
 });
+
+it.skipIf(process.platform !== 'darwin')(
+  'locks instead of covering on remote exit when host privacy screen is disabled',
+  async () => {
+    h.lockDesktopScreen.mockClear();
+    h.coverRemoteDesktopExit.mockClear();
+    h.awayEnabled = false;
+    expect(h.deps.exitProtection()).toBe('lock');
+    const offOutcome = await h.deps.protectOnExit(() => true, new AbortController().signal);
+    expect(offOutcome).toBeUndefined();
+    expect(h.lockDesktopScreen).toHaveBeenCalledTimes(1);
+    expect(h.coverRemoteDesktopExit).not.toHaveBeenCalled();
+
+    h.lockDesktopScreen.mockClear();
+    h.awayEnabled = true;
+    expect(h.deps.exitProtection()).toBe('privacy-screen');
+    const onOutcome = await h.deps.protectOnExit(() => true, new AbortController().signal);
+    expect(onOutcome).toBe('covered');
+    expect(h.coverRemoteDesktopExit).toHaveBeenCalledTimes(1);
+    expect(h.lockDesktopScreen).not.toHaveBeenCalled();
+    h.awayEnabled = false;
+  },
+);
