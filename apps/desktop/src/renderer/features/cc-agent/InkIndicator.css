@@ -1,0 +1,79 @@
+@keyframes running-ink-write {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-app-hidden]):not([data-cindy-reduced-motion="true"]) .running-ink-stroke {
+    stroke-dasharray: 1 1;
+    animation: running-ink-write var(--motion-enter) ease-out both;
+  }
+}
+
+@font-face {
+  font-family: 'Cindy Status Ink';
+  src: url('./status-font/status-ink.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+.ink-status-glyph {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  vertical-align: -.1em;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ink-status-letter {
+  display: inline-block;
+  white-space: pre;
+  font-size: inherit;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1.4;
+  font-family: 'Cindy Status Ink', 'LXGW WenKai', KaiTi, 'Kaiti SC', 'Segoe Print', cursive;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-app-hidden]):not([data-cindy-reduced-motion="true"]) .ink-status-text[data-still="false"] path {
+    stroke-dasharray: 1;
+    animation: ink-status-write var(--ink-duration) cubic-bezier(.42,.07,.28,.96) var(--ink-start) backwards;
+  }
+
+  :root:not([data-app-hidden]):not([data-cindy-reduced-motion="true"]) .ink-status-text[data-still="false"] .ink-status-letter {
+    animation: ink-status-letter var(--ink-duration) ease-in-out var(--ink-start) backwards;
+  }
+}
+
+@keyframes ink-status-write {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+
+@keyframes ink-status-letter {
+  from { clip-path: polygon(0 0, 0 0, -45% 100%, -45% 100%); }
+  to { clip-path: polygon(0 0, 145% 0, 100% 100%, 0 100%); }
+}
+
+.work-step-dot:has(> svg) {
+  background: none;
+  box-shadow: none;
+  display: grid;
+  place-items: center;
+}
+
+[data-theme-status-font="ui"] .ink-status-letter {
+  font-family: var(--app-font-ui, var(--app-font-ui-default));
+}
+
+[data-theme-status-font="body"] .ink-status-letter {
+  font-family: var(--app-font-body, var(--app-font-ui, var(--app-font-ui-default)));
+}

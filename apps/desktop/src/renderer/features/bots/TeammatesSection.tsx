@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { companionDragProps } from './companionDragProps';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
@@ -1114,6 +1115,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
             return (
             <div
               key={bot.id}
+              {...themeDecorRowProps(selected)}
               className="group flex w-full items-center rounded-lg text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
             >
               <button
@@ -1175,6 +1177,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
             return (
               <div
                 key={remoteBotKey(bot)}
+                {...themeDecorRowProps(selected)}
                 className={cn(
                   'group flex w-full items-center rounded-lg transition-colors',
                   selected
@@ -1212,7 +1215,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 >
                   <BotAvatar bot={bot} size="sm" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-13 font-medium" title={bot.name}>
+                    <span className="truncate text-13 font-medium" data-theme-row-label="" title={bot.name}>
                       {bot.name}
                     </span>
                     <BotConnectionStatus
@@ -1474,7 +1477,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       aria-current={selected ? 'page' : undefined}
                       className="relative isolate flex h-10 w-10 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      <span data-teammate-selected={selected || undefined} className={cn('relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full', selected && 'ring-1 ring-[var(--text-tertiary)] ring-offset-2 ring-offset-sidebar')}>
+                      <span {...themeDecorRowProps(selected)} data-theme-rail-mark="" data-teammate-selected={selected || undefined} className={cn('relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full', selected && 'ring-1 ring-[var(--text-tertiary)] ring-offset-2 ring-offset-sidebar')}>
                         {entry.kind === 'group' ? (
                           <BotGroupSidebarAvatar members={entry.group.members} group={entry.group} compact />
                         ) : (entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) ? (
@@ -1679,7 +1682,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 const remoteHasNested = Boolean(remoteNestedSummary && remoteNestedSummary.sidebarTasks.length > 0);
                 return (
                   <Fragment key={remoteKey}>
-                    <div className={cn('group relative flex w-full min-w-0 items-center rounded-lg transition-colors', remoteRowActive ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
+                    <div {...themeDecorRowProps(remoteRowActive)} className={cn('group relative flex w-full min-w-0 items-center rounded-lg transition-colors', remoteRowActive ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
                       <button type="button" aria-current={remoteRowActive ? 'page' : undefined}
                         {...companionDragProps(chatRoute(entry), bot.name)}
                         {...remoteBotMenuProps(bot)}
@@ -1712,7 +1715,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                         <span className="relative flex shrink-0"><BotAvatar bot={bot} size="row" /></span>
                         <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
                           <span className="flex min-w-0 items-baseline gap-2">
-                            <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
+                            <span className="min-w-0 truncate text-14 leading-5" data-theme-row-label="" title={bot.name}>{bot.name}</span>
                             <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={cn('max-w-[40%] shrink-[2]', remoteMutedClass)} />
                           </span>
                           <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', remoteMutedClass)}>{renderNestedWorkingBadge(remoteKey, remoteTimestampText)}</span>
@@ -1772,6 +1775,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               return (
                 <Fragment key={bot.id}>
                 <div
+                  {...themeDecorRowProps(localRowActive)}
                   className={cn(
                     'group relative flex w-full min-w-0 items-center rounded-lg transition-colors',
                     localRowActive
@@ -1831,7 +1835,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                             'min-w-0 flex-1 truncate text-14 leading-5',
                             unread > 0 ? 'font-medium' : 'font-normal',
                           )}
-                          title={localName}
+                          data-theme-row-label="" title={localName}
                         >
                           {localName}
                         </span>
@@ -1896,6 +1900,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   return (
                     <div
                       key={bot.id}
+                      {...themeDecorRowProps(selected)}
                       className={cn(
                         'group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
                         selected

@@ -190,7 +190,7 @@ export function SettingsSidebarNav({
                     : 'text-[var(--settings-menu-text)]',
                 )}
               />
-              <span className="leading-none">{label}</span>
+              <span data-theme-row-label="" className="leading-none">{label}</span>
             </button>
           );
         })}
@@ -202,7 +202,7 @@ export function SettingsSidebarNav({
             className={cn(NAV_ITEM_CLASS, selectedPluginPage === page.id ? NAV_ITEM_ACTIVE_CLASS : NAV_ITEM_IDLE_CLASS)}
             {...themeDecorRowProps(selectedPluginPage === page.id)}>
             <Plug size={15} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
-            <span className="truncate leading-none" title={page.title}>{page.title}</span>
+            <span data-theme-row-label="" className="truncate leading-none" title={page.title}>{page.title}</span>
           </button>)}
         </>}
       </nav>

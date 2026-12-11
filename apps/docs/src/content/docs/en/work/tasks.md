@@ -4,6 +4,7 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/StreamFadeSection.tsx"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
@@ -73,3 +74,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
 - If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.
+
+## Choose the running status animation
+
+In desktop **Settings → Appearance**, find **Status Animation**. Choose **Ink strokes** for drawn status icons and handwriting, or **Theme default** to follow the current theme. Choosing another style keeps that choice when you switch themes.

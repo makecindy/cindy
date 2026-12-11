@@ -18,7 +18,7 @@ function StatCell({
   tip?: string | null;
 }): React.JSX.Element {
   const cell = (
-    <div className="flex min-w-0 flex-1 flex-col gap-0.5 rounded-lg bg-[var(--surface-chip)] px-3 py-2">
+    <div className="usage-paper-stat flex min-w-0 flex-1 flex-col gap-0.5 rounded-lg bg-[var(--surface-chip)] px-3 py-2">
       <span className="break-words text-16 font-medium leading-[1.4] tabular-nums text-[var(--text-primary)]">
         {value}
       </span>

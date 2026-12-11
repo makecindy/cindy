@@ -49,7 +49,7 @@ const Switch = React.forwardRef<
     const suppressPointerClick = React.useRef<(() => void) | null>(null);
     const [hovered, setHovered] = React.useState(false);
     const [pressed, setPressed] = React.useState(false);
-    const [dragX, setDragX] = React.useState<number | null>(null);
+    const [drag, setDrag] = React.useState<{ x: number; fill: number } | null>(null);
 
     const clearClickSuppression = () => {
       suppressPointerClick.current?.();
@@ -76,7 +76,7 @@ const Switch = React.forwardRef<
       if (gesture.current) suppressGestureClick(gesture.current.button);
       releaseCapture();
       setPressed(false);
-      setDragX(null);
+      setDrag(null);
     };
     React.useEffect(() => {
       if (disabled) {
@@ -98,14 +98,20 @@ const Switch = React.forwardRef<
     const thumbStyle = {
       '--switch-thumb-width': `${thumbWidth / THUMB_SIZE}rem`,
       '--switch-thumb-height': `${thumbHeight / THUMB_SIZE}rem`,
-      ...(dragX !== null && !disabled ? { '--switch-drag-x': `${dragX}px` } : {}),
+      ...(drag !== null && !disabled ? { '--switch-drag-x': `${drag.x}px` } : {}),
     } as React.CSSProperties;
+
+    const trackStyle = drag && !disabled
+      ? { ...props.style, '--switch-drag-fill': `${100 * drag.fill}%` } as React.CSSProperties
+      : props.style;
 
     return (
       <SwitchPrimitives.Root
         {...props}
         ref={ref}
         disabled={disabled}
+        data-pencil-hover={hovered && !pressed && !disabled && drag === null ? '' : undefined}
+        style={trackStyle}
         className={cn(
           'cindy-switch peer relative inline-flex h-5 w-9 shrink-0 cursor-pointer touch-pan-y select-none items-center rounded-full border-2 border-transparent transition-colors',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
@@ -177,7 +183,7 @@ const Switch = React.forwardRef<
           if (!active.dragging && Math.abs(delta) < DRAG_THRESHOLD) return;
           active.dragging = true;
           active.x = Math.max(0, Math.min(active.maxX, active.originX + delta));
-          setDragX(active.x);
+          setDrag({ x: active.x, fill: active.maxX > 0 ? active.x / active.maxX : 0 });
         }}
         onPointerUp={(event) => {
           onPointerUp?.(event);
@@ -185,7 +191,7 @@ const Switch = React.forwardRef<
           if (!active || active.id !== event.pointerId) return;
           releaseCapture();
           setPressed(false);
-          setDragX(null);
+          setDrag(null);
           if (event.pointerType !== 'mouse') setHovered(false);
           if (active.dragging) {
             suppressGestureClick(active.button);
@@ -226,9 +232,10 @@ const Switch = React.forwardRef<
         }}
       >
         <SwitchPrimitives.Thumb
+          data-theme-decor="switchThumb"
           ref={thumbRef}
           style={thumbStyle}
-          data-dragging={dragX !== null && !disabled ? '' : undefined}
+          data-dragging={drag !== null && !disabled ? '' : undefined}
           className={cn(
             'cindy-switch-thumb pointer-events-none block shrink-0 rounded-full ring-0',
             'data-[disabled]:opacity-[var(--switch-disabled-thumb-opacity)]',

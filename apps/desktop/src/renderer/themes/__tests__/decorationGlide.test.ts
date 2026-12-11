@@ -93,6 +93,8 @@ describe('theme decoration selection glide', () => {
     expect(options).toMatchObject({ duration: 223, easing: 'linear', fill: 'both' });
     expect(transform(frames[0])).toBe('translate(0.00px,-200.00px) scale(1.0000,1.0000)');
     expect(frames.some(keyframe => translateY(keyframe) > 2)).toBe(true);
+    expect(frames.some(keyframe => keyframe.filter && keyframe.filter !== 'blur(0.00px)')).toBe(true);
+    expect(frames.at(-1)?.filter).toBe('blur(0.00px)');
     expect(transform(frames.at(-1)!)).toBe('translate(0.00px,0.00px) scale(1.0000,1.0000)');
     expect(b.hasAttribute('data-theme-decor-gliding')).toBe(true);
 

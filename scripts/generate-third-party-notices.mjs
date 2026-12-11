@@ -654,6 +654,13 @@ function buildDesktopCommonEntries(apacheText, sharpPackageNames) {
       ),
     }),
     bundledComponent({
+      name: "LXGW WenKai (status text subset)",
+      version: "bundled",
+      license: "OFL-1.1",
+      url: "https://github.com/lxgw/LxgwWenKai",
+      licenseText: readBundledLicense("apps/desktop/src/renderer/features/cc-agent/status-font/OFL.txt"),
+    }),
+    bundledComponent({
       name: "Microsoft Fluent Emoji Animated (reaction artwork)",
       version: "daa0365c09795789ed2bc6e8b228c97736cb6669",
       license: "MIT",
@@ -1422,6 +1429,7 @@ function assertTrackedBinariesRegistered() {
     "apps/desktop/native/menubar/BarlowCondensed-",
   ];
   const registeredFiles = new Set([
+    "apps/desktop/src/renderer/features/cc-agent/status-font/status-ink.woff2",
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140.dll",
     "apps/desktop/resources/cindy-updater-runtime/vcruntime140_1.dll",
     "apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf",

@@ -95,6 +95,7 @@ const Slider = React.forwardRef<
           <SliderPrimitives.Range className="cindy-slider-fill" />
         </SliderPrimitives.Track>
         <SliderPrimitives.Thumb
+          data-theme-decor="sliderThumb"
           aria-label={label}
           aria-labelledby={labelledBy}
           aria-describedby={describedBy}

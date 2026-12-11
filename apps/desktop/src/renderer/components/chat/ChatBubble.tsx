@@ -9,7 +9,7 @@ export function ChatBubble({ speaker = 'assistant', bare = false, className, ...
   speaker?: 'assistant' | 'user';
   bare?: boolean;
 }) {
-  return <div {...props} className={cn(
+  return <div {...props} data-theme-decor={speaker === 'user' && !bare ? 'userBubble' : undefined} className={cn(
     CHAT_BODY_CLASS,
     bare ? 'w-full min-w-0' : 'relative min-w-0 max-w-full rounded-xl border',
     speaker === 'user'

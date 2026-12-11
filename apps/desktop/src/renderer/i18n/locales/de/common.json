@@ -6491,6 +6491,8 @@
         "hint": "Die Animation neben dem Status über dem Eingabefeld, während Cindy antwortet. Sie wechselt mit jedem Schritt. Wenn dein System Bewegungen reduziert, wird ein Standbild angezeigt.",
         "aria": "Statusanimation auswählen",
         "options": {
+          "theme": "Theme-Standard",
+          "ink": "Tintenstriche",
           "sparkle": "Funkeln",
           "orb": "Kugel",
           "cat": "Pixelkatze",

@@ -67,6 +67,8 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
       ref={ref}
       type="button"
       disabled={disabled}
+      data-theme-send-kind={action}
+      data-theme-decor={currentAction === 'send' ? 'sendButton' : undefined}
       data-send-action={currentAction}
       data-companion={companionVoice ? 'true' : undefined}
       data-settling={settling ? 'true' : undefined}
@@ -125,6 +127,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
             )}
           />
           <span
+            data-theme-send-face=""
             aria-hidden
             className={cn(
               'pointer-events-none absolute inset-0 rounded-full bg-[var(--send-btn-bg)]',

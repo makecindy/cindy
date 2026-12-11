@@ -831,7 +831,7 @@ export const MessageNavRail = memo(function MessageNavRail({
                 )}
                 style={{ height: plan.pitchPx }}
               >
-                <span
+                <span data-theme-nav-tick=""
                   className={cn(
                     'h-[2px] w-[26px] origin-left rounded-full',
                     'transition-[transform,background-color] duration-[var(--motion-base)]',

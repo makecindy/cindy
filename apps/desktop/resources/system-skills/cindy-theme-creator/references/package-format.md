@@ -58,6 +58,7 @@ separate persisted palette or plugin theme registration is created.
 | Wallpaper `visibility`, `blur`, `motion` | 0–1, 0–20px, `static` or `dynamic`. Visibility is artwork visibility, not veil opacity. |
 | `reading` | `bodyLineHeight` 1.2–2.4; `codeLineHeight` 1.1–2.4; `maxWidth` 320–1400px. |
 | `contentStyle` | `messageGap` 0–48px; `messagePadding` / `messageRadius` 0–32px. |
+| `runningIndicatorStyle` | Recommended activity style: `sparkle`, `orb`, `matrix`, `cat` or `ink`. |
 | `density`, `motion` | 0.75–1.25 and 0–2. Neutral 1; motion 0 requests reduced motion. System reduced motion remains authoritative. |
 
 Objects contain only these fields. A font/reading/contentStyle/wallpaper object
@@ -240,3 +241,5 @@ clients recognize v2 as unsupported. Clients predating generic file recognition
 may call it an invalid plugin; do not promise a new message in those binaries.
 Legacy `ghost.json` packages retain their original approval/install/update and
 credential behavior. Themes contain no plugin and require no plugin installation.
+
+For control artwork, chat frames, progress paths, usage textures and Ink text roles, see [Control and activity decorations](capabilities.md#control-and-activity-decorations).

@@ -202,6 +202,38 @@ describe('theme package installation and loading', () => {
     expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
   });
 
+  it('loads only well-formed, recognized control and chat slots with a recommended status style', async () => {
+    const drawing = { viewBox: [0, 0, 24, 24], paths: ['M2 9L8 14L20 3'], color: 'text-primary' };
+    const frame = { ...drawing, slice: 4 };
+    const theme = { ...light, appearance: { runningIndicatorStyle: 'ink' }, decorations: {
+      controls: { checkboxCheck: drawing, tabUnderline: drawing, custom: drawing, sliderThumb: { ...drawing, color: 'url(example)' } },
+      chat: { userBubble: frame, planCard: { ...frame, slice: 100 } },
+    } };
+    await installThemePackage(await packageFile([theme], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0]).toMatchObject({ appearance: theme.appearance });
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual({
+      controls: { checkboxCheck: drawing, tabUnderline: drawing }, chat: { userBubble: frame },
+    });
+  });
+
+  it('bounds redraw sequences, texture presets, text roles and live progress independently', async () => {
+    const art = { viewBox: [0, 0, 24, 24], paths: ['M2 12L22 12'] };
+    const ring = { ...art, redraw: Array(5).fill(art) };
+    const controls = { sendRing: ring, sliderFill: { ...art, redraw: [art] } };
+    const theme = { ...light, decorations: {
+      devicePanel: 'flat', statusFont: 'body', controls: { ...controls, sliderTrack: ring,
+        sendButton: { ...art, texture: 'url(other)' } },
+      chat: { planStep: { ...art, slice: 4 } }, progress: { plan: art, capacity: { ...art, redraw: [art] } },
+      row: { hover: { ...art, placement: 'underline', extent: 'label' } },
+      usage: { style: 'watercolor', heatmapDay: art, tokenBar: { ...art, paths: ['url(other)'] } },
+    } };
+    await installThemePackage(await packageFile([theme], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual({
+      devicePanel: 'flat', statusFont: 'body', controls, chat: theme.decorations.chat,
+      row: theme.decorations.row, progress: { plan: art }, usage: { style: 'watercolor', heatmapDay: art },
+    });
+  });
+
   it('loads v2 decorations and ignores slots this client does not know', async () => {
     const hover = { placement: 'underline', viewBox: [0, 0, 120, 8], paths: ['M0 4 Q30 0 60 4 T120 4'], tile: true, color: 'accent', revealMs: 160 };
     const selected = { placement: 'frame', viewBox: [0, 0, 48, 34], paths: ['M9 2 Q24 1 39 2 Q46 2 46 9 L46 25 Q46 32 39 32 L9 32 Q2 32 2 25 L2 9 Q2 2 9 2'], slice: 9, glideMs: 230 };

@@ -1,3 +1,4 @@
+import { ThemeProgressArt } from '@/components/ui/ThemeProgressArt';
 import { useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
@@ -137,6 +138,7 @@ export function ContextCapacityRing({
           strokeLinecap="round"
           transform={`rotate(-90 ${size / 2} ${size / 2})`}
         />
+        <ThemeProgressArt role="capacity" value={pct / 100} color={fillColor} />
       </svg>
       <span className="text-12 font-medium leading-none" style={{ color: fillColor }}>
         {hasUsage ? `${pct}%` : '—'}

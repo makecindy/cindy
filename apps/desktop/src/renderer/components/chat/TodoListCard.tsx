@@ -1,3 +1,4 @@
+import { ThemeProgressArt } from '@/components/ui/ThemeProgressArt';
 import { memo, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   ChevronDown,
@@ -65,6 +66,7 @@ function ProgressRing({
         transform={`rotate(-90 ${size / 2} ${size / 2})`}
         className="transition-[stroke-dashoffset] duration-[var(--motion-base,200ms)] ease-[var(--motion-ease-move,cubic-bezier(0.4,0,0.2,1))] motion-reduce:transition-none"
       />
+      <ThemeProgressArt role="plan" value={clampedProgress} color="var(--msg-tool-card-text)" />
     </svg>
   );
 }
@@ -79,6 +81,7 @@ function PlanInProgressIcon({
   return (
     <span
       className="relative inline-flex size-[18px] shrink-0 items-center justify-center text-[var(--msg-tool-card-text)]"
+      data-theme-icon="plan-active"
       data-plan-step-active={variant === 'flyout' ? 'true' : undefined}
       data-inline-plan-step-active={variant === 'inline' ? 'true' : undefined}
       data-plan-step-light={animated ? 'breathing' : 'steady'}
@@ -134,6 +137,8 @@ export const InlinePlanCard = memo(function InlinePlanCard({
   return (
     <div className="flex w-full justify-start" data-inline-plan-card="true">
       <div
+        data-theme-plan-live={animated || undefined}
+        data-theme-decor="planCard"
         className={cn(
           'max-w-full overflow-hidden rounded-xl border border-[var(--msg-tool-card-border)]',
           'bg-[var(--msg-tool-card-bg)]',
@@ -151,11 +156,26 @@ export const InlinePlanCard = memo(function InlinePlanCard({
           )}
         >
           {expanded ? (
-            <ChevronDown size={14} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
+            <span
+              data-theme-icon="plan-chevron-down"
+              className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-chevron)]"
+            >
+              <ChevronDown size={14} className="shrink-0 text-current" />
+            </span>
           ) : (
-            <ChevronRight size={14} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
+            <span
+              data-theme-icon="plan-chevron-right"
+              className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-chevron)]"
+            >
+              <ChevronRight size={14} className="shrink-0 text-current" />
+            </span>
           )}
-          <ListTodo size={16} className="shrink-0 text-[var(--msg-tool-card-text)]" />
+          <span
+            data-theme-icon="plan-list-todo"
+            className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-text)]"
+          >
+            <ListTodo size={16} className="shrink-0 text-current" />
+          </span>
           <span className="shrink-0 text-13 font-medium leading-none tabular-nums text-[var(--msg-tool-card-text)]">
             {completed}/{total}
           </span>
@@ -168,8 +188,12 @@ export const InlinePlanCard = memo(function InlinePlanCard({
         </button>
 
         {!expanded && (
-          <div className="h-[2px] w-full bg-[var(--todo-bar-track)]">
+          <div
+            data-inline-plan-progress-track="true"
+            className="h-[2px] w-full bg-[var(--todo-bar-track)]"
+          >
             <div
+              data-inline-plan-progress-fill="true"
               className="h-full bg-[var(--msg-tool-card-text)] transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none"
               style={{ width: `${progress}%` }}
             />
@@ -177,29 +201,43 @@ export const InlinePlanCard = memo(function InlinePlanCard({
         )}
 
         {expanded && (
-          <div className="border-t border-[var(--msg-tool-card-border)] px-3.5 pb-3 pt-2.5">
+          <div
+            data-inline-plan-divider="true"
+            className="border-t border-[var(--msg-tool-card-border)] px-3.5 pb-3 pt-2.5"
+          >
             <div className="flex flex-col gap-0.5">
               {todos.map((todo, index) => (
                 <div
+                  data-theme-plan-state={todo.status}
                   key={`${todo.content}:${index}`}
                   className="flex min-h-[30px] items-center gap-2.5"
                 >
                   {todo.status === 'completed' && (
-                    <CircleCheck
-                      size={18}
-                      strokeWidth={1.5}
-                      className="shrink-0 text-[var(--msg-tool-card-chevron)]"
-                    />
+                    <span
+                      data-theme-icon="plan-check"
+                      className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-chevron)]"
+                    >
+                      <CircleCheck
+                        size={18}
+                        strokeWidth={1.5}
+                        className="shrink-0 text-current"
+                      />
+                    </span>
                   )}
                   {todo.status === 'in_progress' && (
                     <PlanInProgressIcon animated={animated} variant="inline" />
                   )}
                   {todo.status === 'pending' && (
-                    <Circle
-                      size={18}
-                      strokeWidth={1.5}
-                      className="shrink-0 text-[var(--msg-tool-card-text)]"
-                    />
+                    <span
+                      data-theme-icon="plan-pending"
+                      className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-text)]"
+                    >
+                      <Circle
+                        size={18}
+                        strokeWidth={1.5}
+                        className="shrink-0 text-current"
+                      />
+                    </span>
                   )}
                   <span
                     className={cn(
@@ -305,6 +343,7 @@ export const TodoListCard = memo(function TodoListCard({
         >
           <button
             type="button"
+            data-plan-pill-trigger="true"
             onClick={() => {
               setOpenMode((current) => (current === 'pinned' ? 'closed' : 'pinned'));
             }}
@@ -320,11 +359,16 @@ export const TodoListCard = memo(function TodoListCard({
             )}
           >
             {allDone ? (
-              <CircleCheck
-                size={14}
-                strokeWidth={2}
-                className="shrink-0 text-[var(--msg-tool-card-text)]"
-              />
+              <span
+                data-theme-icon="plan-check"
+                className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-text)]"
+              >
+                <CircleCheck
+                  size={14}
+                  strokeWidth={2}
+                  className="shrink-0 text-current"
+                />
+              </span>
             ) : (
               <ProgressRing progress={stepProgress} size={16} strokeWidth={2} />
             )}
@@ -361,6 +405,8 @@ export const TodoListCard = memo(function TodoListCard({
             }
           >
             <div
+              data-theme-plan-live={animated || undefined}
+              data-theme-decor="planCard"
               aria-hidden={!revealed}
               className={cn(
                 'relative w-full origin-bottom overflow-hidden rounded-xl',
@@ -397,23 +443,33 @@ export const TodoListCard = memo(function TodoListCard({
                 )}
               >
                 {todos.map((todo, i) => (
-                  <div key={i} className="flex h-[30px] items-center gap-2.5">
+                  <div key={i} data-theme-plan-state={todo.status} className="flex h-[30px] items-center gap-2.5">
                     {todo.status === 'completed' && (
-                      <CircleCheck
-                        size={18}
-                        strokeWidth={1.5}
-                        className="shrink-0 text-[var(--msg-tool-card-chevron)]"
-                      />
+                      <span
+                        data-theme-icon="plan-check"
+                        className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-chevron)]"
+                      >
+                        <CircleCheck
+                          size={18}
+                          strokeWidth={1.5}
+                          className="shrink-0 text-current"
+                        />
+                      </span>
                     )}
                     {todo.status === 'in_progress' && (
                       <PlanInProgressIcon animated={animated} variant="flyout" />
                     )}
                     {todo.status === 'pending' && (
-                      <Circle
-                        size={18}
-                        strokeWidth={1.5}
-                        className="shrink-0 text-[var(--msg-tool-card-text)]"
-                      />
+                      <span
+                        data-theme-icon="plan-pending"
+                        className="inline-flex shrink-0 items-center justify-center text-[var(--msg-tool-card-text)]"
+                      >
+                        <Circle
+                          size={18}
+                          strokeWidth={1.5}
+                          className="shrink-0 text-current"
+                        />
+                      </span>
                     )}
 
                     <span

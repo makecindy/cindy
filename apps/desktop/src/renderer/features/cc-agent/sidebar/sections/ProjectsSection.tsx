@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isCindyMakeFamilySource } from '../../../../../shared/cindyMakeMerge';
@@ -1210,6 +1211,7 @@ export function ProjectsSection({
                       <button
                         type="button"
                         onClick={() => toggleDeviceSection(key)}
+                        {...themeDecorRowProps(false)}
                         aria-expanded={!sectionCollapsed}
                         aria-label={
                           sectionCollapsed
@@ -1227,7 +1229,7 @@ export function ProjectsSection({
                           size={12}
                           className={cn('mr-0.5', !online && 'opacity-50')}
                         />
-                        <span className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
+                        <span data-theme-row-label="" className="min-w-0 truncate text-11 font-medium tracking-[0.01em]">{name}</span>
                         {sectionCollapsed ? (
                           <ChevronRight
                             size={11}
@@ -1491,6 +1493,7 @@ export function SessionGroupNode({
         ref={headerRef}
         role="button"
         tabIndex={0}
+        {...themeDecorRowProps(false)}
         aria-expanded={!collapsed}
         onClick={onToggle}
         onContextMenu={
@@ -1529,7 +1532,7 @@ export function SessionGroupNode({
           {groupIcon ?? <MessagesSquare size={15} strokeWidth={1.8} aria-hidden />}
         </span>
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="min-w-0 shrink truncate">
+          <span data-theme-row-label="" className="min-w-0 shrink truncate">
             {groupTitle ?? t('ccAgent.sidebar.dialogues')}
           </span>
           <Chevron

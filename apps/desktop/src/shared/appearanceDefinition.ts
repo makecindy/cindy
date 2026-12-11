@@ -1,7 +1,15 @@
 import { parsePluginAppearancePatch, type PluginAppearancePatch, type PluginAppearanceFont } from '@cindy/plugin-protocol/appearance';
 
+export const RUNNING_INDICATOR_STYLES = ['sparkle', 'orb', 'matrix', 'cat', 'ink'] as const;
+export type RunningIndicatorStyle = typeof RUNNING_INDICATOR_STYLES[number];
+
+export function isRunningIndicatorStyle(value: unknown): value is RunningIndicatorStyle {
+  return RUNNING_INDICATOR_STYLES.some(style => style === value);
+}
+
 export interface AppearanceDefinition extends Omit<PluginAppearancePatch, 'theme'> {
   terminalFont?: Omit<PluginAppearanceFont, 'weight' | 'style'>;
+  runningIndicatorStyle?: RunningIndicatorStyle;
   density?: number;
   motion?: number;
 }
@@ -35,14 +43,15 @@ export interface ThemeFontResource {
 
 export function parseAppearanceDefinition(raw: unknown): AppearanceDefinition | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { terminalFont, density, motion, ...fixed } = raw as Record<string, unknown>;
+  const { terminalFont, density, motion, runningIndicatorStyle, ...fixed } = raw as Record<string, unknown>;
   const parsed = Object.keys(fixed).length ? parsePluginAppearancePatch(fixed) : {};
   if (!parsed || 'theme' in parsed) return null;
+  if (runningIndicatorStyle !== undefined && !isRunningIndicatorStyle(runningIndicatorStyle)) return null;
   const terminal = terminalFont === undefined ? undefined : parsePluginAppearancePatch({ codeFont: terminalFont })?.codeFont;
   if (terminalFont !== undefined && (!terminal || terminal.weight !== undefined || terminal.style !== undefined)) return null;
   if (density !== undefined && (typeof density !== 'number' || !Number.isFinite(density) || density < 0.75 || density > 1.25)) return null;
   if (motion !== undefined && (typeof motion !== 'number' || !Number.isFinite(motion) || motion < 0 || motion > 2)) return null;
-  const result: AppearanceDefinition = { ...parsed, ...(terminal ? { terminalFont: terminal } : {}),
+  const result: AppearanceDefinition = { ...parsed, ...(runningIndicatorStyle ? { runningIndicatorStyle } : {}), ...(terminal ? { terminalFont: terminal } : {}),
     ...(density !== undefined ? { density: density as number } : {}), ...(motion !== undefined ? { motion: motion as number } : {}) };
   for (const { reference } of appearanceResourceReferences(result)) {
     if (!/^asset:[a-zA-Z0-9_-]{1,64}$/.test(reference)) return null;

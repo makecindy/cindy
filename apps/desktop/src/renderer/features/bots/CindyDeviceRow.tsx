@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { companionDragProps } from './companionDragProps';
 import {
   preventMiddleClickAutoscroll,
@@ -53,6 +54,7 @@ export function CindyDeviceRow({
   const mutedClass = selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
   return (
     <div
+      {...themeDecorRowProps(selected)}
       data-testid="cindy-device-row"
       className={cn(
         'group relative flex w-full items-center gap-2.5 rounded-lg px-2.5 transition-colors',
@@ -90,6 +92,8 @@ export function CindyDeviceRow({
             <Pin size={11} aria-label={t('bots.list.pinned')} className="shrink-0" />
           ) : null}
           <span
+            data-theme-row-label=""
+            title={bot.name}
             className={cn(
               'min-w-0 truncate text-14 leading-5',
               current.unread && 'font-medium',

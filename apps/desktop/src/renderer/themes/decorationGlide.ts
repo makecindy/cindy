@@ -63,6 +63,8 @@ export function glideKeyframes(from: GlideBox, to: GlideBox): Keyframe[] {
     const tx = cx + (to.width - width) / 2;
     const ty = cy + (to.height - height) / 2;
     frames.push({
+      // On a longer jump soften the moving stroke and restore it before landing.
+      ...(distance > 96 ? { filter: `blur(${(arc * .65).toFixed(2)}px)` } : {}),
       transform: `translate(${px(tx)},${px(ty)}) scale(${(width / to.width).toFixed(4)},${(height / to.height).toFixed(4)})`,
     });
   }
@@ -74,6 +76,7 @@ export function glideDuration(glideMs: number, distance: number): number {
 }
 
 function motionAllowed(): boolean {
+  if (document.hidden || document.documentElement.hasAttribute('data-app-hidden')) return false;
   if (document.documentElement.getAttribute('data-cindy-reduced-motion') === 'true') return false;
   return typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: no-preference)').matches;
@@ -193,6 +196,7 @@ function startRowGlide(glideMs: number): () => void {
     clip.style.color = settledColor(row);
     const glider = document.createElement('div');
     glider.setAttribute(THEME_DECOR_GLIDER, '');
+    if (row.hasAttribute('data-theme-rail-mark')) glider.setAttribute('data-theme-rail-glider', '');
     if (rowStyle.overflowY !== 'visible') {
       glider.style.overflow = 'hidden';
       glider.style.borderRadius = rowStyle.borderRadius;

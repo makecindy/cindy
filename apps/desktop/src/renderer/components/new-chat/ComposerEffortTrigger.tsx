@@ -1,3 +1,4 @@
+import { afterComposerChoice } from './composerChoice';
 import {
   useCallback,
   useEffect,
@@ -72,6 +73,9 @@ export function ComposerEffortTrigger({
   disabled = false,
   engineMarkNode,
   triggerFastOn,
+  confirmedChoice = false,
+  onConfirmCurrent,
+  onEffortConfirmed,
   onOpenPopover,
 }: {
   shortcut: ComposerEffortShortcut;
@@ -82,6 +86,9 @@ export function ComposerEffortTrigger({
   disabled?: boolean;
   engineMarkNode?: ReactNode;
   triggerFastOn?: boolean | 'ultrafast';
+  confirmedChoice?: boolean;
+  onConfirmCurrent?: (effort: Effort) => void;
+  onEffortConfirmed?: (effort: Effort) => void;
   onOpenPopover?: () => void;
 }) {
   const efforts = useMemo(() => orderEffortsForDisplay(rawShortcut.efforts), [rawShortcut.efforts]);
@@ -334,6 +341,8 @@ export function ComposerEffortTrigger({
           disabled={disabled}
           aria-label={ariaLabel}
           title={ariaLabel}
+          data-composer-mark="frame"
+          data-composer-choice={confirmedChoice && (popoverOpen || isScrubbing) ? '' : undefined}
           data-composer-effort-trigger
           data-scrubbing={isScrubbing ? 'true' : undefined}
           onPointerDown={handlePointerDown}
@@ -353,7 +362,11 @@ export function ComposerEffortTrigger({
           )}
         >
           {shortcut.kind === 'model' ? engineMarkNode : (
-            <span aria-hidden="true" className="font-normal text-[var(--model-trigger-meta)]">·</span>
+            <span
+              aria-hidden="true"
+              data-composer-effort-dot=""
+              className="font-normal text-[var(--model-trigger-meta)]"
+            >·</span>
           )}
           {displayLabel}
           {shortcut.kind === 'model' && triggerFastOn && (
@@ -386,7 +399,10 @@ export function ComposerEffortTrigger({
           unselectedLabel={shortcut.unselectedLabel ?? null}
           canCommitCurrent={shortcut.canCommitCurrent}
           labelOf={shortcut.labelOf}
-          onEffortChange={shortcut.onEffortChange}
+          onConfirmCurrent={onConfirmCurrent}
+          onEffortChange={(next) => {
+            return afterComposerChoice(shortcut.onEffortChange(next), () => onEffortConfirmed?.(next));
+          }}
           speed={shortcut.speed}
           hint={shortcut.hint ?? null}
           resetAction={shortcut.resetAction ?? null}

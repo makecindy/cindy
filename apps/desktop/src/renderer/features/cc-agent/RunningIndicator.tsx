@@ -11,6 +11,7 @@ import {
   useOrbColorPreference,
   type RunningIndicatorStyle,
 } from '@/hooks/useRunningIndicatorPreference';
+import { InkIndicator } from './InkIndicator';
 import type { RunningIndicatorPhase } from './lib/runningIndicatorPhase';
 
 import catIdle from '@/assets/running-cat/cat-idle.png';
@@ -879,6 +880,7 @@ export function RunningIndicator({
   const appHidden = useAppHidden();
   const heldPhase = useHeldPhase(phase);
   const still = reducedMotion || appHidden;
+  if (variant === 'ink') return <InkIndicator phase={heldPhase} still={still} />;
   if (variant === 'orb') return <OrbIndicator phase={heldPhase} still={still} />;
   if (variant === 'matrix') return <MatrixIndicator phase={heldPhase} still={still} />;
   if (variant === 'cat') return <CatIndicator phase={heldPhase} still={still} />;

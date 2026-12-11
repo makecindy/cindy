@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 
 import {
   MATRIX_PRESET_IDS,
@@ -10,7 +10,13 @@ import {
   type SparkleColorChoice,
 } from '@/features/cc-agent/lib/runningIndicatorPalette';
 
-export type RunningIndicatorStyle = 'sparkle' | 'orb' | 'matrix' | 'cat';
+import { isRunningIndicatorStyle, type RunningIndicatorStyle } from '../../shared/appearanceDefinition';
+import { themeService } from '@/themes/theme-service';
+
+export type { RunningIndicatorStyle };
+export type RunningIndicatorChoice = RunningIndicatorStyle | 'theme';
+const subscribeTheme = (notify: () => void) => themeService.onDidChangeTheme(notify);
+const recommendedStyle = () => themeService.getCurrentTheme()?.appearance?.runningIndicatorStyle ?? 'sparkle';
 
 interface PreferenceStore<T> {
   read: () => T;
@@ -106,8 +112,8 @@ function usePreference<T extends string>(store: PreferenceStore<T>): [T, (next: 
   return [value, set];
 }
 
-const styleStore = createPreferenceStore<RunningIndicatorStyle>('chat.runningIndicatorStyle', 'sparkle', (raw) =>
-  raw === 'sparkle' || raw === 'orb' || raw === 'matrix' || raw === 'cat' ? raw : null,
+const styleStore = createPreferenceStore<RunningIndicatorChoice>('chat.runningIndicatorStyle', 'theme', (raw) =>
+  isRunningIndicatorStyle(raw) ? raw : null,
 );
 
 const orbColorStore = createPreferenceStore<OrbColorChoice>('chat.runningIndicatorOrbColor', 'crimson', (raw) =>
@@ -119,10 +125,12 @@ const matrixColorStore = createPreferenceStore<MatrixColorChoice>('chat.runningI
 
 export function useRunningIndicatorPreference(): {
   style: RunningIndicatorStyle;
-  setStyle: (next: RunningIndicatorStyle) => void;
+  choice: RunningIndicatorChoice;
+  setStyle: (next: RunningIndicatorChoice) => void;
 } {
-  const [style, setStyle] = usePreference(styleStore);
-  return { style, setStyle };
+  const [choice, setStyle] = usePreference(styleStore);
+  const recommended = useSyncExternalStore(subscribeTheme, recommendedStyle);
+  return { style: choice === 'theme' ? recommended : choice, choice, setStyle };
 }
 
 export function useOrbColorPreference(): {

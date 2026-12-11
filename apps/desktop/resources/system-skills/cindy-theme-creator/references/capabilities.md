@@ -8,6 +8,9 @@ overrides through that same owner. Plugins do not register or supply themes.
 | --- | --- | --- |
 | Global app colors | `colors` | Existing tokens, aliases and values; missing values use normal defaults. No arbitrary CSS or layout injection. |
 | Light/dark pairing | `family`, `type` | Separate IDs, same family, at most one variant per mode. Single-mode themes remain valid. |
+| Control artwork | `decorations.controls` | Choose one or more of the fixed roles below. |
+| Chat frames | `decorations.chat` | `userBubble`, `attachmentChip`, `messageEdit`, `planCard`, `planStep`, `planPill` and `effortPopover` take the same nine-slice art as `composer.rest`. |
+| Running indicator | `appearance.runningIndicatorStyle` | Choose `sparkle`, `orb`, `matrix`, `cat` or `ink`. The setting **Theme default** follows the active variant. |
 | In-app brand artwork | `brand.icon`, `brand.logo` | Package-root-relative image paths. Icon display area 50×50, logo 110×37.5; rendering trims transparent margins. These are not native app icons. |
 | UI/code/body fonts | `appearance.uiFont`, `.codeFont`, `.bodyFont` | A system `family` or bundled font `resource`, optional size/weight/style. Preserve Chinese and missing-glyph fallbacks. |
 | Terminal font | `appearance.terminalFont` | Family or TTF/OTF resource and size. Weight/style are not supported here; the client rejects them. Does not change terminal color palettes or shell/session state. |
@@ -52,6 +55,35 @@ Full limits, field names and examples are in [package format](package-format.md)
 Generate fresh IDs rather than copying these example IDs. Keep authored IDs free
 of the runtime `-local` suffix. Use one shared family and another ID for light.
 Brand paths and manifest resources follow the package reference.
+
+## Control and activity decorations
+
+Each drawing takes a numeric `viewBox`, SVG path-data strings in `paths` or
+`fills`, and optional `strokeWidth` and `color` (hex or palette token). Package
+authors supply artwork. Desktop controls hit testing, keyboard navigation,
+confirmation, geometry and animation. Omit any role to keep its native art.
+
+| Group | Drawing roles |
+|---|---|
+| `controls` inputs | `checkboxCheck`, `checkboxMixed`, `checkboxCircle`, `circleCheck`, `switchThumb`, `switchFill`, `sliderThumb`, `sliderTrack`, `sliderFill`, `sliderTick` |
+| `controls` navigation and buttons | `railSelection`, `tabUnderline`, `segmentedSelection`, `primaryButton`, `sendButton`, `sendRing`, `sendStop`, `sendPlane` |
+| `controls` composer | `toolbarCircle`, `toolbarFrame`, `toolbarHover`, `effortDot`, `workingDirectoryIcon`, `toolbarPlus`, `toolbarMic`, `voiceOutline`, `toolbarChevron`, `permissionAsk`, `permissionBypass`, `permissionPlan`, `permissionEdit`, `permissionAuto`, `permissionFollow` |
+| `marks` | `navTick`, `planDivider`, `planProgress`, `quotaSeparator`, `planActive`, `planDone`, `planPending`, `planList`, `planExpand`, `planCollapse`, `workGroup` |
+| `usage` | `statWash`, `heatmapDay`, `tokenBar`. Set `usage.style` to `watercolor` for the built-in paper textures. |
+| `progress` | `plan` and `capacity` take stroked paths. The host reveals the path proportionally to the measured value. |
+
+These groups live under `decorations`. Mark drawings may use
+`texture: "watercolor"` and up to two additional drawings in `redraw` for active
+gestures. The send ring accepts up to five additional drawings. Progress paths
+and nine-slice frames have separate contracts.
+
+Selected teammate cards, groups and menu options reuse `row.selected`.
+For a title-width hover underline, set `row.hover.extent` to `label`. Rows with
+no separate title use the full row. `devicePanel: "flat"` selects a flat device
+list. `statusFont` selects `handwriting`, `ui` or `body` for Ink's fallback text.
+Localized text outside the host's stroke alphabet is displayed as one complete
+text run. `appearance.runningIndicatorStyle: "ink"` recommends Ink while
+respecting an explicit indicator preference.
 
 ## Existing boundaries
 

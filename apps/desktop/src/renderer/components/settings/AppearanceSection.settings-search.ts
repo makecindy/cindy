@@ -342,7 +342,9 @@ export const appearanceSettings = defineSettings({
     ],
     aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'dot matrix', 'led', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '点阵', '点阵颜色', '运行动画', '思考动画'],
     options: [
+      { value: 'theme', labelKey: 'settings.streamFade.runningIndicator.options.theme' },
       { value: 'sparkle', labelKey: 'settings.streamFade.runningIndicator.options.sparkle' },
+      { value: 'ink', labelKey: 'settings.streamFade.runningIndicator.options.ink' },
       { value: 'orb', labelKey: 'settings.streamFade.runningIndicator.options.orb' },
       { value: 'matrix', labelKey: 'settings.streamFade.runningIndicator.options.matrix' },
       { value: 'cat', labelKey: 'settings.streamFade.runningIndicator.options.cat' },

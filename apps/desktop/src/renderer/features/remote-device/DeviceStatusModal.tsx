@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -247,7 +248,7 @@ export function DeviceStatusModal() {
             className="modal-scrim fixed inset-0 z-modal"
             style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}
           />
-          <Dialog.Content
+          <Dialog.Content data-device-panel=""
             onPointerDownOutside={(event) => event.preventDefault()}
             className={cn(
               'modal-panel fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2',
@@ -276,6 +277,8 @@ export function DeviceStatusModal() {
                     <button
                       key={id}
                       type="button"
+                      {...themeDecorRowProps(selected)}
+                      aria-current={selected ? 'page' : undefined}
                       data-testid={`device-status-nav-${id}`}
                       onClick={() => setDeviceStatusModalTab(id)}
                       className={cn(
@@ -287,7 +290,7 @@ export function DeviceStatusModal() {
                       )}
                     >
                       <Icon size={15} className="shrink-0" aria-hidden />
-                      <span className="truncate">{label}</span>
+                      <span data-theme-row-label="" className="truncate">{label}</span>
                       <span
                         className={cn(
                           'ml-auto rounded-full px-1.5 py-0.5 text-11 tabular-nums',

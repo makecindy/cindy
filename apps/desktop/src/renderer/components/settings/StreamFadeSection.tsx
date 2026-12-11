@@ -19,6 +19,7 @@ import {
   useOrbColorPreference,
   useRunningIndicatorPreference,
   useSparkleColorPreference,
+  type RunningIndicatorChoice,
   type RunningIndicatorStyle,
 } from '@/hooks/useRunningIndicatorPreference';
 import { useIsDarkMode } from '@/components/markdown/useIsDarkMode';
@@ -78,7 +79,7 @@ function RunningIndicatorPreview({ style }: { style: RunningIndicatorStyle }) {
     >
       <RunningIndicator variant={style} phase={current.phase} reducedMotion={reducedMotion || !inViewport} />
       <span className={cn('truncate', inViewport && runningTextClass(style, textState))}>
-        <RunningText style={style} state={inViewport ? textState : null} text={t(current.labelKey)} />
+        <RunningText style={style} still={reducedMotion || !inViewport} state={inViewport ? textState : null} text={t(current.labelKey)} />
       </span>
     </div>
   );
@@ -128,7 +129,7 @@ function ColorPickerPanel({ value, choice, onPick }: { value: string; choice: st
 }
 
 type ColorableStyle = 'sparkle' | 'orb' | 'matrix';
-const isColorable = (style: RunningIndicatorStyle): style is ColorableStyle => style !== 'cat';
+const isColorable = (style: RunningIndicatorStyle): style is ColorableStyle => style === 'orb' || style === 'sparkle' || style === 'matrix';
 const PRESET_IDS: Record<ColorableStyle, readonly string[]> = {
   sparkle: SPARKLE_PRESET_IDS,
   orb: ORB_PRESET_IDS,
@@ -204,7 +205,7 @@ function IndicatorColorSwatches({ style }: { style: ColorableStyle }) {
 export function StreamFadeSection() {
   const { t } = useTranslation();
   const { preference, setPreference } = useStreamFadePreference();
-  const { style, setStyle } = useRunningIndicatorPreference();
+  const { style, choice, setStyle } = useRunningIndicatorPreference();
   const enabled = preference === 'on';
   const indicatorSetting = appearanceSettings.runningIndicatorLabel;
 
@@ -231,8 +232,8 @@ export function StreamFadeSection() {
               data-setting-id={indicatorSetting.id}
               label={t('settings.streamFade.runningIndicator.aria')}
               width="xs"
-              value={style}
-              onValueChange={(next) => setStyle(next as RunningIndicatorStyle)}
+              value={choice}
+              onValueChange={(next) => setStyle(next as RunningIndicatorChoice)}
               options={indicatorSetting.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
             />
           }

@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
@@ -1922,11 +1923,12 @@ function SearchResultRow({
 
   return (
     <div
+      {...(!isEditing ? themeDecorRowProps(false) : {})}
       data-sidebar-session-row="true"
       data-session-id={item.session.id}
       onContextMenu={handleContextMenu}
       className={cn(
-        'rounded-lg transition-colors hover:bg-[var(--cmd-palette-item-hover)]',
+        'relative rounded-lg transition-colors hover:bg-[var(--cmd-palette-item-hover)]',
         menuPos !== null && 'bg-[var(--cmd-palette-item-hover)]',
       )}
     >

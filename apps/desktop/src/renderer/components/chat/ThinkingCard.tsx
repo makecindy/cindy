@@ -1,3 +1,4 @@
+import { ActivityInk } from '@/features/cc-agent/InkIndicator';
 import { formatSessionDuration as formatDuration } from '@/lib/sessionDurationFormat';
 import { useTranslation } from 'react-i18next';
 
@@ -118,10 +119,10 @@ export const ThinkingCard = memo(function ThinkingCard({
             aria-expanded={expanded}
           >
             <span className="inline-flex h-[1lh] items-center shrink-0">
-              <Sparkles
+              <ActivityInk phase="thinking" still={false}><Sparkles
                 size={14}
                 className="text-[var(--msg-tool-card-chevron)]"
-              />
+              /></ActivityInk>
             </span>
             <span className="text-14 text-[var(--msg-tool-card-chevron)] translate-y-[1px]">
               Thinking

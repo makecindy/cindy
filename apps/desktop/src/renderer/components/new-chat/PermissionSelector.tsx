@@ -36,6 +36,7 @@ import type { PermissionMode } from '@/lib/userPreferences.types';
 const SHORTCUT_HIGHLIGHT_MS = 900;
 
 interface PermissionSelectorProps {
+  confirmedChoice?: boolean;
   footer?: ReactNode | ((close: () => void) => ReactNode);
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
@@ -81,6 +82,7 @@ function normalizeMode(mode: PermissionMode, options: PermissionModeDescriptor[]
 }
 
 export function PermissionSelector({
+  confirmedChoice,
   footer,
   permissionMode,
   onPermissionModeChange,
@@ -187,12 +189,20 @@ export function PermissionSelector({
     return () => cancelAnimationFrame(frame);
   }, [open, options.length, effectiveMode]);
 
+  const permissionIconRole = !isFieldTrigger
+    ? `perm-${followingLast ? 'followLast' : effectiveMode}`
+    : undefined;
   const triggerContent = (
     <>
-      <TriggerIcon
-        size={isIconOnly ? 16 : isCreateAgentVariant ? 11 : dense ? 13 : 14}
-        className="shrink-0 text-current"
-      />
+      <span
+        data-theme-icon={permissionIconRole}
+        className="inline-flex shrink-0 items-center justify-center"
+      >
+        <TriggerIcon
+          size={isIconOnly ? 16 : isCreateAgentVariant ? 11 : dense ? 13 : 14}
+          className="shrink-0 text-current"
+        />
+      </span>
       {!isIconOnly && (
         <span
           className={cn(
@@ -241,6 +251,8 @@ export function PermissionSelector({
             type="button"
             disabled={disabled}
             onClick={anchoredPopover ? undefined : () => setOpen((prev) => (disabled ? false : !prev))}
+            data-composer-mark={isIconOnly ? 'circle' : 'frame'}
+            data-composer-choice={confirmedChoice ? '' : undefined}
             aria-expanded={open && !disabled}
             aria-haspopup="listbox"
             data-shortcut-highlighted={shortcutHighlighted && !isFieldTrigger ? 'true' : undefined}

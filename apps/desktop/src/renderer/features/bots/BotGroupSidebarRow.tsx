@@ -1,3 +1,4 @@
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { preloadBotGroupDetail } from './botGroupDetailCache';
 import { preloadBotChatRoute } from './botRoutePreload';
 import { companionDragProps } from './companionDragProps';
@@ -159,6 +160,7 @@ export function BotGroupSidebarRow({
           if (group.serverBacked) void preloadBotGroupDetail(group.id, direct);
         }
       }}
+      {...themeDecorRowProps(selected)}
       onMouseDown={preventMiddleClickAutoscroll}
       onClick={(event) => onOpenGroup(group.id, event)}
       onAuxClick={(event) => {
@@ -189,7 +191,7 @@ export function BotGroupSidebarRow({
               className={cn('shrink-0', mutedClass)}
             />
           ) : null}
-          <span className="min-w-0 truncate text-14 leading-5" title={group.name}>{group.name}</span>
+          <span className="min-w-0 truncate text-14 leading-5" data-theme-row-label="" title={group.name}>{group.name}</span>
           {isExternalGroup && <BotGroupExternalBadge />}
           {group.archived && <span className={cn('shrink-0 text-11 leading-4', mutedClass)}>{t('bots.archived')}</span>}
           <span

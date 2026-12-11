@@ -17,6 +17,8 @@ export function CheckCircleMark({
   return (
     <span
       aria-hidden
+      data-check-circle-mark=""
+      data-checked={checked ? 'true' : 'false'}
       className={cn(
         'flex shrink-0 items-center justify-center rounded-full transition-colors',
         size === 20 ? 'size-5' : 'size-4 border',
@@ -97,9 +99,10 @@ const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
       <input
         ref={setRef}
         type="checkbox"
+        data-theme-decor="checkboxCheck"
         aria-checked={indeterminate ? 'mixed' : undefined}
         className={cn(
-          'size-4 shrink-0 cursor-pointer accent-[var(--text-primary)]',
+          'cindy-checkbox size-4 shrink-0 cursor-pointer accent-[var(--text-primary)]',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-1',
           'disabled:cursor-not-allowed disabled:opacity-60',
           className,
