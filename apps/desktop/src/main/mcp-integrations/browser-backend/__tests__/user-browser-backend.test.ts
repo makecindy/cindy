@@ -1126,6 +1126,52 @@ describe('UserBrowserBackend · 读取与动作', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('launches if the pending client disappears without connecting', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients });
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok) throw new Error('fixture status failed');
+      const disconnected = { ...ready, clients: [] };
+      vi.spyOn(fake.control.bridge, 'status').mockResolvedValueOnce({
+        ...ready, clients: [{ ...ready.clients[0], trusted: false, connected: false, authenticationPending: true }],
+      }).mockResolvedValue(disconnected);
+      const startBrowser = vi.fn(async () => { clients.push(ready.clients[0].id); });
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, logger: { info: vi.fn(), warn: vi.fn() } });
+      const result = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(250);
+      expect((await result).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reports a pending handshake timeout and allows a new launch after the client disappears', async () => {
+    vi.useFakeTimers();
+    try {
+      const clients: string[] = [];
+      const fake = fakeControl({ clients });
+      const ready = await fakeControl().control.bridge.status();
+      if (!ready.ok) throw new Error('fixture status failed');
+      const disconnected = { ...ready, clients: [] };
+      const pending = { ...ready, clients: [{ ...ready.clients[0], trusted: false, connected: false, authenticationPending: true }] };
+      const status = vi.spyOn(fake.control.bridge, 'status').mockResolvedValue(disconnected);
+      const startBrowser = vi.fn(async () => { status.mockResolvedValue(pending); });
+      const b = new UserBrowserBackend({ getPageControl: () => fake.control, startBrowser, startupWaitMs: 500, logger: { info: vi.fn(), warn: vi.fn() } });
+      const first = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await first).toMatchObject({ ok: false, message: expect.stringContaining('完成认证超时') });
+      const stillPending = b.call({ action: 'start' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await stillPending).toMatchObject({ ok: false, message: expect.stringContaining('完成认证超时') });
+      expect(startBrowser).toHaveBeenCalledTimes(1);
+      status.mockResolvedValue(disconnected);
+      startBrowser.mockImplementationOnce(async () => { clients.push(ready.clients[0].id); });
+      expect((await b.call({ action: 'start' })).ok).toBe(true);
+      expect(startBrowser).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('does not wait for an unpaired install even after another browser connected', async () => {
     const fake = fakeControl();
     const status = await fake.control.bridge.status();

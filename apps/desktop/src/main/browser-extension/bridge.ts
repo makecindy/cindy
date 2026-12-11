@@ -776,6 +776,7 @@ export class BrowserExtensionBridge {
       client.installedVersion = installedVersion;
       client.seen = this.now();
       if (keyHeader !== undefined && publicKey !== client.publicKey) {
+        client.handshakeStartedAt = client.seen;
         this.closeClientSocket(client.id, 4409, 'SESSION_CHANGED');
         this.clientTaskIds.delete(client.id);
         client.publicKey = publicKey;
