@@ -309,16 +309,18 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     expect(await registry.readUsage(key)).toEqual(good);
+    const onWorkerFailure = vi.fn();
     now += 30 * 60_000;
-    expect(await registry.readUsage(key)).toEqual(good);
+    expect(await registry.readUsage(key, undefined, { onWorkerFailure })).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
     now += 4 * 60_000;
     await expect(registry.readUsage(key, undefined, { reportWorkerFailure: true }))
       .rejects.toThrow('Plugin usage worker unavailable');
-    expect(await registry.readUsage(key)).toEqual(good);
+    expect(await registry.readUsage(key, undefined, { onWorkerFailure })).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
+    expect(onWorkerFailure).toHaveBeenCalledTimes(2);
     now += 60_000;
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(3);

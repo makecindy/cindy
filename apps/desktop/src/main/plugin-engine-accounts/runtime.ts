@@ -692,7 +692,7 @@ async function readUsage(
     try {
       usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
         force: Boolean(force),
-        reportWorkerFailure: true,
+        onWorkerFailure: () => { failed = true; },
         onTimeout: () => { timedOut = true; },
         onPreview: value => {
           if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()

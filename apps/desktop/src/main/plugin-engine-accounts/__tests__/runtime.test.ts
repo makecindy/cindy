@@ -448,11 +448,12 @@ describe('plugin engine account pool', () => {
     let now = start;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const snapshot = { updatedAt: start, windows: [{ label: 'Weekly', remainingPercent: 70 }] };
+    const registrySnapshot = { updatedAt: start + 10_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
     const recovered = { updatedAt: start + 320_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
     const read = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(async (_key, _dir, options) => {
       if (now >= start + 20_000 && now < recovered.updatedAt) {
-        if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
-        return snapshot;
+        options?.onWorkerFailure?.();
+        return registrySnapshot;
       }
       const usage = now >= recovered.updatedAt ? recovered : snapshot;
       options?.onProbeResult?.(usage, now);
@@ -463,7 +464,7 @@ describe('plugin engine account pool', () => {
       await send();
       now += 20_000;
       const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, refreshUsageAccountId: B });
-      expect(view.accounts.find(account => account.id === B)?.usage?.plugin).toEqual(snapshot);
+      expect(view.accounts.find(account => account.id === B)?.usage?.plugin).toEqual(registrySnapshot);
       now = start + 59_999;
       await send();
       expect(read).toHaveBeenCalledTimes(2);
