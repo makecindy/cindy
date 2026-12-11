@@ -11,13 +11,14 @@ import { app, powerMonitor } from 'electron';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
-import { COMPUTER_TOOLS } from '@cindy/mcps/computer';
+import { COMPUTER_TOOLS, createComputerMcpServer } from '@cindy/mcps/computer';
 import { readForRecovery } from '../../../../../../packages/lizi-mcps/src/computer/recovery';
 import { HumanDesktopInput, HUMAN_INPUT_QUIET_MS } from '../../remote-desktop/inputOwnership';
 import * as inputOwnership from '../../remote-desktop/inputOwnership';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { runPluginHostToolCall } from '../hostToolCaller.js';
 import { readComputerStatusForSettings } from '../../maker-ipc/computerStatusHandler.js';
+import '../../input-handoff/macDriver.js';
 
 const {
   existsSyncMock,
@@ -72,9 +73,13 @@ vi.mock('../../../shared/brandRegion.js', () => ({ CURRENT_CINDY_REGION: 'cn' })
 
 vi.mock('../../linuxPasswordStore.js', () => ({ linuxDesktopIdentity: vi.fn(() => '') }));
 
-vi.mock('../../input-handoff/macDriver.js', () => ({ isSecureInputTarget: vi.fn(async () => false) }));
+vi.mock('../../remote-desktop/inputHost.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../remote-desktop/inputHost.js')>(),
+  resolveDesktopInputBinary: async () => 'mock-desktop-input',
+}));
 
-vi.mock('node:child_process', () => ({
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
   spawn: spawnMock,
   execFileSync: vi.fn(),
 }));
@@ -172,6 +177,7 @@ interface MockSpawnOptions {
   error?: Error;
   stdinError?: Error;
   keepOutputOpen?: boolean;
+  onSpawn?: () => void;
 }
 
 const driverStdinWrites: string[] = [];
@@ -208,6 +214,7 @@ function mockDriverSpawn(options: MockSpawnOptions) {
       if (!options.keepOutputOpen) child.emit('close', options.exitCode ?? 0, null);
     });
 
+    options.onSpawn?.();
     return child;
   });
 }
@@ -4021,6 +4028,33 @@ describe('computer mcp integration', () => {
     expect(isComputerUseEnabled).toHaveBeenCalledWith({ agentKind: 'codex' });
     expect(prepareRuntimeBeforeUse).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { failure: 'timeout', keepOutputOpen: true, detail: 'INPUT_HANDOFF_HELPER_TIMEOUT' },
+    { failure: 'native error', stdout: '{"error":"permission"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE' },
+    { failure: 'non-boolean verdict', stdout: '{"secure":"false"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE' },
+  ])('refuses paste when the desktop secure-field probe returns $failure', async ({ detail, ...reply }) => {
+    setPlatform('darwin');
+    vi.useFakeTimers();
+    const server = createComputerMcpServer(getComputerMcpDeps());
+    try {
+      const spawned = new Promise<void>((resolve) => mockDriverSpawn({ ...reply, onSpawn: resolve }));
+      const paste = server.hostTools.call('hotkey', { pid: 7, window_id: 9, keys: ['cmd', 'v'] });
+      await spawned;
+      await vi.advanceTimersByTimeAsync(3000);
+      const result = await paste;
+
+      expect(spawnMock).toHaveBeenCalledWith('mock-desktop-input', ['--handoff'], { stdio: 'pipe' });
+      expect(driverStdinWrites).toEqual([JSON.stringify({ op: 'secure', pid: 7 }) + '\n']);
+      expect(result.isError).toBe(true);
+      expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('SECURE_FIELD_CHECK_UNAVAILABLE') });
+      expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining(detail) });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await server.hostTools.close();
+    }
   });
 
   it('closes active MCP sessions and blocks tool dispatch while permission onboarding is paused', async () => {

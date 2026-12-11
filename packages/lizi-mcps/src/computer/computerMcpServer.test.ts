@@ -2295,6 +2295,8 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       expect(result).toMatchObject({ ok: false, errorCode: 'POSTCONDITION_UNVERIFIABLE', outcome: { status: 'unknown' } });
       expect(result.data?.hint).toContain('not evidence that the action failed');
       expect(result.data?.hint).toContain('get_window_state');
+      expect(result.data?.hint).toContain('role-only selector');
+      expect(result.data?.hint).not.toContain('identifier');
     } finally { await h.cleanup(); }
   });
 
