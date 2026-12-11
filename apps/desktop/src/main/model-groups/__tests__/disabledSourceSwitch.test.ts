@@ -152,6 +152,19 @@ describe('auto merged route: a source turned off moves its open tasks on the nex
     });
   });
 
+  it.each([
+    [0, { action: 'keep', reason: 'no-alternative' }],
+    [128_000, { action: 'switch', cause: 'source-disabled', target: { providerId: LOCAL_B.providerId } }],
+  ])('checks a zero-usage task using its effective window of %s', async (contextWindow, expected) => {
+    const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B]), {
+      facts: candidate => ({ contextWindow: candidate.providerId === LOCAL_A.providerId ? 1_000_000 : 128_000 }),
+    });
+    const decision = await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', {
+      ...CURRENT, sdkSessionId: 'native-history', lastTurnEndedAt: NOW - 1_000, contextTokens: 0, contextWindow,
+    });
+    expect(decision).toMatchObject(expected);
+  });
+
   it('switches away even when automatic switching is off', async () => {
     const { deps } = setup(autoRoute('order', [{ ...LOCAL_A, off: true }, LOCAL_B], { autoSwitch: false }));
     const decision = asSwitch(await evaluateModelGroupBeforeSend(deps(modelGroupCandidateKey(LOCAL_A)), 's1', CURRENT));

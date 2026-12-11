@@ -204,7 +204,10 @@ export async function evaluateModelGroupBeforeSend(
 
   const currentIdx = route.candidates.findIndex((c) => modelGroupCandidateKey(c) === currentKey);
   const currentFact = candidateFacts[currentIdx];
-  const currentWindow = currentFact?.contextWindow ?? current.contextWindow ?? null;
+  const taskWindow = current.contextWindow;
+  const currentWindow = typeof taskWindow === 'number' && Number.isFinite(taskWindow) && taskWindow > 0
+    ? taskWindow
+    : currentFact?.contextWindow;
   const contextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens) && current.contextTokens > 0
     ? current.contextTokens
     : 0;
