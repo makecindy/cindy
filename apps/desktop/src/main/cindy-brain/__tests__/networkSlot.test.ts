@@ -3280,10 +3280,20 @@ describe('networkSlot · 路线 A 通用文件传输能力', async () => {
       return new Response(null, { status: 416 });
     });
     const hash = 'a'.repeat(64);
+    const readGhostMedia = vi.fn<NetworkSlotDeps['readGhostMedia']>(async () => {
+      throw new Error('must not read full media blob');
+    });
+    const readGhostMediaRange = vi.fn<NonNullable<NetworkSlotDeps['readGhostMediaRange']>>(async (_id, h, offset, length) => {
+      if (h !== hash) return null;
+      if (offset === 99) return 'range_invalid';
+      if (offset === 0 && length === undefined) return 'too_large';
+      return { bytes: new TextEncoder().encode('456'), totalSize: 10, mimeType: 'image/png' };
+    });
     const { slot, fetchImpl } = makeSlot({
       getGhost: (id) => (id === 'web-search' ? libraryGhost : null),
       readLibraryFile,
-      readGhostMedia: async (_id, h) => (h === hash ? { buffer: new TextEncoder().encode('0123456789'), mimeType: 'image/png', ext: 'png' } : null),
+      readGhostMedia,
+      readGhostMediaRange,
     });
     expect(await slot.handleFetchRequest('web-search', {
       url: 'https://api.search.brave.com/upload',
@@ -3304,9 +3314,21 @@ describe('networkSlot · 路线 A 通用文件传输能力', async () => {
       method: 'PUT',
       rawFile: { ref: `cindy-media:${hash}`, offset: 4, length: 3 },
     })).toMatchObject({ ok: true });
+    expect(readGhostMedia).not.toHaveBeenCalled();
+    expect(readGhostMediaRange).toHaveBeenCalledWith('web-search', hash, 4, 3, GHOST_FETCH_RAW_FILE_MAX_BYTES, expect.any(AbortSignal));
     const mediaCall = (fetchImpl.mock.calls as unknown as [string, { headers: Record<string, string>; body: Uint8Array }][])[1]!;
     expect(mediaCall[1].headers['Content-Type']).toBe('image/png');
     expect(new TextDecoder().decode(mediaCall[1].body)).toBe('456');
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}`, offset: 99, length: 2 },
+    })).toMatchObject({ ok: false, errorCode: 'RANGE_INVALID' });
+    expect(await slot.handleFetchRequest('web-search', {
+      url: 'https://api.search.brave.com/upload',
+      method: 'PUT',
+      rawFile: { ref: `cindy-media:${hash}` },
+    })).toMatchObject({ ok: false, errorCode: 'TOO_LARGE', limitBytes: GHOST_FETCH_RAW_FILE_MAX_BYTES });
   });
 
   it('auth:none 跳过托管凭证注入、剥除声明凭证头且不在 401 时重试', async () => {
@@ -3366,6 +3388,18 @@ describe('networkSlot · 路线 A 通用文件传输能力', async () => {
           range: 'bytes=0-524287',
         },
         body: '',
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 307,
+        headers: { location: 'https://api.tavily.com/v2/init' },
+      }))
+      .mockResolvedValueOnce(fakeResponse({
+        status: 201,
+        headers: {
+          'content-type': 'application/json',
+          location: 'session/1',
+        },
+        body: '{}',
       }));
     const { slot } = makeSlot({ fetchImpl });
     const created = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/init', method: 'POST' });
@@ -3386,6 +3420,12 @@ describe('networkSlot · 路线 A 通用文件传输能力', async () => {
       ok: true,
       status: 308,
       headers: { range: 'bytes=0-524287' },
+    });
+    const redirectedRelative = await slot.handleFetchRequest('web-search', { url: 'https://api.search.brave.com/api/init', method: 'POST' });
+    expect(redirectedRelative).toMatchObject({
+      ok: true,
+      status: 201,
+      headers: { location: 'https://api.tavily.com/v2/session/1' },
     });
   });
 });

@@ -55,6 +55,7 @@ import { ghostDeclaresBadge, isGhostUnreadProjectable, selectRevokedGhostUnreadI
 import { PostUninstallSupersededError, runPostUninstallSteps, type PostUninstallStep } from './post-uninstall-cleanup.js';
 import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from '../../../desktop/src/main/cindy-brain/agentPluginUninstall.js';
 import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoffStore.js';
+import { readBoundedHandleRange } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
@@ -401,6 +402,26 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const info = await ledger.getBlobInfo(hash); if (!info) return null;
       const { buffer } = await hostBlobStore.readFile(hostBlobStore.blobUrl(hash, info.ext));
       check(); return { buffer, mimeType: info.mimeType, ext: info.ext };
+    },
+    readGhostMediaRange: async (id, hash, offset, length, maxBytes, signal) => {
+      const check = guard(id); check(); signal.throwIfAborted();
+      if (!await ledger.ghostCanRead(hash, id)) return null;
+      const info = await ledger.getBlobInfo(hash); if (!info) return null;
+      check(); signal.throwIfAborted();
+      let opened: Awaited<ReturnType<typeof hostBlobStore.openBlobFile>>;
+      try {
+        opened = await hostBlobStore.openBlobFile(hostBlobStore.blobUrl(hash, info.ext));
+      } catch {
+        return null;
+      }
+      try {
+        const result = await readBoundedHandleRange(opened.file, opened.totalSize, offset, length, maxBytes);
+        check();
+        if (typeof result === 'string') return result;
+        return { bytes: result.bytes, totalSize: result.totalSize, mimeType: info.mimeType || opened.mimeType };
+      } finally {
+        await opened.file.close();
+      }
     },
     saveGhostMedia: async ({ ghostId, buffer, mimeType, label, callId, assertStillValid }) => {
       const check = guard(ghostId);

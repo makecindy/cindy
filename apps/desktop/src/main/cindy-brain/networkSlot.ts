@@ -113,6 +113,14 @@ export interface NetworkSlotDeps {
     mimeType: string;
     ext: string;
   } | null>;
+  readGhostMediaRange?(
+    instanceKey: string,
+    hash: string,
+    offset: number,
+    length: number | undefined,
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; totalSize: number; mimeType: string } | 'changed' | 'range_invalid' | 'too_large' | null>;
   takeDirDeposit(instanceKey: string, token: string, callId?: string): {
     files: Array<{ relPath: string; size: number; read(): Promise<Uint8Array> }>;
     totalBytes: number;
@@ -1041,6 +1049,9 @@ export class GhostNetworkSlot {
       if (kind === 'handoff' && !this.deps.readHandoffFileRange) {
         return { ok: false, errorCode: 'PERMISSION_DENIED', message: '宿主不支持交接文件分段上传' };
       }
+      if (kind === 'media' && !this.deps.readGhostMediaRange) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: '宿主不支持媒体文件分段上传' };
+      }
       rawFile = { kind, ref: rf.ref, value, offset, ...(length !== undefined ? { length } : {}) };
     }
     let authMode: 'auto' | 'none' = 'auto';
@@ -1499,7 +1510,7 @@ export class GhostNetworkSlot {
                 !locationUrl.username && !locationUrl.password &&
                 !ghostNetworkTransportRejection(locationUrl) &&
                 hostAllowed(locationUrl)) {
-              responseHeaders.location = rawLocation;
+              responseHeaders.location = locationUrl.href;
             }
           } catch {
           }
@@ -2328,17 +2339,19 @@ export class GhostNetworkSlot {
       return { body: copy.bytes, mimeType: copy.mimeType || 'application/octet-stream' };
     }
     if (rawFile.kind === 'media') {
-      const media = await this.deps.readGhostMedia(instanceKey, rawFile.value);
+      const media = await this.deps.readGhostMediaRange!(
+        instanceKey,
+        rawFile.value,
+        rawFile.offset,
+        rawFile.length,
+        GHOST_FETCH_RAW_FILE_MAX_BYTES,
+        signal,
+      );
       assertCurrent();
       signal.throwIfAborted();
-      if (!media) return { error: '媒体文件不可用或无读取权限' };
-      const totalSize = media.buffer.byteLength;
-      if ((totalSize === 0 ? rawFile.offset > 0 : rawFile.offset >= totalSize) ||
-          (rawFile.length !== undefined && rawFile.offset + rawFile.length > totalSize)) {
-        return { error: 'rawFile 读取范围超出文件大小', errorCode: 'RANGE_INVALID' };
-      }
-      const count = rawFile.length ?? (totalSize - rawFile.offset);
-      if (count > GHOST_FETCH_RAW_FILE_MAX_BYTES) {
+      if (!media || media === 'changed') return { error: '媒体文件不可用或无读取权限' };
+      if (media === 'range_invalid') return { error: 'rawFile 读取范围超出文件大小', errorCode: 'RANGE_INVALID' };
+      if (media === 'too_large') {
         return {
           error: `rawFile 单次请求超过上限(${GHOST_FETCH_RAW_FILE_MAX_BYTES} 字节)`,
           errorCode: 'TOO_LARGE',
@@ -2346,7 +2359,7 @@ export class GhostNetworkSlot {
         };
       }
       return {
-        body: media.buffer.subarray(rawFile.offset, rawFile.offset + count),
+        body: media.bytes,
         mimeType: media.mimeType || 'application/octet-stream',
       };
     }
