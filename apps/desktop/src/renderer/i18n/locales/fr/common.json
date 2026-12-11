@@ -2920,9 +2920,9 @@
           "hint": "Le bouton Touch ID et ⌃⌘Q ouvrent aussi d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
           "change": "Modifier",
           "set": "Définir un raccourci",
-          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité",
           "grant": "Autoriser",
-          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé."
+          "inactive": "Actif lorsque « Utiliser l'écran de confidentialité au lieu du verrouillage » est activé"
         }
       }
     },
@@ -9303,7 +9303,7 @@
       "items": {
         "away-guard": {
           "label": "Ouvrir l’écran de confidentialité",
-          "description": "Masque immédiatement tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac."
+          "description": "Masque immédiatement tous les écrans pendant que l’IA continue de travailler ; une touche ou un clic verrouille le Mac"
         },
         "region-screenshot": {
           "label": "Capture d'écran",
@@ -9838,7 +9838,7 @@
       },
       "openCompanion": {
         "label": "Ouvrir la conversation de l’ami",
-        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie."
+        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie"
       },
       "quickSwitchRange": {
         "label": "Accès rapide aux tâches visibles 1–9",

@@ -2834,9 +2834,9 @@
           "hint": "Touch ID 鍵和 ⌃⌘Q 也會先開啟隱私畫面，再按一次才鎖定。",
           "change": "變更",
           "set": "設定快速鍵",
-          "permissionMissing": "隱私畫面需要輔助使用權限。",
+          "permissionMissing": "隱私畫面需要輔助使用權限",
           "grant": "前往授權",
-          "inactive": "開啟「用隱私畫面取代鎖定」後生效。"
+          "inactive": "開啟「用隱私畫面取代鎖定」後生效"
         }
       }
     },
@@ -9146,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "開啟隱私畫面",
-          "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定。"
+          "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -9681,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "開啟夥伴對話",
-        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框。"
+        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框"
       },
       "quickSwitchRange": {
         "label": "快速切換至第 1–9 個可見任務",

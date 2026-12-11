@@ -2872,9 +2872,9 @@
           "hint": "The Touch ID button and ⌃⌘Q also open the privacy screen first. Press again to lock.",
           "change": "Change",
           "set": "Set shortcut",
-          "permissionMissing": "The privacy screen needs Accessibility permission.",
+          "permissionMissing": "The privacy screen needs Accessibility permission",
           "grant": "Grant access",
-          "inactive": "Works while “Use privacy screen instead of locking” is on."
+          "inactive": "Works while “Use privacy screen instead of locking” is on"
         }
       }
     },
@@ -9207,7 +9207,7 @@
       "items": {
         "away-guard": {
           "label": "Open privacy screen",
-          "description": "Cover every display right away. AI keeps working; a key press or click locks the Mac."
+          "description": "Cover every display right away while AI keeps working; a key press or click locks the Mac"
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -9742,7 +9742,7 @@
       },
       "openCompanion": {
         "label": "Open Buddy chat",
-        "description": "Open this Buddy’s main conversation and focus the message box."
+        "description": "Open this Buddy’s main conversation and focus the message box"
       },
       "quickSwitchRange": {
         "label": "Quick switch to visible sessions 1–9",

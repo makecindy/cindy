@@ -2834,9 +2834,9 @@
           "hint": "Touch ID 鍵與 ⌃⌘Q 亦先啟隱私畫面；再按方鎖屏。",
           "change": "更易",
           "set": "設捷鍵",
-          "permissionMissing": "隱私畫面須輔助使用之權。",
+          "permissionMissing": "隱私畫面須輔助使用之權",
           "grant": "往授之",
-          "inactive": "啟「以隱私畫面代鎖屏」後方生效。"
+          "inactive": "啟「以隱私畫面代鎖屏」後方生效"
         }
       }
     },
@@ -9146,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "啟隱私畫面",
-          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏。"
+          "description": "即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏"
         },
         "region-screenshot": {
           "label": "截圖",
@@ -9681,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "啟同伴之談",
-        "description": "啟此同伴主談，置游標於書訊處。"
+        "description": "啟此同伴主談，置游標於書訊處"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可見差事",

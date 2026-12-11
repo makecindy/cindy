@@ -2869,9 +2869,9 @@
           "hint": "Tombol Touch ID dan ⌃⌘Q juga membuka penutup layar terlebih dahulu. Tekan lagi untuk mengunci.",
           "change": "Ubah",
           "set": "Atur pintasan",
-          "permissionMissing": "Penutup layar memerlukan izin Aksesibilitas.",
+          "permissionMissing": "Penutup layar memerlukan izin Aksesibilitas",
           "grant": "Beri izin",
-          "inactive": "Aktif saat “Pakai penutup layar alih-alih mengunci” menyala."
+          "inactive": "Aktif saat “Pakai penutup layar alih-alih mengunci” menyala"
         }
       }
     },
@@ -9193,7 +9193,7 @@
       "items": {
         "away-guard": {
           "label": "Buka Layar privasi",
-          "description": "Langsung tutupi semua layar. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac."
+          "description": "Langsung tutupi semua layar saat AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac"
         },
         "region-screenshot": {
           "label": "Tangkapan layar",
@@ -9728,7 +9728,7 @@
       },
       "openCompanion": {
         "label": "Buka percakapan rekan",
-        "description": "Buka percakapan utama rekan ini dan letakkan kursor di kolom pesan."
+        "description": "Buka percakapan utama rekan ini dan letakkan kursor di kolom pesan"
       },
       "quickSwitchRange": {
         "label": "Beralih cepat ke Tugas yang terlihat 1–9",

@@ -2920,9 +2920,9 @@
           "hint": "El botón Touch ID y ⌃⌘Q también abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear.",
           "change": "Cambiar",
           "set": "Configurar atajo",
-          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad.",
+          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad",
           "grant": "Dar acceso",
-          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado."
+          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado"
         }
       }
     },
@@ -9303,7 +9303,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
-          "description": "Cubre al instante todas las pantallas. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac."
+          "description": "Cubre al instante todas las pantallas mientras la IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac"
         },
         "region-screenshot": {
           "label": "Captura de pantalla",
@@ -9838,7 +9838,7 @@
       },
       "openCompanion": {
         "label": "Abrir el chat del amigo",
-        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje."
+        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje"
       },
       "quickSwitchRange": {
         "label": "Cambio rápido a tareas visibles 1–9",

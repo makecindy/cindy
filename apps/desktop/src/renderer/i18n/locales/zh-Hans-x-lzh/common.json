@@ -2834,9 +2834,9 @@
           "hint": "Touch ID 键与 ⌃⌘Q 亦先启隐私画面；再按方锁屏。",
           "change": "更易",
           "set": "设捷键",
-          "permissionMissing": "隐私画面须辅助功能之权。",
+          "permissionMissing": "隐私画面须辅助功能之权",
           "grant": "往授之",
-          "inactive": "启「以隐私画面代锁屏」后方生效。"
+          "inactive": "启「以隐私画面代锁屏」后方生效"
         }
       }
     },
@@ -9146,7 +9146,7 @@
       "items": {
         "away-guard": {
           "label": "启隐私画面",
-          "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏。"
+          "description": "即蔽诸屏，AI 续作；有人按键或点按则锁屏"
         },
         "region-screenshot": {
           "label": "截图",
@@ -9681,7 +9681,7 @@
       },
       "openCompanion": {
         "label": "启同伴之谈",
-        "description": "启此同伴主谈，置游标于书讯处。"
+        "description": "启此同伴主谈，置游标于书讯处"
       },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可见差事",
