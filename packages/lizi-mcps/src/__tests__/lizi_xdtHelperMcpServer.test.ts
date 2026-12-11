@@ -2773,4 +2773,131 @@ describe('cindy_helper groups progressive tools', () => {
       await server.close();
     }
   });
+
+  it("wires live runtime into list_session_queue and scopes queued context on send_to_session receipts", async () => {
+    const listSessionQueue = vi.fn(async () => ({
+      ok: true as const,
+      messages: [
+        {
+          queuedMessageId: "q-0",
+          position: 0,
+          source: "user" as const,
+          sourceLabel: null,
+          enqueuedAtMs: 1000,
+          content: "earlier pending task",
+          consuming: false,
+        },
+        {
+          queuedMessageId: "q-1",
+          position: 1,
+          source: "session" as const,
+          sourceLabel: "caller",
+          enqueuedAtMs: 2000,
+          content: "latest handoff",
+          consuming: false,
+        },
+      ],
+    }));
+    const getSessionRuntime = vi.fn(async ({ targetSessionId }: { targetSessionId: string }) => ({
+      ok: true as const,
+      runtime: {
+        sessionId: targetSessionId,
+        phase: "running" as const,
+        startedAtMs: 1000,
+        lastActivityAtMs: 2000,
+        currentActionSummary: "正在运行测试",
+        attention: false,
+        workflow: null,
+        turnGeneration: 1,
+        gracefulStopState: "none" as const,
+        source: "live" as const,
+      },
+    }));
+    const sendToSession = vi.fn(async ({ targetSessionId }: { targetSessionId?: string }) => ({
+      ok: true as const,
+      targetSessionId: targetSessionId ?? "allowed-target",
+      agentKind: "codex" as const,
+      wakeKind: "queued" as const,
+      queuedMessageId: "q-1",
+      targetTitle: "Target",
+      targetLastUserSendAt: null,
+    }));
+    const server = createXdtHelperMcpServer(
+      {
+        history: {
+          resolveSessionScope: async () => ({ ok: true as const, sessionIds: ["allowed-target"] }),
+          listWorkdirs: vi.fn(),
+          listSessions: vi.fn(),
+          getMessages: vi.fn(),
+          searchChatHistory: vi.fn(),
+        },
+        sessionQueue: {
+          listSessionQueue,
+          listSessionQueuedCounts: vi.fn(),
+        },
+        sessionControl: {
+          updateQueuedMessage: vi.fn(),
+          cancelQueuedMessage: vi.fn(),
+          steerQueuedMessage: vi.fn(),
+          moveQueuedMessage: vi.fn(),
+          holdQueuedMessage: vi.fn(),
+          releaseQueueHold: vi.fn(),
+          steerSession: vi.fn(),
+          stopSessionTurn: vi.fn(),
+          getSessionRuntime,
+          setSessionRuntime: vi.fn(),
+        },
+        sendToSession,
+      },
+      { agentKind: "codex", workingDir: "/repo", sessionId: "caller" },
+    );
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "queue-context-test", version: "0.0.0" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const queueRes = parsePayload(await client.callTool({
+        name: "call_tool",
+        arguments: { name: "list_session_queue", args: { session_id: "allowed-target" } },
+      }));
+      expect(queueRes).toMatchObject({
+        ok: true,
+        phase: "running",
+        active: true,
+        current_action_summary: "正在运行测试",
+        queued_count: 2,
+      });
+
+      const allowedSend = parsePayload(await client.callTool({
+        name: "call_tool",
+        arguments: { name: "send_to_session", args: { target_session_id: "allowed-target", message: "latest handoff" } },
+      }));
+      expect(allowedSend).toMatchObject({
+        ok: true,
+        wake_kind: "queued",
+        queued_message_id: "q-1",
+        queue_position: 1,
+        queued_count: 2,
+        other_queued_messages: [
+          { queued_message_id: "q-0", position: 0, source: "user", starts: "earlier pending task", consuming: false },
+        ],
+      });
+
+      listSessionQueue.mockClear();
+      const deniedSend = parsePayload(await client.callTool({
+        name: "call_tool",
+        arguments: { name: "send_to_session", args: { target_session_id: "out-of-scope-target", message: "latest handoff" } },
+      }));
+      expect(deniedSend).toMatchObject({
+        ok: true,
+        wake_kind: "queued",
+        queued_message_id: "q-1",
+      });
+      expect(deniedSend).not.toHaveProperty("other_queued_messages");
+      expect(listSessionQueue).not.toHaveBeenCalled();
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
 });

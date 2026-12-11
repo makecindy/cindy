@@ -37,7 +37,7 @@ const createCallbacks = createGhostProductionCallbacks<Record<keyof typeof callb
     'readLocalGhostUpdateSource', 'stopGhostNodeRuntimeForUpdate', 'updateLocalGhostPackageLocked', 'rejectUnauthorizedTokenBroker',
     'assertGhostRelocationIdle', 'findGhostForInstanceId', 'isSameGhostMutationOwner', 'throwInstallError',
   ],
-  variables: ['updateLocalFile'],
+  variables: ['packageInspection', 'updateLocalFile'],
   callbacks: Object.fromEntries(Object.entries(callbackChannels).map(([name, channel]) =>
     [name, ['ipcMain.handle', channel] as const],
   )),
@@ -299,7 +299,7 @@ function harness(
     getGhostAgentSlot: () => ({ clearGhost: vi.fn() }),
     getGhostErrandSlot: () => ({ clearGhost: vi.fn() }),
     getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients: vi.fn() }),
-    ghostSourceStateArchiveId: () => '_ns__cindy-archive-test__filo-local',
+    sourceArchiveOptions: (changed: boolean) => changed ? { sourceStateArchiveId: '_ns__cindy-archive-test__filo-local' } : {},
     getPluginSessionCleanupKey: (candidate: InstalledGhost) =>
       candidate === ghost ? 'prev-source-key' : 'next-local-key',
     getPluginSessionInstallationKey: (candidate: InstalledGhost) =>

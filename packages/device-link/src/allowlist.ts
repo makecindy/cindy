@@ -176,6 +176,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:git-safety:get',
   'git-context:get-for-session',
   'git-context:pr-refs:list',
+  'git-context:pr-refs:list-all',
   'git-context:pr-refs:manage',
   'git-context:pr-status',
   'git-context:mr-status',

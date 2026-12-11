@@ -177,6 +177,8 @@ import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcu
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
+import { applyAskDeepLink } from '@/features/cc-agent/lib/askDeepLink';
+import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -406,6 +408,7 @@ export function MainLayout() {
   useActiveCompanionWallpaper();
   const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
   const splitGroup = useSplitGroup();
+  const { confirm: confirmDialog } = useConfirmDialog();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(getInitialCollapsed);
   const [performanceTraceStatusHost, setPerformanceTraceStatusHost] = useState<HTMLDivElement | null>(null);
   const [sharedTaskInvitation, setSharedTaskInvitation] = useState<{ link: string; id: number } | null>(null);
@@ -827,6 +830,7 @@ export function MainLayout() {
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
+        | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
@@ -888,6 +892,23 @@ export function MainLayout() {
             ? `/plugins?ghost=${encodeURIComponent(installedGhostStoragePart(resolved.ghost))}`
             : '/plugins',
         );
+        return;
+      }
+      if (payload.type === 'ask') {
+        void applyAskDeepLink(payload, {
+          getInstalledGhosts: readInstalledGhostsSnapshot,
+          getSetupStatus: (instanceId) => window.electronAPI.ghosts.setupStatus(instanceId),
+          navigate,
+          notifyError: (message) => toast.error(message),
+          confirmReplaceDraft: (options) =>
+            confirmDialog({
+              title: options.title,
+              description: options.description,
+              confirmText: options.confirmText,
+              cancelText: options.cancelText,
+            }),
+          t: (key, params) => t(key, params),
+        });
         return;
       }
       if (payload.type === 'session') {
@@ -962,6 +983,10 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'gift-card') {
+        void pullChatInvitations();
+        return;
+      }
+      if (payload.type === 'ask') {
         void pullChatInvitations();
         return;
       }

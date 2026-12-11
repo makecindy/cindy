@@ -177,7 +177,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     await Promise.resolve();
 
     expect(addMock).not.toHaveBeenCalledWith('s-stale-tail', 'error');
-    expect(addMock).toHaveBeenCalledWith('s-interrupted', 'error');
+    expect(addMock).toHaveBeenCalledWith('s-interrupted', 'error', undefined, { expires: false });
   });
 
   it('更新的查询失败时不作废先前成功的结果', async () => {
@@ -217,7 +217,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
       await vi.advanceTimersByTimeAsync(0);
       finishRetry(['recovered']);
       await vi.advanceTimersByTimeAsync(0);
-      expect(addMock).not.toHaveBeenCalledWith('recovered', 'error');
+      expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['recovered', 'error']);
     } finally {
       vi.useRealTimers();
     }
@@ -290,7 +290,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
   it('Make 失败和重试的元数据更新会重算红点，同时保留未处理的中断', async () => {
     interruptedPendingMock.mockResolvedValue(['interrupted']);
     renderHook(() => usePendingAlertAttention());
-    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('interrupted', 'error'));
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('interrupted', 'error', undefined, { expires: false }));
     errorTailPendingMock.mockClear();
     errorTailPendingMock.mockResolvedValue(['make']);
 
@@ -312,7 +312,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     errorTailPendingMock.mockResolvedValue([]);
     push('waiting');
     await vi.waitFor(() => expect(clearMock).toHaveBeenCalledWith('make', { intent: 'explicit' }));
-    expect(addMock).toHaveBeenCalledWith('interrupted', 'error');
+    expect(addMock).toHaveBeenCalledWith('interrupted', 'error', undefined, { expires: false });
     expect(clearMock).not.toHaveBeenCalledWith('interrupted', expect.anything());
   });
 
@@ -354,7 +354,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     interruptedPendingMock.mockResolvedValue(['resumed', 'waiting']);
     errorTailPendingMock.mockResolvedValue(['resumed']);
     renderHook(() => usePendingAlertAttention());
-    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('waiting', 'error'));
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('waiting', 'error', undefined, { expires: false }));
     clearMock.mockClear();
     errorTailPendingMock.mockClear();
     errorTailPendingMock.mockResolvedValue(newError ? ['resumed'] : []);
@@ -372,13 +372,13 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     interruptedPendingMock.mockResolvedValue(['asking', 'working']);
     interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'blocking-card' }]);
     renderHook(() => usePendingAlertAttention());
-    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('working', 'error'));
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('working', 'error', undefined, { expires: false }));
     expect(addMock).toHaveBeenCalledWith('asking', 'awaiting');
-    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['asking', 'error']);
 
     addMock.mockClear();
     await reconcile([]);
-    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['asking', 'error']);
 
     kindMock.mockReturnValue('awaiting');
     patchedListeners[0]!({ sessionId: 'asking', patch: { lastTurnEndedAt: Date.now() } });
@@ -403,9 +403,9 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     addMock.mockClear();
     patchedListeners[0]!({ sessionId: 'asking', patch: { interruptedTurnStartedAt: Date.now() - 1000 } });
     expect(addMock).toHaveBeenCalledWith('asking', 'awaiting');
-    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['asking', 'error']);
     await reconcile([]);
-    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['asking', 'error']);
     act(() => {
       patchedListeners[0]!({ sessionId: 'asking', patch: { lastTurnEndedAt: Date.now() } });
     });
@@ -423,7 +423,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     interruptedAwaitingAnswerMock.mockRejectedValue(error);
     renderHook(() => usePendingAlertAttention());
     await vi.waitFor(() => {
-      expect(addMock).toHaveBeenCalledWith('asking', 'error');
+      expect(addMock).toHaveBeenCalledWith('asking', 'error', undefined, { expires: false });
       expect(addMock).toHaveBeenCalledWith('failed', 'error');
     });
     expect(addMock).not.toHaveBeenCalledWith('asking', 'awaiting');
@@ -496,13 +496,13 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     renderHook(() => usePendingAlertAttention());
     await vi.waitFor(() => expect(interruptedPendingMock).toHaveBeenCalled());
     await refreshPendingAlerts();
-    expect(addMock).not.toHaveBeenCalledWith('resuming', 'error');
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['resuming', 'error']);
 
     patchedListeners[0]!({
       sessionId: 'resuming',
       patch: { interruptedTurnStartedAt: 1000, autoContinuePending: false },
     });
-    expect(addMock).toHaveBeenCalledWith('resuming', 'error');
+    expect(addMock).toHaveBeenCalledWith('resuming', 'error', undefined, { expires: false });
 
     clearMock.mockClear();
     patchedListeners[0]!({
@@ -525,15 +525,15 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     interruptedPendingMock.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishInitial = resolve; }));
     renderHook(() => usePendingAlertAttention());
     patchedListeners[0]!({ sessionId: 'archived', patch: { interruptedTurnStartedAt: 1000, autoContinuePending: false } });
-    expect(addMock).toHaveBeenCalledWith('archived', 'error');
+    expect(addMock).toHaveBeenCalledWith('archived', 'error', undefined, { expires: false });
     patchedListeners[0]!({ sessionId: 'archived', patch: { status: 'archived' } });
     patchedListeners[0]!({ sessionId: 'hidden', patch: { hiddenAt: new Date(1200).toISOString() } });
     expect(clearMock).toHaveBeenCalledWith('archived', { intent: 'explicit' });
     addMock.mockClear();
     finishInitial(['archived', 'hidden', 'visible']);
-    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('visible', 'error'));
-    expect(addMock).not.toHaveBeenCalledWith('archived', 'error');
-    expect(addMock).not.toHaveBeenCalledWith('hidden', 'error');
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('visible', 'error', undefined, { expires: false }));
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['archived', 'error']);
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['hidden', 'error']);
   });
 
   it('首拉尚未返回时收到续跑确认，也会复核并丢弃过期错误尾行', async () => {
@@ -549,7 +549,82 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     await vi.waitFor(() => expect(errorTailPendingMock).toHaveBeenCalledTimes(2));
     await refreshPendingAlerts();
     finishInitial(['resumed']);
-    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('waiting', 'error'));
-    expect(addMock).not.toHaveBeenCalledWith('resumed', 'error');
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('waiting', 'error', undefined, { expires: false }));
+    expect(addMock.mock.calls.map(([id, kind]) => [id, kind])).not.toContainEqual(['resumed', 'error']);
+  });
+
+  it('页面保持打开期间按周期复核并在错误超期后自动消红点，清空后停止轮询', async () => {
+    vi.useFakeTimers();
+    try {
+      errorTailPendingMock.mockResolvedValueOnce(['s-old-error']);
+      renderHook(() => usePendingAlertAttention());
+      await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('s-old-error', 'error'));
+
+      errorTailPendingMock.mockClear();
+      clearMock.mockClear();
+      errorTailPendingMock.mockResolvedValueOnce([]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(errorTailPendingMock).toHaveBeenCalledTimes(1);
+      expect(clearMock).toHaveBeenCalledWith('s-old-error', { intent: 'explicit' });
+
+      errorTailPendingMock.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(180_000);
+      });
+      expect(errorTailPendingMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('窗口重新聚焦时立刻复核已过期的错误尾行并消红点', async () => {
+    errorTailPendingMock.mockResolvedValueOnce(['s-wake-error']);
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('s-wake-error', 'error'));
+
+    errorTailPendingMock.mockClear();
+    clearMock.mockClear();
+    errorTailPendingMock.mockResolvedValueOnce([]);
+
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(clearMock).toHaveBeenCalledWith('s-wake-error', { intent: 'explicit' }));
+  });
+
+  it('窗口隐藏或卸载时停止周期复核，重新显示时立即查询', async () => {
+    vi.useFakeTimers();
+    let setWindowHidden!: (hidden: boolean) => void;
+    const unsubscribeHidden = vi.fn();
+    Object.assign(window.electronAPI, {
+      onWindowHiddenChange: (listener: typeof setWindowHidden) => {
+        setWindowHidden = listener;
+        return unsubscribeHidden;
+      },
+    });
+    try {
+      errorTailPendingMock.mockResolvedValue(['s-hidden-error']);
+      const { unmount } = renderHook(() => usePendingAlertAttention());
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      setWindowHidden(true);
+      errorTailPendingMock.mockClear();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(errorTailPendingMock).not.toHaveBeenCalled();
+
+      setWindowHidden(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(errorTailPendingMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(errorTailPendingMock).toHaveBeenCalledTimes(2);
+
+      unmount();
+      expect(unsubscribeHidden).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(errorTailPendingMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

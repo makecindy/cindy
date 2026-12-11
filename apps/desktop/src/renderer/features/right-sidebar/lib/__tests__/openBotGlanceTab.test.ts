@@ -86,6 +86,26 @@ describe('openBotGlanceTab', () => {
     __resetSidebarTabWindowsStateForTest();
   });
 
+  it('keeps the latest partner visible when the previous overview finishes loading', async () => {
+    getOrCreateBucket('partner-a').hydrated = false;
+    const loading = Promise.withResolvers<void>();
+    vi.mocked(rightSidebarStore.ensureHydrated).mockReturnValueOnce(loading.promise);
+
+    const overview = openBotGlanceTab({ sessionId: 'partner-a', bot, selectedTaskId: null });
+    await openBotGlanceTab({
+      sessionId: 'partner-b',
+      bot: { id: 'bot-2', name: 'Mira' },
+      selectedTaskId: 'task-b',
+    });
+    loading.resolve();
+    await overview;
+
+    expect(mocks.requestRightSidebarVisibility.mock.calls.map(([, options]) => options.sessionId))
+      .toEqual(['partner-a', 'partner-b']);
+    expect(getOrCreateBucket('partner-a').tabs[0]?.state).toMatchObject({ botId: bot.id, selectedTaskId: null });
+    expect(getOrCreateBucket('partner-b').tabs[0]?.state).toMatchObject({ botId: 'bot-2', selectedTaskId: 'task-b' });
+  });
+
   it('resets selectedTaskId to overview without opening a collapsed sidebar', async () => {
     mocks.buckets.set('partner-1', {
       hydrated: true,
