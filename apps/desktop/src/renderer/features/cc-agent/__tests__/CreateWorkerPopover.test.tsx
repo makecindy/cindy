@@ -5327,13 +5327,19 @@ describe('local Worker project selection', () => {
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
   });
 
-  function ProjectForm({ onCreate }: { onCreate: (fields: unknown) => void }) {
+  function ProjectForm({ onCreate, panel }: { onCreate: (fields: unknown) => void; panel?: boolean }) {
     const selection = useWorkerProjectSelection(true, 'lead', true);
     return <>
-      <WorkerProjectField selection={selection} disabled={false} />
+      <WorkerProjectField selection={selection} disabled={false} panel={panel} />
       <button disabled={!selection.ready} onClick={() => onCreate(selection.fields)}>Create</button>
     </>;
   }
+  it('uses the same localized worktree label for the project panel heading and branch picker', async () => {
+    render(<Tooltip.Provider><ProjectForm onCreate={vi.fn()} panel /></Tooltip.Provider>);
+    const worktreeLabel = 'ccAgent.sidebar.taskInfo.worktree';
+    expect(await screen.findByText(worktreeLabel)).toBeTruthy();
+    expect(screen.getByRole('button', { name: worktreeLabel })).toBeTruthy();
+  });
   it('explains a missing directory before non-Git details and keeps creation disabled', async () => {
     const missing = {...project, directory: '/gone', baseRepo: null, branch: null, exists: false};
     projectContext.mockResolvedValue({...context, selected: missing});

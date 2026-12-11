@@ -242,6 +242,7 @@ export function WorkerProjectField({
   panel?: boolean;
 }) {
   const { t } = useTranslation();
+  const worktreeLabel = t('ccAgent.sidebar.taskInfo.worktree');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [branchSnapshot, setBranchSnapshot] = useState<{
@@ -327,7 +328,7 @@ export function WorkerProjectField({
       onOpenRequested={loadBranches}
       onToggle={() => {}}
       worktreeField={panel ? {
-        label: 'worktree',
+        label: worktreeLabel,
         direct: !checked,
         directLabel: t('orca.workerProject.worktreeDirect'),
         createLabel: (ref) => t('orca.workerProject.worktreeFrom', { ref }),
@@ -442,7 +443,7 @@ export function WorkerProjectField({
           ) : canWorktree ? (
             panel ? (
               <div className="space-y-1.5">
-                <div>worktree</div>
+                <div>{worktreeLabel}</div>
                 {worktreePicker}
                 {checked && <p className="text-11">{t('orca.workerProject.worktreeFromHint')}</p>}
               </div>
