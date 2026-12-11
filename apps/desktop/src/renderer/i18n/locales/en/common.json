@@ -7489,6 +7489,7 @@
       },
       "toast": {
         "revoked": "Access revoked for this device",
+        "databasePending": "Settings saved, awaiting database confirmation",
         "revokeFailed": "Failed to revoke access",
         "restored": "Access restored for this device",
         "restoreFailed": "Failed to restore access"
@@ -10675,7 +10676,9 @@
         "browserActivated": "Browser extension selected",
         "browserActivationFailed": "The extension could not be selected. Check that it is enabled and approve any connection switch.",
         "automationHostSelect": "Use this computer for {{name}}’s automatic tasks?",
+        "automationHostSelectOther": "Use {{device}} as the automation host for {{name}}?",
         "automationHostClear": "Clear the primary computer for {{name}}’s automatic tasks?",
+        "automationHostClearCurrent": "Clear the current automation host for {{name}}?",
         "browserSwitchTitle": "Switch browser extension connection?",
         "browserSwitchMessage": "Use “{{name}}” for this browser connection?",
         "browserSwitchDetail": "Instance: {{instance}}\nRegistration: {{host}}\nThis replaces the current registration. The extension will connect to this plugin.",
@@ -14879,12 +14882,7 @@
       },
       "failureHint": {
         "title": "Buddy failed to reply",
-        "one": "{{name}} couldn’t reply",
-        "oneAnonymous": "Buddy couldn’t reply",
-        "many_one": "{{count}} failed reply",
-        "many_other": "{{count}} failed replies",
-        "inlineMany": "{{names}} and {{count}} buddies failed to reply",
-        "dismissAll": "Clear all"
+        "inlineMany": "{{names}} and {{count}} buddies failed to reply"
       },
       "topicCard": {
         "replyTopic": "Reply to topic",
@@ -14953,6 +14951,7 @@
         "description": "When this buddy reaches a sign-in, password or code it can't type itself, it may ask you to type it on any of your devices. Your values are never shared with it."
       },
       "intro": "Choose which skills, tools and MCP servers this buddy can use. Changes apply from the next message.",
+      "projectIntro": "This buddy inherits local plugin skills from its project.",
       "alwaysOn": "Always on",
       "core": {
         "group": "Core skill",
@@ -18119,6 +18118,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "Clean up idle worktrees & branches",
+      "branchOnlyTitle": "Many local branches",
+      "branchOnlyEmpty": "This reminder is for local branches. There are no worktrees to clean directly.",
       "entryUrgentTitle": "Clean up idle worktrees",
       "entrySub": "{{cindyBranches}} historical branches & {{idleWorktrees}} idle copies accumulated",
       "entrySubWithFailed": "{{cindyBranches}} historical branches, {{idleWorktrees}} idle copies & {{failed}} leftover(s)",
@@ -18620,6 +18621,7 @@
       "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new session.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new session.",
+      "requestBudgetExceeded": "This request exceeds the available budget.",
       "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
@@ -18927,6 +18929,24 @@
       "zoomOut": "Zoom out",
       "zoomIn": "Zoom in",
       "close": "Close"
+    },
+    "svg": {
+      "viewSource": "View source",
+      "viewImage": "View image",
+      "copy": "Copy",
+      "copied": "Copied",
+      "viewOriginal": "View original",
+      "lossyHint": "Some effects aren't shown. View the original.",
+      "unsupported": "Can't show as an image",
+      "background": "Background",
+      "backgroundLight": "Light",
+      "backgroundDark": "Dark",
+      "backgroundChecker": "Checkerboard",
+      "fit": "Fit to window",
+      "actualSize": "1:1",
+      "download": "Download",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out"
     },
     "lightbox": {
       "pathCopied": "Path copied",
@@ -19315,6 +19335,9 @@
         "directory": "Directory: ",
         "baseline": "Base branch: ",
         "additionalDirectories": "Also: ",
+        "deliverySent": "Findings delivered to the source session.",
+        "deliveryNotSent": "Findings were not sent to the source session.",
+        "deliveryUnknown": "Delivery is uncertain. Check the source session before sending again.",
         "unverifiedResult": "The reviewer produced these findings, but their validity could not be verified."
       }
     },
@@ -19626,6 +19649,7 @@
     },
     "turnChanges": {
       "title": "Changed {{count}} files",
+      "recordedTitle": "Files recorded: {{count}}",
       "partialTitle": "File changes were not fully captured",
       "review": "Review",
       "undo": "Undo",
@@ -20764,7 +20788,15 @@
       "deepLink": {
         "copied": "Link copied",
         "copyFailed": "Couldn’t copy the link. Copy it manually.",
-        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device"
+        "projectNotFound": "Project not found — it may have been archived or doesn't exist on this device",
+        "pluginNotFound": "Plugin “{{plugin}}” is not installed. Install it from Plugins first.",
+        "pluginAmbiguous": "Multiple instances of plugin “{{plugin}}” are installed. Choose one in Plugins.",
+        "pluginUnavailable": "Plugin “{{name}}” is currently unavailable. Check its status in Plugins.",
+        "pluginNeedsSetup": "Plugin “{{name}}” needs setup before use. Complete setup in Plugins.",
+        "replaceDraftTitle": "Replace current new-session draft?",
+        "replaceDraftDescription": "Your new session already has an unsent draft. Replace it with the question from this link?",
+        "replaceDraftConfirm": "Replace draft",
+        "replaceDraftCancel": "Keep current draft"
       },
       "railUnreadHint": "New message awaiting reply",
       "railNav": {
@@ -24052,6 +24084,64 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "Collaboration mode",
+      "single": "Single",
+      "team": "Team",
+      "newHint": "New: plan multiple members across computers"
+    },
+    "teamProgress": {
+      "title": "Team setup progress",
+      "summary": "{{created}} of {{total}} members created",
+      "initialInstructionNotSent": "First instruction was not sent",
+      "initialInstructionUnconfirmed": "Delivery of the first instruction could not be confirmed",
+      "rosterCandidate": "Same name in the roster: {{name}}",
+      "retry": "Retry",
+      "retryFailed": "Retry failed members",
+      "reconcile": "Check roster",
+      "edit": "Edit team",
+      "background": "Continue in background",
+      "done": "Done",
+      "softLimitExceeded": "The team exceeds the recommended size.",
+      "rosterUnavailable": "The roster could not be confirmed.",
+      "noCandidates": "No members with matching names were found.",
+      "status": {
+        "pending": "Queued",
+        "creating": "Creating",
+        "created": "Created",
+        "not-created": "Not created",
+        "uncertain": "Uncertain",
+        "not-started": "Not started"
+      },
+      "reason": {
+        "owner-changed": "The account changed.",
+        "team-changed": "The active team changed.",
+        "device-unavailable": "Access to the computer changed.",
+        "stopped": "Setup was stopped.",
+        "state-unavailable": "The active team or capacity could not be confirmed.",
+        "capacity": "The team reached its member limit.",
+        "first-member-failed": "The first member was not created.",
+        "first-member-uncertain": "The first member’s result is uncertain."
+      }
+    },
+    "teamChatCard": {
+      "creating": "Creating the team",
+      "finished": "Team ready",
+      "partial": "Part of the team is ready",
+      "incomplete": "Team creation incomplete",
+      "count": "{{ready}} / {{total}} ready",
+      "readyWaiting": "Ready · Standing by",
+      "readyWorking": "Ready · Work started",
+      "readyQueued": "Ready · First instruction queued",
+      "failed": "Not created: {{reason}}",
+      "unconfirmed": "Unconfirmed: {{reason}}",
+      "notStarted": "Not started: {{reason}}",
+      "branchUnavailable": "Branch unavailable",
+      "companionModel": "Buddy’s own model",
+      "leadMemberUpdates": "Lead will receive member updates and can view the full list",
+      "viewProgress": "View progress",
+      "retryFailed": "Retry failed members"
+    },
     "teamView": {
       "templates": "Templates",
       "developmentReview": "Develop + review",
@@ -24073,6 +24163,7 @@
       "startsImmediately": "Starts immediately",
       "companionUnavailable": "Buddy unavailable",
       "invalidMember": "Check the highlighted member’s settings.",
+      "permissionConflict": "Permissions chosen for other members in this batch can change this member’s permission. Choose a permission for this member.",
       "limitsUnavailable": "Team limits are unavailable.",
       "hardLimit": "Team limit reached ({{count}}).",
       "lead": "Lead · {{name}}",
@@ -24374,6 +24465,7 @@
     "toast": {
       "failed": "Couldn't start review",
       "remoteUnsupported": "This version can only review local sessions",
+      "acceptanceUnconfirmed": "Review status is unconfirmed. Retry here to check the same review.",
       "agentDeviceUnsupported": "Review isn't available yet for sessions whose Agent runs on another computer"
     },
     "externalArtifactConfirm": {

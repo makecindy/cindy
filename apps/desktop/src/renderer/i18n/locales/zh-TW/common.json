@@ -7428,6 +7428,7 @@
       },
       "toast": {
         "revoked": "已撤銷該裝置的存取權限",
+        "databasePending": "設定已儲存，資料庫待確認",
         "revokeFailed": "撤銷失敗",
         "restored": "已恢復該裝置的存取權限",
         "restoreFailed": "恢復失敗"
@@ -10613,7 +10614,9 @@
         "browserActivated": "已選擇此瀏覽器擴充功能",
         "browserActivationFailed": "無法選擇此擴充功能，請確認擴充功能已啟用，並完成連線切換確認。",
         "automationHostSelect": "要將這台電腦設為「{{name}}」的自動化主機嗎？",
+        "automationHostSelectOther": "要將「{{device}}」設為「{{name}}」的自動化主機嗎？",
         "automationHostClear": "要取消這台電腦作為「{{name}}」的自動化主機嗎？",
+        "automationHostClearCurrent": "要取消「{{name}}」目前的自動化主機嗎？",
         "browserSwitchTitle": "切換瀏覽器擴充功能連線？",
         "browserSwitchMessage": "將此瀏覽器連線交給「{{name}}」？",
         "browserSwitchDetail": "實例：{{instance}}\n註冊名稱：{{host}}\n這會取代目前的註冊，擴充功能將連線到此插件。",
@@ -14811,12 +14814,7 @@
       },
       "failureHint": {
         "title": "回覆失敗",
-        "one": "{{name}} 回覆失敗",
-        "oneAnonymous": "1 則回覆失敗",
-        "many_one": "{{count}} 則回覆失敗",
-        "many_other": "{{count}} 則回覆失敗",
-        "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
-        "dismissAll": "全部清除"
+        "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆"
       },
       "topicCard": {
         "replyTopic": "回覆話題",
@@ -14885,6 +14883,7 @@
         "description": "遇到需要你本人輸入的登入資訊、密碼或驗證碼時，允許這位夥伴請你在任意裝置上填寫。你填寫的內容不會交給它。"
       },
       "intro": "選擇這位夥伴能用的技能、工具和 MCP，從下一則訊息開始生效。",
+      "projectIntro": "這位夥伴會從所屬專案繼承本機插件技能。",
       "alwaysOn": "始終開啟",
       "core": {
         "group": "核心技能",
@@ -18026,6 +18025,8 @@
     },
     "workspaceCleanup": {
       "entrySuggestTitle": "清理閒置 worktree 與分支",
+      "branchOnlyTitle": "本機分支較多",
+      "branchOnlyEmpty": "這次提醒來自本機分支數量。目前沒有可直接清理的 worktree。",
       "entryUrgentTitle": "建議清理閒置 worktree",
       "entrySub": "已累計 {{cindyBranches}} 個歷史分支與 {{idleWorktrees}} 個閒置副本",
       "entrySubWithFailed": "含 {{cindyBranches}} 個歷史分支、{{idleWorktrees}} 個閒置副本及 {{failed}} 處回收殘留",
@@ -18519,6 +18520,7 @@
       "acpImagePromptTooLarge": "訊息未送出。請減少一次傳送的圖片數量，或縮小圖片後重試。",
       "piRetryHistoryTooLarge": "這則訊息未送出。Pi 讀取重試所需的歷史記錄時，有一個資料幀超過本機 16 MiB 限制。你可以在新任務中繼續。",
       "piRetryHistoryUnavailable": "這則訊息未送出。Pi 讀取傳送所需的歷史記錄時失敗。你可以重試，或在新任務中繼續。",
+      "requestBudgetExceeded": "本次請求超出可用預算。",
       "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",
       "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
       "messageNotSent": "這則訊息未送出。",
@@ -18826,6 +18828,24 @@
       "zoomOut": "縮小",
       "zoomIn": "放大",
       "close": "關閉"
+    },
+    "svg": {
+      "viewSource": "檢視原始碼",
+      "viewImage": "檢視圖片",
+      "copy": "複製",
+      "copied": "已複製",
+      "viewOriginal": "查看原圖",
+      "lossyHint": "部分效果未顯示，可查看原圖",
+      "unsupported": "無法顯示為圖片",
+      "background": "背景",
+      "backgroundLight": "淺色",
+      "backgroundDark": "深色",
+      "backgroundChecker": "棋盤格",
+      "fit": "符合視窗",
+      "actualSize": "1:1",
+      "download": "下載",
+      "zoomIn": "放大",
+      "zoomOut": "縮小"
     },
     "lightbox": {
       "pathCopied": "路徑已複製",
@@ -19214,6 +19234,9 @@
         "directory": "目錄：",
         "baseline": "基準分支：",
         "additionalDirectories": "另含：",
+        "deliverySent": "審閱結果已送達來源任務。",
+        "deliveryNotSent": "審閱結果未轉交給來源任務。",
+        "deliveryUnknown": "無法確認是否送達。請先查看來源任務，以免重複傳送。",
         "unverifiedResult": "以下結論已產生，但未能驗證是否仍然有效。"
       }
     },
@@ -19525,6 +19548,7 @@
     },
     "turnChanges": {
       "title": "已更改 {{count}} 個檔案",
+      "recordedTitle": "已記錄 {{count}} 個檔案",
       "partialTitle": "本條訊息的檔案變更未完整記錄",
       "review": "審查",
       "undo": "撤銷",
@@ -20655,7 +20679,15 @@
       "deepLink": {
         "copied": "連結已複製",
         "copyFailed": "複製失敗，請手動複製",
-        "projectNotFound": "找不到對應的專案，可能已被歸檔或不在本機"
+        "projectNotFound": "找不到對應的專案，可能已被歸檔或不在本機",
+        "pluginNotFound": "尚未安裝插件「{{plugin}}」，請先在插件頁安裝",
+        "pluginAmbiguous": "存在多個同名插件「{{plugin}}」，請從插件頁選擇實例",
+        "pluginUnavailable": "插件「{{name}}」目前無法使用，請先在插件頁檢查狀態",
+        "pluginNeedsSetup": "插件「{{name}}」尚未完成設定，請先在插件頁完成配置",
+        "replaceDraftTitle": "替換目前新任務草稿？",
+        "replaceDraftDescription": "新任務輸入框中已有未送出內容，是否替換為來自外部連結的提問？",
+        "replaceDraftConfirm": "替換草稿",
+        "replaceDraftCancel": "保留原草稿"
       },
       "railUnreadHint": "有新訊息待回覆",
       "railNav": {
@@ -23916,6 +23948,64 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "協同方式",
+      "single": "單個",
+      "team": "團隊",
+      "newHint": "新功能：一次編排多位成員，分到多台電腦"
+    },
+    "teamProgress": {
+      "title": "團隊建立進度",
+      "summary": "已建立 {{created}} 位，共 {{total}} 位",
+      "initialInstructionNotSent": "首項任務尚未派發",
+      "initialInstructionUnconfirmed": "首項任務是否派發尚未確認",
+      "rosterCandidate": "名單中有同名成員：{{name}}",
+      "retry": "重試",
+      "retryFailed": "重試未建立的成員",
+      "reconcile": "核對名單",
+      "edit": "編輯團隊",
+      "background": "在背景繼續",
+      "done": "完成",
+      "softLimitExceeded": "團隊人數已超過建議上限。",
+      "rosterUnavailable": "暫時無法核對名單。",
+      "noCandidates": "名單中未找到同名成員。",
+      "status": {
+        "pending": "排隊中",
+        "creating": "建立中",
+        "created": "已建立",
+        "not-created": "未建立",
+        "uncertain": "待核實",
+        "not-started": "未開始"
+      },
+      "reason": {
+        "owner-changed": "帳號已切換。",
+        "team-changed": "使用中的團隊已變更。",
+        "device-unavailable": "電腦的存取權限已變更。",
+        "stopped": "建立已停止。",
+        "state-unavailable": "無法確認使用中的團隊或剩餘名額。",
+        "capacity": "已達團隊人數上限。",
+        "first-member-failed": "第一位成員未建立。",
+        "first-member-uncertain": "第一位成員的建立結果待核實。"
+      }
+    },
+    "teamChatCard": {
+      "creating": "正在建立團隊",
+      "finished": "團隊已全部建好",
+      "partial": "團隊建好了一部分",
+      "incomplete": "團隊尚未建立完成",
+      "count": "{{ready}} / {{total}} 就緒",
+      "readyWaiting": "就緒 · 待命",
+      "readyWorking": "就緒 · 已開始工作",
+      "readyQueued": "就緒 · 首項任務已排隊",
+      "failed": "未建成：{{reason}}",
+      "unconfirmed": "待確認：{{reason}}",
+      "notStarted": "未開始：{{reason}}",
+      "branchUnavailable": "分支無法使用",
+      "companionModel": "夥伴自帶模型",
+      "leadMemberUpdates": "Lead 後續會收到成員異動，也能查看完整名單",
+      "viewProgress": "查看進度",
+      "retryFailed": "重試未建成的成員"
+    },
     "teamView": {
       "templates": "通用範本",
       "developmentReview": "開發 + 審查",
@@ -23937,6 +24027,7 @@
       "startsImmediately": "立即開始",
       "companionUnavailable": "夥伴暫時無法使用",
       "invalidMember": "請檢查標示的成員設定。",
+      "permissionConflict": "這位成員的權限會受同批其他成員的選擇影響，請明確選擇權限。",
       "limitsUnavailable": "暫時無法讀取團隊人數上限。",
       "hardLimit": "已達 {{count}} 人上限。",
       "lead": "Lead · {{name}}",
@@ -24237,6 +24328,7 @@
     "toast": {
       "failed": "無法開始審查",
       "remoteUnsupported": "當前版本只支援審查本機任務",
+      "acceptanceUnconfirmed": "尚未確認審閱是否已開始。在目前頁面重試即可查詢這次審閱。",
       "agentDeviceUnsupported": "Agent 在另一臺電腦執行的任務暫不支援審查"
     },
     "externalArtifactConfirm": {
