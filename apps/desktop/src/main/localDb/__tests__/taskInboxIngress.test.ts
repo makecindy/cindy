@@ -19,7 +19,7 @@ const migration = readFileSync(new URL('../../../../drizzle/0178_task_inbox_ingr
 function connect(file: string, initialize = false) {
   const sqlite = new Database(file);
   if (initialize) {
-    sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
     sqlite.exec(migration);
     sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));');
   }
@@ -85,6 +85,7 @@ it('upgrades existing queue snapshots without breaking the deleted-task cleanup 
       UPDATE sessions SET status = 'deleted' WHERE id = 'task';
     `);
     expect(db.prepare("SELECT payload FROM agent_input_queue_snapshots WHERE session_id = 'task'").get()).toBeUndefined();
+    expect(() => db.prepare("INSERT INTO agent_input_queue_snapshots(session_id, payload, updated_at) VALUES ('task', 'secret', 3)").run()).toThrow('Cannot write history to a deleted task');
     expect(db.prepare("SELECT phase, payload FROM agent_input_queue_snapshots WHERE source = 'im:telegram'").get()).toEqual({ phase: 'settled', payload: '[]' });
   } finally { db.close(); }
 });
@@ -197,8 +198,8 @@ describe('persistent task inbox ingress', () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'task-inbox-legacy-'));
     const file = path.join(folder, 'test.sqlite');
     const legacy = new Database(file);
-    legacy.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
-    legacy.exec("INSERT INTO sessions VALUES ('task')");
+    legacy.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
+    legacy.exec("INSERT INTO sessions (id, status) VALUES ('task', 'active')");
     const prior = JSON.stringify([{ clientId: 'old' }, { type: 'orca-report-stop', version: 1 }, { type: 'queue-user-paused', version: 1 }]);
     legacy.prepare("INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES ('task', ?, 1)").run(prior);
     const overwrite = legacy.prepare('INSERT INTO agent_input_queue_snapshots(session_id,payload,updated_at) VALUES (?, ?, 2) ON CONFLICT(session_id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at');

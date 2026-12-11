@@ -48,6 +48,10 @@ BEGIN
     list_message_count = 0, codex_plan_json = NULL, sdk_session_id = NULL WHERE id = NEW.id;
 END;
 --> statement-breakpoint
+CREATE TRIGGER `agent_input_queue_snapshots_reject_deleted_task` BEFORE INSERT ON `agent_input_queue_snapshots`
+WHEN (SELECT status FROM sessions WHERE id = NEW.session_id) = 'deleted'
+BEGIN SELECT RAISE(ABORT, 'Cannot write history to a deleted task'); END;
+--> statement-breakpoint
 CREATE TRIGGER `task_inbox_snapshot_admit_insert` AFTER INSERT ON `agent_input_queue_snapshots`
 WHEN NEW.session_id IS NOT NULL AND EXISTS (
   SELECT 1 FROM agent_input_queue_snapshots WHERE target_session_id = NEW.session_id AND phase = 'claimed'
