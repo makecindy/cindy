@@ -181,6 +181,8 @@ export const CAPACITY_SAME_RESET_DROP_TOLERANCE_PERCENT = 2;
 export const CAPACITY_MIN_FULL_USD = 0.5;
 export const CAPACITY_MAX_FULL_USD = 50_000;
 export const CAPACITY_MAX_FULL_TOKENS = 10_000_000_000_000;
+export const CAPACITY_REFERENCE_DELTA_QUANTILE = 0.75;
+export const CAPACITY_SAMPLE_TRIM_RATIO = 2;
 
 const MINUTE_MS = 60_000;
 
@@ -543,14 +545,62 @@ export function percentileSorted(sortedAscending: readonly number[], p: number):
   return sortedAscending[lo]! * (1 - weight) + sortedAscending[hi]! * weight;
 }
 
+function deltaWeightedQuantile(
+  samples: readonly SubscriptionCapacitySample[],
+  full: (sample: SubscriptionCapacitySample) => number,
+  p: number,
+): number | null {
+  const points = samples
+    .map((sample) => ({ value: full(sample), weight: sample.deltaPercent }))
+    .filter((point) => point.value > 0 && Number.isFinite(point.value) && point.weight > 0)
+    .sort((a, b) => a.value - b.value);
+  const totalWeight = points.reduce((sum, point) => sum + point.weight, 0);
+  if (totalWeight <= 0) return null;
+  let cumulative = 0;
+  for (const point of points) {
+    cumulative += point.weight;
+    if (cumulative >= totalWeight * p) return point.value;
+  }
+  return points[points.length - 1]!.value;
+}
+
+function robustSampleCapacity(
+  samples: readonly SubscriptionCapacitySample[],
+  full: (sample: SubscriptionCapacitySample) => number,
+  part: (sample: SubscriptionCapacitySample) => number,
+): { full: number; kept: SubscriptionCapacitySample[] } | null {
+  const reference = deltaWeightedQuantile(samples, full, CAPACITY_REFERENCE_DELTA_QUANTILE);
+  if (reference === null) return null;
+  const kept = samples.filter((sample) => {
+    const value = full(sample);
+    return value >= reference / CAPACITY_SAMPLE_TRIM_RATIO && value <= reference * CAPACITY_SAMPLE_TRIM_RATIO;
+  });
+  const keptDeltaPercent = kept.reduce((sum, sample) => sum + sample.deltaPercent, 0);
+  const keptAmount = kept.reduce((sum, sample) => sum + part(sample), 0);
+  if (keptDeltaPercent <= 0 || keptAmount <= 0) return null;
+  return { full: keptAmount / (keptDeltaPercent / 100), kept };
+}
+
 export function computeCapacityEstimate(
   record: SubscriptionCapacityPoolRecord,
   options: { remainingPercent?: number | null; nowMs?: number } = {},
 ): SubscriptionCapacityEstimate {
   const nowMs = options.nowMs ?? Date.now();
   const valid = pruneSamples(record.samples, nowMs, record.percentPrecision);
-  const sampleCount = valid.length;
-  const observedDeltaPercent = valid.reduce((sum, sample) => sum + sample.deltaPercent, 0);
+  const pricedSamples = valid.filter((sample) => sample.usd > 0 && sample.fullUsd >= CAPACITY_MIN_FULL_USD);
+  const weightedSamples = valid.filter(
+    (sample) => typeof sample.fullWeightedTokens === 'number' && Number.isFinite(sample.fullWeightedTokens)
+      && sample.fullWeightedTokens > 0 && finitePositive(sample.weightedTokens) > 0,
+  );
+  const usdCapacity = robustSampleCapacity(pricedSamples, (sample) => sample.fullUsd, (sample) => sample.usd);
+  const weightedCapacity = robustSampleCapacity(
+    weightedSamples,
+    (sample) => sample.fullWeightedTokens ?? 0,
+    (sample) => finitePositive(sample.weightedTokens),
+  );
+  const basis = usdCapacity?.kept ?? weightedCapacity?.kept ?? [];
+  const sampleCount = basis.length;
+  const observedDeltaPercent = basis.reduce((sum, sample) => sum + sample.deltaPercent, 0);
   const isReady =
     observedDeltaPercent >= CAPACITY_REQUIRED_DELTA_PERCENT &&
     (sampleCount >= CAPACITY_MIN_SAMPLES_FOR_READY ||
@@ -587,22 +637,15 @@ export function computeCapacityEstimate(
     };
   }
 
-  const pricedSamples = valid.filter((sample) => sample.usd > 0 && sample.fullUsd >= CAPACITY_MIN_FULL_USD);
-  const weightedSamples = valid.filter(
-    (sample) => typeof sample.fullWeightedTokens === 'number' && Number.isFinite(sample.fullWeightedTokens) && sample.fullWeightedTokens > 0,
-  );
-  const sortedFullUsd = pricedSamples.map((sample) => sample.fullUsd).sort((a, b) => a - b);
-  const fullUsd = sortedFullUsd.length > 0 ? percentileSorted(sortedFullUsd, 0.75) : null;
-  const sortedFullWeighted = weightedSamples
-    .map((sample) => sample.fullWeightedTokens!)
-    .sort((a, b) => a - b);
-  const fullWeightedTokens =
-    sortedFullWeighted.length > 0 ? Math.round(percentileSorted(sortedFullWeighted, 0.75)) : null;
+  const fullUsd = usdCapacity?.full ?? null;
+  const fullWeightedTokens = weightedCapacity ? Math.round(weightedCapacity.full) : null;
 
-  const totalPricedUsd = pricedSamples.reduce((sum, sample) => sum + sample.usd, 0);
-  const totalPricedTokens = pricedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
-  const totalWeighted = weightedSamples.reduce((sum, sample) => sum + finitePositive(sample.weightedTokens), 0);
-  const totalWeightedRawTokens = weightedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
+  const keptPricedSamples = usdCapacity?.kept ?? [];
+  const keptWeightedSamples = weightedCapacity?.kept ?? [];
+  const totalPricedUsd = keptPricedSamples.reduce((sum, sample) => sum + sample.usd, 0);
+  const totalPricedTokens = keptPricedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
+  const totalWeighted = keptWeightedSamples.reduce((sum, sample) => sum + finitePositive(sample.weightedTokens), 0);
+  const totalWeightedRawTokens = keptWeightedSamples.reduce((sum, sample) => sum + sample.tokens, 0);
   const totalLocalTokens = valid.reduce((sum, sample) => sum + sample.tokens, 0);
   const totalLocalCacheRead = valid.reduce((sum, sample) => sum + sample.cacheReadTokens, 0);
 
@@ -890,6 +933,7 @@ export interface CapacityWeightMemberInput {
   family?: string | null;
   plan?: string | null;
   quotaGroupKey?: string | null;
+  planGroupKey?: string | null;
   primaryWindowMinutes?: number | null;
   estimate?: SubscriptionCapacityEstimate | null;
   shortEstimate?: SubscriptionCapacityEstimate | null;
@@ -935,45 +979,45 @@ export function normalizeCapacityPlanTier(
 
   if (family === 'claude') {
     if (/\b20x\b|max[_\s-]*20/i.test(plan)) {
-      return { family, tierKey: 'max-20x', multiplier: 20, defaultWeeklyUsd: 1200 };
+      return { family, tierKey: 'max-20x', multiplier: 10, defaultWeeklyUsd: 2000 };
     }
     if (/\b5x\b|max[_\s-]*5/i.test(plan)) {
-      return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 300 };
+      return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 1000 };
     }
     if (/\bmax\b/i.test(plan)) {
-      return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 300 };
+      return { family, tierKey: 'max-5x', multiplier: 5, defaultWeeklyUsd: 1000 };
     }
     if (/\b(team|enterprise)\b/i.test(plan)) {
-      return { family, tierKey: 'team', multiplier: 2, defaultWeeklyUsd: 120 };
+      return { family, tierKey: 'team', multiplier: 2, defaultWeeklyUsd: 400 };
     }
     if (/\bpro\b/i.test(plan)) {
-      return { family, tierKey: 'pro', multiplier: 1, defaultWeeklyUsd: 60 };
+      return { family, tierKey: 'pro', multiplier: 1, defaultWeeklyUsd: 200 };
     }
     return null;
   }
 
   if (family === 'codex') {
     if (/\bpro[\s_-]*max\b/i.test(plan)) {
-      return { family, tierKey: 'pro-max', multiplier: 20, defaultWeeklyUsd: 1200 };
+      return { family, tierKey: 'pro-max', multiplier: 50, defaultWeeklyUsd: 1650 };
     }
     if (/\bpro[\s_-]*lite\b/i.test(plan)) {
-      return { family, tierKey: 'pro-lite', multiplier: 5, defaultWeeklyUsd: 300 };
+      return { family, tierKey: 'pro-lite', multiplier: 10, defaultWeeklyUsd: 330 };
     }
     if (/\bpro\b/i.test(plan)) {
-      return { family, tierKey: 'pro', multiplier: 10, defaultWeeklyUsd: 600 };
+      return { family, tierKey: 'pro', multiplier: 20, defaultWeeklyUsd: 660 };
     }
     if (/\b(team|enterprise|business|edu)\b/i.test(plan)) {
-      return { family, tierKey: 'team', multiplier: 2, defaultWeeklyUsd: 120 };
+      return { family, tierKey: 'team', multiplier: 2, defaultWeeklyUsd: 66 };
     }
     if (/\bplus\b/i.test(plan)) {
-      return { family, tierKey: 'plus', multiplier: 1, defaultWeeklyUsd: 60 };
+      return { family, tierKey: 'plus', multiplier: 1, defaultWeeklyUsd: 33 };
     }
     return null;
   }
 
   if (family === 'plugin' || family.startsWith('plugin:')) {
     if (/\bultra\b/i.test(plan)) {
-      return { family, tierKey: 'ultra', multiplier: 2, defaultWeeklyUsd: 1200 };
+      return { family, tierKey: 'ultra', multiplier: 10, defaultWeeklyUsd: 6000 };
     }
     if (/\bpro\b/i.test(plan)) {
       return { family, tierKey: 'pro', multiplier: 1, defaultWeeklyUsd: 600 };
@@ -983,10 +1027,10 @@ export function normalizeCapacityPlanTier(
 
   if (family === 'zhipu') {
     if (/\bmax\b/i.test(plan)) {
-      return { family, tierKey: 'max', multiplier: 4, defaultWeeklyUsd: 240 };
+      return { family, tierKey: 'max', multiplier: 20, defaultWeeklyUsd: 1200 };
     }
     if (/\bpro\b/i.test(plan)) {
-      return { family, tierKey: 'pro', multiplier: 2, defaultWeeklyUsd: 120 };
+      return { family, tierKey: 'pro', multiplier: 5, defaultWeeklyUsd: 300 };
     }
     if (/\blite\b/i.test(plan)) {
       return { family, tierKey: 'lite', multiplier: 1, defaultWeeklyUsd: 60 };
@@ -1029,6 +1073,14 @@ export function capacityPlanLabel(family: string | null | undefined, account: {
   return labels.find((label): label is string =>
     typeof label === 'string' && normalizeCapacityPlanTier(family, label) !== null,
   )?.trim() ?? null;
+}
+
+export const ANTIGRAVITY_SHARED_POOL_PRIOR_RATIO = 1 / 40;
+
+function planPriorWeeklyUsd(tier: NormalizedCapacityPlanTier, quotaGroupKey: string | null | undefined): number {
+  return tier.family === 'plugin:agy' && quotaGroupKey === capacityGroupPoolKey('Claude & GPT')
+    ? tier.defaultWeeklyUsd * ANTIGRAVITY_SHARED_POOL_PRIOR_RATIO
+    : tier.defaultWeeklyUsd;
 }
 
 function medianPositive(values: readonly number[]): number | null {
@@ -1180,7 +1232,7 @@ export function resolveMemberCapacityWeights(
       return {
         id: row.member.id,
         cohort: row.cohort,
-        weight: row.tier.defaultWeeklyUsd,
+        weight: planPriorWeeklyUsd(row.tier, row.member.quotaGroupKey ?? row.member.planGroupKey),
         source: 'plan-prior' as CapacityWeightSource,
         fullUsd: null,
         fullTokens: null,
