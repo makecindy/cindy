@@ -1165,7 +1165,12 @@ export async function updateMessageContent(
   clientId: string,
   content: unknown,
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
-  finalSnapshot?: { isCurrent: () => boolean },
+  finalSnapshot?: {
+    isCurrent: () => boolean;
+    assertCommit?: () => void;
+    role?: MessageRole;
+    remoteReadCursor?: Parameters<typeof writeMessageContentRow>[6];
+  },
 ): Promise<Message | null> {
   const ownerScope = captureOwnerBroadcastScope();
   const dbClient = getDbClient();
@@ -1173,13 +1178,14 @@ export async function updateMessageContent(
   const isCurrent = () => isOwnerBroadcastScopeCurrent(ownerScope) && finalSnapshot?.isCurrent() !== false;
   const [original] = finalSnapshot
     ? await db.select().from(messages).where(and(eq(messages.sessionId, sessionId),
-      eq(messages.clientId, clientId), eq(messages.role, 'assistant'), isNull(messages.rewindAt))).limit(1)
+      eq(messages.clientId, clientId), eq(messages.role, finalSnapshot.role ?? 'assistant'), isNull(messages.rewindAt))).limit(1)
     : [];
   if (finalSnapshot && (!original || !isCurrent())) return null;
   invalidateSessionGetFlight(sessionId);
   let updated: Awaited<ReturnType<typeof writeMessageContentRow>>;
   try {
-    updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer);
+    updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer,
+      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor);
   } finally {
     invalidateSessionGetFlight(sessionId);
   }
@@ -1203,7 +1209,7 @@ export async function updateMessageContent(
     }));
     await maybeBroadcastSessionListPreview(sessionId, row, ownerScope, finalSnapshot?.isCurrent);
   }
-  if (original) await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
+  if (original?.role === 'assistant') await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
   else if (row && (row.role === 'user' || row.role === 'assistant')) {
     await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
   } else if (row && row.role === 'tool_result' && isCurrent()) {
