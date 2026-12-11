@@ -13,11 +13,13 @@ import { GHOSTS_IPC } from './hostIpcEntries/ghosts.js';
 import { GIT_GITHUB_IPC } from './hostIpcEntries/gitGithub.js';
 import { GIT_REVIEW_IPC } from './hostIpcEntries/gitReview.js';
 import { GIT_WORKTREE_IPC, WORKTREE_LIFECYCLE_IPC } from './hostIpcEntries/gitWorktree.js';
+import { GROUP_MESSAGE_EDIT_IPC } from './hostIpcEntries/groupMessageEdit.js';
 import { IM_BINDINGS_IPC } from './hostIpcEntries/imBindings.js';
 import { LEARN_IPC } from './hostIpcEntries/learn.js';
 import { LOCAL_DB_RECORDS_IPC } from './hostIpcEntries/localDbRecords.js';
 import { MAKER_AGENT_BINARIES_IPC } from './hostIpcEntries/makerAgentBinaries.js';
 import { MAKER_AGENT_RESOURCE_SETTINGS_IPC } from './hostIpcEntries/makerAgentResourceSettings.js';
+import { MAKER_AT_CONTEXT_IPC } from './hostIpcEntries/makerAtContext.js';
 import { MAKER_AUXILIARY_MODELS_IPC } from './hostIpcEntries/makerAuxiliaryModels.js';
 import { MAKER_BACKGROUND_TASK_CONTROL_IPC } from './hostIpcEntries/makerBackgroundTaskControl.js';
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
@@ -55,6 +57,8 @@ import { MAKER_TITLE_PROMPT_IPC } from './hostIpcEntries/makerTitlePrompt.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
 import { MEDIA_PLAN_IPC } from './hostIpcEntries/mediaPlan.js';
+import { MODEL_ACCESS_BYOK_IPC } from './hostIpcEntries/modelAccessByok.js';
+import { ORCA_MEMBERS_IPC } from './hostIpcEntries/orcaMembers.js';
 import { ORCA_WORKER_INDEX_IPC } from './hostIpcEntries/orcaWorkerIndex.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
@@ -83,6 +87,7 @@ export type HostIpcAccess = 'read' | 'write';
 export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
+  readonly pickedProject?: { path: string; canonical: string; ancestors: string[] };
   readonly nativeHostInstance?: string;
   readonly focus?: HostIpcFocusRequest;
   readonly assertCallerAuthorized?: () => void;
@@ -223,11 +228,13 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'git-github': GIT_GITHUB_IPC,
   'git-review': GIT_REVIEW_IPC,
   'git-worktree': GIT_WORKTREE_IPC,
+  'group-message-edit': GROUP_MESSAGE_EDIT_IPC,
   'im-bindings': IM_BINDINGS_IPC,
   'learn': LEARN_IPC,
   'local-db-records': LOCAL_DB_RECORDS_IPC,
   'maker-agent-binaries': MAKER_AGENT_BINARIES_IPC,
   'maker-agent-resource-settings': MAKER_AGENT_RESOURCE_SETTINGS_IPC,
+  'maker-at-context': MAKER_AT_CONTEXT_IPC,
   'maker-auxiliary-models': MAKER_AUXILIARY_MODELS_IPC,
   'maker-background-task-control': MAKER_BACKGROUND_TASK_CONTROL_IPC,
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
@@ -265,6 +272,8 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-usage': MAKER_USAGE_IPC,
   'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
   'media-plan': MEDIA_PLAN_IPC,
+  'model-access-byok': MODEL_ACCESS_BYOK_IPC,
+  'orca-members': ORCA_MEMBERS_IPC,
   'orca-worker-index': ORCA_WORKER_INDEX_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,

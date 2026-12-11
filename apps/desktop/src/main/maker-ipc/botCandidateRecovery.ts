@@ -6,6 +6,7 @@ import {
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
   TLS_CERTIFICATE_ERROR_REASON,
+  UPSTREAM_SERVER_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
 import {
   isAcceptedTurnContinuationOnlyReason,
@@ -88,7 +89,7 @@ export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorS
 export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-startup-admission';
 
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
-  'pi-gateway-drop', 'upstream-overload', 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
+  'pi-gateway-drop', 'upstream-overload', UPSTREAM_SERVER_ERROR_REASON, 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
   'acp-agent-exited', 'acp-auth-required',
   TLS_CERTIFICATE_ERROR_REASON,
   'provider-rejected-before-dispatch',
@@ -267,6 +268,7 @@ export interface ModelGroupRecovery {
   manual?: true;
   manualOffer?: ModelGroupSwitchOffer;
   providerGroupExhausted?: true;
+  providerGroupMemberBlocked?: true;
   locationUnavailable?: true;
   botOnly?: true;
   retryClientId?: string;
@@ -288,7 +290,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';
   if (scope === 'overload' || (scope === 'transient' &&
     (signals.codexErrorInfo === 'rateLimitExceeded' ||
-      ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error'].includes(reason) ||
+      ['upstream-overload', 'acp-overloaded', 'provider_rate_limit', 'provider_server_error', UPSTREAM_SERVER_ERROR_REASON].includes(reason) ||
       [429, 500, 502, 503, 504, 529].includes(signals.errorStatus ?? leadingHttpStatus(text) ?? 0) ||
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
   const agentCode = parseAgentErrorCode(text)?.code;

@@ -38,6 +38,8 @@ before(async () => {
     'review-pdf-worker': path.resolve(import.meta.dirname, '../../test-support/review/pdf-worker.ts'),
     'review-pdf-supervisor': path.join(import.meta.dirname, 'pdf-supervisor.ts'),
   }, ...supervisorOptions(), outdir: sessionDir, outExtension: { '.js': '.mjs' }, bundle: true, format: 'esm', platform: 'node', target: 'node22' });
+  await build({ entryPoints: [path.resolve(import.meta.dirname, '../../test-support/review/pdf-parent.ts')],
+    outfile: path.join(sessionDir, 'pdf-parent.mjs'), ...supervisorOptions(), bundle: true, format: 'esm', platform: 'node', target: 'node22' });
 });
 
 after(async () => {
@@ -47,8 +49,8 @@ after(async () => {
   if (sessionDir) await rm(sessionDir, { recursive: true, force: true });
 });
 
-async function observation(mode: string) {
-  const deadline = performance.now() + 3500;
+async function observation(mode: string, timeoutMs = 3500) {
+  const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
     try {
       return JSON.parse(await readFile(path.join(jobs, mode + '.json'), 'utf8')) as
@@ -156,12 +158,20 @@ test('a blocked PDF worker is reaped when its Host is killed', async () => {
       '};',
       'syncOrphan();',
     ].join('\n') } });
-  const parent = fork(new URL('../../test-support/review/pdf-parent.ts', import.meta.url), [entry], {
-    stdio: ['ignore', 'ignore', 'ignore', 'ipc'], execArgv: ['--import', import.meta.resolve('tsx')],
+  const parent = fork(path.join(sessionDir, 'pdf-parent.mjs'), [entry], {
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'], execArgv: [],
   });
   const closed = once(parent, 'close');
+  let stderr = '';
+  parent.stderr!.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-4000); });
+  const exitedBeforeObservation = closed.then(([code, signal]) => {
+    throw new Error(`PDF fixture parent exited before worker readiness (${code ?? signal}): ${stderr}`);
+  });
+  void exitedBeforeObservation.catch(() => {});
   try {
-    const seen = await observation('orphan');
+    const [ready] = await Promise.race([once(parent, 'message', { signal: AbortSignal.timeout(10_000) }), exitedBeforeObservation]);
+    assert.deepEqual(ready, { ready: true });
+    const seen = await Promise.race([observation('orphan', limits.timeoutMs), exitedBeforeObservation]);
     parent.kill('SIGKILL');
     await closed;
     await eventually(async () => (await workspaceMissing(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),
@@ -193,6 +203,60 @@ test('failed initial RSS lookup returns no worker bytes and leaves the slot reus
         /memory is unavailable/);
       await assert.rejects(access(path.join(jobs, 'no-rss.json')), { code: 'ENOENT' });
       assert.deepEqual((await readdir(jobs)).filter(name => name.startsWith('job-') && !name.endsWith('-unknown')), []);
+    }
+  } finally { await pool.dispose(); }
+});
+
+test('macOS RSS sampling preserves worker exit and rejects unusable live samples', { skip: process.platform !== 'darwin' }, async () => {
+  const entry = path.join(sessionDir, 'sample-supervisor.mjs');
+  const fixture = path.join(sessionDir, 'ps-sample');
+  await build({ entryPoints: [path.join(import.meta.dirname, 'pdf-supervisor.ts')], outfile: entry,
+    bundle: true, format: 'esm', platform: 'node', banner: { js: `
+      import cp from 'node:child_process';
+      import { readFileSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { promisify as wrap } from 'node:util';
+      const realExec = wrap(cp.execFile);
+      cp.execFile = Object.assign(cp.execFile.bind(cp), { [wrap.custom]: async (file, args, options) => {
+        if (file !== '/bin/ps' || !args.at(-1).includes('rss=')) return realExec(file, args, options);
+        const row = readFileSync(${JSON.stringify(fixture)}, 'utf8');
+        if (row === 'EACCES') throw Object.assign(new Error(row), { code: row });
+        if (row === 'reaped') {
+          const pid = Number(args[1]);
+          const { promise, reject } = Promise.withResolvers();
+          const emit = cp.ChildProcess.prototype.emit;
+          cp.ChildProcess.prototype.emit = function(event, ...values) {
+            if (this.pid === pid && event === 'exit') reject(new Error('ps: process gone'));
+            if (this.pid === pid && event === 'close') {
+              setImmediate(() => emit.call(this, event, ...values));
+              return true;
+            }
+            return emit.call(this, event, ...values);
+          };
+          process.kill(pid, 'SIGKILL');
+          return promise;
+        }
+        if (row.startsWith('Z')) setImmediate(() => process.kill(Number(args[1]), 'SIGKILL'));
+        return { stdout: args.at(-1) === 'rss=' ? row.split(/\\s+/).at(-1) : row };
+      } });
+      syncBuiltinESMExports();
+    ` } });
+  const pool = createHostReviewPdf(pathToFileURL(entry));
+  const run = pool.extractor(new AbortController().signal);
+  try {
+    for (const [row, error] of [
+      ['Z 0', /PDF worker exited/], ['Z+ 0', /PDF worker exited/],
+      ['S 0', /memory limit or invalid reading/], ['R 262145', /memory limit or invalid reading/],
+      ['D 262145', /memory limit or invalid reading/],
+      ['S', /memory limit or invalid reading/], ['? 64', /memory limit or invalid reading/],
+      ['EACCES', /memory is unavailable/], ['reaped', /PDF worker exited/],
+    ] as const) {
+      await writeFile(fixture, row);
+      await assert.rejects(run(async () => Buffer.from('ok'), 500, limits), error, row);
+    }
+    for (const row of ['S+ 262144', 'D 262144', 'D+ 262144', 'DN 262144']) {
+      await writeFile(fixture, row);
+      assert.deepEqual((await run(async () => Buffer.from('ok'), 500, limits)).sections, ['ok'], row);
     }
   } finally { await pool.dispose(); }
 });

@@ -16,6 +16,7 @@ import {
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
   GHOST_NETWORK_MAX_SECRETS,
+  GHOST_SUBSCRIBE_TOPICS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
@@ -161,7 +162,7 @@ describe('Ghost manifest contract', () => {
         harnesses: [
           { ...harness, id: 'grok', hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] } },
           { ...harness, id: 'future-only', hostModelRouting: { protocols: ['future-proto-v9'] } },
-          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses'] } },
+          { ...harness, id: 'hybrid', standaloneProvider: true, hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'] } },
         ],
       }));
       expect(valid.ok).toBe(true);
@@ -171,7 +172,10 @@ describe('Ghost manifest contract', () => {
           providers: ['xai'],
         });
         expect(valid.manifest.harnesses?.[1]).not.toHaveProperty('hostModelRouting');
-        expect(valid.manifest.harnesses?.[2]).toMatchObject({ standaloneProvider: true });
+        expect(valid.manifest.harnesses?.[2]).toMatchObject({
+          standaloneProvider: true,
+          hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'] },
+        });
       }
       expect(validateGhostManifest(v3({
         harnesses: [{ ...harness, id: 'bad-empty', hostModelRouting: { protocols: [] } }],
@@ -247,7 +251,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['byok', 'xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai', 'future-proto-v9'], providers: ['byok', 'xai'] },
           },
           {
             id: 'offline',
@@ -269,7 +273,7 @@ describe('Ghost manifest contract', () => {
             available: true,
             remoteWorkspace: true,
             guestWorkspace: true,
-            hostModelRouting: { protocols: ['openai-responses'], providers: ['byok', 'xai'] },
+            hostModelRouting: { protocols: ['openai-responses', 'google-generative-ai'], providers: ['byok', 'xai'] },
           },
           { id: 'offline', available: false },
           { id: 'future-only', available: true },
@@ -2487,6 +2491,14 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
+  it('recognizes the optional composer snapshot subscription on a v3 manifest', () => {
+    const subscribe = { topics: ['turn', 'composer-state'] };
+    const host = { capabilities: ['draft', 'context'] };
+    expect(GHOST_SUBSCRIBE_TOPICS).toContain('composer-state');
+    expect(validateGhostManifest({ ...base, subscribe, mcpApps: { ...base.mcpApps, host } }))
+      .toMatchObject({ ok: true, manifest: { subscribe, mcpApps: { host } } });
+  });
+
   it('validates a page asset directory without hiding other approval changes', () => {
     const page = base.mcpApps.ui.resources[0];
     const manifest = (assetRoot: string, connectDomains = page.csp.connectDomains) => ({
@@ -2688,6 +2700,13 @@ describe('interactive page declarations', () => {
     const popup = { ...host, contributions: [{ ...entry, presentation: 'popover' as const }] };
     expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host: popup } }).ok).toBe(true);
     expect(hostUiApprovalSubjects(popup)).not.toEqual(hostUiApprovalSubjects(host));
+    const trailing = { ...popup, contributions: [
+      { ...popup.contributions[0], position: 'statusbar.trailing' },
+      { id: 'status', title: 'Ready', position: 'statusbar.trailing', kind: 'status' as const },
+    ] };
+    const raw = { ...base, mcpApps: { ...base.mcpApps, host: trailing } };
+    expect(validateGhostManifest(raw)).toMatchObject({ ok: true, manifest: { mcpApps: { host: trailing } } });
+    expect(hostUiApprovalSubjects(trailing)).toContainEqual(expect.objectContaining({ key: 'contribution:status' }));
     for (const position of ['message.menu', 'message.body', 'tool.body'])
       expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
         host: { ...popup, contributions: [{ ...popup.contributions[0], position }] },

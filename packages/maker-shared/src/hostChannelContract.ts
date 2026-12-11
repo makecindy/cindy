@@ -3,9 +3,9 @@ export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
 function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknown } {
-  return opts && typeof opts === 'object' && Object.hasOwn(opts, 'expectedTailRecoveryId')
-    ? { expectedTailRecoveryId: (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId }
-    : {};
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return {};
+  const expectedTailRecoveryId = (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId;
+  return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
 }
 
 export interface HostChannelDef {

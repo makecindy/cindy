@@ -942,19 +942,16 @@ export class Scheduler extends EventEmitter {
     const pendingScheduleIds = new Set([...this.inflightAttempts.values()].map((attempt) => attempt.scheduleId));
     for (const sch of due) {
       if (pendingScheduleIds.has(sch.id)) continue;
-      if (this.usesPrecheckPool(sch)) {
-        if (remainingPrecheckSlots > 0) {
-          remainingPrecheckSlots -= 1;
-          toFire.push(sch);
-        } else {
-          gatedSchedules.push(sch);
-        }
-      } else if (remainingExecSlots > 0) {
-        remainingExecSlots -= 1;
-        toFire.push(sch);
-      } else {
+      const precheck = this.usesPrecheckPool(sch);
+      if ((precheck ? remainingPrecheckSlots : remainingExecSlots) <= 0) {
         gatedSchedules.push(sch);
+        continue;
       }
+      const plannedFireAt = sch.nextFireAt!;
+      if (this.canTick?.({ scheduleId: sch.id, plannedFireAt, lateMs: Math.max(0, this.clock.now() - plannedFireAt) }) === false) continue;
+      if (precheck) remainingPrecheckSlots -= 1;
+      else remainingExecSlots -= 1;
+      toFire.push(sch);
     }
     const gated = gatedSchedules.length;
     for (const sch of toFire) {
@@ -1354,14 +1351,6 @@ export class Scheduler extends EventEmitter {
 
   private async fireOne(schedule: Schedule, tickHandle: ReturnType<typeof setInterval> | null): Promise<void> {
     if (this.tickHandle !== tickHandle) return;
-    if (this.canTick) {
-      const plannedFireAt = schedule.nextFireAt;
-      if (this.canTick(plannedFireAt === undefined ? undefined : {
-        scheduleId: schedule.id,
-        plannedFireAt,
-        lateMs: Math.max(0, this.clock.now() - plannedFireAt),
-      }) === false) return;
-    }
     const runId = this.generateId();
     const now = this.clock.now();
     this.beginInflightAttempt({
@@ -1566,6 +1555,7 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
       }
@@ -2250,6 +2240,7 @@ export class Scheduler extends EventEmitter {
       deferRetryMs = result.deferRetryMs;
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
+      if (result.preRunCheckSucceeded) preRunCheckSucceeded = true;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
       }
       }

@@ -62,7 +62,47 @@
     },
     "urlPlaceholder": "GitHub PR or GitLab MR URL",
     "moveUp": "Move up",
-    "strip": "PRs linked to this session"
+    "strip": "PRs linked to this session",
+    "capsule": {
+      "short": {
+        "failed": "Checks failed",
+        "conflict": "Has conflicts",
+        "pending": "Checks running",
+        "passed": "Checks passed",
+        "open": "Open",
+        "draft": "Draft",
+        "unavailable": "Status unavailable",
+        "merged": "Merged",
+        "closed": "Closed"
+      },
+      "pendingProgress": "Checks {{completed}}/{{total}}",
+      "all": {
+        "failed": "All checks failed",
+        "conflict": "All have conflicts",
+        "pending": "Checks running",
+        "passed": "All checks passed",
+        "open": "All open",
+        "draft": "All drafts",
+        "unavailable": "Status not loaded yet",
+        "merged": "All merged",
+        "closed": "All closed"
+      },
+      "count": {
+        "failed": "{{count}} failing",
+        "conflict": "{{count}} with conflicts",
+        "pending": "{{count}} checking",
+        "passed": "{{count}} passed",
+        "open": "{{count}} open",
+        "draft": "{{count}} drafts",
+        "unavailable": "{{count}} unavailable",
+        "merged": "{{count}} merged",
+        "closed": "{{count}} closed"
+      },
+      "accessibilityLabel_one": "{{count}} PR, {{summary}}",
+      "accessibilityLabel_other": "{{count}} PRs, {{summary}}",
+      "expandHint": "Expands PR cards",
+      "collapse": "Collapse PR cards"
+    }
   },
   "paneResize": {
     "label": "Column width",
@@ -564,6 +604,9 @@
     "removeRecentDirConfirm": "Remove “{{name}}” from this computer’s recent folders list? Existing sessions and files on disk will not be deleted.",
     "removeRecentDirAction": "Remove",
     "removeRecentDirFailed": "Failed to remove recent folder",
+    "projectListIncomplete": "The project list may be incomplete",
+    "projectListRetry": "Retry",
+    "projectListRetryLabel": "Reload project list",
     "recentDirRemoved": "Removed from recent folders"
   },
   "menu": {
@@ -782,6 +825,7 @@
     "legacyPlanRecovery": "This computer cannot restore saved messages in Plan mode. Turn off Plan mode or update Cindy on the computer, then retry.",
     "creationRecoveryRequired": "Retry creating this session before deleting its first message. That message keeps the recovery details for your later messages.",
     "confirmationRequired": "This computer cannot confirm whether the message was received. Check its history or update Cindy before retrying.",
+    "maintenanceRetry": "The Cindy background service is preparing for maintenance. Your draft is saved. Try again later.",
     "profileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",
     "taskInactive": "This session cannot receive messages right now.",
     "inputNotSupported": "This computer does not support sending this type of message to the session.",
