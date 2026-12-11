@@ -26,6 +26,7 @@ import {
   HOOK_FEATURE_SESSION_PICKER,
   HOOK_FEATURE_SESSION_NEW,
   HOOK_FEATURE_SESSION_RESULT,
+  HOOK_FEATURE_SLACK_SEND_APPROVAL,
   HOOK_FEATURE_SLACK_TOOLS,
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
@@ -329,6 +330,27 @@ describe('hook-control runtime capability gate', () => {
 
     expect(createTransport).not.toHaveBeenCalled();
     manager.dispose();
+  });
+
+  it('publishes Slack socket transitions when only startup availability changes', () => {
+    let available = true;
+    const notifyStatus = vi.fn();
+    const createTransport = vi.fn((_opts: HookTransportOpts) => ({ send: () => true, dispose: vi.fn() }));
+    const manager = makeManager(memoryStore({ url: 'wss://hook.example', enabled: true }), {
+      isAvailable: () => available, createTransport, notifyStatus,
+    });
+    cleanups.push(() => manager.dispose());
+    manager.sync();
+    const opts = createTransport.mock.calls[0]![0];
+    opts.onStatus('connected', null);
+    notifyStatus.mockClear();
+
+    available = false;
+    opts.onStatus('error', 'relay disconnected');
+    expect(notifyStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    opts.onStatus('connected', null);
+    expect(notifyStatus).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'connected' }));
+    expect(createTransport).toHaveBeenCalledOnce();
   });
 
   it('cold-start activation connects an enabled Hook after the owner DB becomes ready', () => {
@@ -2129,6 +2151,7 @@ describe('Telegram provider capability, binding and prefs', () => {
     expect(telegramHello.payload.features).toContain(HOOK_FEATURE_SESSION_RESULT);
     expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_MULTI_TEAM);
     expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_IM_QUESTIONS);
+    expect(telegramHello.payload.features).not.toContain(HOOK_FEATURE_SLACK_SEND_APPROVAL);
     telegram.sock.send(
       serializeHookMessage(
         makeWelcome({ serverName: 'telegram-server', features: TELEGRAM_FEATURES }),
@@ -2147,6 +2170,7 @@ describe('Telegram provider capability, binding and prefs', () => {
     if (slackHello.type !== 'hello') throw new Error('unreachable');
     expect(slackHello.payload.features).toContain(HOOK_FEATURE_MULTI_TEAM);
     expect(slackHello.payload.features).toContain(HOOK_FEATURE_SESSION_RESULT);
+    expect(slackHello.payload.features).toContain(HOOK_FEATURE_SLACK_SEND_APPROVAL);
     expect(slackHello.payload.features).not.toContain(HOOK_FEATURE_PROVIDER_BIND);
     slack.sock.send(
       serializeHookMessage(makeWelcome({ serverName: 'slack-server', features: [] })),
@@ -3926,6 +3950,67 @@ function discordLaneHarness(
 }
 
 describe('官方 Discord provider lane', () => {
+  it.each(['connecting', 'error', 'standby'] as const)('失租后的 %s 只清理连接，不推进绑定', (status) => {
+    let admitted = true;
+    const dispatcher = stubDispatcher();
+    const notifyStatus = vi.fn();
+    const { manager, transports, sent } = discordLaneHarness({
+      dispatcher, notifyStatus, explicitDiscordBinding: true, hasRuntimeAdmission: () => admitted,
+    }, { discordEnabled: true });
+    manager.sync();
+    const opts = transports[0]!;
+    opts.onWelcome?.({ serverName: 'discord-hook', features: DISCORD_FEATURES });
+    opts.onStatus('connected', null);
+    opts.onMessage(makeProviderBindState(DISCORD_PENDING), () => true);
+    const before = manager.snapshot().discord.binding;
+    expect(before?.state).toBe('pending');
+    vi.mocked(dispatcher.onDisconnected).mockClear();
+    notifyStatus.mockClear();
+    const sentBefore = sent.length;
+
+    admitted = false;
+    opts.onStatus(status, null);
+    opts.onStatus('connected', null);
+
+    expect(manager.snapshot().discord.status).not.toBe('connected');
+    expect(manager.snapshot().discord.binding).toEqual(before);
+    expect(notifyStatus).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      discord: expect.objectContaining({ status, binding: before }),
+    }));
+    expect(dispatcher.onDisconnected).toHaveBeenCalledOnce();
+    expect(dispatcher.onConnected).toHaveBeenCalledOnce();
+    expect(sent).toHaveLength(sentBefore);
+  });
+
+  it.each(['pending', 'awaiting_confirmation'] as const)('官方 Discord 绑定 %s 在租约恢复后继续处理过期', (state) => {
+    vi.useFakeTimers();
+    try {
+      let admitted = true;
+      const { manager, transports } = discordLaneHarness({
+        explicitDiscordBinding: true, hasRuntimeAdmission: () => admitted,
+      }, { discordEnabled: true });
+      manager.sync();
+      const opts = transports[0]!;
+      opts.onWelcome?.({ serverName: 'discord-hook', features: DISCORD_FEATURES });
+      opts.onStatus('connected', null);
+      opts.onMessage(makeProviderBindState({ ...DISCORD_PENDING, state, expiresAt: Date.now() + 100 }), () => true);
+      expect(manager.snapshot().discord.binding?.state).toBe(state);
+
+      admitted = false;
+      vi.advanceTimersByTime(100);
+
+      expect(manager.snapshot().discord.binding).toMatchObject({ state, connectUrl: DISCORD_CONNECT_URL });
+
+      admitted = true;
+      vi.runOnlyPendingTimers();
+      expect(manager.snapshot().discord.binding).toMatchObject({
+        state: 'expired', connectUrl: null, bindCode: null, expiresAt: null,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hello 只声明三项基础能力; 服务端未宣告 provider:discord 时显示不可用并拒收派发', () => {
     const dispatcher = stubDispatcher();
     const { manager, transports } = discordLaneHarness({ dispatcher }, { discordEnabled: true });
@@ -4338,6 +4423,7 @@ describe('refreshHello(工作目录变更在线重报, 不重建连接)', () => 
     const second = server.frames.filter((f) => f.type === 'hello').at(-1);
     if (second?.type !== 'hello') throw new Error('unreachable');
     expect([...second.payload.workspaces].sort()).toEqual(['blog', 'chat', 'xdmaker']);
+    expect(second.payload.features).toContain(HOOK_FEATURE_SLACK_SEND_APPROVAL);
     expect(closed).toBe(false);
     expect(manager.snapshot().status).toBe('connected');
   });
@@ -4508,6 +4594,26 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     receive(makeBindUpdate({ state: 'denied', slackUserId: null, slackUserName: null, message: null }));
     expect(manager.snapshot().enabled).toBe(true);
     expect(frames.some((frame) => frame.type === 'bind.start')).toBe(false);
+  });
+
+  it('does not remove a displaced Slack binding when admission lapses during the remote revocation', async () => {
+    const { manager, store, frames, receive } = communicationsHarness();
+    receive(makeBindState({ bindings: [], communications: [{ ...row, enabled: true }] }));
+    const before = store.get().bindingsCache;
+    expect(before).toEqual([row]);
+    expect(manager.snapshot().bindings).toEqual([expect.objectContaining({ teamId: 'T1', displaced: true })]);
+    let admitted = true;
+    const revoked = manager.revokeTeam('T1', () => {
+      if (!admitted) throw new Error('Writer admission lost');
+    });
+    const request = frames.at(-1)!;
+    expect(request).toMatchObject({ type: 'tool.request', payload: { tool: 'communications.remove', teamId: 'T1' } });
+    if (request.type !== 'tool.request') throw new Error('unreachable');
+    admitted = false;
+    receive(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }));
+    await expect(revoked).rejects.toThrow('Writer admission lost');
+    expect(store.get().bindingsCache).toEqual(before);
+    expect(manager.snapshot().bindings).toEqual([expect.objectContaining({ teamId: 'T1', displaced: true })]);
   });
 
   it('同 workspace 的异常跨身份快照不得把 U2 通讯权限授予 U1 Bot 卡片', () => {

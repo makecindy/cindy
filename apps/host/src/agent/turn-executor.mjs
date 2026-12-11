@@ -61,7 +61,7 @@ import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInter
 import { uiText } from '../../../desktop/src/main/uiText.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { isGatewayProxyTokenRecoveryErrorEventForProvider } from '../../../desktop/src/main/maker-ipc/gatewayProxyTokenRecovery.ts';
-import { contextSnapshotForStatus, isContextCompactionSnapshot } from '../../../desktop/src/main/maker-ipc/sessionContextSnapshot.ts';
+import { contextSnapshotForEvent } from '../../../desktop/src/main/maker-ipc/sessionContextSnapshot.ts';
 import { recordHostContextSnapshot } from './context-usage.ts';
 import { readTerminalTurnErrorSignals } from '../../../desktop/src/main/maker-ipc/terminalTurnErrorSignals.ts';
 import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnStarted, settleAutoResumeAttemptOnDone,
@@ -294,12 +294,16 @@ export function createTurnExecutor(deps) {
     }
   }
 
-  function startGitBaseline(sessionId, signal, prepareSnapshot) {
+  function startGitBaseline(sessionId, signal, prepareSnapshot, options) {
     const turn = turns.get(sessionId);
     const snapshot = deps.getGitSnapshot?.();
     if (!turn || !snapshot) return;
     turn.gitBaseline = { aborted: false, ended: false };
-    return prepareSnapshot ? prepareSnapshot(snapshot) : snapshot.onTurnStart(sessionId, signal);
+    return prepareSnapshot
+      ? prepareSnapshot(snapshot)
+      : options
+        ? snapshot.onTurnStart(sessionId, signal, options)
+        : snapshot.onTurnStart(sessionId, signal);
   }
 
   async function refreshListPreview(sessionId) {
@@ -703,9 +707,7 @@ export function createTurnExecutor(deps) {
       }
       let turn = turns.get(sessionId);
       if (!turn || turn.session !== session || !deps.isCurrent()) return;
-      const contextSnapshot = event.type === 'status' && event.data
-        ? contextSnapshotForStatus(isContextCompactionSnapshot(session, event, event.data), event.data)
-        : null;
+      const contextSnapshot = contextSnapshotForEvent(session, event);
       const recordContextSnapshot = () => {
         if (contextSnapshot) void recordHostContextSnapshot(sessionId, contextSnapshot.contextTokens, contextSnapshot.contextWindow);
       };
@@ -760,7 +762,7 @@ export function createTurnExecutor(deps) {
           }
         }
         if (turn.terminal) {
-          recordContextSnapshot();
+          if (event.type === 'status') recordContextSnapshot();
           if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) settleGitBaseline(sessionId, turn, 'end');
           else if (isTerminalTurnErrorEvent(event)) settleGitBaseline(sessionId, turn, 'abort');
           recordTurnUsage(session, event, history, undefined);
@@ -890,9 +892,10 @@ export function createTurnExecutor(deps) {
           if (settled.silenced && settled.quietArchive && settled.turnToken) {
             const quietArchive = settled.quietArchive;
             const turnToken = settled.turnToken;
+            const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
             void turn.settlement.then(() => {
               if (!deps.isCurrent()) return;
-              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken);
+              deps.onQuietSilentTurnArchive?.(sessionId, quietArchive, turnToken, excludeRunId);
             }, () => {
               deps.onSilentTurnSettled?.(sessionId, turnToken);
             });
@@ -1550,7 +1553,16 @@ export function createTurnExecutor(deps) {
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
-    closeRuntime: id => closeRuntime(id),
+    closeRuntime(id, expected) {
+      if (expected === undefined) return closeRuntime(id);
+      const maker = deps.getMaker();
+      if (maker.getSession(id) !== expected) return Promise.resolve('replaced');
+      const closing = maker.closeSessionIfCurrent(expected, 'runtime-refresh', { onlyIfIdle: true });
+      const live = maker.getSession(id);
+      if (expected.hasStartedClosing?.() && (!live || live === expected)) releaseRuntimeBinding(id);
+      return closing;
+    },
+    sessionBinding: id => bindings.get(id),
     async archiveWorkerRuntime(id, origin, assertAuthority) {
       const turn = turns.get(id);
       deps.interactions?.cancelHostWaits?.(id);
@@ -1570,7 +1582,12 @@ export function createTurnExecutor(deps) {
         turn.changeSetAnchorClientId = item.clientId;
       }
       turn.check();
-      await startGitBaseline(id, signal, prepareSnapshot);
+      await startGitBaseline(
+        id,
+        signal,
+        prepareSnapshot,
+        typeof item?.clientId === 'string' && item.clientId.length > 0 ? { anchor: item.clientId } : undefined,
+      );
     },
     onUndispatchedUserTurn(id) {
       const turn = turns.get(id);
@@ -1725,7 +1742,7 @@ export function createTurnExecutor(deps) {
         throw error;
       }
     },
-    async restoreSession(id, options, assertCurrent) {
+    async restoreSession(id, options, assertCurrent, observer = undefined) {
       deps.assertCurrent(); await assertCurrent();
       const stored = await readExecutionSession(id);
       assertHostTaskExecutionSupported(options, stored);
@@ -1740,7 +1757,7 @@ export function createTurnExecutor(deps) {
         deps.assertCurrent();
         const settling = assertCurrent();
         await settling;
-        session = await maker.createSession({ ...start });
+        session = await maker.createSession({ ...start }, undefined, observer);
         await persistStartedSessionProvider(session, start, settling ? deps.assertCurrent : assertCurrent, runtimeOverride,
           settling ? assertCurrent : undefined);
         rememberLiveSessionSettings(session, start);
@@ -1757,7 +1774,9 @@ export function createTurnExecutor(deps) {
         });
       }
       deps.assertCurrent(); await assertCurrent();
+      observer?.beforeListen(session);
       listen(id, session);
+      observer?.afterListen();
       return session;
     },
     behindDurableWrites,

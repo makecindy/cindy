@@ -8928,6 +8928,35 @@ describe('CodexAgent MCP thread context hooks', () => {
     }
   });
 
+  it('checks the reset lease after utility host preparation and immediately before transport dispatch', async () => {
+    const started = deferred<void>();
+    const resume = deferred<void>();
+    const agent = new CodexAgent(createDeps({}, { prepareCodexExtraSpawnConfig: async () => {
+      started.resolve();
+      await resume.promise;
+      return { extraArgs: [], extraEnv: {} };
+    } }));
+    let current = true;
+    const check = () => { if (!current) throw new Error('reset retired'); };
+    const sent = () => createdTransports.flatMap(t => t.lines).filter(line => JSON.parse(line).method === Method.MemoryReset);
+    try {
+      const pending = agent.resetMemory(check);
+      await started.promise;
+      current = false;
+      resume.resolve();
+      await expect(pending).rejects.toThrow('reset retired');
+      current = true;
+      await expect(agent.resetMemory(() => { check(); current = false; })).rejects.toThrow('reset retired');
+      expect(sent()).toHaveLength(0);
+      current = true;
+      await agent.resetMemory(check);
+      expect(sent()).toHaveLength(1);
+    } finally {
+      resume.resolve();
+      await agent.dispose();
+    }
+  });
+
   it('keeps utility calls on the task host and account RPCs on an isolated control-plane host', async () => {
     const agent = new CodexAgent(createDeps());
 
@@ -13974,6 +14003,35 @@ describe('CodexAgent MCP thread context hooks', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it.each([
+      { receipt: 'request-a', matched: true },
+      { receipt: 'request-b', matched: false },
+      { receipt: undefined, matched: false },
+    ])('correlates a terminal budget response to its native request ($receipt)', async ({ receipt, matched }) => {
+      vi.useFakeTimers();
+      try {
+        const lookup = vi.fn(() => 'request-a');
+        const agent = new CodexAgent(createDeps({}, { getCodexBudgetRequestId: lookup }));
+        const host = installCapacityHost(agent);
+        const handle = await agent.startSession({ sessionId: 'budget-session', model: 'gpt-5.4', workingDir: '/repo' });
+        await handle.send({ type: 'user', content: 'hello' });
+        const events: AgentEvent[] = [];
+        void (async () => { for await (const event of handle.events()) events.push(event); })();
+        host.getThreadHandlers()?.error?.({
+          threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false,
+          error: { message: TERMINAL_RATE_LIMIT_MESSAGE + (receipt ? `, request id: ${receipt}` : ''),
+            codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(events.find(event => event.type === 'error')?.data).toMatchObject(matched
+          ? { reason: 'request_budget_exceeded', isTerminal: true, willRetry: false }
+          : { reason: 'terminal-rate-limit-retry', isTerminal: false, willRetry: true });
+        expect(turnStartCount(host)).toBe(matched ? 1 : 2);
+        if (receipt) expect(lookup).toHaveBeenCalledWith('budget-session', 'start-thread-id', 'turn-1');
+        await handle.close();
+      } finally { vi.useRealTimers(); }
     });
 
     it('stops terminal 429 outer retries after two attempts', async () => {

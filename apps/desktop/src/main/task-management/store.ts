@@ -1,3 +1,4 @@
+import { currentDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import {
   activeDataOwnerId,
@@ -65,7 +66,7 @@ export function createTaskManagementStore(options: {
       const { enabled, days } = settings.read();
       return { enabled, days };
     },
-    async update(patch: Partial<TaskArchiveSettings>) {
+    async update(patch: Partial<TaskArchiveSettings>, assertWritable?: () => void) {
       options.scopeKey();
       if (
         (patch.days !== undefined && !validArchiveDays(patch.days)) ||
@@ -73,12 +74,12 @@ export function createTaskManagementStore(options: {
       ) {
         throwIpcError('INVALID_PARAMS', 'Invalid task archive settings');
       }
-      await settings.writePatchAtomic(patch, { preserveDefaults: true });
+      await settings.writePatchAtomic(patch, { preserveDefaults: true, assertWritable });
       return this.read();
     },
-    async reset() {
+    async reset(assertWritable?: () => void) {
       options.scopeKey();
-      await settings.writePatchAtomic(DEFAULT_TASK_ARCHIVE_SETTINGS);
+      await settings.writePatchAtomic(DEFAULT_TASK_ARCHIVE_SETTINGS, { assertWritable });
       return this.read();
     },
     restoredAt() {
@@ -89,6 +90,7 @@ export function createTaskManagementStore(options: {
     async restored(ids: readonly string[], now: number) {
       options.scopeKey();
       if (!ids.length) return;
+      const assertWritable = currentDeviceOperation();
       await settings.updateAtomic(({ value }) => ({
         restoredAt: {
           ...Object.fromEntries(
@@ -96,7 +98,7 @@ export function createTaskManagementStore(options: {
           ),
           ...Object.fromEntries(ids.map((id) => [id, now])),
         },
-      }));
+      }), { assertWritable });
     },
   };
 }

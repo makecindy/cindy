@@ -30,7 +30,7 @@ import { clearCompanionRoom, clearCompanionValues } from './localOnly.js';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { CompanionHomeRegistry } from './homes.js';
 import type { CompanionArrivalNotice } from './capabilities.js';
-import { assertCompanionIdentity, CompanionIdentityConflict, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
+import { assertCompanionIdentity, CompanionIdentityConflict, CompanionRestoreBlockedError, materializeCompanion, rebuildPending, type CompanionHistoryAttachment, type CompanionMaterializeHost, type CompanionMaterializeResult, type CompanionRoomDownload, type CompanionWriteFence } from './materialize.js';
 import { createCompanionMirror, type CompanionMediaUpload, type CompanionMirrorAttachment, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { createCompanionTranscriptCache, readAllRoomMessages, searchCompanionRooms, transcriptPageOf, type CompanionRoomSearchFilter, type CompanionRoomSearchResult } from './room.js';
 import { resolveCompanionSkillFiles } from './skillFiles.js';
@@ -38,7 +38,7 @@ import { flushCompanionMergeSource, isCindyCompanion, mergeCompanionsInto, readP
 import { importCloudHistory } from './materialize.js';
 import type { CompanionCloudState } from './state.js';
 import { chatRejection, errorCode, isCompanionModelUnavailableError, isUnreachable, structuredErrorCode, type CompanionApi, type CompanionLog } from './types.js';
-import { createCompanionStore, readCompanionRestoreValue, readPreference, type CompanionStoreTransfer } from './store.js';
+import { createCompanionStore, readCompanionKeyVersions, readCompanionRestoreValue, readPreference, type CompanionCloudKeyVersion, type CompanionStoreTransfer } from './store.js';
 import { COMPANION_PROFILE_KEY, COMPANION_READ_INCOMPLETE, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_VALUE_TOO_LARGE, canonicalJson, createCompanionUploader, isCompanionProfileSnapshot, type CompanionPreferenceValue } from './uploader.js';
 
 export interface CompanionCloudHost {
@@ -231,8 +231,14 @@ export function startCompanionCloud(input: {
   const roomName = (botId: string) => input.bots().find(bot => bot.botId === botId)?.name ?? '';
   const store = input.store ? createCompanionStore(input.api, input.store) : undefined;
   const uploader = createCompanionUploader({ api: input.api, state, log: input.log, store,
-    readValues: async (botId, actorId) => {
+    canUpload: (botId, actorId) => {
+      const runnable = input.bots().some(bot => bot.botId === botId && bot.actorId === actorId);
+      return live() && runnable
+        && !state.isDemoted(botId) && installOwner(botId) === 'mine' && !uploadsBlocked(botId);
+    },
+    readValues: async (botId, actorId, assertCurrent) => {
       const localValues = await input.host.readValues(botId);
+      assertCurrent();
       const entry = state.bot(botId);
       const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
       const blockedFiles = [...blocked].filter(key => key.startsWith(COMPANION_SKILL_FILES_PREFIX));
@@ -241,12 +247,15 @@ export function startCompanionCloud(input: {
         gaps: state.bot(botId)?.skillFileGaps ?? {},
         ...(input.media ? { upload: async file => {
           const roomId = await mirror.ensureRoom(botId, actorId, roomName(botId));
+          assertCurrent();
           const [block] = await input.media!.upload(roomId, `skill-file:${file.sha256}`, [{ id: file.sha256, name: file.name, category: 'file',
             mimeType: 'application/octet-stream', size: file.size, url: null, path: file.path }], input.humanActorId);
+          assertCurrent();
           if (!block?.mediaId) throw new Error('ATTACHMENT_UNAVAILABLE');
           return block.mediaId;
         } } : {}),
         retain: (media, gaps, preserveExisting) => {
+          assertCurrent();
           const known = state.bot(botId);
           const nextMedia = preserveExisting || blockedFiles.length ? { ...known?.skillFileMedia, ...media } : media;
           const nextGaps = preserveExisting ? known?.skillFileGaps ?? {} : { ...gaps };
@@ -466,7 +475,13 @@ export function startCompanionCloud(input: {
   const autoRetryAt = new Map<string, number>();
   const autoPending = new Set<string>();
   const missingModelActors = new Map<string, string>();
+  const oversizedMemoryBlocks = new Map<string, { actorId: string; versions: ReadonlyMap<string, CompanionCloudKeyVersion> }>();
   const identityConflicts = new Map<string, { actorId: string; conflictingBotId: string }>();
+  const blockedMemorySignature = (versions: ReadonlyMap<string, CompanionCloudKeyVersion>) =>
+    [...versions.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, version]) => `${key}:${version.prefRevision}:${version.storeRevision}`)
+      .join('|');
   const profileFailures = new Map<string, { actorId: string; failure: BotProfileSourceFailure }>();
   const repairDrafts = new Map<string, { token: string; actorId: string; home: string | null; version: string }>();
   const repairing = new Set<string>();
@@ -558,7 +573,7 @@ export function startCompanionCloud(input: {
       const fresh = actors.find(value => value.id === actorId && value.externalId === botId && value.kind === 'bot' && !value.disabled);
       if (current?.id !== actorId || current.homeDeviceId !== input.selfDeviceId
         || !fresh || fresh.homeDeviceId !== input.selfDeviceId) throw new Error('COMPANION_CHANGED');
-      return materializeCompanion({ api: input.api, store, state, log: input.log, fence, correction,
+      const restore = () => materializeCompanion({ api: input.api, store, state, log: input.log, fence, correction,
         ...(options?.allowMissingProfile ? { allowMissingProfile: true } : {}),
         ...(options?.resilient ? { resilient: true } : {}),
         onDemoted: publish, host: {
@@ -574,6 +589,14 @@ export function startCompanionCloud(input: {
         ...(input.media ? { download: input.media.download } : {}),
         actor: { id: actorId, externalId: botId, name: actor.name, avatar: fresh.avatar ?? null },
         roomId: () => mirror.ensureRoom(botId, actorId, actor.name) });
+      return uploads.exclusive(async () => {
+        fence.assertCurrent();
+        const current = actorOf(botId);
+        if (current?.id !== actorId || current.disabled || current.homeDeviceId !== input.selfDeviceId) {
+          throw new Error('COMPANION_CHANGED');
+        }
+        return restore();
+      });
     })()
       .then(result => {
         if (correction) state.update(botId, actorId, entry => {
@@ -646,6 +669,7 @@ export function startCompanionCloud(input: {
   }
 
   function demoteNow(actor: CompanionRuntimeActor) {
+    uploader.invalidate(actor.externalId);
     if (state.isDemoted(actor.externalId)) return;
     state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
     publish();
@@ -676,12 +700,25 @@ export function startCompanionCloud(input: {
         }
       } else if (profileFailures.get(botId)?.actorId === actorId) await checkProfileSources(actor);
       fence.assertCurrent();
+      const memoryBlock = oversizedMemoryBlocks.get(botId);
+      if (memoryBlock?.actorId === actorId) {
+        const currentVersions = await readCompanionKeyVersions(backgroundIdentityApi, store, actorId, [...memoryBlock.versions.keys()]);
+        fence.assertCurrent();
+        const unchanged = [...memoryBlock.versions.entries()].every(([key, version]) => {
+          const current = currentVersions.get(key);
+          return current?.prefRevision === version.prefRevision && current?.storeRevision === version.storeRevision;
+        });
+        if (unchanged) return null;
+        oversizedMemoryBlocks.delete(botId);
+      }
       await backgroundIdentityApi(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: input.selfDeviceId, expectedHomeDeviceId: input.selfDeviceId });
       if (await claimInstall(actor, 'handed', backgroundIdentityApi) !== 'mine') throw new Error('INSTALL_CLAIM_LOST');
       return materialize(actor, correction);
     })().then(result => {
+      if (!result) return;
       autoRetryAt.delete(botId);
       missingModelActors.delete(botId);
+      oversizedMemoryBlocks.delete(botId);
       profileFailures.delete(botId);
       input.log?.info?.('Companion moved to this computer', { actorId: actor.id, created: result.created, inserted: result.inserted, rebuild: result.rebuild });
       publish(); mirrors.kick(botId); uploads.kick(botId);
@@ -703,6 +740,20 @@ export function startCompanionCloud(input: {
         if (missingModelActors.delete(botId)) publish();
       }
       if (recordProfileFailure(actor, actorId, error)) return;
+      if (error instanceof CompanionRestoreBlockedError) {
+        if (live() && current?.id === actorId && current.homeDeviceId === input.selfDeviceId) {
+          const previous = oversizedMemoryBlocks.get(botId);
+          const same = previous?.actorId === actorId
+            && blockedMemorySignature(previous.versions) === blockedMemorySignature(error.versions);
+          oversizedMemoryBlocks.set(botId, { actorId, versions: error.versions });
+          if (!same) {
+            input.log?.warn('Companion take-over blocked by oversized memory until cloud content changes', {
+              actorId, count: error.versions.size,
+            });
+          }
+        }
+        return;
+      }
       if (error instanceof CompanionIdentityConflict) {
         const previous = identityConflicts.get(botId);
         identityConflicts.set(botId, { actorId: actor.id, conflictingBotId: error.conflictingBotId });
@@ -749,6 +800,7 @@ export function startCompanionCloud(input: {
     }
     actor.disabled = true;
     actor.homeDeviceId = null;
+    uploader.invalidate(actor.externalId);
     state.update(actor.externalId, actor.id, entry => {
       delete entry.retirePending;
       if (demoteLocal) entry.demoted = true;
@@ -816,7 +868,8 @@ export function startCompanionCloud(input: {
     const link = input.host.homeLink;
     const flush = link?.flush;
     return flushCompanionMergeSource({
-      homeDeviceId: actor.homeDeviceId, selfDeviceId: input.selfDeviceId, flushLocal: () => flushLocalCopy(actor),
+      homeDeviceId: actor.homeDeviceId, selfDeviceId: input.selfDeviceId,
+      flushLocal: () => mirrors.exclusive(() => uploads.exclusive(() => flushLocalCopy(actor))),
       ...(link && flush ? { remote: {
         version: home => link.version(home), flush: home => flush.call(link, home, actor.externalId),
         failure: error => actionFailure(error, 'OFFLINE'),
@@ -876,6 +929,7 @@ export function startCompanionCloud(input: {
     }
     if (input.assertWriteAccess && !live()) return { ok: true };
     actor.homeDeviceId = targetDeviceId;
+    uploader.invalidate(actor.externalId);
     state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
     publish();
     return { ok: true };
@@ -1033,6 +1087,11 @@ export function startCompanionCloud(input: {
           profileFailures.delete(botId);
           autoRetryAt.delete(botId);
         }
+        const blockedMemory = oversizedMemoryBlocks.get(botId);
+        if (blockedMemory && (blockedMemory.actorId !== actor.id || actor.disabled || actor.homeDeviceId !== self)) {
+          oversizedMemoryBlocks.delete(botId);
+          autoRetryAt.delete(botId);
+        }
         let entry = state.bot(botId);
         if (actor.disabled && input.onRetiredCopy && (entry?.actorId !== actor.id || actorOf(botId)
           || autoPending.has(botId) || materializing.has(botId) || repairing.has(botId))) continue;
@@ -1044,6 +1103,7 @@ export function startCompanionCloud(input: {
           identityConflicts.delete(botId);
           if (entry?.retirePending) state.update(botId, actor.id, next => { delete next.retirePending; });
           if (local && local.status !== 'deleting' && !entry?.demoted) {
+            uploader.invalidate(botId);
             state.update(botId, actor.id, next => { next.demoted = true; });
             input.log?.info?.('Companion was disabled in the cloud; local copy demoted', { actorId: actor.id });
           }
@@ -1077,6 +1137,7 @@ export function startCompanionCloud(input: {
         if (actor.homeDeviceId && actor.homeDeviceId !== self) {
           identityConflicts.delete(botId);
           if (local && local.status !== 'deleting' && !entry?.demoted) {
+            uploader.invalidate(botId);
             state.update(botId, actor.id, next => { next.demoted = true; });
             input.log?.info?.('Companion now runs on another computer; local copy demoted', { actorId: actor.id });
           }
@@ -1109,15 +1170,18 @@ export function startCompanionCloud(input: {
         const draft = repairDrafts.get(botId);
         if (request?.action !== 'save' || !draft || request.token !== draft.token || actor.id !== draft.actorId
           || (actor.homeDeviceId ?? null) !== draft.home) throw new CompanionProfileRepairError('changed');
-        const result = await mirrors.exclusive(() => uploads.exclusive(async () => {
+        const result = await mirrors.exclusive(async () => {
           const correction = { version: draft.version, values: request.values, actorId: draft.actorId, home: draft.home };
-          const local = await input.host.materializer!.readProfile(botId);
-          fence.assertCurrent();
-          if (local && local.status !== 'deleting' && draft.home === input.selfDeviceId && !state.isDemoted(botId) && installOwner(botId) === 'mine') {
-            return repairOwnProfile(actor, correction);
-          }
-          return runtime.takeOver(botId, correction);
-        }));
+          const repaired = await uploads.exclusive(async () => {
+            const local = await input.host.materializer!.readProfile(botId);
+            fence.assertCurrent();
+            if (local && local.status !== 'deleting' && draft.home === input.selfDeviceId && !state.isDemoted(botId) && installOwner(botId) === 'mine') {
+              return repairOwnProfile(actor, correction);
+            }
+            return null;
+          });
+          return repaired ?? runtime.takeOver(botId, correction);
+        });
         if (result.ok) repairDrafts.delete(botId);
         return result;
       } catch (error) { return actionFailure(error); }
@@ -1177,6 +1241,7 @@ export function startCompanionCloud(input: {
         recordProfileFailure(actor, actorId, error);
         return homeActionFailure('takeOver', botId, error, { stage: 'profile-check' });
       }
+      uploader.invalidate(botId);
       try {
         await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: self,
           expectedHomeDeviceId: correction ? correction.home : actor.homeDeviceId ?? null });
@@ -1212,6 +1277,7 @@ export function startCompanionCloud(input: {
         identityConflicts.delete(actor.externalId);
         profileFailures.delete(actor.externalId);
         missingModelActors.delete(actor.externalId);
+        oversizedMemoryBlocks.delete(actor.externalId);
         autoRetryAt.delete(actor.externalId);
       } catch (error) {
         if (input.assertWriteAccess && !live()) return { ok: false, code: 'REMOTE_RESULT_UNKNOWN' };
@@ -1545,6 +1611,7 @@ export function startCompanionCloud(input: {
 
     dispose() {
       repairDrafts.clear();
+      oversizedMemoryBlocks.clear();
       disposed = true;
       aborts.abort();
       uploads.dispose(); mirrors.dispose(); roomClears.dispose(); unsubscribe?.();

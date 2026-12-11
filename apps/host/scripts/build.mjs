@@ -166,11 +166,15 @@ try {
     ...(devEndpoints && { environment: 'dev' }),
     platform: process.platform, arch: process.arch, modules: process.versions.modules,
     nodeVersion: process.versions.node,
+    ...(process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' && {
+      commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID,
+    }),
   };
   const resources = path.join(staging, 'resources');
   const bin = path.join(staging, 'bin');
   await fs.mkdir(bin, { recursive: true });
   await fs.mkdir(resources);
+  if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
     recursive: true, filter: file => !/[/\\]meta[/\\]\d+_snapshot\.json$/.test(file),
@@ -269,6 +273,9 @@ try {
   packages.set('playwright-core', packageRoot('playwright-core', hostRequire));
   packages.set('semver', packageRoot('semver', desktopRequire));
   packages.set('picomatch', packageRoot('picomatch', desktopRequire));
+  if (process.platform === 'win32') {
+    packages.set('koffi', packageRoot('koffi', desktopRequire));
+  }
   for (const [name, source] of packages) {
     const ancestors = new Map(packages);
     ancestors.delete(name);

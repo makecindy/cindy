@@ -1,3 +1,5 @@
+import { inspectMarketCommit, sourceArchiveOptions } from '../pluginSourceReplacementCore.js';
+import { inspectLocalPluginInstall, inspectLocalPluginUpdate } from '../localPluginPackageCore.js';
 import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecoveryCore.js';
 import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
 import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.js';
@@ -39,6 +41,7 @@ import {
 import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,
   stopRuntimeForUpdate,
   trackUpdateRelease,
   assertConfirmedGhostUninstallOwner,
@@ -51,6 +54,7 @@ const productionIdentityDeps = {
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
+  desktopPluginHostToolReaders: {},
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,

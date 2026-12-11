@@ -29,6 +29,7 @@ import { ComposerAttachmentPreview } from "@/session/ComposerAttachmentPreview";
 import { snapshotRichAnswerValues } from '@/session/RichAnswer';
 import { PluginUiEnablePrompt } from '@/plugins/PluginUiEnablePrompt';
 import { deviceDisplayName } from '@/device-link/deviceName';
+import { useResolvedDeviceName } from '@/device-link/useResolvedDeviceName';
 import { SessionQuickSendProvider } from '@/session/SessionQuickSendContext';
 import { SessionPluginCallProvider } from '@/session/SessionPluginCallContext';
 import { SessionGestureLockProvider } from '@/session/SessionGestureLockContext';
@@ -614,10 +615,12 @@ import {
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
+import { moveQueuedInput } from '@/session/queueMove';
 import {
   buildQueuedTextMessage,
   buildQueuedMessageForEngine,
   buildQueueRowPresentation,
+  confirmedQueueClientIds,
   createQueueEditTextState,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
@@ -635,7 +638,7 @@ import {
 } from '@/session/pendingSendItems';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import {
-  beginOutboxBackgroundSend, getOutboxLeftInBackgroundVersion, isPendingDeliveryAfterLeaving, isPendingPlainText,
+  beginOutboxBackgroundSend, getOutboxLeftInBackgroundVersion, hasOutboxBackgroundSend, isPendingDeliveryAfterLeaving, isPendingPlainText,
   subscribeOutboxLeftInBackground,
 } from '@/session/outboxBackgroundSend';
 import { noteLocalSend } from '@/session/localSendMotion';
@@ -707,6 +710,7 @@ import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
+import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
   getSentMessageImagePreview,
   pruneSentMessageImagePreviews,
@@ -1265,10 +1269,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   }) ?? '';
   const rewindRequestSeqRef = useRef(0);
-  const deviceName = deviceDisplayName(deviceId, readRouteParam(params.deviceName));
-  useFocusEffect(useCallback(() => {
-    rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId, deviceName, sessionId } });
-  }, [deviceId, deviceName, sessionId]));
+  const routeDeviceName = readRouteParam(params.deviceName);
   const routeDraft = readRouteParam(params.draft);
   const routeFocusClientId = readRouteParam(params.focusClientId);
   const routeFocusComposerRequestKey = readRouteParam(params.focusComposerRequestKey);
@@ -1364,6 +1365,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const unresponsiveDevices = useUnresponsiveDevices();
   const maker = useMobileMakerTransport(deviceId);
   const currentSession = useRemoteSessionDetail(deviceId, sessionId);
+  const { deviceName, knownDeviceName, knownDevices } = useResolvedDeviceName({
+    deviceId,
+    routeDeviceName,
+    sessionDeviceName: currentSession?.deviceLinkDeviceName ?? listedSession?.deviceLinkDeviceName,
+    readDeviceList,
+    status,
+    connectionEpoch,
+  });
+  useFocusEffect(useCallback(() => {
+    rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId, deviceName: knownDeviceName ?? '', sessionId } });
+  }, [deviceId, knownDeviceName, sessionId]));
   const creationTask = useNewSessionCreationTask(sessionId);
   const creationBlocksReads = currentSession?.pendingLocalCreation === true
     || creationTask?.status === 'running' || creationTask?.status === 'create-failed';
@@ -3089,7 +3101,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .filter(Boolean).join(' · ');
     const engineName = engine?.name ?? t('models.pluginEngines.genericName');
     const executionDeviceName = pluginEngineTargetIsRemote
-      ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name)
+      ? deviceDisplayName(pluginEngineTargetId, remoteAgentCatalogs.find((catalog) => catalog.deviceId === pluginEngineTargetId)?.name, knownDevices)
       : null;
     const sourceName = executionDeviceName ? `${engineName} · ${executionDeviceName}` : engineName;
     return {
@@ -4112,6 +4124,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         commitRead('projection', fetchProjection, (projectionResult) => {
           remoteSessionStore.setInputProjectionIfCurrent(
             sessionId, projectionResult.projection, projectionResult.authorityEpochAtStart,
+            { source: { deviceId, connectionEpoch: readAckEpochAtStart } },
           );
         }),
         commitRead('active', fetchActiveSessionSnapshot, (activeSessionSnapshot) => {
@@ -5118,6 +5131,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
 
   const syncedComposerDraft = useSyncedComposerDraft({
+    localDeviceId: auth.deviceId ?? undefined,
     deviceId: deviceId || undefined,
     sessionKey: sessionId || undefined,
     invoke,
@@ -6131,7 +6145,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           expectedRemoteEpoch,
         );
       remoteSessionStore.setInputProjectionIfCurrent(
-        targetSessionId, fresh, expectedAuthorityEpoch, queryRemoteEpoch, accepted ? clientId : undefined,
+        targetSessionId, fresh, expectedAuthorityEpoch,
+        { expectedRemoteEpoch: queryRemoteEpoch, acceptedClientId: accepted ? clientId : undefined,
+          source: { deviceId, connectionEpoch } },
       );
       return accepted;
     } catch {
@@ -6256,6 +6272,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         outbox: outboxDisplayItems,
         hiddenClientIds: queueHiddenClientIds,
         sendingClientIds: sendingQueueBadgeClientIds,
+        confirmedQueueClientIds: confirmedQueueClientIds(inputProjection, deviceId, connectionEpoch),
         editingClientId: queueEditing?.clientId ?? null,
         steeringClientIds: new Set(inputProjection.steeringQueueClientIds),
         presentationByClientId,
@@ -6279,6 +6296,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       queueHiddenClientIds,
       queueAvailabilityReason,
       sendingQueueBadgeClientIds,
+      deviceId,
+      connectionEpoch,
       settlingItemsForRender,
     ],
   );
@@ -6724,14 +6743,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const messageWorkLease = remoteSessionStore.acquireSessionMessageWork(sessionId, true);
     const ownerAtSend = getMobileAuthOwner();
     let finishHandoff = !independent && !options.messageEditResend ? beginSendHandoff() : undefined;
+    let releaseEarlyBackgroundSend: (() => void) | undefined;
     let keepScreenForFeedback = false;
     try {
+    const resourceCollectionId = readRouteParam(params.resourceCollectionId);
+    const resourceId = readRouteParam(params.resourceId);
+    const resourceRefAtSend = readRouteParam(params.resourceKind) === 'bot' && resourceCollectionId && resourceId
+      ? { collectionId: resourceCollectionId, kind: 'bot', id: resourceId } : undefined;
     let visibleDocument: ComposerDocument | undefined;
     const inputAtSend = composerInputRef.current;
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && !inputAtSend) {
       keepScreenForFeedback = true;
       Alert.alert(t('session.screen.operationFailed'), t('session.screen.inputSyncFailed'));
       return;
+    }
+    let reservedClientId: string | undefined;
+    if (resourceRefAtSend && finishHandoff && canUseComposer && currentSession && deviceId
+      && status === 'online' && holdBackgroundConnection && !queueEditingRef.current
+      && !attachmentsRef.current.length && !getPendingUploadCount() && !hasPastePlaceholders()) {
+      reservedClientId = createOutboxClientId();
+      releaseEarlyBackgroundSend = beginOutboxBackgroundSend({
+        accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
+      }, holdBackgroundConnection, beginBackgroundWork);
     }
     if (!independent && options.documentOverride === undefined && options.draftOverride === undefined && inputAtSend?.flushDocument) {
       const queueEditAtFlush = queueEditingRef.current;
@@ -6921,7 +6954,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
-    const outboxClientId = useDurableOutbox ? createOutboxClientId() : undefined;
+    const outboxClientId = useDurableOutbox ? reservedClientId ?? createOutboxClientId() : undefined;
     const planModeAtSend = runtimeOptions?.planModeSupported === true
       ? (readSessionRowNow() ?? currentSession).planModeEnabled === true
       : undefined;
@@ -7031,7 +7064,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
     };
     let scopeExitDraftRecovered = false;
-    const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId && !cancellationPending();
+    const sendScopeStillAlive = () => outboxSessionAliveRef.current === sessionId
+      && deviceIdRef.current === deviceId && !cancellationPending();
     const recoverCapturedDraftForScopeExit = () => {
       if (independent || scopeExitDraftRecovered || !outboxEligible || useDurableOutbox) return;
       scopeExitDraftRecovered = true;
@@ -7051,10 +7085,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       if (finishHandoff()) return;
       finishHandoff = undefined;
     }
-    const hydratedDocumentAtSend = await hydrateComposerMessageReferenceBodies(
-      documentAtSend,
-      resolvePastedSessionLinkLabel,
-    );
+    const hydratedDocumentAtSend = needsRemoteReferenceHydration
+      ? await hydrateComposerMessageReferenceBodies(documentAtSend, resolvePastedSessionLinkLabel)
+      : documentAtSend;
     if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
     if (!sendScopeStillAlive()) {
       recoverCapturedDraftForScopeExit();
@@ -7091,7 +7124,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
         }
         if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
-        const handoff = independent ? null : await beginOutboxAttachmentHandoff();
+        const requiresAttachmentHandoff = !independent && (!resourceRefAtSend || willHaveAttachments
+          || attachmentsRef.current.length > 0 || getPendingUploadCount() > 0 || hasPastePlaceholders());
+        const handoff = requiresAttachmentHandoff ? await beginOutboxAttachmentHandoff() : null;
         let record: DurableOutboxRecord | undefined;
         let committed = false;
         try {
@@ -7136,8 +7171,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             version: 1, accountId: ownerAtSend.accountKey, deviceId, item,
             createdAt: clickedAt,
             ...(timelineAnchor ? { timelineAnchor } : {}),
-            ...(readRouteParam(params.resourceKind) === 'bot' && readRouteParam(params.resourceCollectionId) && readRouteParam(params.resourceId)
-              ? { resourceRef: { collectionId: readRouteParam(params.resourceCollectionId)!, kind: 'bot', id: readRouteParam(params.resourceId)! } } : {}),
+            ...(resourceRefAtSend ? { resourceRef: resourceRefAtSend } : {}),
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
@@ -7153,11 +7187,28 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           noteLocalSend(record.item.clientId);
-          const finishBackgroundSend = status === 'online' && holdBackgroundConnection
-            && isPendingPlainText(record)
-            ? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
+          const activeEarlyBackgroundSend = releaseEarlyBackgroundSend && hasOutboxBackgroundSend(record)
+            ? releaseEarlyBackgroundSend : undefined;
+          const finishBackgroundSend = status === 'online' && holdBackgroundConnection && isPendingPlainText(record)
+            ? activeEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
+          if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
+          releaseEarlyBackgroundSend = undefined;
           try {
-            await mobileDurableOutbox.add(record);
+            if (handoff && pendingSources.length > 0) {
+              const saved = record;
+              await mobileDurableOutbox.add(saved, () => handoff.release(true, {
+                adopt: (localId) => {
+                  const slot = item.slotByLocalId[localId];
+                  if (slot === undefined) return null;
+                  return {
+                    key: outboxUploadAdoptionKey(saved, slot),
+                    prefix: outboxUploadAdoptionPrefix(saved),
+                  };
+                },
+              }));
+            } else {
+              await mobileDurableOutbox.add(record);
+            }
           } catch (error) {
             finishBackgroundSend?.();
             throw error;
@@ -7168,7 +7219,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
           if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
-          handoff?.release(true);
           if (!isMobileAuthOwnerCurrent(ownerAtSend)) return messageAccepted;
           if (!sendScopeStillAlive()) {
             const stored = readComposerDocumentDraftSync(sessionId);
@@ -7516,8 +7566,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           sessionId,
           projection,
           projectionEpochAtRequestStart,
-          projectionRemoteEpochAtRequestStart,
-          queued.clientId,
+          { expectedRemoteEpoch: projectionRemoteEpochAtRequestStart, acceptedClientId: queued.clientId,
+            source: { deviceId, connectionEpoch } },
         );
         enqueueAccepted = true;
         if (replyQuoteAtSend) clearSentCompanionReplyQuote(pendingReplyScope, replyQuoteAtSend);
@@ -7569,6 +7619,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       setError(formatRemoteError(err));
     }
     } finally {
+      releaseEarlyBackgroundSend?.();
       sendInFlightRef.current = false;
       setSending(false);
       messageWorkLease.release();
@@ -7858,7 +7909,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         disabledStyle={voiceProcessingIndicator.stopping && !sending ? null : undefined}
         delayLongPress={320}
         hitSlop={COMPOSER_CONTROL_HIT_SLOP}
-        pointerEvents={Platform.OS === 'android' ? 'box-only' : undefined}
+        pointerEvents={Platform.OS === 'ios' || Platform.OS === 'android' ? 'box-only' : undefined}
         onPressIn={handleVoiceButtonPressIn}
         onLongPress={() => {
           voiceLongPressActiveRef.current = true;
@@ -8183,8 +8234,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       visibleQueue,
       action.targetIndex,
     );
+    const visibleTargetIndex = action.targetIndex;
     setQueueSelectedClientId(null);
-    void runQueueAction(() => maker.input.move(sessionId, clientId, targetIndex));
+    void runQueueAction(() => moveQueuedInput(maker.input, sessionId, clientId, {
+      rawTargetIndex: targetIndex,
+      visibleQueue,
+      visibleTargetIndex,
+    }));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
 
   const setQueueEditLock = useCallback((clientId: string, locked: boolean) => {
@@ -11754,6 +11810,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       ) : (
         <SessionHeaderBar
               deviceId={deviceId}
+              deviceName={deviceName}
               horizontalSystemHeader={horizontalSystemHeader}
               statusRowReserve={sharedStatusRowTrailingReserve(adaptiveWindow, nativeHeaderHeight)}
               currentSession={currentSession}
@@ -11826,7 +11883,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 :
                   projectDraftSessionTitle(currentSession?.title, t('session.menu.unnamedTitle'))
                   || currentSession?.workingDir
-                  || (visibleConnectionError ? t('session.screen.sessionNotSynced') : deviceName || t('session.screen.conversationFallback'))
+                  || (visibleConnectionError ? t('session.screen.sessionNotSynced') : knownDeviceName || t('session.screen.conversationFallback'))
           }
         />
       )}
@@ -13283,41 +13340,39 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   ) : null}
                 </>} />
               )}
-              {!companionChat ? (
+              {!companionChat
+                && (showComposerActivity
+                  || (pendingRecoveryStatus && (pendingRecoveryStatus.recoveryAction || !remoteSessionRunStatus.reconnectAttempt)))
+                && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
                 <View
                   pointerEvents="box-none"
                   style={[
                     styles.composerActivityFrame,
-                    {
-                      paddingHorizontal: composerTouchLayout.composerPaddingHorizontal,
-                      minHeight: 44,
-                    },
+                    { paddingHorizontal: composerTouchLayout.composerPaddingHorizontal },
                   ]}
                 >
-                  {(showComposerActivity || pendingRecoveryStatus) && (creationSlowPhase !== null || preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
-                    <ComposerActivityStatus
-                      availableRegion={composerRegion}
-                      key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                      sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
-                      reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
-                      pendingRecovery={pendingRecoveryStatus}
-                      preparationLabel={preparationLabel}
-                      sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
-                      startedAt={composerActivityStartedAtMs}
-                      rateStartedAt={remoteSessionRunStatus.startedAt}
-                      streaming={isSessionStreaming}
-                      tokenUsage={composerActivityTokenUsage}
-                      outputTokens={remoteSessionRunStatus.outputTokens}
-                      generationDurationMs={remoteSessionRunStatus.generationDurationMs}
-                      generationReliable={remoteSessionRunStatus.generationReliable}
-                      tokenSpeed={remoteSessionRunStatus.tokenSpeed}
-                      generationActive={remoteSessionRunStatus.generationActive}
-                      replyStreaming={makerTurnRunning && currentTurnStreaming
-                        && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
-                      visible={showComposerActivity}
-                      slowSendPhase={creationSlowPhase}
-                    />
-                  ) : null}
+                  <ComposerActivityStatus
+                    availableRegion={composerRegion}
+                    key={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+                    sessionKey={JSON.stringify([auth.accountGeneration, deviceId, sessionId])}
+                    reconnectAttempt={remoteSessionRunStatus.reconnectAttempt}
+                    pendingRecovery={pendingRecoveryStatus}
+                    preparationLabel={preparationLabel}
+                    sideTaskRunning={remoteSessionRunStatus.sideTaskRunning}
+                    startedAt={composerActivityStartedAtMs}
+                    rateStartedAt={remoteSessionRunStatus.startedAt}
+                    streaming={isSessionStreaming}
+                    tokenUsage={composerActivityTokenUsage}
+                    outputTokens={remoteSessionRunStatus.outputTokens}
+                    generationDurationMs={remoteSessionRunStatus.generationDurationMs}
+                    generationReliable={remoteSessionRunStatus.generationReliable}
+                    tokenSpeed={remoteSessionRunStatus.tokenSpeed}
+                    generationActive={remoteSessionRunStatus.generationActive}
+                    replyStreaming={makerTurnRunning && currentTurnStreaming
+                      && /^generating(?:…|\.\.\.)?$/i.test(remoteSessionRunStatus.status.trim())}
+                    visible={showComposerActivity}
+                    slowSendPhase={creationSlowPhase}
+                  />
                 </View>
               ) : null}
               {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
@@ -13639,7 +13694,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         </DockKeyboardLift>
             )}
         </SessionChromeLayer>
-        <DockKeyboardViewportSpacer active={dockKeyboardFollow} />
+        <DockKeyboardViewportSpacer
+          active={dockKeyboardFollow}
+          restingBottom={pendingInteractionDock ? 0 : composerDock.restingBottom}
+          keyboardGap={pendingInteractionDock ? 0 : composerDock.keyboardGap}
+        />
       </ComposerKeyboardAvoidingView>
       </PaneViewportProvider>
 
@@ -13673,6 +13732,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           newSessionActionRef={homeNewSessionActionRef}
           newSessionInSystemBar={paneLayout.persistent && Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}
           currentSessionId={sessionId}
+          currentDeviceId={deviceId || undefined}
+          currentBotId={readRouteParam(params.resourceKind) === 'bot' ? (readRouteParam(params.resourceId) ?? undefined) : undefined}
           onClose={closeSessionListDrawer}
           onClosed={handleSessionListDrawerClosed}
           runNavigation={queueDrawerNavigation}
@@ -13727,6 +13788,7 @@ type SessionHeaderIcon = typeof Folder;
 
 function SessionHeaderBar({
   deviceId,
+  deviceName,
   horizontalSystemHeader,
   statusRowReserve,
   noticeOverride,
@@ -13759,6 +13821,7 @@ function SessionHeaderBar({
   title,
 }: {
   deviceId: string;
+  deviceName?: string;
   horizontalSystemHeader: boolean;
   statusRowReserve: number;
   noticeOverride?: string;
@@ -13810,7 +13873,7 @@ function SessionHeaderBar({
     && !isSharedTaskPeer(deviceId) && currentSession?.workspaceKind !== 'dialogue' && !!projectDirectory;
   const projectSettings = projectSettingsOpen && canShowProject && hostProjectKey && projectDirectory ? (
     <ProjectSettingsSheet key={`${deviceId}:${hostProjectKey}`} deviceId={deviceId}
-      projectKey={hostProjectKey} directory={projectDirectory} title={projectName} deviceName={deviceDisplayName(deviceId)}
+      projectKey={hostProjectKey} directory={projectDirectory} title={projectName} deviceName={deviceName ?? deviceDisplayName(deviceId, currentSession?.deviceLinkDeviceName)}
       visible onClose={() => setProjectSettingsOpen(false)} />
   ) : null;
   const projectIcon = useMemo(() => !messageOnly && !isDeviceAccessRevoked && !sharedTaskEnded

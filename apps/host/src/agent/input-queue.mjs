@@ -1,4 +1,5 @@
 import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.ts';
 import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.ts';
@@ -16,11 +17,13 @@ import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } f
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { notePrivateReviewerStop } from './private-review-run.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { compactHostAcpSession } from '../assembly/session-history-create.js';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
-import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
+import { assertHostProductTaskSupported, assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostAutoResume } from './auto-resume.ts';
 import { createHostProductTurn } from './product-turn.ts';
@@ -32,6 +35,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
+import { attemptHandoffSteer } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
@@ -45,6 +49,7 @@ import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { requireQueueMoveAnchor } from '../../../desktop/src/main/maker-ipc/inputQueueEditCore.ts';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
@@ -145,6 +150,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
+    if (handoff.expiresAtMs !== undefined) result.expiresAtMs = handoff.expiresAtMs;
     if (handoff.quietArchiveOnSilentComplete) {
       result.quietArchiveOnSilentComplete = handoff.quietArchiveOnSilentComplete;
     }
@@ -763,6 +769,7 @@ export function createInputQueue(deps) {
       await coordinator.ensureQueueRestored(id);
       assertAuthority?.();
       holdIfHeld(id);
+      if (lifecycle !== 'service-shutdown') notePrivateReviewerStop(id);
       coordinator.stop(id, options, lifecycle, stopRuntime);
       await state.aborting;
       await goalPause;
@@ -925,6 +932,23 @@ export function createInputQueue(deps) {
       claimQueuedInput: deps.maintenance?.claimQueuedInput,
       captureNewInput: () => deps.maintenance?.captureAdmission(),
       goalInputBlocked: exclusiveTurnBlocked,
+      sendPrivateReviewer: (session, message, options, assertAuthority) =>
+        commandWithRouteLock(session.id, async (_state, _admission, signal) => {
+          const check = () => {
+            signal.throwIfAborted(); assertCurrent(); refuseWhileHeld(); assertAuthority();
+            if (deps.getMaker().getSession(session.id) !== session) throw new Error('Reviewer runtime replaced');
+          };
+          check();
+          const abandon = await executor.beginHostTurn(session.id, check, check, 'Review');
+          let accepted = false;
+          try {
+            check();
+            const sent = await session.send(message, { ...options, signal,
+              onTurnReserved(generation) { check(); executor.reserveExclusiveTurn(session.id, session, generation, () => {}, 'Review'); } });
+            accepted = sent.accepted;
+            return sent;
+          } finally { if (!accepted) await abandon?.(); }
+        }, options.signal, { restoreQueue: false }),
       withReviewTurn: (session, signal, assertAuthority, dispatch) =>
         withExclusiveTurn(session.id, signal, assertAuthority, dispatch, 'Review', session),
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
@@ -1056,13 +1080,43 @@ export function createInputQueue(deps) {
           return result;
         });
       },
-      compactControl(id, instructions, beforeMutation, beforeDelivery) {
-        return commandWithRouteLock(id, async () => {
+      compactControl(id, instructions, beforeMutation, beforeDelivery, assertAuthority) {
+        const holdGeneration = profileHoldGeneration;
+        return commandWithRouteLock(id, async (state, admission, signal) => {
           refuseWhileHeld();
           const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation(); };
           const row = await deps.readSession(id);
           await check();
           if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
+          if (row.agentKind === 'acp') {
+            const assertReply = () => {
+              assertCurrent();
+              if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+              assertAuthority?.();
+            };
+            const assertWrite = () => {
+              assertReply();
+              refuseWhileHeld();
+              signal.throwIfAborted();
+              if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host input admission changed');
+              if (profileHoldGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
+            };
+            return compactHostAcpSession(id, instructions, {
+              assertWrite, assertReply, pendingHandoff: deps.pendingHandoff,
+              drain: sessionId => executor.autoResumeHistory(sessionId).drain(),
+              publish: event => deps.hub?.publish(event),
+              runtime: {
+                session: () => deps.getMaker()?.getSession(id),
+                binding: () => executor.sessionBinding(id),
+                hasPending: () => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+                restore: observer => executor.restoreSession(id, storedSessionOptions(row), check, observer),
+                close: session => executor.closeRuntime(id, session),
+                beforeMutation: check,
+                beforeDispatch: beforeDelivery ?? check,
+                log,
+              },
+            });
+          }
           const previous = deps.getMaker()?.getSession(id);
           let restored = false;
           try {
@@ -1452,6 +1506,7 @@ export function createInputQueue(deps) {
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
             if (!scheduledDeviceAgent) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
+          assertHostProductTaskSupported(stored.source);
           const queued = composeInput(item, stored, handoff, remoteAssignment);
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
@@ -1494,6 +1549,52 @@ export function createInputQueue(deps) {
             }
             checkNew?.();
             state.lastUserActionAt = Date.now();
+            let handoffSteerFallbackReason;
+            if (handoff?.delivery === 'steer') {
+              const steerOutcome = await attemptHandoffSteer({
+                delivery: handoff.delivery,
+                silent: handoff.silent === true,
+                pluginReply: Boolean(handoff.origin?.kind === 'session' && handoff.origin.pluginReply),
+                expired: handoff.expiresAtMs !== undefined && Date.now() >= handoff.expiresAtMs,
+                deferredUntilIdle: Boolean(deps.isWorktreeProvisioningBlocked?.(id)),
+                getLiveSession: () => deps.getMaker()?.getSession(id),
+                buildItem: async () => prepared.item,
+                beforeSteer: async () => {
+                  await handoff.taskActionDeliveryGuard();
+                  check();
+                },
+                steerControlInput: (steerItem, expectedTurn) =>
+                  coordinator.steerControlInput(id, { item: steerItem }, expectedTurn),
+              });
+              if (steerOutcome.kind === 'steered') {
+                accepted = true;
+                handoff.onQueueAcceptanceStarted?.();
+                if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
+                await flushed(id);
+                await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
+                commitAutoTitle?.();
+                return { ok: true, wakeKind: 'steered', queuedMessageId: item.clientId };
+              }
+              if (steerOutcome.kind === 'queued') {
+                accepted = true;
+                handoff.onQueueAcceptanceStarted?.();
+                if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
+                await flushed(id);
+                if ((handoff.companion || handoff.requireDurable) && state.persistenceError) throw state.persistenceError;
+                await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
+                commitAutoTitle?.();
+                return {
+                  ok: true,
+                  wakeKind: 'queued',
+                  queuedMessageId: item.clientId,
+                  steerFallbackReason: steerOutcome.steerFallbackReason,
+                };
+              }
+              if (steerOutcome.kind === 'rejected') {
+                return { ok: false, errorCode: 'PERMISSION_DENIED', message: steerOutcome.message };
+              }
+              handoffSteerFallbackReason = steerOutcome.steerFallbackReason;
+            }
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
             }
@@ -1517,6 +1618,14 @@ export function createInputQueue(deps) {
             else releaseWriteGuard();
             const projection = await finishEnqueue();
             remoteAssignment?.assertAccess();
+            if (handoff && handoffSteerFallbackReason) {
+              return {
+                ok: true,
+                wakeKind: 'queued',
+                queuedMessageId: item.clientId,
+                steerFallbackReason: handoffSteerFallbackReason,
+              };
+            }
             return projection;
           } catch (error) {
             if (remoteAssignment && writeStarted)
@@ -1547,7 +1656,16 @@ export function createInputQueue(deps) {
                 await coordinator.ensureQueueRestored(id);
                 assertAdmitted(state);
                 const queued = await enqueue(state, signal);
-                return queued?.ok === false ? queued : target;
+                if (queued?.ok === false) return queued;
+                if (queued?.ok === true && (queued.wakeKind || queued.steerFallbackReason || queued.queuedMessageId)) {
+                  return {
+                    ...target,
+                    ...(queued.wakeKind ? { wakeKind: queued.wakeKind } : {}),
+                    ...(queued.queuedMessageId ? { queuedMessageId: queued.queuedMessageId } : {}),
+                    ...(queued.steerFallbackReason ? { steerFallbackReason: queued.steerFallbackReason } : {}),
+                  };
+                }
+                return target;
               }, signal);
             } catch (error) {
               if (!acquired && signal.aborted) assertAdmitted(state);
@@ -1891,7 +2009,10 @@ export function createInputQueue(deps) {
           return coordinator.move(id, clientId, index);
         }, boundary, true);
       },
-      move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
+      async move(id, clientId, index, options) {
+        const anchor = requireQueueMoveAnchor(options);
+        return mutate(id, () => coordinator.move(id, clientId, index, anchor), parseControlBoundary(id, options));
+      },
       async setHold(id, clientId, options) {
         const expected = readExpectedClearBoundary(options);
         const assertAuthorized = options?.assertAuthorized;

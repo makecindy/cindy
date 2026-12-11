@@ -13,6 +13,9 @@ import {
 } from '@/device-link/remoteStatus';
 import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
+import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
+import { buildAttachmentOssRef } from '@/session/attachmentOssRef';
 import { accountVaultKey } from '@cindy/auth-client';
 import { cancelledCreationDraft, deletedSessionCreationDraft, outboxCreationRetryIdentity, retryCreationPatch } from '../session/cancelledCreationDraft';
 import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
@@ -2069,6 +2072,34 @@ it('persists companion identity across restart and refuses a changed resource be
   expect(restarted.getSnapshot()[0].item.clientId).toBe('id-1');
 });
 
+it.each([true, false])('revalidates a tapped companion message in the background before enqueue (valid=%s)', async (valid) => {
+  const { store, deps } = await setup();
+  const resourceRef = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  const record = { ...message(), resourceRef };
+  const release = vi.fn();
+  const validateResource = vi.fn(async () => {
+    if (!valid) throw new Error('ACCESS_REVOKED');
+  });
+  const end = beginOutboxBackgroundSend(record, () => release, async () => ({ budgetMs: 8_000, end() {} }));
+  try {
+    await store.add(record);
+    const runner = createDurableOutboxDelivery({
+      ...deps, canRun: hasOutboxBackgroundSend, validateResource, retryable: () => false,
+    });
+    await runner.run();
+    expect(validateResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: expect.objectContaining({ clientId: 'id-1' }) }), resourceRef);
+    if (valid) {
+      await runner.run();
+      expect(deps.enqueue).toHaveBeenCalledOnce();
+      expect(validateResource.mock.invocationCallOrder[0]).toBeLessThan(deps.enqueue.mock.invocationCallOrder[0]);
+    } else {
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false });
+    }
+  } finally { end(); }
+  expect(release).toHaveBeenCalledOnce();
+});
+
 it('does not drop the resource gate when its persisted identity is corrupt', async () => {
   const storage = disk();
   const store = createDurableOutbox(storage); await store.activate('alice');
@@ -2204,7 +2235,7 @@ it.each([false, true])('overlaps first-send reads and respects owner loss (owner
 
 describe('outbox projection authority', () => {
   const bindProjection = (record: DurableOutboxRecord) =>
-    bindOutboxProjection(remoteSessionStore, record.item.sessionId, () => 0);
+    bindOutboxProjection(remoteSessionStore, record.item.sessionId, record.deviceId, () => 0);
 
   it('applies the enqueue response after the preflight projection advances authority', async () => {
     const { store, deps } = await setup();
@@ -2235,7 +2266,7 @@ describe('outbox projection authority', () => {
       await createDurableOutboxDelivery({
         ...deps,
         bindProjection(record) {
-          const apply = bindOutboxProjection(remoteSessionStore, record.item.sessionId, () => epoch);
+          const apply = bindOutboxProjection(remoteSessionStore, record.item.sessionId, record.deviceId, () => epoch);
           return (snapshot) => {
             const appliedEpoch = apply(snapshot);
             if (appliedEpoch !== undefined) appliedEpochs.push(appliedEpoch);
@@ -2542,6 +2573,50 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     delivery.wake();
     await delivery.run();
     expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+  });
+
+  it('retains the OSS receipt and object across a failed slot write and acknowledges after retry commits', async () => {
+    const storage = disk();
+    const { store, deps } = await setup(storage);
+    const record = message();
+    const pendingTransfer = { kind: 'oss' as const, transferId: 'receipt-1', key: 'uploads/key-1',
+      sha256: 'a'.repeat(64), mimeType: 'image/jpeg' };
+    record.item.attachmentSlots = [null];
+    record.uploads = [{ slot: 0, fileName: 'slot-0.jpg', name: 'photo.jpg', kind: 'image', size: 100, pendingTransfer }];
+    await store.add(record);
+    const attachment = { id: 'photo', name: 'photo.jpg', ext: '.jpg', size: 100, category: 'image' as const,
+      mimeType: 'image/jpeg', path: buildAttachmentOssRef({ ossKey: pendingTransfer.key }) };
+    const acknowledgeUpload = vi.fn(async () => {
+      const row = JSON.parse([...storage.data.values()][0]!) as DurableOutboxRecord;
+      expect(row.item.attachmentSlots).toEqual([attachment]);
+      expect(row.uploads[0]?.pendingTransfer).toBeUndefined();
+    });
+    configureNativeBackgroundUploadRuntime({ platform: 'ios', native: { startUpload: vi.fn(), acknowledgeUpload } });
+    const write = storage.setItem;
+    let failSlotWrite = true;
+    storage.setItem = async (key, value) => {
+      if (failSlotWrite && JSON.parse(value).item.attachmentSlots[0]) throw new Error('disk full');
+      await write(key, value);
+    };
+    const discardUploads = vi.fn();
+    const upload = vi.fn(async (_row, source) => {
+      expect(source.pendingTransfer).toEqual(pendingTransfer);
+      return attachment;
+    });
+    const delivery = createDurableOutboxDelivery({ ...deps, upload, discardUploads, onUploadCommitted: finishDurableUploadTransfer, retryable: () => true });
+    try {
+      await delivery.run();
+      expect(store.getSnapshot()[0]?.uploads[0]?.pendingTransfer).toEqual(pendingTransfer);
+      expect(acknowledgeUpload).not.toHaveBeenCalled();
+      expect(discardUploads).not.toHaveBeenCalled();
+      failSlotWrite = false;
+      delivery.wake();
+      await delivery.run();
+      expect(acknowledgeUpload).toHaveBeenCalledExactlyOnceWith(pendingTransfer.transferId);
+      await expect(acknowledgeUpload.mock.results[0]?.value).resolves.toBeUndefined();
+    } finally {
+      configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+    }
   });
 
   it('pauses canConnectOutboxPeer when local network is unavailable or peer circuit is open', () => {

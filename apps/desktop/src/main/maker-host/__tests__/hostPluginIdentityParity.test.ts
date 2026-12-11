@@ -34,7 +34,7 @@ vi.setConfig({ hookTimeout: 60_000 });
 
 type Desktop = {
   loadGhostFirstPartyFactsForGhost(id: string, purpose: 'runtime'): GhostFirstPartyFactsLoad;
-  isGhostTokenBrokerAuthorized(id: string, purpose: 'runtime'): boolean;
+  isGhostTokenBrokerAuthorized(id: string, purpose: 'runtime', overrides?: undefined, brokerSlug?: string): boolean;
   resolveConnectionAudienceForGhost(id: string): unknown;
   listAvailableGhostsAsync(): Promise<InstalledGhost[]>;
 };
@@ -42,7 +42,7 @@ type HostRuntime = {
   identity: {
     loadFirstPartyFacts(id: string, purpose: 'runtime'): GhostFirstPartyFactsLoad;
     isVerifiedPublicMarket(id: string): boolean;
-    brokerAuthorized(id: string): boolean;
+    brokerAuthorized(id: string, brokerSlug?: string): boolean;
     connectionAudience(id: string): unknown;
   };
   listManagedSkills(): Promise<Array<{ claudeCommandName?: string; cindyOfficial: boolean; path?: string }>>;
@@ -64,6 +64,7 @@ const createDesktop = createGhostProductionCallbacks<Desktop>({
 const PLUGINS = {
   thirdParty: { id: 'skill-fixture', namespace: null },
   marketOfficial: { id: 'cindy-market-fixture', namespace: null, market: 'public' },
+  slackOfficial: { id: 'slack', namespace: null, market: 'public' },
   accountOfficial: { id: 'cindy-account-fixture', namespace: null, market: 'public', account: true },
   organization: { id: 'skill-fixture', namespace: 'acme', market: 'organization', oidc: true },
 } as const;
@@ -164,9 +165,11 @@ describe('plugin identity and managed Skills: desktop production functions and t
         expect(host.identity.isVerifiedPublicMarket(part), name).toBe(verified);
         const broker = desktop.isGhostTokenBrokerAuthorized(part, 'runtime');
         expect(host.identity.brokerAuthorized(part), name).toBe(broker);
+        const slackBroker = desktop.isGhostTokenBrokerAuthorized(part, 'runtime', undefined, 'slack');
+        expect(host.identity.brokerAuthorized(part, 'slack'), `${name}:slack`).toBe(slackBroker);
         const audience = desktop.resolveConnectionAudienceForGhost(part);
         expect(host.identity.connectionAudience(part), name).toEqual(audience);
-        summary[name] = { facts: facts.kind, verified, broker, audience: audience !== null };
+        summary[name] = { facts: facts.kind, verified, broker, slackBroker, audience: audience !== null };
       }
       const hostSkills = await host.listManagedSkills();
       expect(hostSkills).toEqual(await desktopSkills.listCindyManagedSkills());
@@ -181,14 +184,16 @@ describe('plugin identity and managed Skills: desktop production functions and t
     const { summary, skills, parts } = await compare('cloud', ORG_USER);
     expect(getAppCapabilities().canUseCindyAccountServices).toBe(true);
     expect(summary).toEqual({
-      thirdParty: { facts: 'unavailable', verified: false, broker: false, audience: false },
-      marketOfficial: { facts: 'ready', verified: true, broker: false, audience: false },
-      accountOfficial: { facts: 'ready', verified: true, broker: false, audience: false },
-      organization: { facts: 'ready', verified: false, broker: true, audience: true },
+      thirdParty: { facts: 'unavailable', verified: false, broker: false, slackBroker: false, audience: false },
+      marketOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      slackOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: true, audience: false },
+      accountOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      organization: { facts: 'ready', verified: false, broker: true, slackBroker: false, audience: true },
     });
     expect(skills).toEqual({
       [`cindy-plugin-${parts.thirdParty}:demo`]: false,
       [`cindy-plugin-${parts.marketOfficial}:demo`]: true,
+      [`cindy-plugin-${parts.slackOfficial}:demo`]: false,
       [`cindy-plugin-${parts.accountOfficial}:demo`]: true,
       [`cindy-plugin-${parts.organization}:demo`]: false,
     });
@@ -200,12 +205,14 @@ describe('plugin identity and managed Skills: desktop production functions and t
     expect(skills).toEqual({
       [`cindy-plugin-${parts.thirdParty}:demo`]: false,
       [`cindy-plugin-${parts.marketOfficial}:demo`]: true,
+      [`cindy-plugin-${parts.slackOfficial}:demo`]: false,
     });
     expect(summary).toEqual({
-      thirdParty: { facts: 'ready', verified: false, broker: false, audience: false },
-      marketOfficial: { facts: 'ready', verified: true, broker: false, audience: false },
-      accountOfficial: { facts: 'ready', verified: true, broker: false, audience: false },
-      organization: { facts: 'ready', verified: false, broker: false, audience: false },
+      thirdParty: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false },
+      marketOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      slackOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: true, audience: false },
+      accountOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      organization: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false },
     });
   }, PARITY_TIMEOUT_MS);
 });
