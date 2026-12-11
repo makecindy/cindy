@@ -425,6 +425,14 @@ describe('额度类终态错误', () => {
     );
   });
 
+  it('按结构化原因向渠道说明本次请求超出预算', () => {
+    const message = 'This request exceeds the available budget.';
+    const error = { reason: 'request_budget_exceeded', message };
+    expect(terminalErrorText(error, PERSONAL)).toBe('本次请求超出可用预算。');
+    expect(terminalErrorText(error)).toBe('本次请求超出可用预算。');
+    expect(terminalErrorText({ message }, PERSONAL)).toBe(message);
+  });
+
   it('不外发上游原文，显示标签中的敏感信息仍脱敏', () => {
     const text = terminalErrorText({ message: 'insufficient_quota for key sk-abcdefghijklmnop' },
       { ...PERSONAL, taskLabel: 'key sk-abcdefghijklmnop' });
