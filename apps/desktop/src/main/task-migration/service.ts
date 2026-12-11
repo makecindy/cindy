@@ -2420,9 +2420,10 @@ export async function requestTaskMigration(raw: unknown, check?: () => void): Pr
   );
   if (finishedMove) {
     const done = finishedMove;
-    await finalizeMove(scope.forBackground(), done.id, done.sessionId);
-    scope.assertCurrent();
-    return view(scope, scope.read(done.sessionId));
+    const settlement = scope.forBackground();
+    await finalizeMove(settlement, done.id, done.sessionId);
+    settlement.assertCurrent();
+    return view(settlement, settlement.read(done.sessionId));
   }
   if (waiting) {
     scope.assertCurrent();

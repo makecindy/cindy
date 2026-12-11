@@ -1949,6 +1949,25 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.settle).toHaveBeenCalledExactlyOnceWith(['fork'], restored);
     });
 
+    it('returns the completed move when the cancelling IPC frame changes during settlement', async () => {
+      state.loseReply = 'receive';
+      await startMove({ autoContinue: false });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      host.bindings.settle.mockImplementation(async () => {
+        event.senderFrame = {};
+        return { moved: [], paused: [] };
+      });
+
+      await expect(handler(event as never, null, { action: 'cancel', sessionId: 'fork' }))
+        .resolves.toMatchObject({ stage: 'complete', pausedBindings: [] });
+      expect(migrationScope().read('fork')).toMatchObject({ stage: 'complete', finalized: true });
+      expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
+    });
+
     it('only releases the source after a durable cancellation, never during receive or on a lost reply', async () => {
       let entered!: () => void;
       let release!: () => void;
