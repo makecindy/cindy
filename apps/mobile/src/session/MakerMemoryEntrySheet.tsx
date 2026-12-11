@@ -312,7 +312,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
       [
         { text: t('shared.cancel'), style: 'cancel' },
         {
-          text: t('message.delete'),
+          text: t('session.common.delete'),
           style: 'destructive',
           onPress: () => {
             if (!isCurrent() || inFlight.current) return;
@@ -451,7 +451,7 @@ function MemoryEntrySheet({ onClose, deviceId, online, target }: Omit<MakerMemor
               />
               <CompanionSettingsRow
                 icon={null}
-                label={t('message.delete')}
+                label={t('session.common.delete')}
                 onPress={handleDelete}
                 disabled={busy || !online}
                 busy={busy}

@@ -300,7 +300,7 @@ export interface MakerScheduleRunnerDeps {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'canRoute' | 'exists'>;
   recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
-  bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void) => ReturnType<Maker['createSession']>;
+  bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt?: boolean) => ReturnType<Maker['createSession']>;
   getDb: () => SchedulerDrizzleDb;
   notifier: Notifier;
   logger: Logger;
@@ -499,7 +499,7 @@ export interface SchedulerRunnerRuntime {
   beginCindyGroupDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>):
     Promise<{
       hasTarget: boolean;
-      finish(text: string, silent?: boolean): Promise<string | undefined>;
+      finish(text: string, silent?: boolean): Promise<string | { needsConfirmation: true } | undefined>;
       advancePersistentBinding?(previous: Schedule, next: Schedule): Promise<void>;
     } | undefined>;
   remotePiNotFoundHint(): string;
@@ -541,10 +541,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
     private readonly runtime: SchedulerRunnerRuntime,
   ) {}
 
-  private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
+  private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt = false): ReturnType<Maker['createSession']> {
     signal?.throwIfAborted();
     return this.deps.bootstrapSession
-      ? this.deps.bootstrapSession(options, signal, assertOwner)
+      ? inheritDesktopPrompt
+        ? this.deps.bootstrapSession(options, signal, assertOwner, true)
+        : this.deps.bootstrapSession(options, signal, assertOwner)
       : this.deps.maker.createSession(options);
   }
 
@@ -2236,7 +2238,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     };
     let session: Awaited<ReturnType<Maker['createSession']>>;
     try {
-      session = await this.createSession(createSessionOpts, ctx.signal, holder.assertOwner);
+      session = await this.createSession(createSessionOpts, ctx.signal, holder.assertOwner,
+        schedule.source === 'user' && !isHeartbeat && !schedule.targetSessionId && !schedule.persistentSession && !resumeSessionId);
       if (this.deps.bootstrapSession) {
         agentDeviceId = createSessionOpts.agentDeviceId ?? null;
         createProviderId = createSessionOpts.providerId ?? null;
@@ -4082,9 +4085,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const deliveryError = await holder.feishuDelivery.finish(deliveryText, silent);
       if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
     }
+    let groupNeedsConfirmation = false;
     if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && holder.cindyGroupDelivery) {
-      const deliveryError = await holder.cindyGroupDelivery.finish(deliveryText, silent);
-      if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
+      const outcome = await holder.cindyGroupDelivery.finish(deliveryText, silent);
+      if (typeof outcome === 'string') runError = [runError, outcome].filter(Boolean).join('\n');
+      else groupNeedsConfirmation = outcome?.needsConfirmation === true;
     }
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
     const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
@@ -4105,6 +4110,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       firedAt: ctx.firedAt,
       finishedAt: Date.now(),
       status: runError ? 'failed' : 'success',
+      ...(groupNeedsConfirmation ? { groupNeedsConfirmation } : {}),
       ...(this.scheduler?.isRunCompletionNotificationRequested?.(ctx.runId)
         ? { completionNotificationRequested: true } : {}),
       errorMsg: runError,

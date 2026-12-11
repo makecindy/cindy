@@ -140,6 +140,13 @@ test('B rules are final; A rules turn into two-phase C when the handler uses a w
   assert.equal(owner({ channel: 'odd:thing', file: main('odd.ts'), gui: ['shell'] }), 'C:two-phase');
 });
 
+test('routing icon requests alone does not discharge embedded cache ownership', () => {
+  const channel = 'plugin-market:cached-server-icon';
+  const row = classify({ channel, kind: 'invoke', file: main('plugin-market/registerIpc.ts') }, new Set(['invoke:' + channel]));
+  assert.equal(row.category, 'A');
+  assert.ok(isHostWork(row));
+});
+
 test('Computer Use settings stay in the window; the agent browser belongs to the Host', () => {
   assert.equal(owner({ channel: 'maker:computer:status', file: main('maker-ipc/register.ts'), gui: [] }), 'B');
   const browser = classify({ channel: 'maker:browser:status', file: main('maker-ipc/register.ts'), gui: [] }, contract);
@@ -1270,16 +1277,25 @@ test('a renderer consuming an old invoke invalidates compatibility ownership, in
     'declare const ipc: { invoke(key: string): void; send(key: string): void };',
     'const key = "maker:" + "bot-delegation:cancel"; ipc.invoke(key); ipc.send(key);',
     'window.electronAPI.cancelOldDelegation();',
+    'window.electronAPI.localDb.orcaWorkflows.getByLeadSession("lead");',
   ].join('\n');
   const program = virtualProgram(ts, { [file]: source });
   const checker = program.getTypeChecker();
   const preload = ts.createSourceFile('preload.ts',
-    'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel") }',
+    [
+      'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel"),',
+      'getByLeadSession: (id: string) => ipcRenderer.invoke("local-db:orca-workflows:get-by-lead", id) }',
+    ].join('\n'),
     ts.ScriptTarget.ESNext, true);
   const { constValues } = createConstResolver(checker);
   const methods = preloadOwnershipMethods(ts, [preload], constValues);
-  const issues = localInvokeUses(ts, program.getSourceFile(file), checker, constValues, methods);
-  assert.deepEqual(issues.map(issue => issue.split(': 本机')[0]), ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel']);
+  const sourceFile = program.getSourceFile(file);
+  const localIssues = localContracts => localInvokeUses(ts, sourceFile, checker, constValues, methods, localContracts)
+    .map(issue => issue.split(': 本机')[0]);
+  const oldBridges = ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel'];
+  const leadTeam = 'local-db:orca-workflows:get-by-lead';
+  assert.deepEqual(localIssues(), [...oldBridges, leadTeam]);
+  assert.deepEqual(localIssues(new Set([leadTeam])), oldBridges);
 });
 
 test('registerMakerIpc wires the retired bot delegation registrar once', () => {

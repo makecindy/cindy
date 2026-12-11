@@ -320,7 +320,11 @@ export function createHostSessionControl(ports: {
     stopSessionTurn: (params: Parameters<typeof service.stopSessionTurn>[0]) =>
       write(params.targetSessionId, check => service.stopSessionTurn({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     controlSession: (params: Parameters<typeof service.controlSession>[0]) =>
-      write(params.targetSessionId, check => service.controlSession({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+      write(params.targetSessionId, check => service.controlSession({
+        ...params,
+        beforeMutation: before(check, params.beforeMutation),
+        preserveLocalTaskActionBaseline: !params.beforeMutation,
+      })),
     listSessionQueue: (id: string) => read(id, async check => {
       if (!await deps.sessionExists(id)) return { ok: false as const, errorCode: 'NOT_FOUND' as const, message: 'Session does not exist' };
       check();

@@ -131,6 +131,7 @@ export interface CreateSessionOptions extends StartSessionOptions {
   title?: string;
   parentSessionId?: string;
   agentDeviceId?: string;
+  hiddenAt?: number | null;
   id?: string;
 }
 
@@ -144,6 +145,8 @@ export interface MakerSessionCloseFacts {
   reason: MakerSessionCloseReason;
   transient: boolean;
 }
+
+type SessionCloseRequest = Exclude<MakerSessionCloseReason, 'unexpected'> | 'orca-archive';
 
 export type MakerEvent =
   | { type: 'session:created'; session: Session }
@@ -925,6 +928,7 @@ export class Maker {
           parentSessionId: opts.parentSessionId,
           remoteHostId: opts.remoteHostId,
           ...(opts.agentDeviceId ? { agentDeviceId: opts.agentDeviceId } : {}),
+          ...(opts.hiddenAt != null ? { hiddenAt: opts.hiddenAt } : {}),
           sdkSessionId: handle.id !== '<pending>' ? handle.id : undefined,
         });
         createdMetadata = true;
@@ -1276,7 +1280,7 @@ export class Maker {
 
   async closeSessionIfCurrent(
     session: Session,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
     opts?: { afterCurrentTurn?: boolean; failureEvent?: () => AgentEvent; onlyIfIdle?: boolean },
   ): Promise<'closed' | 'deferred' | void> {
     if (this.activeSessions.get(session.id) !== session) return;
@@ -1291,7 +1295,7 @@ export class Maker {
       previous.reason === 'runtime-refresh' && !opts?.afterCurrentTurn && !session.hasStartedClosing()
     )) {
       this.closeFacts.set(session, {
-        reason,
+        reason: reason === 'orca-archive' ? 'requested' : reason,
         transient: this.lifecycleHooks.isTransientCloseRequest?.(session.id) ?? false,
       });
     }
@@ -1300,7 +1304,7 @@ export class Maker {
       return 'closed';
     }
     if (opts?.afterCurrentTurn) return session.closeAfterCurrentTurn(opts);
-    await session.close();
+    await session.close(reason === 'orca-archive' ? { reason: 'navigation', origin: reason } : undefined);
     return 'closed';
   }
 
@@ -1313,7 +1317,7 @@ export class Maker {
 
   async closeSession(
     id: string,
-    reason: Exclude<MakerSessionCloseReason, 'unexpected'> = 'requested',
+    reason: SessionCloseRequest = 'requested',
   ): Promise<void> {
     const session = this.activeSessions.get(id);
     if (session) await this.closeSessionIfCurrent(session, reason);
@@ -1658,8 +1662,8 @@ export class Maker {
     return this.requireAgent(agentKind).setMemory(enabled);
   }
 
-  async resetAgentMemory(agentKind: AgentKind): Promise<MemoryResetResult> {
-    return this.requireAgent(agentKind).resetMemory();
+  async resetAgentMemory(agentKind: AgentKind, assertCurrent?: () => void): Promise<MemoryResetResult> {
+    return this.requireAgent(agentKind).resetMemory(assertCurrent);
   }
 
   async getAgentStatus(

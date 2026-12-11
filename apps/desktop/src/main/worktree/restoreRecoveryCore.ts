@@ -39,6 +39,10 @@ import {
   LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, verifyLosslessWorktreeCoverage,
 } from './hibernateWorktreeCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
+import {
+  configureWorktreeSparseProfile, requireWorktreeSparseProfile,
+  shouldSkipLfsSmudgeForSparseProfile, WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY,
+} from './sparseProfiles';
 
 function restoreCheckoutPathIsSafe(value: string): boolean {
   if (!path.isAbsolute(value)) return false;
@@ -291,6 +295,9 @@ export async function restoreRecordedWorktreeWith(
     }
     const beforeRestore = await checkRestoreReferences(record.meta, sessionId);
     if (beforeRestore !== true) return beforeRestore;
+    const sparseProfile = record.meta.sparseProfile === undefined
+      ? undefined
+      : await requireWorktreeSparseProfile(record.meta.baseRepo, record.meta.sparseProfile);
     if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
@@ -310,7 +317,7 @@ export async function restoreRecordedWorktreeWith(
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
-      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
+      if (!record.archive && !record.restoreCheckoutPath && !sparseProfile && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
         record.multiboxRestore = true;
       }
       if (!legacyGuardHeld()) return false;
@@ -385,13 +392,35 @@ export async function restoreRecordedWorktreeWith(
     const headHistory = recordedHeadHistory(record);
     const indexConflict = headHistory ? undefined : record.snapshot.conflictTree;
     if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, indexConflict, { allowPartialRestore }))) return false;
+    if (sparseProfile) {
+      const configured = await gitExec(
+        ['config', '--worktree', '--get', WORKTREE_SPARSE_PROFILE_GIT_CONFIG_KEY], worktreePath,
+      ).catch((error: unknown) => {
+        if (error instanceof GitExecError && error.exitCode === 1) return null;
+        throw error;
+      });
+      if (configured?.stdout.trim() !== sparseProfile.id) {
+        if (!legacyGuardHeld()) return false;
+        await configureWorktreeSparseProfile(worktreePath, sparseProfile, {
+          assertBeforeSpawn: () => {
+            if (!legacyGuardHeld()) throw new Error('Worktree recovery lost write admission');
+          },
+        });
+      }
+    }
     if (record.archive) {
       if (!legacyGuardHeld()) return false;
       await extractRecoveryArchive(record.archive, worktreePath, true);
     } else {
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       if (!legacyGuardHeld()) return false;
-      await checkoutMissingSnapshotFiles(worktreePath, record.snapshot.tree, posixUmask);
+      await checkoutMissingSnapshotFiles(
+        worktreePath, record.snapshot.tree, posixUmask,
+        sparseProfile && !record.losslessVerify ? {
+          baselines: [record.snapshot.head, record.snapshot.indexTree],
+          skipLfsSmudge: shouldSkipLfsSmudgeForSparseProfile(sparseProfile),
+        } : undefined,
+      );
       if (record.losslessVerify) {
         if (!legacyGuardHeld()) return false;
         const verified = await verifyLosslessWorktreeCoverage(
@@ -425,7 +454,7 @@ export async function restoreRecordedWorktreeWith(
       await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, indexConflict);
     } else {
       if (!legacyGuardHeld()) return false;
-      await gitExec(['read-tree', record.snapshot.indexTree], worktreePath);
+      await gitExec(['read-tree', ...(sparseProfile ? ['--reset', '-i'] : []), record.snapshot.indexTree], worktreePath);
     }
     if (headHistory && !(await restoreWorktreeHeadHistory(worktreePath, headHistory, legacyGuardHeld))) return false;
     if (!legacyGuardHeld()) return false;

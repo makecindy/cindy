@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, Check, Clock, FileText, Link2, Users, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -9,6 +9,8 @@ import {
   type SharedTaskHostState, type SharedTaskListItem, type SharedTaskOwnedItem,
 } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
+import { sharedTasksSettings } from '@/components/settings/SharedTasks.settings-search';
+import { useSettingsSearchNavigation } from '@/components/settings/SettingsSearchNavigation';
 import { FormField } from '@/components/ui/form-field';
 import { Textarea } from '@/components/ui/input';
 import { UnderlineTabs } from '@/components/ui/underline-tabs';
@@ -20,6 +22,7 @@ import { toast } from '@/lib/toast';
 import { bindSharedTaskPushOwner, resetRemoteDataOwnerPushFence } from '@/lib/remoteDataOwnerPushFence';
 import { remoteProjectsStore, isRemoteDeviceMarkedDisconnected } from './remoteProjectsStore';
 import { OwnRelayCrossAccountNotice } from './OwnRelayCrossAccountNotice';
+import { SharedTaskGuestDelegationSetting } from './SharedTaskGuestDelegationSetting';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
 import { filterVisibleSharedTasks } from './sharedTaskVisibility';
@@ -47,6 +50,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
   const embedded = presentation === 'settings';
   const admissionOnly = presentation === 'join';
   const { t } = useTranslation();
+  const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   const navigate = useNavigate();
   const { dataOwnerId, isAuthenticated, user } = useAuth();
   const devices = useDeviceLinkDeviceList();
@@ -185,6 +189,10 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
   }, [open, isAuthenticated, target, tab, confirm, loadList, loadDetail]);
   useEffect(() => { if (confirm) { panel.current?.scrollTo?.(0, 0); keep.current?.focus(); } }, [confirm]);
+  useLayoutEffect(() => {
+    if (!embedded || pending.current || searchEntry?.targetId !== sharedTasksSettings.guestDelegation.targetId) return;
+    setConfirm(null); setManualOpen(false); setTarget(null); setSuccess(null); setTab('owned');
+  }, [embedded, searchEntry, searchActivation]);
 
   const run = async (work: (current: Current) => Promise<void>) => {
     if (pending.current) return;
@@ -419,6 +427,7 @@ export function SharedTaskDialog({ open, onOpenChange, session, returnFocus, ini
             onClick={() => kind === 'owned' ? manage(item as SharedTaskOwnedItem) : ask({ kind: 'leave', item })}>{t(kind === 'owned' ? 'sharedTask.manage' : 'sharedTask.leaveShort')}</Button>
         </div>)}</div>}
       {embedded && !!items?.length && <p className="mt-3 text-13 text-[var(--text-secondary)]">{t(kind === 'owned' ? 'sharedTask.ownedManageIntro' : 'sharedTask.joinedManageIntro')}</p>}
+      {kind === 'owned' && embedded && <SharedTaskGuestDelegationSetting />}
       {kind === 'owned' && !!owned?.length && <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-default)] pt-5">
         {embedded && <div><h3 className="text-14 font-medium">{t('sharedTask.closeAllLabel')}</h3><p className="mt-1 text-12 text-[var(--text-secondary)]">{t('sharedTask.closeAllDescription')}</p></div>}
         <Button variant="secondary" size="lg" disabled={busy} className={`${embedded ? '' : 'w-full '}text-[var(--error-fg)]`} onClick={() => ask({ kind: 'close', all: true, targets: owned.map(item => ({ ...item })) })}>{t(embedded ? 'sharedTask.closeAllLabel' : 'sharedTask.closeAll', { count: owned.length })}</Button>

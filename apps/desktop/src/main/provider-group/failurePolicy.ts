@@ -1,14 +1,16 @@
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { AgentNotAuthenticatedError, SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import {
   isProviderSafetyRefusalError,
   PROVIDER_SAFETY_REFUSAL_REASON,
   readProviderBillingCode,
+  REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
 
 import type { AutoResumeAgentSwitchCause } from '../../shared/agentInputQueue.js';
 import type { ProviderGroupUsageLimit } from '../../shared/providerGroup.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
-import { isBillingDepletionError } from '../../shared/usageLimitRecovery.js';
+import { isProviderSpendLimitError } from '../../shared/usageLimitRecovery.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../goal-host/usageLimit.js';
 import { isContextOverflowErrorData, isOversizedHistoryErrorData } from '../maker-ipc/contextOverflowRollover.js';
 import type { InterruptedTurnErrorSignals } from '../maker-ipc/interruptedTurnAutoResume.js';
@@ -88,7 +90,7 @@ export function readRemoteProviderGroupUsageLimit(error: unknown): ProviderGroup
 }
 
 const REMOTE_AGENT_LOST_REASON = 'remote_agent_lost';
-const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
+export const REMOTE_AGENT_CLOSED_REASON = 'remote_agent_closed';
 
 const CONNECTION_LOST_CODES = new Set(['REMOTE_AGENT_DEVICE_UNREACHABLE', 'REMOTE_AGENT_EXPIRED', 'REMOTE_AGENT_NOT_FOUND']);
 const CONNECTION_CHECK_CODES = new Set([
@@ -227,9 +229,11 @@ export function decideProviderGroupFailure(
     return { action: 'stay', why: 'no-signal' };
   }
 
+  if (reason === REMOTE_RUN_ENDED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON) return { action: 'stay', why: 'local' };
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return { action: 'stay', why: 'user' };
   if (message.startsWith(SESSION_CLOSED_MID_TURN_MESSAGE)) return { action: 'stay', why: 'local' };
   const code = errorCodeOf(message);
+  if (code === 'REMOTE_AGENT_HISTORY_UNAVAILABLE') return { action: 'stay', why: 'local' };
   if (code === 'REMOTE_AGENT_GROUP_UNAVAILABLE' || code === 'REMOTE_AGENT_GROUP_USAGE_LIMIT') return { action: 'stay', why: 'group-unavailable' };
   if (phase !== 'run' && code && TASK_STATE_CODES.has(code)) return { action: 'stay', why: 'task-state' };
   const subscriptionCause = code ? SUBSCRIPTION_ACCOUNT_COOL_CAUSES.get(code) : undefined;
@@ -251,7 +255,7 @@ export function decideProviderGroupFailure(
   }
 
   if (reason === 'account_access_denied' || signals.sdkError === 'account_on_hold') return switchTo('auth', null);
-  if (isBillingDepletionError(signals)) return switchTo('usage-limit', null);
+  if (isProviderSpendLimitError(signals)) return switchTo('usage-limit', null);
   if (reason === 'acp-auth-required') return switchTo('auth', null);
   if (classifyTurnOverload(signals)) return switchTo('overload', null);
   if (classifyTurnUsageLimit(signals)) return switchTo('usage-limit', null);
@@ -296,7 +300,8 @@ export function mixedPoolRecoveryDisposition(
   workerPoolTurn = false,
 ): 'retry' | 'continue' | null {
   const cause = providerGroupSwitchCause(signals, 'run');
-  const explicitAccountRejection = signals.errorStatus === 401 || signals.errorStatus === 402 || signals.errorStatus === 429
+  const explicitAccountRejection = signals.reason === REQUEST_BUDGET_EXCEEDED_REASON
+    || signals.errorStatus === 401 || signals.errorStatus === 402 || signals.errorStatus === 429
     || signals.sdkError === 'billing_error' || signals.sdkError === 'rate_limit'
     || signals.codexErrorInfo === 'usageLimitExceeded'
     || readProviderBillingCode(undefined, signals.message ?? '') !== undefined;

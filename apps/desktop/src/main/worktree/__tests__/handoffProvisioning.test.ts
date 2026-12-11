@@ -273,6 +273,26 @@ describe('handoffProvisioning', () => {
     expect(h.boundWorktrees.get('s-fail')?.path).toBe('/repo/.cindy-worktrees/s-fail');
   });
 
+  it.each([false, true])('reports the settled admitted retry result (created: %s)', async (created) => {
+    const firstCreation = deferred<PrepareHandoffWorktreeResult>();
+    const h = await createHarness({
+      isQueueBusy: async () => true,
+      createWorktree: vi.fn()
+        .mockReturnValueOnce(firstCreation.promise)
+        .mockResolvedValueOnce(created
+          ? { ok: true, sessionId: 'admitted-retry', meta: makeMeta('admitted-retry') }
+          : { ok: false, message: 'retry creation failed' }),
+    });
+    await h.service.beginProvisioning({ sessionId: 'admitted-retry', baseRepo: '/repo', workingDir: '/repo' });
+    firstCreation.resolve({ ok: false, message: 'initial creation failed' });
+    await h.service.whenIdle('admitted-retry');
+
+    const result = await h.service.retryProvisioning('admitted-retry', () => {});
+    expect(result).toEqual(created ? { ok: true } : { ok: false, errorCode: 'INTERNAL', message: 'retry creation failed' });
+    expect(h.boundWorktrees.has('admitted-retry')).toBe(created);
+    expect(h.service.getSnapshot('admitted-retry')?.status).toBe(created ? undefined : 'failed');
+  });
+
   it('allows only one retry while the first retry awaits the session lookup', async () => {
     const firstCreation = deferred<PrepareHandoffWorktreeResult>();
     const secondCreation = deferred<PrepareHandoffWorktreeResult>();

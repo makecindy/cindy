@@ -268,7 +268,8 @@ function botTaskDispatchHarness(
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
     isProviderShareAgentDeviceId,
-    assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError, toSessionDispatchOutcome,
+    assertTaskActionCurrent, hasTaskActionAuthorization, captureTaskActionDeliveryGuard: () => undefined,
+    TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
     restoreAutoReviewUserIntent, readAutoReviewHistory, verifiedOwnerRequestText,
@@ -1060,7 +1061,7 @@ describe('external handoff to hidden group lanes', () => {
       const h = openGroupTask({ selectedAppDefaultRoute: { ...shared, agentDeviceId } });
       expect(await h.ensureGroupAssistantSession({ ...request, projectDir: null })).toEqual({ ok: true, sessionId: 'created', created: true });
       expect(h.readUsableAgentDeviceCatalog).toHaveBeenCalledExactlyOnceWith(agentDeviceId, 'claude-code', shared.model, shared.providerId,
-        undefined, { ownFreshness: true });
+        undefined, { waitForRefresh: true });
       expect(h.openSession.mock.calls[0]?.[0].body).toMatchObject({ workspaceKind: 'dialogue', projectDir: null, agentKind: 'cc',
         providerId: shared.providerId, model: shared.model, agentDeviceId, effort: 'high', fastMode: 'ultrafast', permissionMode: 'acceptEdits' });
       expect(h.openSession.mock.calls[0]?.[0].body.remoteHostId).toBeUndefined();

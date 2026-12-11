@@ -1,6 +1,7 @@
 export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
 export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
+export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
 
@@ -589,6 +590,7 @@ export function canOfferCodexHistoryRecovery(input: {
 }
 
 const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
+  'PLUGIN_ENGINE_POOL_UNAVAILABLE',
   'PLUGIN_ENGINE_RESUME_UNAVAILABLE',
   'PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED',
   'SUBSCRIPTION_ACCOUNT_LIMITED',
@@ -724,6 +726,14 @@ export function isAmbiguousLegacySubscriptionError(message: string): boolean {
   return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message);
 }
 
+export type PluginPoolRejection = 'login' | 'verification' | 'quota' | 'cooling';
+
+export function pluginPoolUnavailableMessage(reason: PluginPoolRejection, resetAtMs?: number): string {
+  return `[PLUGIN_ENGINE_POOL_UNAVAILABLE] ${reason}`
+    + (resetAtMs !== undefined ? `\nresetAtMs=${resetAtMs}` : '')
+    + '\nCause: Error: No subscription account is available';
+}
+
 export function localizeSubscriptionAccountError(
   message: string,
   translate: (key: string, options?: { resetAt: string }) => string,
@@ -731,6 +741,17 @@ export function localizeSubscriptionAccountError(
 ): string | null {
   const parsed = parseAgentErrorCode(message);
   switch (parsed?.code) {
+    case 'PLUGIN_ENGINE_POOL_UNAVAILABLE': {
+      const reason = parsed.fallback.split('\n', 1)[0];
+      if (reason === 'login') return translate('chat.subscriptionAccountError.loginRequired');
+      if (reason === 'verification') return translate('chat.subscriptionAccountError.poolVerification');
+      if (reason === 'quota' || reason === 'cooling') {
+        const guidance = translate(reason === 'quota' ? 'chat.subscriptionAccountError.poolModelLimited' : 'chat.subscriptionAccountError.poolCooling');
+        const resetAt = subscriptionRetryTime(parsed.fallback, locale);
+        return resetAt ? guidance + ' ' + translate('chat.subscriptionAccountError.poolRetryUntil', { resetAt }) : guidance;
+      }
+      return translate('chat.subscriptionAccountError.poolUnavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED': return translate('chat.subscriptionAccountError.loginRequired');
     case 'SUBSCRIPTION_ACCOUNT_SIGNING_IN': return translate('chat.subscriptionAccountError.signingIn');
     case 'CODEX_ACCOUNT_SERVICE_UNREACHABLE': return translate('chat.subscriptionAccountError.unreachable');

@@ -69,7 +69,7 @@ const STARTUP_RECHECK_BUDGET_MS = 10_000;
 type ReportRound = (round: number, elapsedMs: number, result: StartupScanResult) => void;
 
 export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts = nodeProfileScanPorts,
-  clock: StartupScanClock = startupClock, { includeClients = false } = {}) {
+  clock: StartupScanClock = startupClock, { includeClients = false, requireAdmissionClient = false } = {}) {
   const identities = new Map<string, ProcessIdentitySnapshot>();
 
   async function discover(identityFor: (pid: number, registration?: Registration) => ProcessIdentitySnapshot | null) {
@@ -81,7 +81,7 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
         const raw = await ports.readFile(file);
         const name = path.basename(file).replace(/\.bak$/, '');
         const entry = parseRegisteredInstanceCandidate(raw, name);
-        if (entry) registrations.set(entry.pid, { fingerprint: `registry\u0000${raw}`, client: allowedBesideHost(raw),
+        if (entry) registrations.set(entry.pid, { fingerprint: `registry\u0000${raw}`, client: allowedBesideHost(raw, requireAdmissionClient),
           recordedAtMs: entry.recordedAtMs, rootDir: entry.rootDir });
         return raw;
       },
@@ -155,11 +155,11 @@ export function createDesktopScanner(profileDir: string, ports: ProfileScanPorts
   };
 }
 
-function allowedBesideHost(raw: string | undefined): boolean {
+function allowedBesideHost(raw: string | undefined, requireAdmissionClient: boolean): boolean {
   if (raw === undefined) return false;
   try {
-    const record = JSON.parse(raw) as { runtime?: unknown } | null;
-    return record?.runtime === 'client';
+    const record = JSON.parse(raw) as { runtime?: unknown; writerAdmissionProtocol?: unknown } | null;
+    return record?.runtime === 'client' && (!requireAdmissionClient || record.writerAdmissionProtocol === 1);
   } catch { return false; }
 }
 

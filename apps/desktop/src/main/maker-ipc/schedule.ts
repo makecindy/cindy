@@ -47,7 +47,7 @@ import {
 } from '../device-link/broadcast-tap.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { getScheduleWebhookHost, scheduleWebhookReceiver } from '../scheduler-host/webhook/runtime.js';
-import type { ScheduleWebhookHost } from '../scheduler-host/webhook/index.js';
+import { createWebhookManagementCore } from './webhookManagementCore.js';
 import { isTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
@@ -575,71 +575,14 @@ export function registerScheduleHandlers(
     });
   });
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, async (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      await getScheduleWebhookHost()?.refreshStatus();
-      return schedule ? getScheduleWebhookHost()?.status(schedule) ?? null : null;
-    });
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RECEIVER, async () => scheduleWebhookReceiver());
-
-  const manageWebhooks = async <T>(run: (host: ScheduleWebhookHost) => Promise<T>): Promise<T> => {
-    const host = getScheduleWebhookHost();
-    if (!host) throwIpcError('INTERNAL', 'WEBHOOK_MANAGEMENT_UNAVAILABLE');
-    try {
-      return await run(host);
-    } catch (error) {
-      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-      const message = error instanceof Error ? error.message : '';
-      const known = ['WEBHOOK_ENDPOINT_LIMIT', 'WEBHOOK_ENDPOINT_RELEASED', 'WEBHOOK_ACCOUNT_REQUIRED',
-        'WEBHOOK_MANAGEMENT_UNAVAILABLE', 'WEBHOOK_ACCOUNT_CHANGED'];
-      throwIpcError('INTERNAL', typeof code === 'string' && known.includes(code) ? code
-        : known.includes(message) ? message : 'WEBHOOK_MANAGEMENT_FAILED');
-    }
-  };
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ACCOUNT, () => manageWebhooks((host) => host.accountOverview()));
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RELEASE, (_e, id: unknown) => {
-    const endpointId = requireString(id, 'id');
-    if (!/^whk_[A-Za-z0-9_-]{1,128}$/.test(endpointId)) throwIpcError('INVALID_PARAMS', 'Invalid endpoint id');
-    return manageWebhooks((host) => host.releaseEndpoint(endpointId));
-  });
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RESTORE, (_e, id: unknown) => {
-    const scheduleId = requireString(id, 'id');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
-      return manageWebhooks((host) => host.restoreEndpoint(schedule));
-    });
-  });
-
-  const withWebhookHost = <T>(id: unknown, run: (host: ScheduleWebhookHost, schedule: Schedule) => Promise<T>) => {
-    const scheduleId = requireString(id, 'id');
-    if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'Webhook endpoints can only be managed on the computer running this schedule');
-    return withScheduler(async ({ scheduler }) => {
-      const schedule = await scheduler.get(scheduleId);
-      if (!schedule) throwIpcError('NOT_FOUND', `Schedule not found: ${scheduleId}`);
-      const host = getScheduleWebhookHost();
-      if (!host) throwIpcError('INTERNAL', 'Schedule webhooks are not running');
-      try {
-        return await run(host, schedule);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message === 'WEBHOOK_SECRET_INVALID' || message === 'WEBHOOK_UNSIGNED') throwIpcError('INVALID_PARAMS', message);
-        throw error;
-      }
-    });
-  };
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_SET_SECRET, async (_e, id: unknown, secret: unknown) => {
-    if (secret !== undefined && typeof secret !== 'string') throwIpcError('INVALID_PARAMS', 'secret must be a string');
-    return withWebhookHost(id, (host, schedule) => host.setSecret(schedule, secret === undefined ? undefined : secret.trim()));
-  });
-
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, async (_e, id: unknown) =>
-    withWebhookHost(id, (host, schedule) => host.rotateUrl(schedule)));
+  const webhooks = createWebhookManagementCore({ withScheduler, getScheduleWebhookHost, scheduleWebhookReceiver, isDeviceLinkInvoke });
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_STATUS, (_e, id) => webhooks.status(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RECEIVER, () => webhooks.receiver());
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ACCOUNT, () => webhooks.account());
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RELEASE, (_e, id) => webhooks.release(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_RESTORE, (_e, id) => webhooks.restore(id));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_SET_SECRET, (_e, id, secret) => webhooks.setSecret(id, secret));
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_WEBHOOK_ROTATE_URL, (_e, id) => webhooks.rotateUrl(id));
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_SCRIPT_CAPABILITY_STATUS, async () => {
     try {
