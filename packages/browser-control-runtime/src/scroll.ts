@@ -90,5 +90,7 @@ export const SCROLL_IN_PAGE_FN = `function (element, selector, dx, dy) {
 }`;
 
 export function buildScrollFnSource(options: { selector?: string; deltaX: number; deltaY: number }): string {
-  return `(element) => (${SCROLL_IN_PAGE_FN})(element, ${JSON.stringify(options.selector ?? null)}, ${options.deltaX}, ${options.deltaY})`;
+  const selectorLiteral = JSON.stringify(options.selector ?? null).replace(/[<>\u2028\u2029]/g,
+    character => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  return `(element) => (${SCROLL_IN_PAGE_FN})(element, ${selectorLiteral}, ${finiteDelta(options.deltaX)}, ${finiteDelta(options.deltaY)})`;
 }

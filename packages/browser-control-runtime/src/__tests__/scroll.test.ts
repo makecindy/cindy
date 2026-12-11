@@ -2,7 +2,7 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
 import { planDispatch } from '../runtime.js';
-import { resolveScrollDelta, SCROLL_IN_PAGE_FN } from '../scroll.js';
+import { buildScrollFnSource, resolveScrollDelta, SCROLL_IN_PAGE_FN } from '../scroll.js';
 
 interface FakeNode {
   nodeType: 1;
@@ -98,6 +98,28 @@ describe('browser scroll', () => {
     expect(scroll(inward * 50)).toMatchObject({ scrolled: true,
       scroll: { x: inward * 50, movedX: inward * 50, atLeft: false, atRight: false } });
     expect(scroll(inward * 200)).toMatchObject({ scroll: { x: inward * 200, movedX: inward * 150, atLeft: rtl, atRight: !rtl } });
+  });
+
+  it('preserves selectors containing special characters without inserting them literally into generated code', () => {
+    const { item, context } = page(3000);
+    const selector = '[data-note="<样例>\u2028\u2029\\\\quoted\\\""]';
+    const seen: string[] = [];
+    context.document.querySelector = value => {
+      seen.push(value);
+      return item;
+    };
+    const plan = planDispatch({ action: 'act', targetId: 't1', request: { kind: 'scroll', selector, deltaY: 75 } });
+    const { fn } = plan.body as { fn: string };
+    expect(fn).not.toContain('<样例>');
+    expect(fn).not.toMatch(/[\u2028\u2029]/u);
+    expect(runInNewContext(`(${fn})()`, context)).toMatchObject({ target: 'element', scroll: { y: 75 } });
+    expect(seen).toEqual([selector]);
+  });
+
+  it('turns non-finite deltas into no movement when constructing the scroll function', () => {
+    const { context } = page(3000);
+    const fn = buildScrollFnSource({ deltaX: Number.NaN, deltaY: Number.POSITIVE_INFINITY });
+    expect(runInNewContext(`(${fn})()`, context)).toMatchObject({ scrolled: false, scroll: { x: 0, y: 0 } });
   });
 
   it('dispatches scroll on the dedicated browser as a fixed in-page function on the referenced element', () => {
