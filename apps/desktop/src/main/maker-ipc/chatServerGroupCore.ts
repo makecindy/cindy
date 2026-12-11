@@ -17,6 +17,7 @@ import {
   chatGroupHumanDisplayName, chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
   chatGroupOwnCompanionRemoval, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
+import { isUnreadGroupMentionForSelf } from '@cindy/maker-shared/teammate-status';
 import { notificationPreview } from '../notificationPreview.js';
 
 export interface Actor { id: string; kind: string; externalId: string; name: string; avatar?: string | null; avatarSource?: string | null; homeDeviceId?: string | null; disabled?: boolean }
@@ -337,10 +338,18 @@ export function createChatGroupProjection(ports: {
     const avatarUrl = chatGroupAvatarUrl(s.room, supportsGroupAvatar);
     const selfId = ports.selfId();
     const ownerMembers = direct ? [] : s.members;
-    const reads = s.reads ? new Map(s.reads.map(read => [read.thread_key, BigInt(read.read_seq)])) : null;
-    const unread = reads ? s.messages.filter(m => !m.deleted && m.origin !== 'system' && m.origin !== 'import' && m.authorId !== selfId
-      && (!m.threadRootId || m.mentions?.includes(selfId) || s.reads?.some(read => read.thread_key === m.threadRootId && read.following))
-      && BigInt(m.seq) > (reads.get(m.threadRootId ?? 'main') ?? 0n)) : null;
+    const readByKey = s.reads ? new Map(s.reads.map(read => [read.thread_key, read])) : null;
+    const unread = readByKey
+      ? (s.room.archived || s.room.dissolved_at
+          ? []
+          : s.messages.filter(m => {
+              if (m.deleted || m.origin === 'system' || m.origin === 'import' || m.authorId === selfId) return false;
+              const read = readByKey.get(m.threadRootId ?? 'main');
+              if (m.threadRootId && read?.muted) return false;
+              if (BigInt(m.seq) <= BigInt(read?.read_seq ?? '0')) return false;
+              return !m.threadRootId || read?.following === true || isUnreadGroupMentionForSelf(m, selfId, s.mentionReadIds);
+            }))
+      : null;
     const shown = (messages: readonly Message[]) => shownMessages([...messages], s.members, s.room.assistant_device_id ?? null);
     const last = botGroupListMessage(shown(s.messages)) ?? botGroupListMessage(shown(mainChat));
     const lastView = last ? messageView(last, s.members, ownerMembers) : null;
@@ -407,7 +416,7 @@ export function createChatGroupProjection(ports: {
       lastReplyAt: s.messages.reduce((latest, m) => !m.deleted && m.origin !== 'system' && m.authorId !== selfId
         ? Math.max(latest, Date.parse(m.createdAt)) : latest, 0),
       incomingMessageTimes: incomingMessageTimes(s.messages, s.members),
-      ...(unread ? { serverUnread: { count: Math.min(99, unread.length), mentioned: unread.some(m => m.mentions?.includes(selfId) && !s.mentionReadIds?.includes(m.id)) } } : {}),
+      ...(unread ? { serverUnread: { count: Math.min(99, unread.length), mentioned: unread.some(m => isUnreadGroupMentionForSelf(m, selfId, s.mentionReadIds)) } } : {}),
       createdAt: Date.parse(s.room.created_at), updatedAt: Date.parse(s.room.updated_at ?? s.room.created_at),
     };
   }

@@ -275,6 +275,41 @@ describe('group list activity', () => {
     expect(await client.rosterActivity(id(1), snapshot())).toEqual({ phase: 'needs-interaction' });
   });
 
+  it('ignores peer needs_input and peer waiting plans while surfacing own needs_input', async () => {
+    const baseSnapshot = {
+      ...snapshot(),
+      members: [
+        { id: id(11), kind: 'human' as const, name: 'Me', state: 'joined' as const, role: 'member' as const, ownerActorId: id(11), ownerName: 'Me', avatar: null },
+        { id: id(21), kind: 'bot' as const, name: 'MyBot', state: 'joined' as const, role: 'member' as const, ownerActorId: id(11), ownerName: 'Me', avatar: null },
+        { id: id(22), kind: 'bot' as const, name: 'PeerBot', state: 'joined' as const, role: 'member' as const, ownerActorId: id(12), ownerName: 'Peer', avatar: null },
+      ],
+    };
+    const peerOnly = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions')
+      ? [{ status: 'needs_input', bot_id: id(22), requester_id: id(12) }]
+      : [{ id: id(40), status: 'waiting', creator_id: id(12) }]);
+    const clientA = createChatServerClient(peerOnly, undefined, undefined, undefined, { known: { id: id(11), at: 0, capabilities: {} } });
+    expect(await clientA.rosterActivity(baseSnapshot.room.id, baseSnapshot)).toEqual({ phase: 'idle' });
+
+    const ownInput = vi.fn().mockImplementation(async (path: string) => path.endsWith('/executions')
+      ? [{ status: 'needs_input', bot_id: id(22), requester_id: id(11) }]
+      : []);
+    const clientB = createChatServerClient(ownInput, undefined, undefined, undefined, { known: { id: id(11), at: 0, capabilities: {} } });
+    expect(await clientB.rosterActivity(baseSnapshot.room.id, baseSnapshot)).toEqual({ phase: 'needs-interaction' });
+  });
+
+  it('excludes mentionReadIds from mobile chatUnread mentioned flags', () => {
+    const peerMention = { ...message(30), authorId: id(12), mentions: [id(11)] };
+    const readSnapshot = {
+      ...snapshot(),
+      messages: [peerMention],
+      reads: [{ thread_key: 'main', read_seq: '0' }],
+      mentionReadIds: [peerMention.id],
+    };
+    expect(chatRoomRow(readSnapshot.room, readSnapshot, id(11)).chatUnread).toEqual({
+      count: 1, mentioned: false, threadCount: 0, threadMentioned: false,
+    });
+  });
+
   it('keeps in-progress executions idle outside the group while surfacing needs_input and tolerating an older server', async () => {
     const request = vi.fn().mockResolvedValueOnce([{ status: 'running' }]).mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ status: 'needs_input' }]).mockResolvedValueOnce([])
@@ -906,6 +941,29 @@ describe('direct Chat Server client', () => {
     request.mockClear();
     await expect(client.send(id(1), input)).rejects.toThrow('QUOTE_UNAVAILABLE');
     expect(request.mock.calls.some(([, method]) => method === 'POST')).toBe(false);
+  });
+  it.each([
+    ['@Beta', [id(13)], [id(13)]],
+    ['@Beta @Gamma', [id(13), id(14)], [id(13), id(14)]],
+    ['@Owner', [id(11)], [id(11)]],
+    ['Please continue', [], [id(12)]],
+  ])('uses the intended recipients for a main-timeline quote with %s', async (text, picked, expected) => {
+    const original = { ...message(20), authorId: id(12), author: { kind: 'bot', name: 'Alpha' } };
+    const owner = { ...snapshot().members[0], id: id(11), ownerActorId: id(11), name: 'Owner' };
+    const members = [owner, ...['Alpha', 'Beta', 'Gamma'].map((name, index) => ({
+      ...owner, id: id(12 + index), name, kind: 'bot',
+    }))];
+    const request = vi.fn().mockImplementation(async (path: string, method?: string) => {
+      if (method === 'POST') return { id: id(21) };
+      return path.endsWith('/members') ? members : original;
+    });
+    await createChatServerClient(request).send(id(1), {
+      text, clientId: 'main-timeline-quote', mentions: { all: false, botIds: picked }, quote: { messageId: id(20) },
+    });
+    const bodies = request.mock.calls.filter(([, method]) => method === 'POST').map(([, , body]) => body);
+    expect(bodies).toEqual([expect.objectContaining({ mentions: expected, content: [
+      expect.objectContaining({ type: 'card', data: expect.objectContaining({ messageId: id(20) }) }), { type: 'text', text },
+    ] })]);
   });
   it('retries a lost quoted-send response with the identical posted content', async () => {
     const original = message(20);
