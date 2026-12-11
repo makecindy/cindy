@@ -17,6 +17,10 @@ export function withDeviceOperation<T>(check: OperationCheck, run: () => T): T {
   return operations.run(checkBoth, run);
 }
 
+export function withoutDeviceOperation<T>(run: () => T): T {
+  return operations.exit(run);
+}
+
 export async function runDeviceCommand<T>(
   raw: unknown,
   check: OperationCheck,

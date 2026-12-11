@@ -1808,19 +1808,26 @@ describe('resumable cross-computer copy', () => {
       expect(host.bindings.resumeGoals).not.toHaveBeenCalled();
     });
 
-    it('lets the running turn finish first and moves once the task is idle', async () => {
+    it('moves after the turn finishes even when the initiating IPC frame has changed', async () => {
       state.boundaryBusy = true;
       const info = await requestTaskMigration({ action: 'move-info', sessionId: 'fork' });
       expect(info.moveInfo).toMatchObject({ running: true, bindings: [] });
-      const waiting = await startMove({ autoContinue: true });
+      const { ipcMain } = await import('electron');
+      const handler = vi.mocked(ipcMain.handle).mock.calls
+        .findLast(([channel]) => channel === TASK_MIGRATION_LOCAL_CHANNEL)![1];
+      const event = { senderFrame: {} };
+      const waiting = await handler(event as never, null, {
+        action: 'start', sessionId: 'fork', targetDeviceId: 'B', move: { autoContinue: true },
+      });
       expect(waiting).toMatchObject({ stage: 'preparing', waitingForTurn: true });
       expect(readTaskMoveState('fork')).toBeNull();
       await new Promise((resolve) => setImmediate(resolve));
       expect(state.snapshot).not.toHaveBeenCalled();
+      event.senderFrame = {};
       state.boundaryBusy = false;
       idle('fork');
+      await vi.waitFor(() => expect(state.snapshot).toHaveBeenCalledTimes(1));
       expect((await moved()).waitingForTurn).toBeUndefined();
-      expect(state.snapshot).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the task here when the user writes to it before the turn ends', async () => {

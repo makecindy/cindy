@@ -213,13 +213,14 @@ function selfId(): string {
   if (!id) throw new Error('MIGRATION_NOT_CONNECTED');
   return id;
 }
-function captureScope(check = currentDeviceOperation()) {
+function captureScope(checkRequest?: () => void) {
   const scope = migrationScope(),
     db = getDbClient();
   const caller = getDeviceLinkInvokeContext();
   const executor = moveHost;
-  const assertCurrent = () => {
-    check?.();
+  const checkOperation = currentDeviceOperation();
+  const assertLease = () => {
+    checkOperation?.();
     if (executor !== moveHost) throw new Error('MIGRATION_OWNER_CHANGED');
     scope.assertCurrent();
     if (db !== tryGetDbClient()) throw new Error('MIGRATION_OWNER_CHANGED');
@@ -234,10 +235,15 @@ function captureScope(check = currentDeviceOperation()) {
         throw new Error('MIGRATION_ACCESS_REVOKED');
     }
   };
+  const assertCurrent = () => { checkRequest?.(); assertLease(); };
+  const guarded = (check: () => void) => ({
+    ...scope, db, assertCurrent: check,
+    save(record: Parameters<typeof scope.save>[0]) { check(); scope.save(record); },
+  });
   assertCurrent();
-  return { ...scope, db, assertCurrent, save(record: Parameters<typeof scope.save>[0]) { assertCurrent(); scope.save(record); } };
+  return { ...guarded(assertCurrent), forWaitingMove: () => guarded(assertLease) };
 }
-type Scope = ReturnType<typeof captureScope>;
+type Scope = ReturnType<ReturnType<typeof captureScope>['forWaitingMove']>;
 async function projects(scope: Scope): Promise<string[]> {
   const rows = await scope.db.query<{ path: string }>(
     'SELECT path FROM recent_workdirs ORDER BY last_used_at DESC LIMIT 100',
@@ -2245,7 +2251,7 @@ export async function requestTaskMigration(raw: unknown, check?: () => void): Pr
       !running.has(`${scope.root}:${record.sessionId}`)
     ) {
       if (record.waitingForTurn && record.stage === 'preparing') {
-        void settleWaitingMove(watchWaitingMove(record, scope));
+        void settleWaitingMove(watchWaitingMove(record, scope.forWaitingMove()));
       }
       if (record.stage === 'complete' && !record.finalized)
         void finalizeMove(scope, record.id, record.sessionId).catch((error) =>
@@ -2434,7 +2440,8 @@ export async function requestTaskMigration(raw: unknown, check?: () => void): Pr
     return view(scope, scope.read(done.sessionId));
   }
   if (waiting) {
-    const pending = watchWaitingMove(waiting, scope);
+    scope.assertCurrent();
+    const pending = watchWaitingMove(waiting, scope.forWaitingMove());
     if (move?.whenRunning === 'stop' && moveHost) {
       const host = moveHost;
       const moveId = waiting.id;

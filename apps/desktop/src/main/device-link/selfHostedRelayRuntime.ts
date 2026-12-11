@@ -1,4 +1,4 @@
-import { currentDeviceOperation, runLocalRelayCommand, withDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
+import { currentDeviceOperation, runLocalRelayCommand, withDeviceOperation, withoutDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { app, ipcMain } from 'electron';
@@ -603,12 +603,12 @@ async function refreshPendingRequests(): Promise<void> {
 
 function startPendingPolling(): void {
   stopPendingPolling();
-  pendingTimer = setInterval(() => {
+  pendingTimer = withoutDeviceOperation(() => setInterval(() => {
     if ((!joinLink || joinLink.expiresAt < Date.now()) && autoApprovals.every((entry) => entry.expiresAt < Date.now())) {
       if (pendingRequests.length === 0) stopPendingPolling();
     }
     void refreshPendingRequests();
-  }, PENDING_POLL_MS);
+  }, PENDING_POLL_MS));
   pendingTimer.unref?.();
 }
 
