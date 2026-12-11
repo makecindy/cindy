@@ -75,6 +75,17 @@ describe('plugin install consent', () => {
     expect(evaluateGhostInstallConsent(installed(next), next)).toBeNull();
   });
 
+  it('shows the groups grant on first install and when added to an approved package', () => {
+    const previous = manifest({ agent: { hostTools: ['history'] } });
+    const next = manifest({ agent: { hostTools: ['history', 'groups'] } });
+    const groups = { key: 'agent:host-tools:groups', labelKey: 'hostTools_groups', detailKey: 'hostTools_groupsDetail' };
+    expect(evaluateGhostInstallConsent(null, next)).toMatchObject({ kind: 'install',
+      permissions: expect.arrayContaining([expect.objectContaining(groups)]) });
+    expect(evaluateGhostInstallConsent(installed(previous), next)).toMatchObject({ kind: 'update',
+      added: [expect.objectContaining(groups)] });
+    expect(evaluateGhostInstallConsent(installed(next), next)).toBeNull();
+  });
+
   it('保留已安装的 files 声明，新增声明仍随整体更新确认展示', () => {
     const next = manifest({ pick: true, agent: { hostTools: ['files'] } });
     const old = installed(next);

@@ -2774,6 +2774,88 @@ describe('cindy_helper groups progressive tools', () => {
     }
   });
 
+  it('admits plugin hostCaller to group tools without sessionId and rejects as_teammate impersonation', async () => {
+    const groupChat = makeGroupCallbacks();
+    const server = createXdtHelperMcpServer(
+      { groupChat },
+      {
+        agentKind: 'claude-code',
+        workingDir: '',
+        hostCaller: { kind: 'plugin', pluginId: 'tavern', dataOwnerId: 'owner', ownerGeneration: 1 },
+      },
+    );
+    try {
+      const list = parsePayload(await server.hostTools.call('list_groups', { query: '研发' }));
+      expect(list).toMatchObject({ ok: true, echoed: { query: '研发' } });
+      expect(groupChat.listGroups).toHaveBeenCalledWith({ callerSessionId: undefined, query: '研发' });
+
+      const sendOk = parsePayload(
+        await server.hostTools.call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: 'hello' }),
+      );
+      expect(sendOk).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, text: 'hello' } });
+      expect(groupChat.sendMessage).toHaveBeenCalledWith({
+        callerSessionId: undefined,
+        groupId: SAMPLE_GROUP_ID,
+        text: 'hello',
+      });
+
+      const spoofSend = parsePayload(
+        await server.hostTools.call('send_group_message', {
+          group_id: SAMPLE_GROUP_ID,
+          text: 'pretend buddy',
+          as_teammate: true,
+        }),
+      );
+      expect(spoofSend).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE' });
+      expect(groupChat.sendMessage).toHaveBeenCalledTimes(1);
+
+      const spoofReply = parsePayload(
+        await server.hostTools.call('reply_group_thread', {
+          group_id: SAMPLE_GROUP_ID,
+          target_message_id: SAMPLE_MSG_ID,
+          text: 'pretend reply',
+          as_teammate: true,
+        }),
+      );
+      expect(spoofReply).toMatchObject({ ok: false, errorCode: 'TEAMMATE_IDENTITY_UNAVAILABLE' });
+      expect(groupChat.replyThread).not.toHaveBeenCalled();
+
+      const replyOk = parsePayload(
+        await server.hostTools.call('reply_group_thread', {
+          group_id: SAMPLE_GROUP_ID,
+          target_message_id: SAMPLE_MSG_ID,
+          text: 'normal reply',
+        }),
+      );
+      expect(replyOk).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, targetMessageId: SAMPLE_MSG_ID, text: 'normal reply' } });
+      expect(groupChat.replyThread).toHaveBeenCalledWith({
+        callerSessionId: undefined,
+        groupId: SAMPLE_GROUP_ID,
+        targetMessageId: SAMPLE_MSG_ID,
+        text: 'normal reply',
+      });
+
+      const reactionOk = parsePayload(
+        await server.hostTools.call('set_group_reaction', {
+          group_id: SAMPLE_GROUP_ID,
+          message_id: SAMPLE_MSG_ID,
+          emoji: '👍',
+          present: true,
+        }),
+      );
+      expect(reactionOk).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, messageId: SAMPLE_MSG_ID, emoji: '👍', present: true } });
+      expect(groupChat.setReaction).toHaveBeenCalledWith({
+        callerSessionId: undefined,
+        groupId: SAMPLE_GROUP_ID,
+        messageId: SAMPLE_MSG_ID,
+        emoji: '👍',
+        present: true,
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("wires live runtime into list_session_queue and scopes queued context on send_to_session receipts", async () => {
     const listSessionQueue = vi.fn(async () => ({
       ok: true as const,

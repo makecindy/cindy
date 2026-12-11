@@ -10276,6 +10276,8 @@
         "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a session you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
         "hostTools_github": "GitHub PRs and session associations",
         "hostTools_githubDetail": "On this computer or other connected computers on the same Cindy account, read GitHub pull request status, changes and details, and find or manage links between pull requests and sessions.",
+        "hostTools_groups": "Group Chats",
+        "hostTools_groupsDetail": "Read joined group chats, members, messages and threads on your Cindy account, and send messages, reply in threads and add or remove reactions as your account. Cannot send messages as a buddy.",
         "hostTools_settings": "App Settings",
         "hostTools_settingsDetail": "Use Cindy’s settings tools to read and change app configuration. Secrets are not returned, and private input remains yours to provide.",
         "hostTools_scheduler": "Automation Management",

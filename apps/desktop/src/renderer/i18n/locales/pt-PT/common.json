@@ -10377,6 +10377,8 @@
         "hostTools_usageDetail": "Lê os identificadores, planos, períodos de quota e horas de atualização das contas locais de Claude/Codex ligadas à tua conta Cindy. Lê a utilização registada por dia e modelo, os custos estimados, a configuração e o estado dos grupos de computadores e os identificadores, nomes e avatares visíveis de membros e dispositivos neste computador ou noutros computadores autorizados da mesma conta. Não permite ler e-mails de início de sessão das subscrições, diretórios de contas, impressões de identidade internas, credenciais ou ficheiros, nem alterar contas ou definições. Também lê a quota de tarefas acessíveis, incluindo noutro computador autorizado da mesma conta ou num fornecedor partilhado que permita ver a quota.",
         "hostTools_github": "PR do GitHub e ligações a tarefas",
         "hostTools_githubDetail": "Neste computador ou noutros computadores ligados à mesma conta Cindy, lê o estado, as alterações e os detalhes dos pull requests do GitHub e procura ou gere as respetivas ligações a tarefas.",
+        "hostTools_groups": "Conversas de grupo",
+        "hostTools_groupsDetail": "Lê as conversas de grupo em que a sua conta Cindy participa, os seus membros, mensagens e tópicos, e envia mensagens, responde em tópicos e adiciona ou remove reações em nome da sua conta. Não pode enviar mensagens como um Amigo.",
         "hostTools_settings": "Definições da aplicação",
         "hostTools_settingsDetail": "Usar as ferramentas da Cindy para ler e alterar a configuração. Os segredos não são devolvidos e os dados confidenciais são introduzidos por si.",
         "hostTools_scheduler": "Gestão de automatizações",

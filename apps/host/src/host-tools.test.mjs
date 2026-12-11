@@ -16,6 +16,7 @@ import test from 'node:test';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
+import { markSharedGuestSteer } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -581,4 +582,105 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   assert.equal(stale.ok, false);
   assert.equal((await pluginCall('update_project_info', { ...nameChange, value: 'Wrong owner' })).errorCode, 'PERMISSION_DENIED');
   assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, expectedName);
+});
+
+test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns and revocation', async () => {
+  const database = { drizzle: {} };
+  setCurrentDbClient(database, 'owner');
+  const SELF_ID = '10000000-0000-4000-8000-000000000001';
+  const ROOM_ID = '20000000-0000-4000-8000-000000000001';
+  const ghost = {
+    enabled: true,
+    dir: '/fixture/tavern',
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: {
+      schemaVersion: 3,
+      id: 'tavern',
+      name: 'Tavern',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      agent: { hostTools: ['groups'] },
+    },
+  };
+  const writes = [];
+  const groupService = {
+    defaultGroupForSession: () => undefined,
+    resolveSessionGroupBinding: () => undefined,
+    resolveScheduledAssistantBinding: async () => undefined,
+    resolveGroupActorTarget: async () => ({ ok: false, reason: 'GROUP_UNAVAILABLE' }),
+    postScheduledGroupMessage: async () => ({ messageId: 'm1' }),
+    listGroups: async () => ({ ok: true, self_actor_id: SELF_ID, total: 1, groups: [{ group_id: ROOM_ID, name: 'Tavern' }] }),
+    getGroup: async ({ groupId }) => (groupId ? { ok: true, group_id: groupId, name: 'Tavern' } : { ok: false, errorCode: 'GROUP_REQUIRED', message: 'group_id required' }),
+    searchMessages: async () => ({ ok: true, hits: [], next_cursor: null, server_search: true }),
+    readMessages: async () => ({ ok: true, group_id: ROOM_ID, messages: [] }),
+    listThreads: async () => ({ ok: true, group_id: ROOM_ID, threads: [] }),
+    sendMessage: async (input) => {
+      await input.beforeWrite?.();
+      writes.push(input);
+      return { ok: true, group_id: ROOM_ID, message_id: '30000000-0000-4000-8000-000000000010', author_actor_id: SELF_ID };
+    },
+    replyThread: async () => ({ ok: true, group_id: ROOM_ID, thread_root_id: '30000000-0000-4000-8000-000000000010', message_id: '30000000-0000-4000-8000-000000000011', author_actor_id: SELF_ID }),
+    setReaction: async () => ({ ok: true, group_id: ROOM_ID, message_id: '30000000-0000-4000-8000-000000000010', emoji: '👍', present: true, actor_id: SELF_ID }),
+  };
+  let pendingGuestSession = null;
+  let ownerCurrent = true;
+  const confirmations = createHostConfirmations({ current: () => ownerCurrent });
+  const service = createHostToolService({
+    profileDir: '/fixture',
+    ownerId: 'owner',
+    current: () => ownerCurrent,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: id => (id === 'tavern' ? ghost : null),
+    getSession: () => undefined,
+    confirmations,
+    groupChat: groupService,
+    getPluginPendingCallLookup: () => ({
+      pendingCallSessionIdFor: () => pendingGuestSession,
+      pendingCallSessionIdsFor: () => (pendingGuestSession ? [pendingGuestSession] : []),
+    }),
+    t: key => key,
+  });
+  const call = (tool, args = {}, extra = {}) =>
+    service.request('tavern', { type: 'host-tool-request', server: 'cindy_helper', tool, args, ...extra }, () => true);
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  try {
+    const caps = service.catalogServicesForCapabilities();
+    const groupsCap = caps.find(entry => entry.group === 'groups');
+    assert.equal(groupsCap?.server, 'cindy_helper');
+    assert.equal(groupsCap?.available, true);
+    assert.ok(groupsCap?.tools.includes('list_groups'));
+    assert.ok(groupsCap?.tools.includes('send_group_message'));
+
+    assert.equal(body(await call('list_groups')).ok, true);
+    assert.equal(body(await call('get_group')).errorCode, 'GROUP_REQUIRED');
+    assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'spoof', as_teammate: true })).errorCode, 'TEAMMATE_IDENTITY_UNAVAILABLE');
+    assert.equal(writes.length, 0);
+    assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'hello' })).ok, true);
+    assert.equal(writes.length, 1);
+
+    pendingGuestSession = 'shared-guest-session';
+    const releaseGuestTurn = markSharedGuestSteer({ id: pendingGuestSession, instanceId: 'inst-1' });
+    try {
+      assert.equal(body(await call('list_groups', {}, { callId: 'guest-call-1' })).errorCode, 'PERMISSION_DENIED');
+      assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'guest write' }, { callId: 'guest-call-1' })).errorCode, 'PERMISSION_DENIED');
+    } finally {
+      releaseGuestTurn();
+    }
+    pendingGuestSession = null;
+    assert.equal(writes.length, 1);
+
+    ghost.enabled = false;
+    assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
+    ghost.enabled = true;
+    ghost.manifest.agent.hostTools = [];
+    assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
+    ghost.manifest.agent.hostTools = ['groups'];
+    ownerCurrent = false;
+    assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
+  } finally {
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+  }
 });

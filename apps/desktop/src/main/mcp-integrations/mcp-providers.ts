@@ -1389,6 +1389,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),
+        isSharedGuestCaller: callerSessionId => {
+          if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
+          const plugin = getPluginHostToolCaller();
+          if (!plugin) return false;
+          return getPendingGhostCallSessionIds(plugin.caller.pluginId, plugin.callId)
+            .some(sessionId => isSharedGuestTurnActive(sessionId));
+        },
       }),
       authorizeSkillLearning: async (request, context) => {
         if (!isCindyLearnSkillEnabled()) {

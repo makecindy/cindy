@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateGhostManifest } from '../manifest.js';
+import { declaredGhostHostToolGroups, validateGhostManifest } from '../manifest.js';
 
 const base = {
   schemaVersion: 3, minCindyVersion: '0.1.0', id: 'future-declarations',
@@ -24,8 +24,9 @@ describe('declaration forward compatibility is not Host authorization', () => {
   });
 
   it('preserves host tool groups and rejects malformed declarations', () => {
-    const agent = { hostTools: ['history', 'scheduler', 'future-group'] };
+    const agent = { hostTools: ['history', 'scheduler', 'groups', 'future-group'] };
     expect(validateGhostManifest({ ...base, agent })).toMatchObject({ ok: true, manifest: { agent } });
+    expect(declaredGhostHostToolGroups({ agent })).toEqual(['history', 'scheduler', 'groups']);
     for (const hostTools of ['history', [3], [null], {}]) {
       expect(validateGhostManifest({ ...base, agent: { hostTools } }).ok).toBe(false);
     }

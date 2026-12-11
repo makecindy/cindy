@@ -18,6 +18,7 @@ import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/mak
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
 import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
@@ -256,9 +257,19 @@ export function createHostToolService(options: Options) {
       ...(options.groupChat
         ? {
             groupChat: createGroupChatToolCallbacks(
-              'getService' in options.groupChat
-                ? { ...options.groupChat, withAccountDataAccess }
-                : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess },
+              (() => {
+                const isSharedGuestCaller = (callerSessionId: string | undefined): boolean => {
+                  if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
+                  const plugin = getPluginHostToolCaller();
+                  const lookup = plugin ? options.getPluginPendingCallLookup?.() : null;
+                  if (!plugin || !lookup) return false;
+                  return resolvePendingGhostCallSessionIds(plugin.caller.pluginId, plugin.callId, lookup)
+                    .some(sessionId => isSharedGuestTurnActive(sessionId));
+                };
+                return 'getService' in options.groupChat
+                  ? { ...options.groupChat, withAccountDataAccess, isSharedGuestCaller }
+                  : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess, isSharedGuestCaller };
+              })(),
             ),
           }
         : {}),
