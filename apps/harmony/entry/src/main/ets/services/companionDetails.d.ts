@@ -107,6 +107,7 @@ export interface CompanionImportPreview {
 
 export interface CompanionImportRequest {
   requestId?: string;
+  previewId: string;
   name: string;
   avatar?: string;
   entryIds: string[];
@@ -137,13 +138,16 @@ export interface VoiceModelItem {
 }
 
 export interface VoiceCallSettingsSnapshot {
+  isV2: boolean;
   models: VoiceModelItem[];
   speechModels: VoiceModelItem[];
   effectiveMode: string;
   globalMode: string;
   selectedModelId: string;
   selectedProviderId: string;
+  selectedAgent: string;
   selectedProtocol: string;
+  selectedModelName: string;
   selectedVoice: string;
   overrideMode: string;
   overrideVoice: string;

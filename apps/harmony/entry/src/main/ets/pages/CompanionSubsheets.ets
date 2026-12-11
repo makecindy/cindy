@@ -14,6 +14,7 @@ import {
   CompanionProfilePanel,
   CompanionProfileSnapshot,
   VoiceCallOverrideInput,
+  VoiceCallSelectionInput,
   VoiceCallSettingsSnapshot,
   VoiceModelItem,
   VoiceOptionItem,
@@ -714,6 +715,7 @@ export struct CompanionImportSheet {
     this.failure = '';
     try {
       this.receipt = await this.workspace.companionDetails.executeImport(this.hostId, this.preview.sourceId, {
+        previewId: this.preview.id,
         name: this.name.trim(),
         entryIds: this.selectedIds,
         takeover: this.takeover,
@@ -864,15 +866,94 @@ export struct VoiceCallSettingsSheet {
     }
   }
 
+  private async saveSelection(selection: VoiceCallSelectionInput | null): Promise<void> {
+    if (!this.workspace || !this.hostId || !this.botId || this.saving) return;
+    this.saving = true;
+    this.failure = '';
+    try {
+      this.data = await this.workspace.companionDetails.saveVoiceCallSettings(this.hostId, this.botId, { selection });
+      this.customVoice = this.data.selectedVoice || '';
+    } catch (e) {
+      this.failure = (e as Error).message || '';
+    } finally {
+      this.saving = false;
+    }
+  }
+
   private activeModels(): VoiceModelItem[] {
     if (!this.data) return [];
     return this.data.effectiveMode === 'speech' ? this.data.speechModels : this.data.models;
   }
 
-  private activeVoices(): VoiceOptionItem[] {
+  private activeModel(): VoiceModelItem | undefined {
     const models = this.activeModels();
-    const matched = models.find((m: VoiceModelItem) => m.id === this.data?.selectedModelId) || models[0];
-    return matched?.voices || [];
+    return models.find((m: VoiceModelItem) => m.id === this.data?.selectedModelId && (!this.data?.selectedProviderId || m.providerId === this.data?.selectedProviderId))
+      || models.find((m: VoiceModelItem) => m.id === this.data?.selectedModelId)
+      || models[0];
+  }
+
+  private activeVoices(): VoiceOptionItem[] {
+    return this.activeModel()?.voices || [];
+  }
+
+  private activeModelCompatKey(): string {
+    if (!this.data?.selectedModelId) return '';
+    return JSON.stringify([this.data.selectedProviderId || 'xd', this.data.selectedAgent || '', this.data.selectedModelId]);
+  }
+
+  private selectLegacyModel(model: VoiceModelItem): void {
+    const voice = model.voices.length > 0
+      ? model.voices[0].id
+      : (model.providerId === 'xd' ? '' : (this.data?.selectedVoice || 'alloy'));
+    const next: VoiceCallSelectionInput = {
+      mode: 'realtime',
+      providerId: model.providerId,
+      modelId: model.id,
+      voice,
+      protocol: model.protocol,
+    };
+    if (model.providerId !== 'xd' && model.agent) {
+      next.agent = model.agent;
+    }
+    this.saveSelection(next);
+  }
+
+  private saveVoice(voice: string): void {
+    if (!this.data) return;
+    const trimmed = voice.trim();
+    if (!trimmed) return;
+    if (!this.data.isV2) {
+      const matched = this.activeModel();
+      if (!matched) return;
+      const next: VoiceCallSelectionInput = {
+        mode: 'realtime',
+        providerId: matched.providerId,
+        modelId: matched.id,
+        voice: trimmed,
+        protocol: matched.protocol,
+      };
+      if (matched.providerId !== 'xd' && matched.agent) {
+        next.agent = matched.agent;
+      }
+      this.saveSelection(next);
+      return;
+    }
+    const next: VoiceCallOverrideInput = {};
+    if (this.data.overrideMode) {
+      next.mode = this.data.overrideMode;
+    }
+    const key = this.activeModelCompatKey();
+    const protocol = this.data.selectedProtocol || this.activeModel()?.protocol || '';
+    if (this.data.effectiveMode === 'speech') {
+      next.speechVoice = trimmed;
+      if (key) next.speechModelKey = key;
+      if (protocol) next.speechProtocol = protocol;
+    } else {
+      next.realtimeVoice = trimmed;
+      if (key) next.realtimeModelKey = key;
+      if (protocol) next.realtimeProtocol = protocol;
+    }
+    this.saveOverride(next);
   }
 
   build() {
@@ -887,37 +968,50 @@ export struct VoiceCallSettingsSheet {
         if (this.loading) {
           LoadingProgress().width(28).height(28).margin({ top: 12 })
         } else if (this.data) {
-          Text($r('app.string.voice_call_mode_label')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).width('100%').padding({ left: 8 })
-          ChoiceRow({
-            label: $r('app.string.voice_call_mode_global'),
-            group: 'vc-mode',
-            selected: !this.data.overrideMode,
-            available: !this.saving,
-            control: 'vc-mode-global',
-            action: () => { this.saveOverride(null); },
-          })
-          ChoiceRow({
-            label: $r('app.string.voice_call_mode_realtime'),
-            group: 'vc-mode',
-            selected: this.data.overrideMode === 'realtime',
-            available: !this.saving,
-            control: 'vc-mode-realtime',
-            action: () => { this.saveOverride({ mode: 'realtime' }); },
-          })
-          if (this.data.speechModels.length > 0) {
+          if (this.data.isV2) {
+            Text($r('app.string.voice_call_mode_label')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).width('100%').padding({ left: 8 })
             ChoiceRow({
-              label: $r('app.string.voice_call_mode_speech'),
+              label: $r('app.string.voice_call_mode_global'),
               group: 'vc-mode',
-              selected: this.data.overrideMode === 'speech',
+              selected: !this.data.overrideMode,
               available: !this.saving,
-              control: 'vc-mode-speech',
-              action: () => { this.saveOverride({ mode: 'speech' }); },
+              control: 'vc-mode-global',
+              action: () => { this.saveOverride(null); },
             })
+            ChoiceRow({
+              label: $r('app.string.voice_call_mode_realtime'),
+              group: 'vc-mode',
+              selected: this.data.overrideMode === 'realtime',
+              available: !this.saving,
+              control: 'vc-mode-realtime',
+              action: () => { this.saveOverride({ mode: 'realtime' }); },
+            })
+            if (this.data.speechModels.length > 0) {
+              ChoiceRow({
+                label: $r('app.string.voice_call_mode_speech'),
+                group: 'vc-mode',
+                selected: this.data.overrideMode === 'speech',
+                available: !this.saving,
+                control: 'vc-mode-speech',
+                action: () => { this.saveOverride({ mode: 'speech' }); },
+              })
+            }
           }
 
-          if (this.activeModels().length > 0) {
+          if (this.data.isV2) {
+            if (this.data.selectedModelName || this.data.selectedModelId) {
+              Text($r('app.string.voice_call_model_label')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).width('100%').padding({ left: 8, top: 6 })
+              Text(this.data.selectedModelName || this.data.selectedModelId)
+                .fontSize(15 * this.uiScale)
+                .fontColor($r('app.color.ink'))
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                .backgroundColor($r('app.color.chip'))
+                .borderRadius(12)
+            }
+          } else if (this.data.models.length > 0) {
             Text($r('app.string.voice_call_model_label')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted')).width('100%').padding({ left: 8, top: 6 })
-            ForEach(this.activeModels(), (model: VoiceModelItem) => {
+            ForEach(this.data.models, (model: VoiceModelItem) => {
               ChoiceRow({
                 label: model.name,
                 detail: [model.providerName, model.agent, model.estimate].filter((s: string) => !!s).join(' · '),
@@ -925,14 +1019,7 @@ export struct VoiceCallSettingsSheet {
                 selected: model.id === this.data?.selectedModelId && model.providerId === this.data?.selectedProviderId,
                 available: !this.saving,
                 control: 'vc-model-' + model.providerId + '-' + model.agent + '-' + model.id,
-                action: () => {
-                  const key = JSON.stringify([model.providerId, model.agent, model.id]);
-                  if (this.data?.effectiveMode === 'speech') {
-                    this.saveOverride({ mode: 'speech', speechModelKey: key, speechProtocol: model.protocol });
-                  } else {
-                    this.saveOverride({ mode: 'realtime', realtimeModelKey: key, realtimeProtocol: model.protocol });
-                  }
-                },
+                action: () => { this.selectLegacyModel(model); },
               })
             }, (model: VoiceModelItem) => model.providerId + ':' + model.agent + ':' + model.id)
           }
@@ -946,13 +1033,7 @@ export struct VoiceCallSettingsSheet {
                 selected: voice.id === this.data?.selectedVoice,
                 available: !this.saving,
                 control: 'vc-voice-' + voice.id,
-                action: () => {
-                  if (this.data?.effectiveMode === 'speech') {
-                    this.saveOverride({ mode: 'speech', speechVoice: voice.id });
-                  } else {
-                    this.saveOverride({ mode: 'realtime', realtimeVoice: voice.id });
-                  }
-                },
+                action: () => { this.saveVoice(voice.id); },
               })
             }, (voice: VoiceOptionItem) => voice.id)
           }
@@ -966,18 +1047,11 @@ export struct VoiceCallSettingsSheet {
             PillAction({
               label: $r('app.string.save'),
               available: !this.saving && !!this.customVoice.trim(),
-              onTap: () => {
-                const v = this.customVoice.trim();
-                if (this.data?.effectiveMode === 'speech') {
-                  this.saveOverride({ mode: 'speech', speechVoice: v });
-                } else {
-                  this.saveOverride({ mode: 'realtime', realtimeVoice: v });
-                }
-              },
+              onTap: () => { this.saveVoice(this.customVoice); },
             })
           }.width('100%').padding({ top: 4 })
 
-          if (this.data.hasOverride) {
+          if (this.data.isV2 && this.data.hasOverride) {
             OptionRow({
               label: $r('app.string.voice_call_reset_override'),
               value: '',

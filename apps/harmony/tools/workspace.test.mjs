@@ -4178,13 +4178,29 @@ test('management view supports peer update, machine status, session import and s
       if (channel === 'maker:machine:status') {
         return { ok: true, result: { cpu: { busyPercent: 32.4 }, memory: { totalBytes: 17179869184, availableBytes: 8589934592 }, disk: { freeBytes: 107374182400 }, runningTasks: 2 } };
       }
-      if (channel === 'maker:remote-resources:list' && args[0].collectionId === 'session-import') {
+      if (channel === 'maker:remote-resources:get' && args[0]?.ref?.collectionId === 'session-import') {
         assert.equal(args[0].client?.protocolVersion, 1);
-        return { ok: true, result: { collectionId: 'session-import', items: [{ ref: { id: 'codex:1' }, display: { title: 'Imported Chat', subtitle: 'Codex' } }] } };
+        assert.equal(args[0].ref.kind, 'import');
+        assert.equal(args[0].ref.id, 'scan');
+        return {
+          ok: true,
+          result: {
+            ref: args[0].ref,
+            blocks: [{
+              id: 'import',
+              primitive: 'session-import',
+              data: {
+                kind: 'scan',
+                total: 1,
+                candidates: [{ key: 'codex:1', source: 'codex', title: 'Imported Chat', groupName: 'cindy', unsupported: false }],
+              },
+            }],
+          },
+        };
       }
       if (channel === 'maker:remote-resources:invoke' && args[0].actionId === 'import') {
         assert.equal(args[0].client?.protocolVersion, 1);
-        return { ok: true, result: { effects: [{ kind: 'open-session', sessionId: 'sess-imp-1' }] } };
+        return { ok: true, result: { result: { kind: 'job', requestId: 'job-1', status: 'ready', items: [{ key: 'codex:1', sessionId: 'sess-imp-1' }] }, effects: [] } };
       }
       if (channel === 'maker:schedule:list') return { ok: true, result: [{ id: 'sch-1', name: 'Daily', status: 'active' }] };
       if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
@@ -4296,14 +4312,16 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
     account: 'acct-6', relay: 'online', linked: true, device: host, task: 'task-6', taskTools: true, taskDirectory: '/repo',
     devices: [{ id: host, title: 'Mac 6', offline: false }],
   });
+  const pluginRefs = [];
   app.client = {
     isLinkReady: () => true,
     invoke: async (_host, { channel, args }) => {
       if (channel === 'maker:remote-resources:get') {
+        pluginRefs.push(['get', args[0]?.ref?.id]);
         return {
           ok: true,
           result: {
-            ref: { collectionId: 'plugins', kind: 'plugin', id: 'gh-plugin' },
+            ref: { collectionId: 'plugins', kind: 'plugin', id: args[0]?.ref?.id },
             capabilities: { readme: true },
             blocks: [{ fallbackMarkdown: 'GitHub integration' }],
             actions: [{ id: 'configure', label: { fallback: 'Configure' }, fields: [{ id: 'org', kind: 'text', label: { fallback: 'Org' } }] }],
@@ -4311,9 +4329,11 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
         };
       }
       if (channel === 'maker:remote-resources:invoke' && args[0].actionId === 'readme:get') {
+        pluginRefs.push(['readme', args[0]?.resourceRef?.id]);
         return { ok: true, result: { result: { markdown: '# GitHub Plugin\nHello' } } };
       }
       if (channel === 'maker:remote-resources:invoke' && args[0].actionId === 'configure') {
+        pluginRefs.push(['action', args[0]?.resourceRef?.id]);
         return { ok: true, result: { effects: [{ kind: 'toast', message: 'Saved' }] } };
       }
       if (channel === 'maker:plugins:list') {
@@ -4327,25 +4347,31 @@ test('plugin detail, readme, setup action and task plugin listing work end to en
   view.plugins = { detail: async () => ({}) };
   view.snapshot = {
     ghosts: [{
-      instanceKey: 'k1', enabled: true, builtin: false,
+      instanceKey: '_ns__org__gh-plugin', enabled: true, builtin: false,
       manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', permissions: ['network'], tools: [{ name: 'pr_list' }] },
     }],
     market: { items: [] },
   };
 
-  const detail = await view.pluginDetail('installed:k1');
+  const detail = await view.pluginDetail('installed:_ns__org__gh-plugin');
   assert.equal(detail.name, 'GitHub');
+  assert.equal(detail.pluginId, '_ns__org__gh-plugin');
   assert.equal(detail.hasReadme, true);
   assert.deepEqual(detail.permissions, ['network']);
   assert.deepEqual(detail.tools, ['pr_list']);
   assert.equal(detail.actions[0].id, 'configure');
 
-  const md = await view.pluginReadme('gh-plugin');
+  const md = await view.pluginReadme(detail.pluginId);
   assert.ok(md.includes('# GitHub Plugin'));
 
-  const eff = await view.runPluginAction('gh-plugin', 'configure', { org: 'makecindy' });
+  const eff = await view.runPluginAction(detail.pluginId, 'configure', { org: 'makecindy' });
   assert.equal(eff[0].kind, 'toast');
   assert.equal(eff[0].value, 'Saved');
+  assert.deepEqual(pluginRefs, [
+    ['get', '_ns__org__gh-plugin'],
+    ['readme', '_ns__org__gh-plugin'],
+    ['action', '_ns__org__gh-plugin'],
+  ]);
   view.close();
 
   const taskPlugins = await app.taskActions().taskPlugins();
@@ -4480,16 +4506,25 @@ test('companion details handles profile, memories, import flow and voice call se
   assert.equal(sources.length, 1);
   const preview = await app.companionDetails.previewImport(host, 'src-1');
   assert.equal(preview.name, 'Ada Imported');
-  const receipt = await app.companionDetails.executeImport(host, 'src-1', { name: 'Ada Imported', entryIds: ['e1'], takeover: true });
+  assert.equal(preview.id, 'p-1');
+  const receipt = await app.companionDetails.executeImport(host, 'src-1', { previewId: preview.id, name: 'Ada Imported', entryIds: ['e1'], takeover: true });
   assert.equal(receipt.status, 'completed');
   assert.equal(receipt.botId, 'bot-imported');
+  const importAction = actionsSent.find((a) => a.collectionId === 'companion-import');
+  assert.equal(importAction?.input?.previewId, 'p-1');
 
   const vc0 = await app.companionDetails.voiceCallSettings(host, 'bot-1');
+  assert.equal(vc0.isV2, true);
   assert.equal(vc0.models[0].id, 'cindy/realtime');
+  assert.equal(vc0.selectedModelName, 'Cindy Realtime');
   assert.equal(vc0.selectedVoice, 'alloy');
   const vc1 = await app.companionDetails.saveVoiceCallSettings(host, 'bot-1', { override: { mode: 'realtime', realtimeVoice: 'shimmer' } });
   assert.equal(vc1.selectedVoice, 'shimmer');
   assert.equal(vc1.hasOverride, true);
+  const vc2 = await app.companionDetails.saveVoiceCallSettings(host, 'bot-1', {
+    selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', voice: 'alloy', protocol: 'openai-realtime' },
+  });
+  assert.equal(vc2.selectedModelId, 'cindy/realtime');
 });
 
 test('home inbox parity: schedule follow-up, failed run status, worker filtering, muted/silent turns and archivedAt sort', async t => {

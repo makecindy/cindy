@@ -136,20 +136,49 @@ function normalizeVoiceSettings(raw) {
           estimate: '',
         }))
     : [];
-  const selection = raw?.selection || raw?.resolvedDefault || null;
+  const isV2 =
+    raw?.globalMode !== undefined ||
+    raw?.companionOverride !== undefined ||
+    raw?.globalRealtimeSelection !== undefined ||
+    raw?.globalSpeechSelection !== undefined;
   const override = raw?.companionOverride && typeof raw.companionOverride === 'object' ? raw.companionOverride : null;
-  const effectiveMode = raw?.effectiveMode === 'speech' ? 'speech' : raw?.effectiveMode === 'realtime' ? 'realtime' : (raw?.globalMode === 'speech' ? 'speech' : 'realtime');
+  const globalMode = raw?.globalMode === 'speech' ? 'speech' : 'realtime';
+  const effectiveMode =
+    raw?.effectiveMode === 'speech'
+      ? 'speech'
+      : raw?.effectiveMode === 'realtime'
+        ? 'realtime'
+        : override?.mode === 'speech'
+          ? 'speech'
+          : override?.mode === 'realtime'
+            ? 'realtime'
+            : globalMode;
+  const activeSelection = isV2
+    ? (effectiveMode === 'speech'
+        ? (raw?.globalSpeechSelection || raw?.resolvedSpeechDefault || null)
+        : (raw?.globalRealtimeSelection || raw?.selection || raw?.resolvedDefault || null))
+    : (raw?.selection || raw?.resolvedDefault || null);
+  const pool = effectiveMode === 'speech' ? speechModels : models;
+  const matchedModel = pool.find(
+    (m) => m.id === safeString(activeSelection?.modelId) && (!activeSelection?.providerId || m.providerId === safeString(activeSelection.providerId)),
+  ) || pool.find((m) => m.id === safeString(activeSelection?.modelId));
+  const overrideVoice = effectiveMode === 'speech'
+    ? safeString(override?.speechVoice)
+    : safeString(override?.realtimeVoice);
   return {
+    isV2,
     models,
     speechModels,
     effectiveMode,
-    globalMode: raw?.globalMode === 'speech' ? 'speech' : 'realtime',
-    selectedModelId: safeString(selection?.modelId),
-    selectedProviderId: safeString(selection?.providerId),
-    selectedProtocol: safeString(selection?.protocol),
-    selectedVoice: safeString(override?.realtimeVoice || override?.speechVoice || selection?.voice),
+    globalMode,
+    selectedModelId: safeString(activeSelection?.modelId),
+    selectedProviderId: safeString(activeSelection?.providerId),
+    selectedAgent: safeString(activeSelection?.agent),
+    selectedProtocol: safeString(activeSelection?.protocol) || safeString(matchedModel?.protocol),
+    selectedModelName: safeString(matchedModel?.name) || safeString(activeSelection?.modelId),
+    selectedVoice: overrideVoice || safeString(activeSelection?.voice),
     overrideMode: safeString(override?.mode),
-    overrideVoice: safeString(override?.realtimeVoice || override?.speechVoice),
+    overrideVoice,
     hasOverride: !!override && Object.keys(override).length > 0,
     sentencePlayback: raw?.sentencePlayback === true,
     openingGreeting: raw?.openingGreeting === true,
@@ -375,6 +404,8 @@ export class CompanionDetailsService {
   }
 
   async executeImport(hostId, sourceId, options) {
+    const previewId = safeString(options?.previewId);
+    if (!previewId) throw feedbackError('action_unavailable');
     const requestId = safeString(options?.requestId) || util.generateRandomUUID(true);
     const raw = await this.invoke(hostId, REMOTE_RESOURCE_INVOKE_CHANNEL, [
       {
@@ -383,6 +414,7 @@ export class CompanionDetailsService {
         actionId: 'import',
         input: {
           requestId,
+          previewId,
           name: safeString(options?.name).trim(),
           avatar: safeString(options?.avatar),
           entryIds: Array.isArray(options?.entryIds) ? options.entryIds : [],

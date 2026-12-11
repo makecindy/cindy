@@ -216,22 +216,25 @@ class ManagementView {
       return null;
     }
   }
-  async listSessionImports(hostId) {
+  async listSessionImports(hostId, force = false) {
     try {
-      const page = await this.peerOn(hostId, 'maker:remote-resources:list', [
+      const resource = await this.peerOn(hostId, 'maker:remote-resources:get', [
         {
-          collectionId: 'session-import',
+          ref: { collectionId: 'session-import', kind: 'import', id: force ? 'scan:force' : 'scan' },
           client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['session-import', 'session-import-sources-v2'], locale: this.app.locale },
-          limit: 100,
         },
       ]);
-      const items = Array.isArray(page?.items)
-        ? page.items.filter(i => i?.ref?.id).map(i => ({
-            id: String(i.ref.id),
-            title: text(i.display?.title, this.app.locale) || String(i.ref.id),
-            subtitle: text(i.display?.subtitle, this.app.locale) || '',
-          }))
-        : [];
+      const block = Array.isArray(resource?.blocks)
+        ? resource.blocks.find((b) => b?.primitive === 'session-import' && b?.data?.kind === 'scan')
+        : null;
+      const candidates = Array.isArray(block?.data?.candidates) ? block.data.candidates : [];
+      const items = candidates
+        .filter((c) => c && typeof c.key === 'string' && c.key && !c.unsupported)
+        .map((c) => ({
+          id: String(c.key),
+          title: String(c.title || c.key),
+          subtitle: [c.source, c.groupName].filter(Boolean).join(' · '),
+        }));
       return { items, unsupported: false };
     } catch (err) {
       if (['CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'].includes(err?.code)) {
@@ -253,7 +256,9 @@ class ManagementView {
     ]);
     const effects = Array.isArray(res?.effects) ? res.effects : [];
     const open = effects.find(e => e?.kind === 'open-session' && e.sessionId);
-    return { importedCount: clean.length, sessionId: open ? String(open.sessionId) : '' };
+    const jobItems = Array.isArray(res?.result?.items) ? res.result.items : [];
+    const jobSession = jobItems.find(it => it && typeof it.sessionId === 'string' && it.sessionId)?.sessionId || '';
+    return { importedCount: clean.length, sessionId: open ? String(open.sessionId) : String(jobSession) };
   }
   async usageSnapshot() {
     const result = await this.peer(DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL);
@@ -506,7 +511,8 @@ class ManagementView {
     if (id.startsWith('installed:')) {
       const g = this.snapshot.ghosts.find((item) => 'installed:' + item.instanceKey === id);
       if (!g) fail();
-      const pluginId = g.manifest?.id || g.id || g.instanceKey;
+      const resourceId = g.instanceKey || g.manifest?.id || g.id;
+      const manifestId = g.manifest?.id || g.id || resourceId;
       const permissions = Array.isArray(g.manifest?.permissions)
         ? g.manifest.permissions.map((p) => (typeof p === 'string' ? p : String(p?.id || p?.scope || p?.kind || ''))).filter(Boolean)
         : [];
@@ -518,7 +524,7 @@ class ManagementView {
       let hasReadme = false;
       try {
         const res = await this.peer('maker:remote-resources:get', [
-          { ref: { collectionId: 'plugins', kind: 'plugin', id: pluginId }, client: this.descriptor },
+          { ref: { collectionId: 'plugins', kind: 'plugin', id: resourceId }, client: this.descriptor },
         ]);
         if (res) {
           resourceActions = this.actions(res);
@@ -528,11 +534,11 @@ class ManagementView {
       } catch { }
       return {
         id,
-        pluginId,
+        pluginId: resourceId,
         installed: true,
         builtin: !!g.builtin,
         enabled: !!g.enabled,
-        name: String(g.manifest?.name || pluginId),
+        name: String(g.manifest?.name || manifestId),
         version: String(g.manifest?.version || ''),
         author: String(g.manifest?.author || ''),
         description: String(g.manifest?.description || resourceDetail || ''),
