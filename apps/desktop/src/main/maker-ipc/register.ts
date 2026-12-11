@@ -65,7 +65,6 @@ import {
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
   checkBoundPluginAccountForNetworkRecovery,
-  readSessionBoundPluginEngineAccount,
 } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
@@ -1782,6 +1781,7 @@ import {
   desktopModelGroupRuntime,
   evaluateDesktopModelGroupBeforeSend,
   pickModelGroupRoute,
+  readDesktopModelGroupTaskAccount,
   readModelGroupRecoveryOffer,
   refreshAutoModelGroupRoutes,
 } from '../model-groups/desktopResolver.js';
@@ -6784,11 +6784,7 @@ async function pinRoutedLocalSource(sessionId: string, providerId: string, accou
 function routedLocalAccountStep(
   sessionId: string, providerId: string, accountId: string | undefined, changes = false, commitRoute?: () => void,
 ) {
-  const bound = accountId
-    ? (pluginEngineKeyFromProviderId(providerId)
-        ? readSessionBoundPluginEngineAccount(sessionId, providerId)
-        : readSessionBoundSubscriptionAccount(sessionId, providerId))
-    : undefined;
+  const bound = accountId ? readDesktopModelGroupTaskAccount(sessionId, providerId) : undefined;
   const moves = changes || (!!accountId && !!bound && bound !== accountId);
   return {
     changes: moves,
@@ -8418,6 +8414,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        readTaskAccount: (providerId) => readDesktopModelGroupTaskAccount(sessionId, providerId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
       });
     } catch {

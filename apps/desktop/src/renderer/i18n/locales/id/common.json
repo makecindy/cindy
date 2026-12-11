@@ -4214,6 +4214,7 @@
     "providers": {
       "imagesOnly": "Hanya gambar",
       "tasksInUse": {
+        "nextTurnTarget": "Giliran berikutnya → {{target}}",
         "count": {
           "running_other": "{{count}} berjalan",
           "awaiting_other": "{{count}} menunggu tanggapan Anda",

@@ -4217,6 +4217,7 @@
     "providers": {
       "imagesOnly": "Nur Bilder",
       "tasksInUse": {
+        "nextTurnTarget": "Nächster Zug → {{target}}",
         "count": {
           "running_one": "{{count}} aktiv",
           "running_other": "{{count}} aktiv",

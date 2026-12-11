@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "仅生图",
       "tasksInUse": {
+        "nextTurnTarget": "下一轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 个运行中",
           "awaiting_other": "{{count}} 个等你处理",

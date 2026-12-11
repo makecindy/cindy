@@ -4168,6 +4168,7 @@
     "providers": {
       "imagesOnly": "唯生图",
       "tasksInUse": {
+        "nextTurnTarget": "次轮 → {{target}}",
         "count": {
           "running_other": "{{count}} 件方行",
           "awaiting_other": "{{count}} 件待君",
