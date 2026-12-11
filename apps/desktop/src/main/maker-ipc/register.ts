@@ -20861,6 +20861,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               sdkSessionId: sessions.sdkSessionId,
               lastTurnEndedAt: sessions.lastTurnEndedAt,
               contextTokens: sessions.contextTokens,
+              contextWindow: sessions.contextWindow,
               scheduledModelBaseline: sessions.scheduledModelBaseline,
               permissionMode: sessions.permissionMode,
             })
@@ -20881,6 +20882,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             sdkSessionId: row.sdkSessionId,
             lastTurnEndedAt: row.lastTurnEndedAt,
             contextTokens: row.contextTokens,
+            contextWindow: row.contextWindow,
             scheduledModelBaseline: row.scheduledModelBaseline,
             permissionMode: row.permissionMode,
           };
