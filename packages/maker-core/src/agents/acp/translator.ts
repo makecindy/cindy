@@ -12,7 +12,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import type { AgentEvent } from '../../types/events.js';
-import type { TakeMcpToolResult } from '../base-agent.js';
+import type { McpToolResultReceipt, TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
   isPortableAcpToolMedia,
@@ -37,6 +37,8 @@ const MAX_RECENT_PERMISSION_REJECTIONS = 256;
 
 interface ToolState extends AcpToolCallFields {
   settled: boolean;
+  turnSeq: number;
+  seq: number;
 }
 
 interface ThinkingBlock {
@@ -53,8 +55,74 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason; denialSummary?: string }
+  | { stopReason: AcpStopReason; denialSummary?: string; aborted?: boolean; hasRunningSubagent?: boolean }
   | { error: string; reason?: string; signals?: Record<string, unknown> };
+
+const CONFIRMED_WORKER_WAKE_KINDS = new Set(['resumed', 'already-active', 'queued']);
+
+function parseJsonRecord(text: string): AcpRecord | null {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as AcpRecord
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractMcpTextBlocks(blocks: readonly unknown[]): string {
+  const parts: string[] = [];
+  for (const entry of blocks) {
+    const item = asRecord(entry);
+    const text = item.type === 'content'
+      ? contentBlockText(asRecord(item.content))
+      : contentBlockText(item);
+    if (text) parts.push(text);
+  }
+  return parts.join('\n');
+}
+
+function unwrapWorkerDispatchReceipt(text: string): AcpRecord | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (Array.isArray(parsed)) {
+    const inner = extractMcpTextBlocks(parsed);
+    return inner ? parseJsonRecord(inner) : null;
+  }
+  const record = asRecord(parsed);
+  if (typeof record.ok === 'boolean') return record;
+  if (record.isError === true) return null;
+  if (Array.isArray(record.content)) {
+    const inner = extractMcpTextBlocks(record.content);
+    return inner ? parseJsonRecord(inner) : null;
+  }
+  return null;
+}
+
+function confirmsWorkerDispatch(toolName: string, text: string): boolean {
+  if (toolName !== 'send_to_worker' && toolName !== 'interrupt_worker' && toolName !== 'create_worker') {
+    return false;
+  }
+  const receipt = unwrapWorkerDispatchReceipt(text);
+  if (!receipt || receipt.ok !== true) return false;
+  switch (toolName) {
+    case 'send_to_worker':
+      return typeof receipt.wake_kind === 'string' && CONFIRMED_WORKER_WAKE_KINDS.has(receipt.wake_kind);
+    case 'interrupt_worker':
+      return typeof receipt.queued_message_id === 'string' && receipt.queued_message_id.trim().length > 0;
+    case 'create_worker': {
+      const outcome = asRecord(receipt.dispatch_outcome);
+      return receipt.dispatched === true
+        || (typeof receipt.queued_message_id === 'string' && receipt.queued_message_id.trim().length > 0)
+        || (outcome.kind === 'session-dispatch' && outcome.dispatched === true);
+    }
+  }
+}
 
 function clip(text: string): string {
   return clipMcpToolResultText(text, MAX_TOOL_OUTPUT_CHARS);
@@ -168,9 +236,14 @@ export class AcpUpdateTranslator {
   private segmentMessageId: string | undefined;
   private idleFlushedText = '';
   private lastText = '';
+  private hasFinalReplyText = false;
+  private permissionRejectedAtSeq: number | null = null;
+  private workerDispatched = false;
   private flushedAnswerSegments = 0;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
+  private turnSeq = 0;
+  private toolSeq = 0;
   private planTurnId: string | undefined;
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
@@ -182,6 +255,11 @@ export class AcpUpdateTranslator {
   }
 
   beginPrompt(): void {
+    this.turnSeq += 1;
+    this.lastText = '';
+    this.hasFinalReplyText = false;
+    this.permissionRejectedAtSeq = null;
+    this.workerDispatched = false;
     this.flushedAnswerSegments = 0;
   }
 
@@ -305,6 +383,9 @@ export class AcpUpdateTranslator {
     if (!tool || tool.settled) return [];
     tool.settled = true;
     tool.status = 'failed';
+    if (tool.turnSeq === this.turnSeq) {
+      this.permissionRejectedAtSeq = this.toolSeq;
+    }
     this.recentPermissionRejections.add(toolCallId);
     if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
       this.recentPermissionRejections.delete(this.recentPermissionRejections.values().next().value!);
@@ -356,7 +437,13 @@ export class AcpUpdateTranslator {
       this.tools.delete(toolCallId);
     }
     const result = this.lastText;
+    const hasFinalReplyText = this.hasFinalReplyText;
+    const permissionRejectedWithoutFollowup = this.permissionRejectedAtSeq !== null;
+    const workerDispatched = this.workerDispatched;
     this.lastText = '';
+    this.hasFinalReplyText = false;
+    this.permissionRejectedAtSeq = null;
+    this.workerDispatched = false;
     if ('error' in outcome) {
       const safetyRefusal =
         outcome.reason === PROVIDER_SAFETY_REFUSAL_REASON || isProviderSafetyRefusalError(outcome.error);
@@ -396,13 +483,22 @@ export class AcpUpdateTranslator {
     if (denialSummary) {
       events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
     }
+    const silentStop = outcome.stopReason === 'end_turn'
+      && !outcome.aborted
+      && !outcome.hasRunningSubagent
+      && !denialSummary
+      && !hasFinalReplyText
+      && !permissionRejectedWithoutFollowup
+      && !workerDispatched
+      && this.openToolCount() === 0;
     events.push({
       type: 'done',
       data: {
         type: 'acp/prompt_end',
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
-        result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
+        result: denialSummary ?? (outcome.stopReason === 'cancelled' || silentStop ? '' : result),
         stopReason: outcome.stopReason,
+        ...(silentStop ? { silentStop: true } : {}),
         ...receipt,
         ...timing,
         ...planOwner,
@@ -431,7 +527,7 @@ export class AcpUpdateTranslator {
     this.closeThinking(events);
     let tool = this.tools.get(fields.toolCallId);
     if (!tool) {
-      tool = { ...fields, settled: false };
+      tool = { ...fields, settled: false, turnSeq: this.turnSeq, seq: ++this.toolSeq };
       this.tools.set(fields.toolCallId, tool);
       this.emitToolUse(tool, events);
     } else {
@@ -500,24 +596,40 @@ export class AcpUpdateTranslator {
     let isError = result !== 'done';
     let rendered = renderAcpToolContent(tool.content, tool.rawOutput);
     let processMedia = collectAcpToolProcessMedia(tool.content, tool.rawOutput);
+    let hostReceipt: McpToolResultReceipt | undefined;
     if (this.options.takeMcpToolResult) {
       const parsed = (tool.name ? parseAcpMcpToolName(tool.name, this.options.mcpServerNames) : null)
         ?? (tool.title ? parseAcpMcpToolName(tool.title, this.options.mcpServerNames) : null);
       if (parsed) {
-        const receipt = this.options.takeMcpToolResult({
+        hostReceipt = this.options.takeMcpToolResult({
           serverName: parsed.serverName,
           toolName: parsed.toolName,
           input: tool.rawInput,
           requireExactInput: result !== 'done' || rendered.length > 0,
         });
-        if (receipt) {
-          if (shouldUseHostMcpReceipt(rendered, receipt, result)) {
-            rendered = clip(receipt.fullText);
-            if (receipt.isError) isError = true;
+        if (hostReceipt) {
+          if (shouldUseHostMcpReceipt(rendered, hostReceipt, result)) {
+            rendered = clip(hostReceipt.fullText);
+            if (hostReceipt.isError) isError = true;
           }
-          if (shouldAttachHostMcpProcessMedia(processMedia.length, receipt, result)) {
-            processMedia = receipt.processMedia!;
+          if (shouldAttachHostMcpProcessMedia(processMedia.length, hostReceipt, result)) {
+            processMedia = hostReceipt.processMedia!;
           }
+        }
+      }
+    }
+    if (result !== 'interrupted' && tool.turnSeq === this.turnSeq) {
+      this.hasFinalReplyText = false;
+      if (result === 'done' && this.permissionRejectedAtSeq !== null && tool.seq > this.permissionRejectedAtSeq) {
+        this.permissionRejectedAtSeq = null;
+      }
+      if (!isError) {
+        const mcp = this.mountedMcpTool(tool);
+        if (mcp?.serverName === 'cindy_orca') {
+          const dispatchConfirmed = hostReceipt
+            ? !hostReceipt.isError && confirmsWorkerDispatch(mcp.toolName, hostReceipt.fullText)
+            : confirmsWorkerDispatch(mcp.toolName, rendered);
+          if (dispatchConfirmed) this.workerDispatched = true;
         }
       }
     }
@@ -540,6 +652,7 @@ export class AcpUpdateTranslator {
     this.segmentMessageId = undefined;
     if (replyText.trim().length > 0) {
       this.lastText = replyText;
+      this.hasFinalReplyText = true;
       this.flushedAnswerSegments += 1;
     }
   }
