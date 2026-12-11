@@ -1,18 +1,27 @@
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
+import type { NewTaskTeamDraft } from '@/features/cc-agent/newTaskTeamDraft';
 import type { DeferredUiAssignment } from '@/features/cc-agent/deferredUiAssignment';
 import type { BuiltInSkillDraftIntent } from '@/lib/composerDraftStore';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 
-export interface PendingRemoteCollab {
+export type PendingRemoteCollab = {
   deviceId: string;
-  options: Record<string, unknown>;
   pendingLeadInput?: string;
+} & (
+  | { options: Record<string, unknown>; team?: never }
+  | { options?: never; team: NewTaskTeamDraft }
+);
+
+export interface FirstMessageIdentity {
+  clientId: string;
+  createdAt: string;
 }
 
 export interface PendingPayload {
   text: string;
+  firstMessageIdentity?: FirstMessageIdentity;
   builtInSkillIntent?: BuiltInSkillDraftIntent;
   selectedSlashCommand?: UnifiedCommand;
   files?: AttachedFile[];
@@ -24,6 +33,7 @@ export interface PendingPayload {
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
   remoteCollab?: PendingRemoteCollab;
+  newTaskTeam?: NewTaskTeamDraft;
   deferredUiAssignment?: DeferredUiAssignment;
   createdAt: number;
 }
@@ -151,26 +161,26 @@ function parseRecoveryTable(raw: string): {
   return { table, pruned };
 }
 
-function readRecoveryTable(): Record<string, RecoverableHandoff> {
+function readRecoveryTable(key = recoveryStorageKey()): Record<string, RecoverableHandoff> {
   let raw: string | null;
   try {
-    raw = window.localStorage.getItem(recoveryStorageKey());
+    raw = window.localStorage.getItem(key);
   } catch {
     return {};
   }
   if (!raw) return {};
   const { table, pruned } = parseRecoveryTable(raw);
-  if (pruned) writeRecoveryTable(table);
+  if (pruned) writeRecoveryTable(table, key);
   return table;
 }
 
-function writeRecoveryTable(table: Record<string, RecoverableHandoff>): void {
+function writeRecoveryTable(table: Record<string, RecoverableHandoff>, key = recoveryStorageKey()): void {
   try {
     if (Object.keys(table).length === 0) {
-      window.localStorage.removeItem(recoveryStorageKey());
+      window.localStorage.removeItem(key);
       return;
     }
-    window.localStorage.setItem(recoveryStorageKey(), JSON.stringify(table));
+    window.localStorage.setItem(key, JSON.stringify(table));
   } catch {
   }
 }
@@ -190,20 +200,21 @@ export function rememberRecoverableHandoff(
   writeRecoveryTable(table);
 }
 
-function forgetRecoverableHandoff(sessionId: string): void {
+function forgetRecoverableHandoff(sessionId: string, key: string): void {
   if (!sessionId) return;
-  const table = readRecoveryTable();
+  const table = readRecoveryTable(key);
   if (!(sessionId in table)) return;
   delete table[sessionId];
-  writeRecoveryTable(table);
+  writeRecoveryTable(table, key);
 }
 
 export async function deliverRecoverableHandoff(
   sessionId: string,
   deliver: () => boolean | Promise<boolean>,
 ): Promise<boolean> {
+  const key = recoveryStorageKey();
   const delivered = await deliver();
-  if (delivered) forgetRecoverableHandoff(sessionId);
+  if (delivered) forgetRecoverableHandoff(sessionId, key);
   return delivered;
 }
 
