@@ -2460,10 +2460,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       || isSharedTaskPeer(deviceId)
       || routeDeviceIdSource === 'mcp-app'
       || companionEntry.readOnly
+      || (!routeResourceId && remoteSessionStore.isLegacyHistorySessionPinned?.(sessionId, linkedDeviceId))
       || companionEntry.threadRootSessionId
       || companionEntry.threadRootClientId
     ) return;
-    const resolved = readCachedCompanionHomeTarget(
+    const resolved = remoteSessionStore.getCompanionHomeTarget?.(
+      sessionId,
+      routeResourceKind === 'bot' ? routeResourceId : companionResource?.ref.id,
+      `${auth.user?.id ?? ''}:${auth.accountGeneration}`,
+    ) ?? readCachedCompanionHomeTarget(
       sessionId,
       routeResourceKind === 'bot' ? routeResourceId : companionResource?.ref.id,
       getPresenceAvailability,

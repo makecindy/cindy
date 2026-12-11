@@ -8,6 +8,8 @@ import { buildMobileSessionMessageDeepLink, parseSessionDeepLinkUrl, resolveSess
 import { sessionMenuCopyLink } from '@/session/sessionMenu';
 import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -8160,5 +8162,44 @@ describe('optimistic session attention suppression & maker:list-active Turn 2 sa
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('canonicalizes a retired transport deviceId in cached companion home targets and honors legacy history pins', () => {
+    setMobileAuthOwner('alice-relink', 'global');
+    const owner = getMobileAuthOwner();
+    const collectionOwner = `${owner.accountId}:${owner.generation}`;
+    remoteSessionStore.setDeviceIdentity([
+      { deviceId: 'canonical-mac', name: 'Studio Mac' },
+    ]);
+    remoteSessionStore.setDeviceSessions('retired-mac-id', 'Studio Mac', [
+      session('bot-main-1', { source: 'bot', updatedAt: '2026-12-10T00:00:00.000Z' }),
+    ]);
+    readRemoteCollectionCache(collectionOwner, 'teammates');
+    writeRemoteCollectionCache(collectionOwner, 'teammates', [
+      {
+        key: 'retired-mac-id:bot-1',
+        host: { deviceId: 'retired-mac-id', deviceName: 'Studio Mac' },
+        item: {
+          ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+          revision: 'rev-1',
+          display: { title: 'Design Bot', timestamp: 1_000 },
+          links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'bot-main-1' } }],
+        },
+      },
+    ]);
+
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', undefined, collectionOwner)).toEqual({
+      deviceId: 'canonical-mac',
+      deviceName: 'Studio Mac',
+      botId: 'bot-1',
+      sessionId: 'bot-main-1',
+    });
+    expect(remoteSessionStore.getCompanionHomeDeviceId('bot-main-1', undefined, collectionOwner)).toBe('canonical-mac');
+
+    remoteSessionStore.pinLegacyHistorySession('bot-main-1', 'retired-mac-id');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', undefined, collectionOwner)).toBeNull();
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', 'bot-1', collectionOwner)?.deviceId).toBe('canonical-mac');
+    remoteSessionStore.unpinLegacyHistorySession('bot-main-1', 'retired-mac-id');
+    expect(remoteSessionStore.getCompanionHomeTarget('bot-main-1', undefined, collectionOwner)?.deviceId).toBe('canonical-mac');
   });
 });

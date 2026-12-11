@@ -105,6 +105,31 @@ export function SessionTaskLayout({ children }: {
   const navigation = useNavigation<SessionRouteParamsNavigation>();
   const router = useRouter();
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
+  const normalizedLegacyHistoryRef = useRef<{ sessionId: string; deviceId: string } | null>(null);
+  if (legacyHistory && deviceId) {
+    normalizedLegacyHistoryRef.current = { sessionId, deviceId };
+  } else if (
+    normalizedLegacyHistoryRef.current
+    && (normalizedLegacyHistoryRef.current.sessionId !== sessionId
+      || (linkedDeviceId && normalizedLegacyHistoryRef.current.deviceId !== linkedDeviceId))
+  ) {
+    normalizedLegacyHistoryRef.current = null;
+  }
+  const pinnedLegacyHistory = legacyHistory || Boolean(
+    normalizedLegacyHistoryRef.current
+    && normalizedLegacyHistoryRef.current.sessionId === sessionId
+    && (!linkedDeviceId || normalizedLegacyHistoryRef.current.deviceId === linkedDeviceId),
+  );
+  const pinnedLegacyHistoryDeviceId = pinnedLegacyHistory
+    ? (normalizedLegacyHistoryRef.current?.deviceId || linkedDeviceId || deviceId)
+    : '';
+  useEffect(() => {
+    if (!pinnedLegacyHistory || !sessionId || !pinnedLegacyHistoryDeviceId) return undefined;
+    remoteSessionStore.pinLegacyHistorySession?.(sessionId, pinnedLegacyHistoryDeviceId);
+    return () => {
+      remoteSessionStore.unpinLegacyHistorySession?.(sessionId, pinnedLegacyHistoryDeviceId);
+    };
+  }, [pinnedLegacyHistory, pinnedLegacyHistoryDeviceId, sessionId]);
   const isCompanionThread = Boolean(
     readRouteParam(params.resourceThreadRootSessionId)
     || readRouteParam(params.resourceThreadRootClientId),
@@ -116,7 +141,7 @@ export function SessionTaskLayout({ children }: {
   const authOwner = getMobileAuthOwner();
   const companionRedirectAllowed = Boolean(sessionId)
     && !pageLink
-    && !legacyHistory
+    && !pinnedLegacyHistory
     && !isCompanionThread
     && routeDeviceIdSource !== 'mcp-app'
     && !isSharedTaskPeer(linkedDeviceId);
@@ -168,8 +193,8 @@ export function SessionTaskLayout({ children }: {
     && !knownOnCompanionHome
     && switchedCompanionDevice,
   );
-  const activeSessionId = resolvedCompanionSessionId || sessionId;
-  const activeDeviceId = companionHomeTarget?.deviceId || deviceId;
+  const activeSessionId = pinnedLegacyHistory ? sessionId : (resolvedCompanionSessionId || sessionId);
+  const activeDeviceId = pinnedLegacyHistory ? pinnedLegacyHistoryDeviceId : (companionHomeTarget?.deviceId || deviceId);
   const activeSessionDetail = useRemoteSessionDetail(activeDeviceId, activeSessionId);
   const activeSession = activeSessionId === sessionId && activeDeviceId === deviceId ? session : activeSessionDetail;
   const companionTargetDeviceName = companionHomeTarget
@@ -209,15 +234,18 @@ export function SessionTaskLayout({ children }: {
     sessionId,
   ]);
   useEffect(() => {
-    if (legacyHistory && deviceId) switchDrawerSessionInPlace(navigation, {
-      sessionId, deviceId, deviceName: knownMobileDeviceName(
-        deviceId,
-        readRouteParam(params.deviceName),
-        remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
-      ) ?? '',
-      focusClientId: readRouteParam(params.focusClientId) ?? undefined,
-      ...taskListEntryParams(params),
-    }, false);
+    if (legacyHistory && deviceId) {
+      remoteSessionStore.pinLegacyHistorySession?.(sessionId, deviceId);
+      switchDrawerSessionInPlace(navigation, {
+        sessionId, deviceId, deviceName: knownMobileDeviceName(
+          deviceId,
+          readRouteParam(params.deviceName),
+          remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
+        ) ?? '',
+        focusClientId: readRouteParam(params.focusClientId) ?? undefined,
+        ...taskListEntryParams(params),
+      }, false);
+    }
   }, [legacyHistory, deviceId, sessionId, navigation, params.deviceName, params.focusClientId, params.taskListEntry]);
   const paneLayout = useSessionPaneLayout();
   const adaptiveWindow = useAdaptiveWindow();

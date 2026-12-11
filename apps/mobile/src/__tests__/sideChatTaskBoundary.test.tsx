@@ -783,4 +783,29 @@ describe('side chat task lifecycle', () => {
     expect(receivedResolvedSessionId).toBeUndefined();
     expect(state.setParams).not.toHaveBeenCalled();
   });
+
+  it('keeps a normalized legacy history route pinned to its original device instead of redirecting to the bot home', () => {
+    state.source = 'bot';
+    state.companionHomeTarget = { deviceId: 'new-mini', deviceName: 'New Mini', botId: 'bot-1', sessionId: 'new-main' };
+    state.route = {
+      deviceId: 'old-mac',
+      sessionId: 'old-main',
+      resourceHistorySessionId: 'old-main',
+      resourceKind: 'bot',
+      resourceId: 'bot-1',
+    };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="HistoryTranscript" />}</SessionTaskLayout>));
+    expect(state.replaceParams).toHaveBeenCalledWith({
+      deviceId: 'old-mac',
+      deviceName: '',
+      sessionId: 'old-main',
+    });
+    expect(state.gateCalls).toEqual([]);
+
+    state.route = { deviceId: 'old-mac', sessionId: 'old-main' };
+    act(() => root.render(<SessionTaskLayout>{() => <textarea aria-label="HistoryTranscript" />}</SessionTaskLayout>));
+    expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'old-main' }]);
+    expect(state.resolverCalls).toEqual([]);
+    expect(state.setParams).not.toHaveBeenCalled();
+  });
 });

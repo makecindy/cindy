@@ -1813,6 +1813,7 @@ export interface RemoteDeviceDirectorySnapshot {
 const EMPTY_DEVICE_IDENTITY: readonly { deviceId: string; name: string }[] = [];
 let deviceList: readonly { deviceId: string; name: string }[] | null = null;
 let deviceDirectory: RemoteDeviceDirectorySnapshot | null = null;
+const pinnedLegacyHistorySessions = new Map<string, string>();
 let conversationSearchDeviceModels: readonly {
   canOpen: boolean;
   deviceId: string;
@@ -3921,13 +3922,50 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
+  pinLegacyHistorySession(sessionId: string, deviceId: string): void {
+    if (!sessionId || !deviceId) return;
+    pinnedLegacyHistorySessions.set(sessionId, deviceId);
+  },
+
+  unpinLegacyHistorySession(sessionId: string, deviceId?: string): void {
+    if (!sessionId) return;
+    if (deviceId && pinnedLegacyHistorySessions.get(sessionId) !== deviceId) return;
+    pinnedLegacyHistorySessions.delete(sessionId);
+  },
+
+  isLegacyHistorySessionPinned(sessionId: string, deviceId?: string | null): boolean {
+    const pinnedDevice = pinnedLegacyHistorySessions.get(sessionId);
+    if (!pinnedDevice) return false;
+    return !deviceId || pinnedDevice === deviceId;
+  },
+
   getCompanionHomeTarget(
     sessionId: string,
     routeBotId?: string | null,
     collectionOwner?: string,
   ): ResolvedCompanionHomeTarget | null {
-    const onlineLookup = (id: string) => deviceDirectory?.devices.find((device) => device.deviceId === id)?.online ?? null;
-    return readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
+    if (!routeBotId && sessionId && pinnedLegacyHistorySessions.has(sessionId)) return null;
+    const directoryDevices = deviceDirectory?.devices ?? [];
+    const identityDevices = deviceList ?? directoryDevices;
+    const identity = identityDevices.length
+      ? buildDeviceIdentity(identityDevices, [...shards.values()].map((s) => ({ deviceId: s.deviceId, name: s.deviceName })))
+      : null;
+    const onlineLookup = (id: string) => {
+      const canonical = identity ? resolveCanonicalDeviceId(id, undefined, identity) ?? id : id;
+      const matched = directoryDevices.find((device) => device.deviceId === canonical)
+        ?? directoryDevices.find((device) => device.deviceId === id);
+      return matched?.online ?? null;
+    };
+    const resolved = readCachedCompanionHomeTarget(sessionId, routeBotId, onlineLookup, collectionOwner);
+    if (!resolved || !identity) return resolved;
+    const canonicalDeviceId = resolveCanonicalDeviceId(resolved.deviceId, resolved.deviceName, identity);
+    if (!canonicalDeviceId || canonicalDeviceId === resolved.deviceId) return resolved;
+    const canonicalName = identityDevices.find((device) => device.deviceId === canonicalDeviceId)?.name;
+    return {
+      ...resolved,
+      deviceId: canonicalDeviceId,
+      ...(canonicalName ? { deviceName: canonicalName } : {}),
+    };
   },
 
   getCompanionHomeDeviceId(
@@ -6051,6 +6089,7 @@ export const remoteSessionStore = {
     }
     deviceList = null;
     deviceDirectory = null;
+    pinnedLegacyHistorySessions.clear();
     bumpMessageVersion();
     emit();
   },
