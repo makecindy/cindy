@@ -792,12 +792,13 @@ describe('CreateWorkerPopover', () => {
 
   it.each([
     'same Lead', 'different Lead', 'account changed', 'generation changed', 'creation succeeded',
-    'cleared a different draft', 'edited after reopening',
+    'cleared a different draft', 'edited after reopening', 'capabilities arrived while closed',
   ])(
     'restores only the matching draft after closing the collaboration dialog (%s)', async (scenario) => {
       vi.stubEnv('DEV', true);
       const owner = 'favorite-reopen-owner';
       setDataOwnerGeneration(owner);
+      const capabilitiesArrivedWhileClosed = scenario === 'capabilities arrived while closed';
       vi.stubGlobal('navigator', {
         locks: { request: async <T,>(_key: string, run: () => T) => run() },
       });
@@ -813,9 +814,11 @@ describe('CreateWorkerPopover', () => {
           getByLeadSession: async () => null,
         } },
       };
-      commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), [['codex', {
+      const enableFavorites = () => commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), [['codex', {
         availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], supportsOrcaWorkerProject: true,
       }]]);
+      if (capabilitiesArrivedWhileClosed) commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), []);
+      else enableFavorites();
       onTestFinished(() => {
         commitLocalCapabilitiesSnapshot(beginLocalCapabilitiesRefresh(), []);
         vi.unstubAllGlobals();
@@ -855,9 +858,16 @@ describe('CreateWorkerPopover', () => {
       switchToTeam();
       const draftScope = workerTeamDraftScope(getDataOwnerGeneration(), 'lead')!;
       expect(readWorkerTeamDraftMemory(draftScope)).toEqual({});
-      const template = screen.getByRole('button', { name: 'orca.teamView.developmentTest' }) as HTMLButtonElement;
-      await waitFor(() => expect(template.disabled).toBe(false));
-      fireEvent.click(template);
+      if (capabilitiesArrivedWhileClosed) {
+        expect(screen.queryByRole('button', { name: 'Saved review' })).toBeNull();
+        const add = await screen.findByRole('button', { name: 'orca.teamView.addMember' });
+        fireEvent.click(add);
+        fireEvent.click(screen.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+      } else {
+        const template = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.developmentTest' });
+        await waitFor(() => expect(template.disabled).toBe(false));
+        fireEvent.click(template);
+      }
       const editedAfterReopening = scenario === 'edited after reopening';
       if (editedAfterReopening) {
         const tester = screen.getByRole('button', { name: 'orca.createWorker.templates.tester.name' });
@@ -867,6 +877,15 @@ describe('CreateWorkerPopover', () => {
       fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
         target: { value: 'Keep this unsent task' },
       });
+      if (capabilitiesArrivedWhileClosed) {
+        expect(readWorkerTeamDraftMemory(draftScope).scratch).toBeUndefined();
+        close();
+        expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
+        act(() => { enableFavorites(); });
+        open();
+        fireEvent.click(developer());
+        expect(screen.getByDisplayValue('Keep this unsent task')).toBeTruthy();
+      }
       if (editedAfterReopening) {
         close();
         open();
@@ -903,7 +922,7 @@ describe('CreateWorkerPopover', () => {
       close();
       expect(screen.queryByTestId('worker-team-canvas')).toBeNull();
 
-      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft' && !editedAfterReopening) {
+      if (scenario !== 'same Lead' && scenario !== 'cleared a different draft' && !editedAfterReopening && !capabilitiesArrivedWhileClosed) {
         if (scenario === 'different Lead') view.rerender(<Harness lead="other" />);
         else act(() => setDataOwnerGeneration(scenario === 'account changed' ? 'other-owner' : owner));
         open();

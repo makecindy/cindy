@@ -84,7 +84,7 @@ export function useWorkerTeamFavorites({
   useEffect(() => {
     if (open && enabled && draftScope) {
       setBaseline((previous) => previous?.scope === draftScope
-        ? previous : { scope: draftScope, signature: draftSignature(latest.current.members) });
+        ? previous : { scope: draftScope, signature: draftSignature(memoryScope ? [] : latest.current.members) });
     } else if (!memoryScope) setBaseline(undefined);
   }, [draftScope, enabled, memoryScope, open]);
 
