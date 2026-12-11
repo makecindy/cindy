@@ -855,7 +855,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const actFromSettings: typeof chat.act = async (action, input) => {
     const captured = currentHideScope;
     const receipt = await chat.act(action, input);
-    if (action === 'hide' || action === 'leave') leaveCurrentChat(captured);
+    if (action === 'hide' || action === 'leave' || action === 'dissolve') leaveCurrentChat(captured);
     return receipt;
   };
   const removeFromList = async () => {

@@ -14816,7 +14816,14 @@
           "topicPostPermissionManagers": "Hanya pemilik dan admin",
           "topicPostPermissionAllHint": "Semua anggota grup dapat membuat topik baru.",
           "topicPostPermissionManagersHint": "Hanya pemilik grup dan admin yang dapat membuat topik baru; anggota lain tetap dapat membalas di topik yang ada.",
-          "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan."
+          "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan.",
+          "leaveAndDissolveHint": "Tidak ada anggota lain; membubarkan dan menghapus dari daftar",
+          "transferLeaveTitle": "Alihkan kepemilikan dan keluar",
+          "transferLeaveDescription": "Pilih pemilik grup baru sebelum keluar. Rekanmu juga akan keluar dari grup ini.",
+          "transferLeaveLabel": "Pemilik grup baru",
+          "transferLeaveConfirm": "Alihkan dan keluar",
+          "transferLeaveRowHint": "Pilih pemilik baru dan keluar dalam satu langkah",
+          "hideQuiet": "Hanya sembunyikan dari daftarku"
         },
         "edit": {
           "bannerTitle": "Edit pesan",
@@ -14841,7 +14848,7 @@
       },
       "lifecycle": {
         "dissolve": "Bubarkan grup",
-        "dissolveNote": "Pembubaran tidak bisa dipulihkan. Semua anggota tidak bisa mengirim pesan, pekerjaan yang berjalan berhenti, dan undangan tidak berlaku. Anggota tetap bisa melihat riwayat pesan yang memang boleh mereka akses.",
+        "dissolveNote": "Tindakan ini tidak dapat dibatalkan. Pengiriman pesan dan pekerjaan berjalan akan berhenti untuk semua orang, undangan kedaluwarsa, dan grup otomatis dihapus dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian.",
         "hide": "Hapus dari daftarku",
         "hiddenGroups": "Chat grup tersembunyi",
         "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
@@ -14854,7 +14861,9 @@
         "unavailable": "Server atau komputer saat ini belum mendukung tindakan ini.",
         "dissolved": "Grup ini sudah dibubarkan. Riwayat yang boleh kamu akses masih bisa dibaca.",
         "failed": "Tindakan belum selesai. Coba lagi.",
-        "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar."
+        "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
+        "leaveAndDissolve": "Keluar dan bubarkan grup",
+        "leaveAndDissolveNote": "Tidak ada anggota lain di grup ini. Keluar akan membubarkan grup dan menghapusnya dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian."
       },
       "externalBadge": "Eksternal",
       "links": {

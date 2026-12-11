@@ -14763,7 +14763,14 @@
           "topicPostPermissionManagers": "僅群主和管理員",
           "topicPostPermissionAllHint": "所有群成員都可以發布新話題。",
           "topicPostPermissionManagersHint": "僅群主和管理員可發布新話題；其他成員仍可在已有話題內回覆。",
-          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。"
+          "replyModeTopicAllNote": "話題模式下，無 @ 自動回覆僅對新話題首帖生效；話題內追問仍需 @ 或引用夥伴。",
+          "leaveAndDissolveHint": "群裡沒有其他成員，退出後將直接解散並從列表移出",
+          "transferLeaveTitle": "轉讓群主並退出",
+          "transferLeaveDescription": "選擇一位新群主接管群聊，確認後將完成轉讓並退出；你的夥伴也會一併離開。",
+          "transferLeaveLabel": "將群主轉交給",
+          "transferLeaveConfirm": "轉讓並退出",
+          "transferLeaveRowHint": "選擇新群主並一步完成轉讓退出",
+          "hideQuiet": "僅從我的列表隱藏"
         },
         "edit": {
           "bannerTitle": "編輯訊息",
@@ -14788,7 +14795,7 @@
       },
       "lifecycle": {
         "dissolve": "解散群聊",
-        "dissolveNote": "解散後無法恢復。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效。成員仍可查看原本有權存取的歷史訊息。",
+        "dissolveNote": "解散後無法復原。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效，且群聊將自動從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。",
         "hide": "從我的列表移除",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
@@ -14801,7 +14808,9 @@
         "unavailable": "目前伺服器或電腦尚不支援此操作。",
         "dissolved": "群聊已解散，仍可查看有權存取的歷史訊息。",
         "failed": "操作未完成，請重試。",
-        "lastOwner": "請先轉讓群主或解散群聊，再退出。"
+        "lastOwner": "請先轉讓群主或解散群聊，再退出。",
+        "leaveAndDissolve": "退出並解散群聊",
+        "leaveAndDissolveNote": "群裡沒有其他成員，退出後將直接解散此群聊並從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。"
       },
       "externalBadge": "外部",
       "links": {

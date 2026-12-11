@@ -14962,7 +14962,14 @@
           "topicPostPermissionManagers": "Solo propietario y administradores",
           "topicPostPermissionAllHint": "Todos los miembros del grupo pueden crear nuevos temas.",
           "topicPostPermissionManagersHint": "Solo el propietario y los administradores pueden crear nuevos temas; los demás miembros pueden responder en los temas existentes.",
-          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita."
+          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita.",
+          "leaveAndDissolveHint": "No quedan otros miembros; disuelve y quita de tu lista",
+          "transferLeaveTitle": "Transferir propiedad y salir",
+          "transferLeaveDescription": "Elige una persona para tomar la propiedad antes de salir. Tus amigos también dejarán este grupo.",
+          "transferLeaveLabel": "Nuevo propietario del grupo",
+          "transferLeaveConfirm": "Transferir y salir",
+          "transferLeaveRowHint": "Elige nuevo propietario y sal en un paso",
+          "hideQuiet": "Solo ocultar de mi lista"
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -14990,7 +14997,7 @@
       },
       "lifecycle": {
         "dissolve": "Disolver grupo",
-        "dissolveNote": "Esto no se puede deshacer. Los mensajes se detendrán para todos, el trabajo activo se detendrá y las invitaciones caducarán. Los miembros mantienen el acceso al historial que ya pueden leer.",
+        "dissolveNote": "Esta acción no se puede deshacer. Se detendrán los mensajes y el trabajo en curso para todos, caducarán las invitaciones y el grupo saldrá de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda.",
         "hide": "Quitar de mi lista",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
@@ -15003,7 +15010,9 @@
         "unavailable": "El servidor o computadora actual aún no admite esta acción.",
         "dissolved": "Este grupo ha sido disuelto. Aún puedes leer el historial disponible.",
         "failed": "No se pudo completar esta acción. Inténtalo de nuevo.",
-        "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir."
+        "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir.",
+        "leaveAndDissolve": "Dejar y disolver grupo",
+        "leaveAndDissolveNote": "No quedan otros miembros en este grupo. Al salir se disolverá y se quitará de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda."
       },
       "memberCount_many": "Miembros de {{count}}",
       "externalBadge": "Externo",
