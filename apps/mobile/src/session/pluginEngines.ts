@@ -1966,20 +1966,31 @@ export function usePluginEngines(
   deviceId: string | null | undefined,
   enabled: boolean,
   pushRefreshActive: boolean,
+  connectionEpoch?: number,
 ): { engines: readonly MobilePluginEngine[]; refresh(): void } {
   useSyncExternalStore(subscribe, getVersion, getVersion);
   const currentInvalidationVersion = usePluginEngineInvalidationVersion(deviceId);
   const appForeground = useMobileAppForeground();
   const active = enabled && !!deviceId && !!reader;
   const visible = active && pushRefreshActive && appForeground;
+  const lastFetchedConnectionRef = useRef<{ deviceId: string; epoch: number | undefined } | null>(null);
   useEffect(() => {
     if (!visible) return;
     return retainActivePluginEngineReader(deviceId!);
   }, [visible, deviceId]);
   useEffect(() => {
-    if (!visible || (cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!))) return;
+    if (!visible) return;
+    const prev = lastFetchedConnectionRef.current;
+    const reconnected =
+      prev !== null
+      && prev.deviceId === deviceId
+      && prev.epoch !== undefined
+      && connectionEpoch !== undefined
+      && prev.epoch !== connectionEpoch;
+    lastFetchedConnectionRef.current = { deviceId: deviceId!, epoch: connectionEpoch };
+    if (!reconnected && cache.get(deviceId!)?.supported === true && !isPluginEngineCacheStale(deviceId!)) return;
     void loadPluginEngines(deviceId!, reader!, { isActive: () => hasActiveDeviceReader(deviceId!) });
-  }, [visible, deviceId, reader, currentInvalidationVersion]);
+  }, [visible, deviceId, reader, currentInvalidationVersion, connectionEpoch]);
   const refresh = useCallback(() => {
     if (visible) {
       refreshPluginEnginesForPicker(deviceId!, reader!, Date.now(), {

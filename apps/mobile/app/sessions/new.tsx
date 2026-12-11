@@ -889,6 +889,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     selectedDeviceId,
     pluginEngineDraftEligible,
     pluginPushRefreshActive,
+    connectionEpoch,
   );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (
@@ -937,7 +938,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const [pinnedSourceDeviceId, setPinnedSourceDeviceId] = useState<string | null>(null);
   const sourcePinned = !!selectedDeviceId && pinnedSourceDeviceId === selectedDeviceId;
   const { payload: hostModelGroupsPayload, unsupported: hostModelGroupsUnsupported } =
-    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible);
+    useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible, connectionEpoch);
   const hostModelGroups = hostModelGroupsPayload?.groups ?? null;
   const activeHostModelGroup = useMemo(
     () => (modelGroupChoice && modelGroupChoice.controlledDeviceId === selectedDeviceId
