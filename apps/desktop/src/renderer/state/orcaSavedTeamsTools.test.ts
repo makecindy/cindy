@@ -278,6 +278,46 @@ it('rechecks captured group authority before returning data or writing after con
     expect(await fs.readFile(profileFile, 'utf8')).toBe(before);
   }));
 
+it('does not write or delete if the server revokes group authority during confirmation', () =>
+  withFixture(async ({ call, caller, groups, service, confirmDelete, profileFile }) => {
+    const saved = await call('save_team', { name: 'Review', members: [toolMember] });
+    const { saved_team_id, revision } = saved.saved_team;
+    const apply = vi.spyOn(service()!, 'apply');
+    const before = await fs.readFile(profileFile, 'utf8');
+    let serverAllows = true;
+    const validate = vi.fn(async () => {
+      if (!serverAllows) throw new GroupToolDenial('Owner authorization was revoked');
+    });
+    caller.group = true;
+    groups.registerGroupToolAuthority('lead', {
+      botId: 'group-bot', mode: 'owner', isCurrent: () => true, validate,
+    });
+    confirmDelete.mockImplementationOnce(async () => {
+      expect(validate).toHaveBeenCalledOnce();
+      serverAllows = false;
+      return true;
+    });
+
+    expect(await call('delete_saved_team', { saved_team_id, expected_revision: revision }))
+      .toMatchObject({ ok: false, errorCode: 'OWNER_SCOPE_CHANGED' });
+    expect(validate).toHaveBeenCalledTimes(2);
+    expect(apply).not.toHaveBeenCalled();
+    expect(await fs.readFile(profileFile, 'utf8')).toBe(before);
+  }));
+
+it('refreshes group authority once more before returning a list or saving', () =>
+  withFixture(async ({ call, caller, groups }) => {
+    caller.group = true;
+    const validate = vi.fn(async () => {});
+    groups.registerGroupToolAuthority('lead', {
+      botId: 'group-bot', mode: 'owner', isCurrent: () => true, validate,
+    });
+    expect(await call('list_saved_teams')).toEqual({ ok: true, saved_teams: [] });
+    expect(validate).toHaveBeenCalledTimes(2);
+    expect(await call('save_team', { name: 'Review', members: [toolMember] })).toMatchObject({ ok: true });
+    expect(validate).toHaveBeenCalledTimes(4);
+  }));
+
 it('dismisses the pending confirmation on an MCP timeout and ignores a late approval', () =>
   withFixture(async ({ call, client, confirmDelete, service, profileFile }) => {
     const saved = await call('save_team', { name: 'Review', members: [toolMember] });

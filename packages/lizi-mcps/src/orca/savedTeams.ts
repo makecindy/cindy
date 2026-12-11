@@ -94,13 +94,13 @@ export function registerSavedTeamsTools(
   };
   registry.register({
     name: 'list_saved_teams', category: 'control',
-    description: '列出当前账号在这台任务宿主上的常用团队，包括 ID、revision 和成员设置。\n失败码: NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 按 ID 选择；有同名条目时，先问用户选哪一条。',
+    description: '列出当前账号在这台任务宿主上的常用团队，包括 ID、revision 和成员设置。\n失败码: NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / HOST_NOT_READY / TASK_UNAVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 按 ID 选择；有同名条目时，先问用户选哪一条。',
     inputShape: { saved_team_id: nonBlank.optional().describe('只读取这个确切 ID；省略则列出全部。') },
     handler: ({ saved_team_id }, signal) => invoke({ kind: 'list', ...(saved_team_id ? { id: saved_team_id } : {}) }, signal),
   });
   registry.register({
     name: 'save_team', category: 'control',
-    description: '保存或更新当前账号在这台任务宿主上的常用团队。\n失败码: CONFLICT / LIMIT_REACHED / INVALID_PARAMS / MEMBER_CONFIG_UNAVAILABLE / NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户要求保存或更新常用团队时调用。只保存成员配置，不保存任务、附件或对话；保存当前团队时，成员权限一律记为「跟随默认」。改名和覆盖必须提供确切 ID 与 expected_revision，不按名称匹配。保存不会开启团队、创建成员或派活。',
+    description: '保存或更新当前账号在这台任务宿主上的常用团队。\n失败码: CONFLICT / LIMIT_REACHED / INVALID_PARAMS / MEMBER_CONFIG_UNAVAILABLE / NOT_FOUND / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / HOST_NOT_READY / TASK_UNAVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户要求保存或更新常用团队时调用。只保存成员配置，不保存任务、附件或对话；保存当前团队时，成员权限一律记为「跟随默认」。改名和覆盖必须提供确切 ID 与 expected_revision，不按名称匹配。保存不会开启团队、创建成员或派活。',
     inputShape: {
       name: name.optional().describe('新增或改名时的名称；覆盖成员时省略。'),
       saved_team_id: nonBlank.optional().describe('改名或覆盖时的确切 ID。'),
@@ -126,7 +126,7 @@ export function registerSavedTeamsTools(
   });
   registry.register({
     name: 'delete_saved_team', category: 'control',
-    description: '删除当前账号在这台任务宿主上的一条常用团队。\n失败码: CONFLICT / NOT_FOUND / USER_CANCELLED / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户明确要求删除某一条时调用。必须提供确切 ID 与 expected_revision，不按名称匹配；revision 变化时，重新读取并确认目标。删除不影响正在运行的团队、成员或文件。',
+    description: '删除当前账号在这台任务宿主上的一条常用团队。\n失败码: CONFLICT / NOT_FOUND / USER_CANCELLED / PERMISSION_DENIED / CAPABILITY_NOT_AVAILABLE / HOST_NOT_READY / TASK_UNAVAILABLE / OWNER_SCOPE_CHANGED / UNSUPPORTED_CAPABILITY / STORAGE_UNAVAILABLE。\n注: 仅在用户明确要求删除某一条时调用。必须提供确切 ID 与 expected_revision，不按名称匹配；revision 变化时，重新读取并确认目标。删除不影响正在运行的团队、成员或文件。',
     inputShape: {
       saved_team_id: nonBlank.describe('要删除的确切 ID。'),
       expected_revision: revision.describe('读取该条目时看到的 revision。'),

@@ -77,15 +77,25 @@ function savedTeamMember(worker: OrcaWorkerRecord, placement: WorkerPlacement): 
   };
 }
 
+interface SavedTeamsGroupAccess {
+  assertCurrent(): void;
+  refresh(): Promise<void>;
+}
+
+interface SavedTeamsAdmission {
+  assertCurrent(): void;
+  groupAccess: SavedTeamsGroupAccess | null;
+}
+
 export async function admitOrcaSavedTeamsTask(options: {
   isAccountInputCurrent(): boolean;
   readTask(): Promise<SessionRowSnapshot | null>;
   assertOwner(): void;
   assertTaskAllowed?(check: () => void): Promise<void>;
-  captureGroupAccess?(): Promise<{ assertCurrent(): void } | null>;
-}): Promise<(() => void) | undefined> {
+  captureGroupAccess?(): Promise<SavedTeamsGroupAccess | null>;
+}): Promise<SavedTeamsAdmission | undefined> {
   if (!options.isAccountInputCurrent()) return;
-  let groupAccess: Awaited<ReturnType<NonNullable<typeof options.captureGroupAccess>>> = null;
+  let groupAccess: SavedTeamsGroupAccess | null = null;
   const check = () => {
     options.assertOwner();
     if (groupAccess) groupAccess.assertCurrent();
@@ -97,11 +107,11 @@ export async function admitOrcaSavedTeamsTask(options: {
   groupAccess = await options.captureGroupAccess?.() ?? null;
   await options.assertTaskAllowed?.(check);
   check();
-  return check;
+  return { assertCurrent: check, groupAccess };
 }
 
 export function createOrcaSavedTeamsToolPort(options: {
-  admit(context: Parameters<SavedTeamsToolPort>[0]): Promise<(() => void) | undefined>;
+  admit(context: Parameters<SavedTeamsToolPort>[0]): Promise<SavedTeamsAdmission | undefined>;
   service(): OrcaSavedTeamsService | undefined;
   readWorkers(id: string): Promise<readonly OrcaWorkerRecord[]>;
   readWorkerPlacement(worker: OrcaWorkerRecord): Promise<WorkerPlacement | undefined>;
@@ -112,15 +122,21 @@ export function createOrcaSavedTeamsToolPort(options: {
     let check: (() => void) | undefined;
     try {
       signal?.throwIfAborted();
-      const checkAdmission = await options.admit(context);
-      if (!checkAdmission) return failure('PERMISSION_DENIED');
-      check = () => {
+      const admission = await options.admit(context);
+      if (!admission) return failure('PERMISSION_DENIED');
+      const assertCurrent = () => {
         signal?.throwIfAborted();
-        checkAdmission();
+        admission.assertCurrent();
       };
-      check();
+      check = assertCurrent;
+      assertCurrent();
       const service = options.service();
       if (!service) return failure('UNSUPPORTED_CAPABILITY');
+      const apply = async (operation: unknown) => {
+        if (admission.groupAccess) await admission.groupAccess.refresh();
+        assertCurrent();
+        return service.apply(operation, assertCurrent);
+      };
 
       if (request.kind === 'list' || request.kind === 'delete') {
         const read = await service.get();
@@ -128,6 +144,8 @@ export function createOrcaSavedTeamsToolPort(options: {
         if (!read.ok) return storageFailure(read.reason);
         const selected = read.snapshot.favorites.find(team => team.id === request.id);
         if (request.kind === 'list') {
+          if (admission.groupAccess) await admission.groupAccess.refresh();
+          assertCurrent();
           return request.id === undefined ? result(read.snapshot.favorites) : selected ? result([selected]) : failure('NOT_FOUND');
         }
         if (!selected) return failure('NOT_FOUND');
@@ -135,7 +153,7 @@ export function createOrcaSavedTeamsToolPort(options: {
         const approved = await options.confirmDelete(id, selected, signal).catch(() => false);
         check();
         if (!approved) return failure('USER_CANCELLED');
-        const applied = await service.apply(request, check);
+        const applied = await apply(request);
         check();
         return applied.ok ? result([]) : storageFailure(applied.reason);
       }
@@ -160,7 +178,7 @@ export function createOrcaSavedTeamsToolPort(options: {
       } else {
         operation = request;
       }
-      const applied = await service.apply(operation, check);
+      const applied = await apply(operation);
       check();
       if (!applied.ok) return storageFailure(applied.reason);
       const selected = applied.snapshot.favorites.find(team => team.id === applied.valueId);
