@@ -13,6 +13,8 @@ import {
 } from '../remote-desktop/linuxWaylandDataControl.js';
 
 const WRITER_CLOSE_GRACE_MS = 500;
+const ELECTRON_FALLBACK_MAX_READBACK_ATTEMPTS = 4;
+const ELECTRON_FALLBACK_RETRY_DELAY_MS = 75;
 const SYSTEM_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 const PREFERRED_TEXT_MIMES = [
   'text/plain;charset=utf-8',
@@ -77,6 +79,7 @@ export interface WaylandVoiceClipboardDeps {
   readTypes?: () => Promise<string[]>;
   readMimeBuffer?: (mime: string) => Promise<Buffer>;
   electronWriteText?: (text: string) => void;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 function classifyWaylandClipboardMime(rawMime: string): 'meta' | 'text' | 'html' | 'rtf' | 'png' | 'unsupported' {
@@ -139,6 +142,7 @@ export class WaylandVoiceClipboard {
   private readonly readTypes: () => Promise<string[]>;
   private readonly readMimeBuffer: (mime: string) => Promise<Buffer>;
   private readonly electronWriteText: (text: string) => void;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   private writer: ChildProcessWithoutNullStreams | null = null;
 
@@ -153,6 +157,8 @@ export class WaylandVoiceClipboard {
       ((mime: string) => readWlPasteBuffer(['--no-newline', '--type', mime], SYSTEM_TEXT_MAX_BYTES));
     this.electronWriteText =
       deps.electronWriteText ?? ((text: string) => clipboard.writeText(text, 'clipboard'));
+    this.sleep =
+      deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
   stopWriter(): void {
@@ -246,34 +252,39 @@ export class WaylandVoiceClipboard {
       return { ok: false, verified: false, reason: dataControl.reason };
     }
 
-    try {
-      this.electronWriteText(text);
-    } catch {
-      return {
-        ok: false,
-        verified: false,
-        reason: 'electron_clipboard_write_failed',
-        dataControlFailureReason: dataControl.reason,
-      };
-    }
+    for (let attempt = 0; attempt < ELECTRON_FALLBACK_MAX_READBACK_ATTEMPTS; attempt += 1) {
+      if (attempt > 0) {
+        await this.sleep(ELECTRON_FALLBACK_RETRY_DELAY_MS);
+      }
+      try {
+        this.electronWriteText(text);
+      } catch {
+        return {
+          ok: false,
+          verified: false,
+          reason: 'electron_clipboard_write_failed',
+          dataControlFailureReason: dataControl.reason,
+        };
+      }
 
-    const readback = await this.readSystemText();
-    if (!readback.ok) {
-      return {
-        ok: true,
-        verified: false,
-        backend: 'electron',
-        reason: 'no_system_verifier',
-        dataControlFailureReason: dataControl.reason,
-      };
-    }
-    if (readback.text === text) {
-      return {
-        ok: true,
-        verified: true,
-        backend: 'electron',
-        dataControlFailureReason: dataControl.reason,
-      };
+      const readback = await this.readSystemText();
+      if (!readback.ok) {
+        return {
+          ok: true,
+          verified: false,
+          backend: 'electron',
+          reason: 'no_system_verifier',
+          dataControlFailureReason: dataControl.reason,
+        };
+      }
+      if (readback.text === text) {
+        return {
+          ok: true,
+          verified: true,
+          backend: 'electron',
+          dataControlFailureReason: dataControl.reason,
+        };
+      }
     }
     return {
       ok: false,

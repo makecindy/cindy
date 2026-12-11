@@ -49,6 +49,7 @@ describe('WaylandVoiceClipboard', () => {
       electronWriteText: (value) => {
         electronInProcess = value;
       },
+      sleep: async () => {},
     });
 
     const result = await clipboard.writeAndVerifyText('recognized voice text');
@@ -127,6 +128,76 @@ describe('WaylandVoiceClipboard', () => {
       verified: false,
       reason: 'data_control_timeout',
     });
+  });
+
+  it('retries bounded Electron fallback readback when initial GNOME system readback lags, and still fails when all retries mismatch', async () => {
+    const protocolError = Object.assign(new Error('DESKTOP_CLIPBOARD_WRITE_FAILED'), {
+      reason: 'protocol_unavailable',
+    });
+    const sleeps: number[] = [];
+    const electronWrites = vi.fn();
+    let readCount = 0;
+    const delayedClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => {
+        throw protocolError;
+      },
+      readSnapshot: vi.fn(),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => {
+        readCount += 1;
+        return Buffer.from(readCount < 3 ? 'OLD-CLIP' : 'hello gnome', 'utf8');
+      },
+      electronWriteText: electronWrites,
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+      },
+    });
+
+    const recovered = await delayedClipboard.writeAndVerifyText('hello gnome');
+    expect(recovered).toEqual({
+      ok: true,
+      verified: true,
+      backend: 'electron',
+      dataControlFailureReason: 'data_control_protocol_unavailable',
+    });
+    expect(readCount).toBe(3);
+    expect(electronWrites).toHaveBeenCalledTimes(3);
+    expect(sleeps).toHaveLength(2);
+    expect(sleeps.every((ms) => ms >= 50 && ms <= 100)).toBe(true);
+
+    const persistentSleeps: number[] = [];
+    const persistentWrites = vi.fn();
+    let persistentReads = 0;
+    const staleClipboard = new WaylandVoiceClipboard({
+      hasWlPaste: () => true,
+      resolveBinary: async () => '/opt/cindy-linux-desktop-clipboard',
+      spawnWriter: async () => {
+        throw protocolError;
+      },
+      readSnapshot: vi.fn(),
+      readTypes: async () => ['text/plain;charset=utf-8'],
+      readMimeBuffer: async () => {
+        persistentReads += 1;
+        return Buffer.from('OLD-CLIP', 'utf8');
+      },
+      electronWriteText: persistentWrites,
+      sleep: async (ms: number) => {
+        persistentSleeps.push(ms);
+      },
+    });
+
+    const failed = await staleClipboard.writeAndVerifyText('hello gnome');
+    expect(failed).toEqual({
+      ok: false,
+      verified: false,
+      reason: 'system_readback_mismatch',
+      dataControlFailureReason: 'data_control_protocol_unavailable',
+    });
+    expect(persistentReads).toBe(4);
+    expect(persistentWrites).toHaveBeenCalledTimes(4);
+    expect(persistentSleeps).toHaveLength(3);
   });
 
   it('writes via zwlr_data_control, verifies via system wl-paste, replaces previous writer, and stops cleanly', async () => {

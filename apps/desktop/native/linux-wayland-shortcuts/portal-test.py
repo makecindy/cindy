@@ -1644,6 +1644,106 @@ def test_gnome_hung_bind_timeout_cancels_and_restores_active_shortcut(helper_pat
         server.stop()
 
 
+def test_gnome_cancel_code2_and_non_gnome_failure(helper_path):
+    gnome_env = dict(os.environ)
+    gnome_env["XDG_CURRENT_DESKTOP"] = "GNOME"
+    server_gnome = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=2,
+        reject_second_bind_per_session=True,
+        consume_session_on_bind_attempt=True,
+        bind_outcomes=[2, 0],
+    )
+    server_gnome.start()
+    proc_gnome = subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=gnome_env,
+    )
+    try:
+        ready = read_json_line(proc_gnome)
+        assert ready["available"] is True and ready["shortcuts"] == [], ready
+
+        req = {
+            "id": 1,
+            "op": "bind",
+            "shortcuts": [
+                {
+                    "id": "voice-input",
+                    "description": "Voice Input",
+                    "preferredTrigger": "CTRL+ALT+space",
+                },
+            ],
+        }
+        proc_gnome.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
+        proc_gnome.stdin.flush()
+        first = read_json_line(proc_gnome)
+        assert first["id"] == 1 and first["ok"] is False and first.get("cancelled") is True, first
+
+        req2 = dict(req, id=2)
+        proc_gnome.stdin.write((json.dumps(req2) + "\n").encode("utf-8"))
+        proc_gnome.stdin.flush()
+        second = read_json_line(proc_gnome)
+        assert second["id"] == 2 and second["ok"] is True, second
+
+        proc_gnome.stdin.write(b'{"id":3,"op":"close"}\n')
+        proc_gnome.stdin.flush()
+        proc_gnome.wait(timeout=5)
+        assert proc_gnome.returncode == 0
+    finally:
+        if proc_gnome.poll() is None:
+            proc_gnome.kill()
+            proc_gnome.wait(timeout=5)
+        server_gnome.stop()
+
+    kde_env = dict(os.environ)
+    kde_env["XDG_CURRENT_DESKTOP"] = "KDE"
+    server_kde = MockPortalServer(
+        expose_global_shortcuts=True,
+        version=2,
+        bind_outcomes=[2],
+    )
+    server_kde.start()
+    proc_kde = subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", helper_path, "--app-id", "cindy"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=kde_env,
+    )
+    try:
+        ready = read_json_line(proc_kde)
+        assert ready["available"] is True, ready
+
+        req = {
+            "id": 1,
+            "op": "bind",
+            "shortcuts": [
+                {
+                    "id": "voice-input",
+                    "description": "Voice Input",
+                    "preferredTrigger": "CTRL+ALT+space",
+                },
+            ],
+        }
+        proc_kde.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
+        proc_kde.stdin.flush()
+        reply = read_json_line(proc_kde)
+        assert reply == {"id": 1, "ok": False, "code": 2}, reply
+
+        proc_kde.stdin.write(b'{"id":2,"op":"close"}\n')
+        proc_kde.stdin.flush()
+        proc_kde.wait(timeout=5)
+        assert proc_kde.returncode == 0
+    finally:
+        if proc_kde.poll() is None:
+            proc_kde.kill()
+            proc_kde.wait(timeout=5)
+        server_kde.stop()
+
+
 def main():
     if len(sys.argv) != 2:
         sys.stderr.write("usage: portal-test.py <path-to-global-shortcuts-portal.py>\n")
@@ -1656,6 +1756,7 @@ def main():
     test_startup_autobind_failure_hides_stale_shortcut(helper_path)
     test_portal_v2_initial_bind_then_configure(helper_path)
     test_gnome_cancel_then_rebind_recreates_session(helper_path)
+    test_gnome_cancel_code2_and_non_gnome_failure(helper_path)
     test_rebind_cancelled_or_failed_preserves_active_shortcut(helper_path)
     test_gnome_empty_list_restart_autobind_and_fresh_no_bind(helper_path)
     test_gnome_hung_bind_reclick_closes_request_and_rebinds(helper_path)
@@ -1667,7 +1768,8 @@ def main():
     print(
         "portal-test: ok (cli validation, unavailable, v1 bind/rebind/signals, "
         "v2 startup auto-bind + ConfigureShortcuts, startup auto-bind failure, "
-        "GNOME cancel-then-rebind, cancelled/failed rebind preserves active shortcut, "
+        "GNOME cancel-then-rebind, GNOME cancel code=2 vs non-GNOME failure, "
+        "cancelled/failed rebind preserves active shortcut, "
         "GNOME empty-list restart auto-bind & fresh no-bind, "
         "GNOME hung bind reclick & timeout recovery, "
         "Hyprland auto-bind empty list/trigger, Registry.Register order & fallbacks, "

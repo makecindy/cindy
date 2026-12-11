@@ -55,6 +55,20 @@ def validate_app_id(value):
     return value
 
 
+def is_gnome_desktop(env):
+    if not isinstance(env, dict):
+        return False
+    for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"):
+        raw = env.get(key, "")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        for part in raw.split(":"):
+            token = part.strip().upper()
+            if token == "GNOME" or token.startswith("GNOME-"):
+                return True
+    return False
+
+
 def is_app_id_required_error(error):
     text = str(error or "")
     lower = text.lower()
@@ -260,6 +274,7 @@ class GlobalShortcutsClient:
         self.startup_description = startup_description
         self.startup_preferred_trigger = startup_preferred_trigger
         self.request_timeout_ms = request_timeout_ms
+        self.is_gnome = is_gnome_desktop(dict(os.environ))
         self.bus = None
         self.loop = GLib.MainLoop()
         self.version = 0
@@ -382,7 +397,7 @@ class GlobalShortcutsClient:
             try:
                 code, results = params.unpack()
             except Exception:
-                finish(2, {})
+                finish(2, {"dbus_error": True})
                 return
             finish(int(code), results if isinstance(results, dict) else {})
 
@@ -434,7 +449,7 @@ class GlobalShortcutsClient:
                     on_response,
                 )
         except Exception as exc:
-            err_results = {}
+            err_results = {"dbus_error": True}
             if is_app_id_required_error(exc):
                 err_results["reason"] = "app-id-required"
             finish(2, err_results)
@@ -754,8 +769,16 @@ class GlobalShortcutsClient:
                 )
                 self._pump_queue()
                 return
-            if code == 1:
+            is_gnome_cancel = (
+                code == 2
+                and self.is_gnome
+                and isinstance(results, dict)
+                and len(results) == 0
+            )
+            if code == 1 or is_gnome_cancel:
                 fail_reply = {"id": req_id, "ok": False, "cancelled": True}
+                if code != 1:
+                    fail_reply["code"] = code
                 if isinstance(results, dict) and results.get("timed_out") is True:
                     fail_reply["timedOut"] = True
             else:
@@ -1281,6 +1304,12 @@ def run_self_test():
     assert parse_portal_activation_signal("Activated", ("/other/session", "voice-input", 1234), sess) is None
     assert parse_portal_activation_signal("Activated", (sess, "region-screenshot", 1234), sess) is None
     assert parse_portal_activation_signal("Activated", (sess, "unknown-id", 1234), sess) is None
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "GNOME"}) is True
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}) is True
+    assert is_gnome_desktop({"XDG_SESSION_DESKTOP": "gnome-wayland"}) is True
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "KDE"}) is False
+    assert is_gnome_desktop({"XDG_CURRENT_DESKTOP": "Hyprland"}) is False
+    assert is_gnome_desktop({}) is False
 
     print("self-test: ok")
     return 0

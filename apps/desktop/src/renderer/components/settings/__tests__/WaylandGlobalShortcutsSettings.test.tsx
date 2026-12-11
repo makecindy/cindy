@@ -26,6 +26,7 @@ beforeAll(() => {
 });
 
 const mocks = vi.hoisted(() => ({
+  toastError: vi.fn(),
   platform: 'linux' as string,
   linuxX11: false,
   supportsGlobalVoiceShortcut: false,
@@ -66,7 +67,7 @@ vi.mock('@/i18n', () => ({ SUPPORTED_LOCALES: ['en'] }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ mode: 'remote' }) }));
 vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }) }));
-vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: mocks.toastError, info: vi.fn() } }));
 vi.mock('../VoiceConversationGlobalSettingsCard', () => ({ VoiceConversationGlobalSettingsCard: () => null }));
 vi.mock('../VoiceSpeakerFilterCard', () => ({ VoiceSpeakerFilterCard: () => null }));
 vi.mock('../VoiceOfflineAsrCard', () => ({ VoiceOfflineAsrCard: () => null }));
@@ -278,6 +279,43 @@ describe('Linux three-state global shortcuts settings UI', () => {
     });
     expect(mocks.configureWaylandGlobalShortcuts).toHaveBeenCalledTimes(2);
     deferred.resolve?.({ ok: false, cancelled: true, status: mocks.waylandStatus });
+  });
+
+  it('does not show save-failed toast when portal configuration is cancelled, and shows error toast on real failure', async () => {
+    mocks.toastError.mockClear();
+    mocks.waylandStatus = {
+      isWayland: true,
+      portalAvailable: true,
+      triggers: {},
+      boundShortcuts: {},
+    };
+    mocks.configureWaylandGlobalShortcuts
+      .mockResolvedValueOnce({
+        ok: false,
+        cancelled: true,
+        status: mocks.waylandStatus,
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: mocks.waylandStatus,
+      });
+
+    await act(async () => {
+      render(<MemoryRouter><VoiceInputWrapper /></MemoryRouter>);
+    });
+
+    const configureBtn = screen.getByRole('button', {
+      name: 'settings.shortcuts.waylandPortalConfigure',
+    });
+    await act(async () => {
+      fireEvent.click(configureBtn);
+    });
+    expect(mocks.toastError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(configureBtn);
+    });
+    expect(mocks.toastError).toHaveBeenCalledWith('settings.shortcuts.errors.saveFailed');
   });
 
   it('formats GNOME GTK trigger descriptions into consistent key labels and keeps unrecognized text verbatim', async () => {
