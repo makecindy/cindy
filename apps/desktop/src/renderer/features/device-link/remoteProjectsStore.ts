@@ -23,7 +23,7 @@ import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
 import { clearCachedMessages } from './mirrorCacheClient';
-import { getStickySessionDeviceId } from './stickySessionOrigin';
+import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
 import {
   completePendingRemoteCreation,
   failPendingRemoteCreation,
@@ -226,7 +226,7 @@ let visibleMergedSnapshot: Session[] = [];
 const sessionDeviceIndex = new Map<string, string>();
 const sessionTitleIndex = new Map<string, string>();
 interface PinnedOriginEntry {
-  deviceId: string;
+  deviceId: string | null;
   companion: boolean;
 }
 
@@ -423,7 +423,9 @@ function recompute(): void {
   recomputeScheduleIndex();
   sessionDeviceIndex.clear();
   sessionTitleIndex.clear();
-  for (const [sessionId, entry] of pinnedOrigins) sessionDeviceIndex.set(sessionId, entry.deviceId);
+  for (const [sessionId, entry] of pinnedOrigins) {
+    if (entry.deviceId !== null) sessionDeviceIndex.set(sessionId, entry.deviceId);
+  }
   if (shards.size === 0) {
     mergedSnapshot = EMPTY;
   } else {
@@ -864,7 +866,9 @@ const actions = {
     for (const session of existing?.sessions ?? []) {
       if (session.userSendAt != null) knownUserSendAt.set(session.id, session.userSendAt);
     }
-    const stamped = rawSessions.map((session) => {
+    const stamped = rawSessions.filter((session) =>
+      session.source !== 'bot' || !actions.hasLocalCompanionSessionOrigin(session.id),
+    ).map((session) => {
       const userSendAt = session.userSendAt ?? knownUserSendAt.get(session.id) ?? session.userSendAt;
       return stamp({ ...session, status, userSendAt }, deviceId, deviceName, connectionStatus);
     });
@@ -1328,6 +1332,7 @@ const actions = {
   },
 
   addSessionDetail(deviceId: string, row: Session): void {
+    if (row.source === 'bot' && actions.hasLocalCompanionSessionOrigin(row.id)) return;
     const explicitRemovalCleared = explicitlyRemovedDevices.delete(deviceId);
     const shard = shards.get(deviceId) ?? {
       deviceId, deviceName: '', connectionStatus: 'connected', sessions: [],
@@ -1428,6 +1433,7 @@ const actions = {
   },
 
   pinSessionOrigin(deviceId: string, sessionId: string): void {
+    if (actions.hasLocalCompanionSessionOrigin(sessionId)) return;
     const explicitRemovalCleared = explicitlyRemovedDevices.delete(deviceId);
     const existing = pinnedOrigins.get(sessionId);
     if (existing?.deviceId === deviceId) {
@@ -1439,7 +1445,7 @@ const actions = {
   },
 
   markCompanionSessionOrigin(deviceId: string, sessionId: string): void {
-    if (!deviceId || !sessionId) return;
+    if (!deviceId || !sessionId || actions.hasLocalCompanionSessionOrigin(sessionId)) return;
     const explicitRemovalCleared = explicitlyRemovedDevices.delete(deviceId);
     const existing = pinnedOrigins.get(sessionId);
     if (existing?.deviceId === deviceId && existing.companion) {
@@ -1450,8 +1456,12 @@ const actions = {
     recompute();
   },
 
-  canRebindCompanionSessionOrigin(sessionId: string, targetDeviceId: string): boolean {
-    if (!sessionId || !targetDeviceId) return false;
+  hasLocalCompanionSessionOrigin(sessionId: string): boolean {
+    return pinnedOrigins.get(sessionId)?.deviceId === null;
+  },
+
+  canRebindCompanionSessionOrigin(sessionId: string, targetDeviceId: string | null): boolean {
+    if (!sessionId || targetDeviceId === '') return false;
     for (const [shardId, shard] of shards) {
       if (shardId === targetDeviceId) continue;
       const conflict = shard.sessions.find((session) => session.id === sessionId);
@@ -1462,11 +1472,24 @@ const actions = {
       return false;
     }
     const pinned = pinnedOrigins.get(sessionId);
-    if (pinned && pinned.deviceId !== targetDeviceId && !pinned.companion) {
+    if (pinned?.deviceId && pinned.deviceId !== targetDeviceId && !pinned.companion) {
       const pinnedRow = shards.get(pinned.deviceId)?.sessions.find((session) => session.id === sessionId);
       if (pinnedRow?.source !== 'bot') return false;
     }
     return true;
+  },
+
+  claimLocalCompanionSessionOrigin(sessionId: string): void {
+    if (actions.hasLocalCompanionSessionOrigin(sessionId)
+      || !actions.canRebindCompanionSessionOrigin(sessionId, null)) return;
+    for (const shard of shards.values()) {
+      shard.sessions = shard.sessions.filter((row) => row.id !== sessionId);
+    }
+    pendingStatuses.delete(sessionId);
+    dropSessionOverlays(sessionId);
+    pinnedOrigins.set(sessionId, { deviceId: null, companion: true });
+    clearStickySessionOrigin(sessionId);
+    recompute();
   },
 
   rebindCompanionSessionOrigin(

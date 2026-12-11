@@ -129,18 +129,21 @@ function RemoteBotSessionGate() {
         return;
       }
       const existingOrigin = remoteProjectsStore.getSessionDeviceId(canonicalId);
-      const needsRebind = Boolean(existingOrigin && existingOrigin !== deviceId);
+      const localOrigin = remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId);
+      if (localOrigin && homeActor?.homeDeviceId !== deviceId)
+        throw new Error('Conflicting local companion session owner');
+      const needsRebind = localOrigin || Boolean(existingOrigin && existingOrigin !== deviceId);
       if (needsRebind && !remoteProjectsStore.canRebindCompanionSessionOrigin?.(canonicalId, deviceId))
         throw new Error('Conflicting remote session owner');
       if (!needsRebind) {
         remoteProjectsStore.pinSessionOrigin(deviceId, canonicalId);
-        remoteProjectsStore.markCompanionSessionOrigin?.(deviceId, canonicalId);
       }
       const isSessionReadCurrent = remoteProjectsStore.captureSessionRead(deviceId, canonicalId);
       const value = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:sessions:get', [
         canonicalId,
       ]);
       if (disposed || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!localOrigin && remoteProjectsStore.hasLocalCompanionSessionOrigin(canonicalId)) return;
       const readIsCurrent = isSessionReadCurrent();
       const currentMirror = remoteProjectsStore.getDeviceSessions(deviceId).find((row) => row.id === canonicalId);
       const session = readIsCurrent ? value as Session | null : currentMirror;
@@ -156,10 +159,13 @@ function RemoteBotSessionGate() {
           { merge: readIsCurrent },
         );
         if (rebound !== true) { setReady(null); throw new Error('Conflicting remote session owner'); }
-      } else if (readIsCurrent) {
-        remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
-          isSessionReadCurrent.mergeActivity(session),
-        ]);
+      } else {
+        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId);
+        if (readIsCurrent) {
+          remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
+            isSessionReadCurrent.mergeActivity(session),
+          ]);
+        }
       }
       readOwner.current = owner;
       setReady({ ...resolved, sessionId: canonicalId, canonicalChat: true });

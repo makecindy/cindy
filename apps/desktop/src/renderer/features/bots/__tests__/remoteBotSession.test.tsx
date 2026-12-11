@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   listed: true,
   extraBots: [] as Array<Record<string, unknown>>,
   existingOrigin: undefined as string | undefined,
+  localOrigin: false,
   cached: false,
   lastReplyAt: 0,
   devices: null as Array<{ deviceId: string; online: boolean; remoteControlEnabled: boolean; controlEnabled?: boolean }> | null,
@@ -75,6 +76,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     pinSessionOrigin: h.pin,
     markCompanionSessionOrigin: h.markCompanion,
+    hasLocalCompanionSessionOrigin: () => h.localOrigin,
     canRebindCompanionSessionOrigin: h.canRebind,
     rebindCompanionSessionOrigin: h.rebind,
     getSessionDeviceId: (id: string) => h.existingOrigin ?? (h.cached && id === 'old-canonical' ? 'home' : undefined),
@@ -103,6 +105,7 @@ beforeEach(() => {
   h.listed = true;
   h.extraBots = [];
   h.existingOrigin = undefined;
+  h.localOrigin = false;
   h.cached = false;
   h.lastReplyAt = 0;
   h.cloud = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] };
@@ -625,8 +628,15 @@ it.each(['missing', 'ACCESS_REVOKED'])('mounts the cached remote task read-only 
   expect(screen.queryByText('remote-conversation')).toBeNull();
 });
 
-it('rebinds a migrated companion session after verifying source=bot on the new home computer', async () => {
-  h.existingOrigin = 'old-mac';
+it.each(['remote', 'local'])('rebinds a migrated companion from a %s origin after verifying the new home', async origin => {
+  h.localOrigin = origin === 'local';
+  h.existingOrigin = h.localOrigin ? undefined : 'old-mac';
+  if (h.localOrigin) {
+    h.cloud = {
+      enabled: true, selfDeviceId: 'this-mac', humanActorId: 'human', demotedBotIds: [],
+      actors: [{ id: 'actor', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'home' }],
+    };
+  }
   h.canRebind.mockReturnValue(true);
   h.rebind.mockReturnValue(true);
   h.invoke.mockImplementation(async (_device, channel) => {

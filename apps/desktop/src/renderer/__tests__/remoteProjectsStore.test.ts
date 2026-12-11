@@ -10,6 +10,7 @@ import {
   setRemoteSessionBootstrapRetryImpl,
   subscribeRemoteSessionRemoval,
 } from '@/features/device-link/remoteProjectsStore';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { commitRemoteSessionHandoff, previewRemoteCreation } from '@/features/cc-agent/remoteSessionHandoff';
 import * as remoteRefresh from '@/features/device-link/refreshRemoteSessions';
 import { clearSessionStarting } from '@/lib/sessionStartingStore';
@@ -1322,6 +1323,36 @@ describe('remoteProjectsStore pending status (remote archive / unarchive)', () =
   });
 
   describe('migrated companion origin rebinding and shard ranking', () => {
+    it('releases only the main chat when the verified companion returns to this computer', () => {
+      const main = mk('returning-chat', { source: 'bot' });
+      const history = mk('old-history', { source: 'bot', parentSessionId: main.id });
+      const ordinary = mk('old-task', { source: 'desktop' });
+      const device = 'old-mac';
+      remoteProjectsStore.setDeviceSessions(device, 'Old Mac', [main, history, ordinary]);
+      remoteProjectsStore.markCompanionSessionOrigin(device, main.id);
+      remoteProjectsStore.pinSessionOrigin(device, history.id);
+      remoteProjectsStore.pinSessionOrigin(device, ordinary.id);
+      expect(getStickySessionDeviceId(main.id)).toBe(device);
+      const oldRead = remoteProjectsStore.captureSessionRead(device, main.id);
+
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(main.id);
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(ordinary.id);
+      expect(oldRead()).toBe(false);
+      expect(getStickySessionDeviceId(main.id)).toBeUndefined();
+      expect(getSessionDeviceId(history.id)).toBe(device);
+      expect(getSessionDeviceId(ordinary.id)).toBe(device);
+
+      remoteProjectsStore.removeDevice(device);
+      remoteProjectsStore.hydrateFromCache([{ deviceId: device, deviceName: 'Old Mac', sessions: [main] }]);
+      remoteProjectsStore.setDeviceSessions(device, 'Old Mac', [main]);
+      remoteProjectsStore.addSessionDetail(device, main);
+      expect(remoteProjectsStore.getDeviceSessions(device)).toEqual([]);
+      expect(getStickySessionDeviceId(main.id)).toBeUndefined();
+
+      expect(remoteProjectsStore.rebindCompanionSessionOrigin('new-mac', 'New Mac', main)).toBe(true);
+      expect(getStickySessionDeviceId(main.id)).toBe('new-mac');
+    });
+
     it('rebinds a migrated bot session from an offline shard or companion pin and blocks late cache resurrection', () => {
       const staleBot = { ...mk('bot-main', { title: 'Old Mac Bot' }), source: 'bot' as const, updatedAt: '2026-12-08T10:00:00.000Z' };
       const freshBot = { ...mk('bot-main', { title: 'New Mini Bot' }), source: 'bot' as const, updatedAt: '2026-12-11T08:00:00.000Z' };
