@@ -35,7 +35,8 @@ import { getActiveOwnerPluginSkillProjection, getGhostFsSlot, getGhostStorageSer
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallLookup, getPendingGhostCallSessionIds, ghostEventSourceCandidates, getGhostManager, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
+import { isPluginHostToolSharedGuestCaller } from '../cindy-brain/hostToolSlot.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -1393,8 +1394,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
           const plugin = getPluginHostToolCaller();
           if (!plugin) return false;
-          return getPendingGhostCallSessionIds(plugin.caller.pluginId, plugin.callId)
-            .some(sessionId => isSharedGuestTurnActive(sessionId));
+          return isPluginHostToolSharedGuestCaller(
+            plugin.caller.pluginId,
+            plugin.callId,
+            getPendingGhostCallLookup(),
+            isSharedGuestTurnActive,
+          );
         },
       }),
       authorizeSkillLearning: async (request, context) => {

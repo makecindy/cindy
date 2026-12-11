@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { payload, sampleToolArgs } from './hostToolSamplesFixture.js';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
+import { handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import type { ModelPriceOverridesSnapshot } from '../../usage/modelPriceOverrideStore.js';
 
@@ -265,7 +265,8 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   const ROOM_ID = '20000000-0000-4000-8000-000000000001';
   const MSG_ID = '30000000-0000-4000-8000-000000000001';
   const posted: Array<{ roomId: string; body: Record<string, unknown>; actorId?: string }> = [];
-  let sharedGuest = false;
+  const pendingCalls = new Map<string, string>();
+  const guestSessions = new Set<string>();
   let disableDuringRead = false;
   let disableBeforeWrite = false;
   const room = {
@@ -350,16 +351,29 @@ it('admits groups through installation approval, enforces explicit targets, bloc
       await assertCurrent();
       return outcome;
     },
-    isSharedGuestCaller: () => sharedGuest,
+    isSharedGuestCaller: () => {
+      const plugin = getPluginHostToolCaller();
+      if (!plugin) return false;
+      return isPluginHostToolSharedGuestCaller(
+        plugin.caller.pluginId,
+        plugin.callId,
+        {
+          pendingCallSessionIdFor: (id, cid) => (id === 'dashboard' ? (pendingCalls.get(cid) ?? null) : null),
+          pendingCallSessionIdsFor: (id) => (id === 'dashboard' ? [...pendingCalls.values()] : []),
+        },
+        sessionId => guestSessions.has(sessionId),
+      );
+    },
   });
   const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
     const server = createXdtHelperMcpServer({ groupChat, authorizeCall: authorizePluginHostToolCall },
       { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
     return { ...server.hostTools, close: () => server.close() };
   } };
-  const invoke = (tool: string, args: Record<string, unknown>) => handlePluginHostToolRequest('dashboard', {
-    type: 'host-tool-request', server: 'cindy_helper', tool, args,
-  }, () => true, ports);
+  const invoke = (tool: string, args: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    handlePluginHostToolRequest('dashboard', {
+      type: 'host-tool-request', server: 'cindy_helper', tool, args, ...extra,
+    }, () => true, ports);
   const approval = f.ghost.approval;
 
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
@@ -395,11 +409,26 @@ it('admits groups through installation approval, enforces explicit targets, bloc
   expect(posted).toHaveLength(3);
   expect(posted[0]!.actorId).toBeUndefined();
 
-  sharedGuest = true;
+  expect(code(await invoke('list_groups', {}, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'forged callId' }, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
+
+  pendingCalls.set('guest-call-1', 'guest-session');
+  guestSessions.add('guest-session');
   expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('list_groups', {}, { callId: 'guest-call-1' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('list_groups', {}, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
   expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'guest write' }))).toBe('PERMISSION_DENIED');
+  expect(code(await invoke('send_group_message', { group_id: ROOM_ID, text: 'guest spoof' }, { callId: 'not-pending' }))).toBe('PERMISSION_DENIED');
+
+  pendingCalls.set('owner-call-1', 'owner-session');
+  expect(payload(await invoke('list_groups', {}, { callId: 'owner-call-1' }))).toMatchObject({ ok: true, total: 1 });
+  expect(code(await invoke('list_groups', {}))).toBe('PERMISSION_DENIED');
+  pendingCalls.clear();
+  guestSessions.clear();
   expect(posted).toHaveLength(3);
-  sharedGuest = false;
+
+  expect(isPluginHostToolSharedGuestCaller('dashboard', 'not-pending', null, () => false)).toBe(true);
+  expect(isPluginHostToolSharedGuestCaller('dashboard', undefined, null, () => true)).toBe(false);
 
   disableDuringRead = true;
   const lateRead = await invoke('list_groups', {});

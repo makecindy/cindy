@@ -10,7 +10,7 @@ import { createLiziMcpProviders, type HostDiagnosticsToolCallbacks, type OrcaMcp
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, isPluginHostToolSharedGuestCaller, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
@@ -261,10 +261,13 @@ export function createHostToolService(options: Options) {
                 const isSharedGuestCaller = (callerSessionId: string | undefined): boolean => {
                   if (callerSessionId) return isSharedGuestTurnActive(callerSessionId);
                   const plugin = getPluginHostToolCaller();
-                  const lookup = plugin ? options.getPluginPendingCallLookup?.() : null;
-                  if (!plugin || !lookup) return false;
-                  return resolvePendingGhostCallSessionIds(plugin.caller.pluginId, plugin.callId, lookup)
-                    .some(sessionId => isSharedGuestTurnActive(sessionId));
+                  if (!plugin) return false;
+                  return isPluginHostToolSharedGuestCaller(
+                    plugin.caller.pluginId,
+                    plugin.callId,
+                    options.getPluginPendingCallLookup?.(),
+                    isSharedGuestTurnActive,
+                  );
                 };
                 return 'getService' in options.groupChat
                   ? { ...options.groupChat, withAccountDataAccess, isSharedGuestCaller }

@@ -934,7 +934,7 @@ import {
   reconcilePluginHostTools,
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PendingGhostCallLookup, type PluginHostToolGhost, type PluginHostToolPorts } from './hostToolSlot.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';
@@ -2946,6 +2946,14 @@ export const pluginLiveScreenViews = new PluginLiveScreenViews({
 });
 
 let dispatcherSingleton: GhostPipeDispatcher | null = null;
+
+export function getPendingGhostCallLookup(): PendingGhostCallLookup | null {
+  if (!dispatcherSingleton) return null;
+  return {
+    pendingCallSessionIdFor: (id, cid) => dispatcherSingleton!.pendingCallSessionIdFor(id, cid),
+    pendingCallSessionIdsFor: (id) => dispatcherSingleton!.pendingCallSessionIdsFor(id),
+  };
+}
 
 export function getPendingGhostCallSessionIds(pluginId: string, callId?: string): string[] {
   if (!dispatcherSingleton) return [];

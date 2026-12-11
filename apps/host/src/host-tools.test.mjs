@@ -623,7 +623,7 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     replyThread: async () => ({ ok: true, group_id: ROOM_ID, thread_root_id: '30000000-0000-4000-8000-000000000010', message_id: '30000000-0000-4000-8000-000000000011', author_actor_id: SELF_ID }),
     setReaction: async () => ({ ok: true, group_id: ROOM_ID, message_id: '30000000-0000-4000-8000-000000000010', emoji: '👍', present: true, actor_id: SELF_ID }),
   };
-  let pendingGuestSession = null;
+  const pendingCalls = new Map();
   let ownerCurrent = true;
   const confirmations = createHostConfirmations({ current: () => ownerCurrent });
   const service = createHostToolService({
@@ -636,8 +636,8 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     confirmations,
     groupChat: groupService,
     getPluginPendingCallLookup: () => ({
-      pendingCallSessionIdFor: () => pendingGuestSession,
-      pendingCallSessionIdsFor: () => (pendingGuestSession ? [pendingGuestSession] : []),
+      pendingCallSessionIdFor: (id, cid) => (id === 'tavern' ? (pendingCalls.get(cid) ?? null) : null),
+      pendingCallSessionIdsFor: id => (id === 'tavern' ? [...pendingCalls.values()] : []),
     }),
     t: key => key,
   });
@@ -659,15 +659,25 @@ test('Node host exposes groups hostTools, blocks as_teammate, shared guest turns
     assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'hello' })).ok, true);
     assert.equal(writes.length, 1);
 
-    pendingGuestSession = 'shared-guest-session';
-    const releaseGuestTurn = markSharedGuestSteer({ id: pendingGuestSession, instanceId: 'inst-1' });
+    assert.equal(body(await call('list_groups', {}, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
+    assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'forged callId' }, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
+
+    pendingCalls.set('guest-call-1', 'shared-guest-session');
+    const releaseGuestTurn = markSharedGuestSteer({ id: 'shared-guest-session', instanceId: 'inst-1' });
     try {
+      assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
       assert.equal(body(await call('list_groups', {}, { callId: 'guest-call-1' })).errorCode, 'PERMISSION_DENIED');
+      assert.equal(body(await call('list_groups', {}, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
       assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'guest write' }, { callId: 'guest-call-1' })).errorCode, 'PERMISSION_DENIED');
+      assert.equal(body(await call('send_group_message', { group_id: ROOM_ID, text: 'guest spoof' }, { callId: 'not-pending' })).errorCode, 'PERMISSION_DENIED');
+
+      pendingCalls.set('owner-call-1', 'owner-session');
+      assert.equal(body(await call('list_groups', {}, { callId: 'owner-call-1' })).ok, true);
+      assert.equal(body(await call('list_groups')).errorCode, 'PERMISSION_DENIED');
     } finally {
       releaseGuestTurn();
     }
-    pendingGuestSession = null;
+    pendingCalls.clear();
     assert.equal(writes.length, 1);
 
     ghost.enabled = false;
