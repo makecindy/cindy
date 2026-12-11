@@ -34,9 +34,10 @@ export function resolveSidebarSessionId(
 
 const noSubscription = () => () => {};
 
-export function useSidebarSessionId(sessionId: string, deviceId: string, enabled: boolean): string {
-  const read = useCallback(() => enabled
+export function useSidebarSessionId(sessionId: string, deviceId: string, enabled: boolean, searchResultsVisible = false): string {
+  const projectAncestry = enabled && !searchResultsVisible;
+  const read = useCallback(() => projectAncestry
     ? resolveSidebarSessionId(sessionId, deviceId, remoteSessionStore.getSessions(), remoteSessionStore.getVisibleSessions())
-    : sessionId, [deviceId, enabled, sessionId]);
-  return useSyncExternalStore(enabled ? remoteSessionStore.subscribe : noSubscription, read, read);
+    : sessionId, [deviceId, projectAncestry, sessionId]);
+  return useSyncExternalStore(projectAncestry ? remoteSessionStore.subscribe : noSubscription, read, read);
 }
