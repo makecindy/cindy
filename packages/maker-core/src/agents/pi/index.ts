@@ -7050,9 +7050,6 @@ export class PiAgent extends BaseAgent {
             const server = nextServersByName.get(failedName);
             return !server?.remote;
           });
-          if (hasWorkingOrLocalFailure) {
-            return { status: 'requires-recycle' };
-          }
           const nextAppliedFingerprints = buildBridgeMcpFingerprints(
             nextBridge?.servers ?? [],
             nextBridge?.token ?? '',
@@ -7088,6 +7085,9 @@ export class PiAgent extends BaseAgent {
           }
           try { prevClose?.(); } catch {}
           try { prevDispose?.(); } catch {}
+          if (hasWorkingOrLocalFailure) {
+            return { status: 'requires-recycle' };
+          }
           const effectiveAdded = diff.added.filter((name) => !failedNames.has(name));
           const effectiveRemoved = diff.removed.filter((name) => !failedNames.has(name));
           const effectiveUpdated = diff.updated.filter((name) => !failedNames.has(name));

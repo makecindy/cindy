@@ -273,7 +273,7 @@ describe('PiAgent MCP hot-mount', () => {
     }
   });
 
-  it('recycles without disposing the active lease on local or existing MCP failure, while retrying newly added remote failures', async () => {
+  it('commits the adopted lease while requesting recycle on local or existing MCP failure, and retries newly added remote failures', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-mcp-hot-retry-'));
     tempDirs.push(root);
     const agentHome = path.join(root, 'pi-home');
@@ -329,15 +329,16 @@ describe('PiAgent MCP hot-mount', () => {
       captured.mcpSyncAckMode = 'partial-fail';
       captured.mcpSyncFailedServers = ['cindy_slack'];
       await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'requires-recycle' });
-      expect(disposed).not.toContain(1);
-      expect(disposed).toContain(3);
+      expect(disposed).toContain(1);
+      expect(disposed).not.toContain(3);
 
       slackEnabled = false;
       remoteEnabled = true;
       captured.mcpSyncAckMode = 'partial-fail';
       captured.mcpSyncFailedServers = ['remote_linear'];
       await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
-      expect(disposed).toContain(1);
+      expect(disposed).toContain(3);
+      expect(disposed).not.toContain(5);
 
       captured.mcpSyncAckMode = 'ok';
       captured.mcpSyncFailedServers = [];
@@ -347,9 +348,12 @@ describe('PiAgent MCP hot-mount', () => {
         removed: [],
         updated: [],
       });
+      expect(disposed).toContain(5);
+      expect(disposed).not.toContain(7);
     } finally {
       await handle.close();
       await agent.dispose();
     }
+    expect(disposed).toContain(7);
   });
 });
