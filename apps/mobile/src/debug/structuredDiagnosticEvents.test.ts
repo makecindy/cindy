@@ -1,3 +1,4 @@
+import { classifySyncErrorCode } from './syncErrorCode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
@@ -27,6 +28,29 @@ afterEach(() => {
 });
 
 describe('structured diagnostic events', () => {
+  it('retains distinct file templates through sanitization and drops runtime paths', () => {
+    for (const route of ['/', '/(auth)/login', '/settings', '/plugins', '/sessions/new', '/sessions/[sessionId]',
+      '/devices/desktop/[deviceId]', '/resources/[collectionId]', '/resources/[collectionId]/[resourceId]',
+      '/companions/groups/[groupId]', '/companions/direct/[threadId]', '/companions/cloud/[actorId]']) {
+      expect(sanitized(buildJsStallDiagnostic(6000, { route }))?.route).toBe(route);
+    }
+    const stall = sanitized(buildJsStallDiagnostic(6000, { route: '/sessions/alice?token=secret', foregroundElapsedMs: Infinity }));
+    expect(stall?.route).toBe('other');
+    expect(stall?.meta).not.toHaveProperty('foregroundElapsedMs');
+  });
+
+  it('preserves allowlisted mobile reasons and unwraps IPC errors', () => {
+    for (const [error, reason] of [
+      [{ code: 'IPC_ERROR', message: '[IPC_ERROR] [INVOKE_TIMEOUT] /Users/alice' }, 'SYNC_INVOKE_TIMEOUT'],
+      [{ code: 'IPC_ERROR', message: 'alice@example.com' }, 'SYNC_IPC_ERROR'],
+      [{ code: 'DEVICE_UNRESPONSIVE' }, 'SYNC_UNRESPONSIVE'],
+      [{ code: 'PRECONDITION_FAILED' }, 'SYNC_PRECONDITION_FAILED'],
+    ] as const) {
+      expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: classifySyncErrorCode(error) })?.meta).toMatchObject({ reason });
+    }
+    expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_ALICE' })?.meta).toMatchObject({ reason: 'SYNC_FAILED' });
+  });
+
   it('maps render and uncaught JS errors without messages or stacks', () => {
     const render = sanitized(buildJsErrorDiagnostic('render', { name: 'TypeError', line1: 10, column1: 20, line2: 3 }));
     expect(render).toEqual({
