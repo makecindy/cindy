@@ -9423,7 +9423,7 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
     rejectUnauthorizedTokenBroker(inspected.canonicalManifest, updateSource?.authorizationOverrides ?? { namespace: LOCAL_PLUGIN_NAMESPACE });
     const token = existing ? ghostInstallApprovalToken(existing.approval) : undefined;
     const consent = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file', trust: inspected.trust.level,
-      force: updateSource?.sourceChanged,
+      force: Boolean(existing),
       target: ghostInstallTargetContext(manager.list(), inspected.manifest.id, LOCAL_PLUGIN_NAMESPACE, existing, updateSource?.sourceChanged === true) },
       existing, inspected.manifest, inspected.packageSha256);
     assertCurrent();
@@ -11317,6 +11317,7 @@ export function registerGhostIpc(
           expectedPackageSha256?: unknown;
           expectedInstalledApproval?: unknown;
           expectedInstalledInstanceId?: unknown;
+          alwaysConfirm?: unknown;
         }
       | undefined;
     const expectedPackageSha256 = updateOptions?.expectedPackageSha256;
@@ -11352,7 +11353,7 @@ export function registerGhostIpc(
         initiator: 'user',
         origin: 'local-file',
         trust: inspected.trust.level,
-        force: updateSource.sourceChanged,
+        force: updateSource.sourceChanged || updateOptions?.alwaysConfirm === true,
         target: ghostInstallTargetContext(manager.list(), inspected.manifest.id, existingForUpdate.namespace ?? null, existingForUpdate, updateSource.sourceChanged),
       },
       existingForUpdate,

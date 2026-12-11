@@ -140,6 +140,7 @@ export type SessionStartupPreferences = Readonly<Pick<StartSessionOptions,
 export interface SessionOptions {
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
   onMcpRequiresRecycle?: (session: Session) => void;
+  assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   hostStartupPreferences?: SessionStartupPreferences;
   id: string;
   sessionInstanceId?: string;
@@ -509,6 +510,7 @@ export class Session {
 
   private readonly beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
   private readonly onMcpRequiresRecycle?: (session: Session) => void;
+  private readonly assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   private pendingMcpSyncGeneration: number | null = null;
   private appliedMcpSyncGeneration = 0;
   private mcpSyncInFlight = false;
@@ -518,6 +520,7 @@ export class Session {
   constructor(opts: SessionOptions) {
     this.beforeTurn = opts.beforeTurn;
     this.onMcpRequiresRecycle = opts.onMcpRequiresRecycle;
+    this.assertUserInputSupported = opts.assertUserInputSupported;
     this.hostStartupPreferences = opts.hostStartupPreferences
       ? Object.freeze({ ...opts.hostStartupPreferences }) : undefined;
     this.id = opts.id;
@@ -972,6 +975,7 @@ export class Session {
       }
       const cancelledAfterReservation = finishCancelledBeforeDispatch();
       if (cancelledAfterReservation !== null) return cancelledAfterReservation;
+      this.assertUserInputSupported?.(this, msg);
       this.handle.validateSendOptions?.(handleOpts);
       if (turnLifecycleObserver) {
         try {
@@ -1188,6 +1192,7 @@ export class Session {
     if (!this.handle.isTurnRunning?.()) {
       throw new Error(`Session ${this.id} has no active turn to steer`);
     }
+    this.assertUserInputSupported?.(this, msg);
     const steerTurnGeneration = this.getTurnGeneration();
     const autoReviewSourceContent = opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
     const { beforeProviderStart, ...handleOpts } = opts ?? {};
@@ -1984,11 +1989,11 @@ export class Session {
     await this.handle.setEffort(effort);
   }
 
-  async setPermissionMode(mode: PermissionMode): Promise<void> {
+  async setPermissionMode(mode: PermissionMode, assertCurrent?: () => void): Promise<void> {
     this.resolveSupportedPermissionMode(mode);
     this.externalPermissionModeChangesInFlight += 1;
     const operation = this.externalPermissionModeChangeChain.catch(() => undefined).then(async () => {
-      await this.setPermissionModeTracked(mode);
+      await this.setPermissionModeTracked(mode, assertCurrent);
     });
     const tracked = operation.finally(() => {
       this.externalPermissionModeChangesInFlight -= 1;
@@ -2000,12 +2005,13 @@ export class Session {
     await tracked;
   }
 
-  async setPermissionModeTracked(mode: PermissionMode): Promise<PermissionModeState> {
+  async setPermissionModeTracked(mode: PermissionMode, assertCurrent?: () => void): Promise<PermissionModeState> {
     const resolvedMode = this.resolveSupportedPermissionMode(mode);
     this.permissionModeChangesInFlight += 1;
     const operation = this.permissionModeChangeChain.catch(() => undefined).then(async () => {
       this.ensureActive();
       const fromMode = this.permissionModeStateValue.mode;
+      assertCurrent?.();
       await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = {
         mode,
@@ -2035,6 +2041,7 @@ export class Session {
   async setPermissionModeIfUnchanged(
     expected: PermissionModeState,
     mode: PermissionMode,
+    assertCurrent?: () => void,
   ): Promise<boolean> {
     const resolvedMode = this.resolveSupportedPermissionMode(mode);
     if (this.externalPermissionModeChangesInFlight > 0) return false;
@@ -2045,6 +2052,7 @@ export class Session {
       if (current.mode !== expected.mode || current.generation !== expected.generation) {
         return false;
       }
+      assertCurrent?.();
       await this.handle.setPermissionMode!(resolvedMode);
       this.permissionModeStateValue = { mode, generation: current.generation + 1 };
       return true;

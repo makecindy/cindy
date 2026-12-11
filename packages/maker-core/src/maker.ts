@@ -6,7 +6,7 @@ import { filterDisabledSkillEntries } from './agents/shared/skill-activation.js'
 import type { PluginEngineBriefingSkill } from './agents/acp/briefing.js';
 import { formatPluginEngineAgentSkills } from './agents/acp/skill-invocation.js';
 
-import type { AgentKind, EngineKind } from './types/common.js';
+import type { AgentKind, EngineKind, UserMessage } from './types/common.js';
 import type { Capabilities } from './types/capabilities.js';
 import {
   isTerminalAgentErrorEvent,
@@ -72,6 +72,7 @@ export interface SessionStartFailureContext {
 
 export interface SessionLifecycleHooks {
   beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
   onStartSucceeded?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
@@ -121,7 +122,7 @@ export class SessionCreationCleanupPendingError extends Error {
 
 interface SessionCreationObserver {
   assertStartCurrent(): void;
-  onCreated(session: Session): void;
+  onCreated?(session: Session): void;
 }
 
 export interface CreateSessionOptions extends StartSessionOptions {
@@ -1086,6 +1087,7 @@ export class Maker {
           });
         });
       },
+      assertUserInputSupported: this.lifecycleHooks.assertUserInputSupported,
       capabilities: capabilitiesForSession(
         meta.agentKind,
         handle.negotiatedCapabilities ?? agent?.capabilities ?? applicationHandleCapabilities(handle),
@@ -1171,7 +1173,7 @@ export class Maker {
 
     this.activeSessions.set(meta.id, session);
     this.emit({ type: 'session:created', session });
-    observer?.onCreated(session);
+    observer?.onCreated?.(session);
     return session;
   }
 

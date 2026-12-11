@@ -278,6 +278,7 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
 function toSummary(
   value: PersistedTurnChangeSetV1,
   workspaceState: TurnChangeWorkspaceState = 'applied',
+  isReversible = isReversiblePatch(value),
 ): TurnChangeSetSummary {
   return {
     id: value.id,
@@ -288,7 +289,7 @@ function toSummary(
     cwd: value.cwd,
     state: value.state,
     workspaceState,
-    isReversible: isReversiblePatch(value),
+    isReversible,
     incompleteReasons: value.incompleteReasons,
     createdAt: value.createdAt,
     completedAt: value.completedAt,
@@ -1462,6 +1463,42 @@ export async function listTurnChangeSets(sessionId: string, readDb = getDbClient
     anchors.has(summary.anchorClientId) && !isEmptyFailedTurnEntry(summary));
 }
 
+async function readIndexedDetail(
+  summary: TurnChangeSetSummary,
+  requiredDataOwnerId?: string,
+): Promise<PersistedTurnChangeSetV1 | null> {
+  const { id, sessionId } = summary;
+  try {
+    const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
+    if (!value || value.id !== id || value.sessionId !== sessionId) return null;
+    if (requiredDataOwnerId !== undefined && value.dataOwnerId !== requiredDataOwnerId) return null;
+    const detailIdentity = toSummary(value, 'applied', false);
+    const summaryIdentity = { ...summary, workspaceState: 'applied' as const, isReversible: false };
+    return isDeepStrictEqual(detailIdentity, summaryIdentity) ? value : null;
+  } catch (error) {
+    log.warn('turn change-set detail read failed', { sessionId, id, error });
+    return null;
+  }
+}
+
+export async function listAccountTurnChangeSets(
+  sessionId: string,
+  requiredDataOwnerId: string,
+  readDb: typeof getDbClient,
+  assertCurrent: () => void,
+): Promise<TurnChangeSetSummary[]> {
+  assertCurrent();
+  const summaries = await listTurnChangeSets(sessionId, readDb);
+  assertCurrent();
+  const owned: TurnChangeSetSummary[] = [];
+  for (const summary of summaries) {
+    const value = await readIndexedDetail(summary, requiredDataOwnerId);
+    assertCurrent();
+    if (value) owned.push(summary);
+  }
+  return owned;
+}
+
 export async function getTurnChangeSets(
   sessionId: string,
   ids: string[],
@@ -1476,15 +1513,14 @@ export async function getTurnChangeSets(
   for (const id of ids) {
     const summary = allowed.get(id);
     if (!summary) continue;
+    const value = await readIndexedDetail(summary, requiredDataOwnerId);
+    if (!value) continue;
     try {
-      const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
-      if (!value || value.id !== id || value.sessionId !== sessionId) continue;
-      if (requiredDataOwnerId !== undefined && value.dataOwnerId !== requiredDataOwnerId) continue;
-      const detailSummary = toSummary(value, summary.workspaceState);
-      const detailIdentity = { ...detailSummary, workspaceState: 'applied' as const, isReversible: false };
-      const summaryIdentity = { ...summary, workspaceState: 'applied' as const, isReversible: false };
-      if (!isDeepStrictEqual(detailIdentity, summaryIdentity)) continue;
-      details.push({ ...detailSummary, diffs: parseDiffs(value.id, value.unifiedDiff) });
+      details.push({
+        ...summary,
+        isReversible: isReversiblePatch(value),
+        diffs: parseDiffs(value.id, value.unifiedDiff),
+      });
     } catch (error) {
       log.warn('turn change-set detail read failed', { sessionId, id, error });
     }
