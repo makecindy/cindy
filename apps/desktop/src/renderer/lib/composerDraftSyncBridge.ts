@@ -303,7 +303,12 @@ export function isHostComposerDraftBridgeAvailable(): boolean {
 
 export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const lastRevisionByKey = new Map<string, number>();
-  const syncedTextByHostKey = new Map<string, { revision: number; plain: string; richKey: string }>();
+  const syncedTextByHostKey = new Map<string, {
+    revision: number;
+    plain: string;
+    richKey: string;
+    retained?: { richKey: string; edit: number };
+  }>();
   const syncedAttachmentIdsByKey = new Map<string, Map<string, string>>();
   const pendingRemoteClearsByKey = new Map<string, PendingRemoteClearEntry>();
   const dirtyRemoteTextByKey = new Map<string, DirtyRemoteTextEntry>();
@@ -346,6 +351,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function isOwnerGenerationCurrent(ownerId: string | null, generation: number): boolean {
     return Boolean(ownerId) && generation === ownerGeneration && adapter.getActiveOwnerId() === ownerId;
+  }
+
+  function isMutationOwnerCurrent(ownerId: string, generation: number, localOwner?: DataOwnerGeneration): boolean {
+    return isOwnerGenerationCurrent(ownerId, generation) && (!localOwner || isDataOwnerGenerationCurrent(localOwner));
   }
 
   function attachmentSignature(
@@ -396,9 +405,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return revision >= (lastRevisionByKey.get(revKey) ?? 0);
   }
 
-  function rememberSyncedText(revKey: string, revision: number, plain: string, richKey: string): void {
+  function rememberSyncedText(revKey: string, revision: number, plain: string, richKey: string, retained?: { richKey: string; edit: number }): void {
     if (revision >= (syncedTextByHostKey.get(revKey)?.revision ?? 0)) {
-      syncedTextByHostKey.set(revKey, { revision, plain, richKey });
+      syncedTextByHostKey.set(revKey, { revision, plain, richKey, retained });
     }
   }
 
@@ -721,12 +730,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function retainLocalDraftOverClear(sessionKey: string, revision: number): void {
-    const key = scopedKey(fromHostDraftSessionKey(sessionKey));
+    const localKey = fromHostDraftSessionKey(sessionKey);
+    const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key);
     if (!isDraftSnapshotCurrent(revKey, revision)) return;
-    if (lastRevisionByKey.get(revKey) !== revision) bumpClearEpoch(key);
+    if (lastRevisionByKey.get(revKey) === revision) {
+      if (syncedTextByHostKey.get(revKey)?.retained) return;
+    } else bumpClearEpoch(key);
     lastRevisionByKey.set(revKey, revision);
-    rememberSyncedText(revKey, revision, '', 'null');
+    rememberSyncedText(revKey, revision, '', 'null', {
+      richKey: JSON.stringify(adapter.getDraftSnapshot(localKey).text ?? null),
+      edit: localEdits.get(key) ?? 0,
+    });
+    queuedLocalTextByKey.delete(key);
     syncedAttachmentIdsByKey.delete(key);
   }
 
@@ -1304,10 +1320,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
     const syncedText = syncedTextByHostKey.get(revKey);
+    const retained = target.kind === 'local' ? syncedText?.retained : undefined;
+    const unchangedRetained = retained?.edit === (localEdits.get(key) ?? 0);
     let textDoc = latestTextDoc;
     if (!allowDuringIme && (activeImeCompositions.size > 0 || imeSettleTimer !== null)) {
       imeDeferredTextKeys.set(key, localKey);
-      if (!imeCommittedTextByKey.has(key)) return;
+      if (unchangedRetained || !imeCommittedTextByKey.has(key)) return;
       textDoc = imeCommittedTextByKey.get(key) ?? null;
       if (isTextSynced(key, revKey, textDoc)) return;
     } else {
@@ -1336,6 +1354,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       });
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, textDoc, edit.updatedAt);
     } else {
+      if (unchangedRetained && retained?.richKey === richKey) return;
       if (inFlightTextByKey.has(key)) {
         queuedLocalTextByKey.set(key, { textDoc, allowDuringIme, ...(localOwner ? { localOwner } : {}) });
         return;
@@ -1388,8 +1407,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt,
       }, localOwner);
-      if (!isOwnerGenerationCurrent(ownerAtStart, generation) || inFlightTextByKey.get(key) !== edit) return;
-      if (localOwner && !isDataOwnerGenerationCurrent(localOwner)) return;
+      if (!isMutationOwnerCurrent(ownerAtStart, generation, localOwner) || inFlightTextByKey.get(key) !== edit) return;
       if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
       if (!res) return;
       if (target.kind === 'remote') {
@@ -1493,7 +1511,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt: Date.now(),
       }, localOwner)
         .then((res) => {
-          if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+          if (!isMutationOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtRequest)) return;
           if (!res) return;
           applyAttachmentResponse(localKey, target, res);
@@ -1568,7 +1586,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         updatedAt: Date.now(),
       }, localOwner)
         .then((res) => {
-          if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+          if (!isMutationOwnerCurrent(ownerAtStart, generation, localOwner)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
           if (res) applyAttachmentResponse(localKey, target, res);
           const wasCancelled =
@@ -1599,7 +1617,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .catch((err) => {
           if (
             target.kind === 'local' &&
-            isOwnerGenerationCurrent(ownerAtStart, generation) &&
+            isMutationOwnerCurrent(ownerAtStart, generation, localOwner) &&
             isClearEpochCurrent(key, clearEpochAtStart) &&
             cancelledAddIdsByKey.get(key)?.has(file.id)
           ) {
@@ -1685,7 +1703,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: clearedAt,
       }, localOwner);
-      if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
+      if (!isMutationOwnerCurrent(ownerAtStart, generation, localOwner)) return;
       if (res) {
         lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
         if (res.applied) {

@@ -177,12 +177,15 @@ describe('composerDraftSyncBridge', () => {
       op: 'setText', text: 'first edit after reconnect', baseRevision: 6,
     }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
     await bridge.pushText('edited', original);
+    expect(localMutate).toHaveBeenCalledTimes(1);
+    bridge.stageLocalTextEdit('edited', original);
+    await bridge.pushText('edited', original);
     expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({
       op: 'setText', text: 'hello', baseRevision: 6,
     }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
   });
 
-  it('advances the Host clear revision when a live clear arrives while local edits are retained', async () => {
+  it('keeps retained text visible without resending it from the old timer after a live clear', async () => {
     setDataOwnerGeneration(ownerId, 1);
     Object.assign(window.electronAPI!, { hostClientMode: true });
     const bridge = createBridge();
@@ -198,9 +201,45 @@ describe('composerDraftSyncBridge', () => {
     expect(composerDocumentToPlainText(activeText.get('kept') ?? null)).toBe('hello again');
     pendingLocalTimerKeys.delete('kept');
     await bridge.pushText('kept', activeText.get('kept') ?? null);
+    expect(localMutate).not.toHaveBeenCalled();
+    bridge.stageLocalTextEdit('kept', plainTextToComposerDocument('new edit'));
+    await bridge.pushText('kept', plainTextToComposerDocument('new edit'));
     expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({
-      op: 'setText', text: 'hello again', baseRevision: 7,
+      op: 'setText', text: 'new edit', baseRevision: 7,
     }), expect.objectContaining({ ownerGeneration: expect.any(Number) }));
+  });
+
+  it.each(['addAttachment', 'removeAttachment', 'clear'] as const)('ignores a %s reply after the desktop generation changes', async op => {
+    setDataOwnerGeneration(ownerId, 1);
+    Object.assign(window.electronAPI!, { hostClientMode: false });
+    const key = 'task';
+    const mediaUrl = 'cindy-media://blobs/' + 'c'.repeat(64) + '.png';
+    const attachment = { id: 'image', name: 'image.png', category: 'image' as const, mimeType: 'image/png', ext: '.png', size: 10, mediaUrl, addedAt: 1000 };
+    const file = { ...attachment, path: '', url: mediaUrl };
+    localList.mockResolvedValueOnce({ revision: 5, clearedBySessionKey: {}, drafts: [
+      { sessionKey: key, revision: 5, text: 'current', attachments: op === 'removeAttachment' ? [attachment] : [], updatedAt: 1000 },
+    ] });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const pending = Promise.withResolvers<unknown>();
+    localMutate.mockReturnValueOnce(pending.promise);
+    const operation = op === 'clear' ? bridge.pushClear(key) : bridge.syncAttachmentDiff(key, op === 'addAttachment' ? [file] : []);
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op }), { dataOwnerId: ownerId, ownerGeneration: 1 });
+    const before = appliedCalls.length;
+    setDataOwnerGeneration(ownerId, 2);
+    pending.resolve({ applied: true, revision: 99, draft: op === 'clear' ? null : {
+      sessionKey: key, revision: 99, text: 'stale', attachments: [attachment], updatedAt: 2000,
+    } });
+    await operation;
+    await pending.promise;
+    await new Promise<void>(resolve => queueMicrotask(resolve));
+    expect(appliedCalls).toHaveLength(before);
+    await bridge.pushText(key, plainTextToComposerDocument('next generation'));
+    expect(localMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ op: 'setText', ...(op === 'clear' ? {} : { baseRevision: 5 }) }),
+      { dataOwnerId: ownerId, ownerGeneration: 2 },
+    );
+    expect(localMutate.mock.lastCall?.[0]?.baseRevision).not.toBe(99);
   });
 
   it.each([false, true])('waits for the draft owner to match before writing (Host client: %s)', async hostClientMode => {
@@ -249,6 +288,9 @@ describe('composerDraftSyncBridge', () => {
     const text = plainTextToComposerDocument('keep this edit');
     activeText.set('kept', text);
     const pendingWrite = bridge.pushText('kept', text);
+    const queued = plainTextToComposerDocument('queued before clear');
+    activeText.set('kept', queued);
+    await bridge.pushText('kept', queued);
     localPushCb?.({
       sessionKey: 'kept', op: 'clear', draft: null, revision: 7, updatedAt: 3000, clearedAt: 3000,
     }, { dataOwnerId: ownerId, ownerGeneration: 1 });
@@ -256,7 +298,7 @@ describe('composerDraftSyncBridge', () => {
       sessionKey: 'kept', text: 'other Host draft', revision: 8, attachments: [], updatedAt: 4000,
     } });
     await pendingWrite;
-    expect(activeText.get('kept')).toEqual(text);
+    expect(activeText.get('kept')).toEqual(queued);
     expect(localMutate).toHaveBeenCalledTimes(1);
     await bridge.pushText('kept', plainTextToComposerDocument('next edit'));
     expect(localMutate).toHaveBeenLastCalledWith(

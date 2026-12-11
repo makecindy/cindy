@@ -256,7 +256,8 @@ it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote
       }
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       if (action === 'confirmed edit' || action === 'rejected edit') {
-        expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'C', baseRevision: 5 }));
+        expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'C', baseRevision: 5 }),
+          { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
       } else {
         expect(mutate).not.toHaveBeenCalled();
       }
@@ -298,7 +299,8 @@ it.each(['before compositionend', 'after compositionend'] as const)(
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       if (timing === 'before compositionend') act(() => { dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: '你好', baseRevision: 5 }));
+      expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: '你好', baseRevision: 5 }),
+        { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
       const staged = localStorage.getItem(storageKey);
       expect(staged && JSON.parse(staged).text).toEqual(plainTextToTiptapDoc('你好'));
     } finally {
@@ -702,7 +704,8 @@ it.each(['local', 'remote'] as const)('keeps another unconfirmed draft when an u
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     if (source === 'local') {
       await act(async () => { clearDraft(key); await vi.advanceTimersByTimeAsync(0); });
-      expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'clear' }));
+      expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'clear' }),
+        { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
     } else {
       act(() => changed?.({ sessionKey: key, op: 'clear', revision: 6, updatedAt: 200, sourceDeviceId: 'other-device' }));
     }
