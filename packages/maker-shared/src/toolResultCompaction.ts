@@ -88,6 +88,8 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
   return Object.keys(result).length ? result as ToolResultDiagnostics : undefined;
 }
 
+const MAX_DIAGNOSTIC_TEXT_LENGTH = 1024 * 1024;
+
 export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true): ToolResultDiagnostics | undefined {
   let value = content;
   let isError = false;
@@ -106,7 +108,7 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       text = text.slice(16, -17).trim();
       isError = true;
     }
-    if (text.length > 1024 * 1024) return isError ? { isError: true } : undefined;
+    if (text.length > MAX_DIAGNOSTIC_TEXT_LENGTH) return isError ? { isError: true } : undefined;
     if (!text.startsWith('{') && !text.startsWith('"')) return isError ? { isError: true } : undefined;
     try { value = JSON.parse(text); } catch { return isError ? { isError: true } : undefined; }
   }
@@ -114,11 +116,22 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
   const root = value as Record<string, unknown>;
   const object = (v: unknown): Record<string, unknown> =>
     v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
-  if (unwrapMcp && Array.isArray(root.content) && root.content.length === 1) {
-    const block = object(root.content[0]);
+  if (unwrapMcp && Array.isArray(root.content)) {
+    const [first, ...rest] = root.content;
+    const block = object(first);
+    let payload: unknown;
     if (block.type === 'text' && typeof block.text === 'string') {
+      if (rest.length === 0) payload = block.text;
+      else if (block.text.length <= MAX_DIAGNOSTIC_TEXT_LENGTH && rest.every(item => object(item).type === 'image')) {
+        try {
+          const batch = object(JSON.parse(block.text));
+          if (batch.action === 'batch' && batch.ok === false && batch.tool === undefined && Array.isArray(batch.steps)) payload = batch;
+        } catch { }
+      }
+    }
+    if (payload !== undefined) {
       return sanitizeToolResultDiagnostics({
-        ...extractToolResultDiagnostics(block.text, false),
+        ...extractToolResultDiagnostics(payload, false),
         ...(typeof root.isError === 'boolean' ? { isError: root.isError } : {}),
         ...(isError ? { isError: true } : {}),
       });

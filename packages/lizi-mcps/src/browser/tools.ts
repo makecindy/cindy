@@ -646,6 +646,10 @@ function toRuntimeRequest(args: Record<string, unknown>): BrowserControlRequest 
 
 const ACTION_ALIASES: Record<string, string> = { list: 'tabs', list_tabs: 'tabs', listTabs: 'tabs' };
 
+function canonicalBrowserAction(action: string): string {
+  return Object.hasOwn(ACTION_ALIASES, action) ? ACTION_ALIASES[action]! : action;
+}
+
 function plainObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -674,8 +678,8 @@ function normalizeExtractArgs(raw: Record<string, unknown>): Record<string, unkn
 }
 
 function normalizeBrowserArgs(raw: Record<string, unknown>): Record<string, unknown> {
-  let args = raw;
-  if (typeof args.action === 'string' && Object.hasOwn(ACTION_ALIASES, args.action)) args = { ...args, action: ACTION_ALIASES[args.action] };
+  const action = typeof raw.action === 'string' ? canonicalBrowserAction(raw.action) : raw.action;
+  let args = action === raw.action ? raw : { ...raw, action };
   const request = plainObject(args.request);
   if (args.action === 'act' && request?.kind === 'wait'
     && request.timeMs !== undefined && request.timeoutMs === undefined
@@ -927,7 +931,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           const steps: Array<typeof args> = [];
           let hasTarget = args.targetId !== undefined;
           for (const [index, raw] of rawSteps.entries()) {
-            const action = typeof raw.action === 'string' ? raw.action : '';
+            const action = typeof raw.action === 'string' ? canonicalBrowserAction(raw.action) : '';
             if (!BATCH_ACTIONS.has(action)) {
               return errorResult('batch', `steps[${index}].action="${action}" 不能放进 batch;可用:${[...BATCH_ACTIONS].join(' / ')}。recipe、upload、setBackend 等请单独调用。`);
             }

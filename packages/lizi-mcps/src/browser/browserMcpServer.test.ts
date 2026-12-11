@@ -2597,6 +2597,19 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
+  it('accepts all tabs aliases in a batch without requiring a target tab', async () => {
+    const h = await scripted(() => ({ data: { tabs: [] } }));
+    try {
+      const { isError, body } = await h.invoke({ action: 'batch', steps: [
+        { action: 'list' }, { action: 'list_tabs' }, { action: 'listTabs' },
+      ] });
+      expect(isError).toBe(false);
+      expect(body.completed).toBe(3);
+      expect(body.steps.map((step: { action: string }) => step.action)).toEqual(['tabs', 'tabs', 'tabs']);
+      expect(h.calls.map(call => call.action)).toEqual(['tabs', 'tabs', 'tabs']);
+    } finally { await h.cleanup(); }
+  });
+
   it('sends a script-free scroll to the browser and rejects ambiguous or empty distances before dispatch', async () => {
     const h = await scripted(() => undefined, { backendCapabilities: () => ({ evaluate: false }) });
     try {

@@ -150,6 +150,22 @@ describe('tool result diagnostics', () => {
     expect(parseToolResultCompactionMarker(JSON.stringify(marker))?.diagnostics).toEqual(diagnostics);
   });
 
+  it('keeps whitelisted failed batch diagnostics when an earlier step returned a screenshot', () => {
+    const text = batchFailure({ ok: false, action: 'act', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'WAIT_TIMEOUT' } });
+    const screenshot = { type: 'image', mimeType: 'image/png', data: 'PRIVATE_IMAGE' };
+    expect(extractToolResultDiagnostics({ isError: true, content: [{ type: 'text', text }, screenshot] }))
+      .toEqual({ ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'WAIT_TIMEOUT', failedStep: 1, completed: 1, total: 3 });
+  });
+
+  it('does not unwrap multi-block computer results or scan additional text blocks', () => {
+    const computer = JSON.stringify({ ok: false, tool: 'click', errorCode: 'STALE_SNAPSHOT' });
+    const content = [{ type: 'text', text: computer }, { type: 'image', mimeType: 'image/png', data: 'PRIVATE_IMAGE' }];
+    expect(extractToolResultDiagnostics({ isError: true, content })).toEqual({ isError: true });
+    const text = batchFailure({ ok: false, data: { error: 'STALE_REF' } });
+    expect(extractToolResultDiagnostics({ isError: true, content: [...content, { type: 'text', text }] }))
+      .toEqual({ isError: true });
+  });
+
   it('keeps a browser act or read failure reason only from its own structured field', () => {
     expect(extractToolResultDiagnostics({ ok: false, action: 'act', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
       message: 'PRIVATE', data: { error: 'EVAL_BLOCKED_BY_PAGE' } }))

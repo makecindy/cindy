@@ -290,12 +290,18 @@ export function createBrowserControlRuntime(
         });
         if (refused !== undefined) throw new ManagedLaunchRefusedError(refused);
         const ok = res.status < 400;
+        let body = res.body;
+        if (ok && request.action === 'act' && request.request?.kind === 'scroll'
+          && body && typeof body === 'object' && 'result' in body) {
+          const { result, ...routeData } = body;
+          if (result && typeof result === 'object' && !Array.isArray(result)) body = { ...result, ...routeData };
+        }
         return {
           ok,
           action: request.action,
           status: res.status,
           data:
-            ok && !DIAGNOSTIC_ACTIONS.has(request.action) ? res.body : sanitizeNaming(res.body),
+            ok && !DIAGNOSTIC_ACTIONS.has(request.action) ? body : sanitizeNaming(body),
           ...(ok
             ? {}
             : {
