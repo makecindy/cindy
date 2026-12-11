@@ -1,4 +1,7 @@
-import { GitRunError, runGit } from './gitRunner.js';
+import { execFile } from 'node:child_process';
+import { lstatSync } from 'node:fs';
+import path from 'node:path';
+import { GitRunError, gitChildEnv, runGit } from './gitRunner.js';
 import { parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
 import { isSafeAutomaticRebase } from '../worktree/rebaseSafety.js';
 import type { ReviewPushConfirmForce, ReviewScope, ReviewStatus } from './types.js';
@@ -191,6 +194,29 @@ async function readTrackingOid(
   }
 }
 
+function rebaseEntries(gitDir: string) {
+  return (['merge', 'apply'] as const).flatMap(backend => {
+    const dir = path.join(gitDir, 'rebase-' + backend);
+    const stat = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    return stat ? [{ backend, dir, stat }] : [];
+  });
+}
+
+export function interruptedRebaseState(error: unknown, gitDir: string) {
+  if (!(error instanceof GitRunError) || error.exitCode !== 1 || error.signal) return;
+  const entries = rebaseEntries(gitDir);
+  if (entries.length === 1 && entries[0]?.stat.isDirectory() && entries[0].stat.ino) return entries[0];
+}
+
+function hasUnmergedIndex(repoRoot: string): Promise<boolean> {
+  return new Promise(resolve => {
+    execFile('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false',
+      'diff-files', '--no-ext-diff', '--quiet', '--diff-filter=U', '--'], {
+      cwd: repoRoot, env: gitChildEnv(), timeout: 5000, windowsHide: true,
+    }, error => resolve(error?.code === 1 && !error.signal && !error.killed));
+  });
+}
+
 function isNonFastForwardRejection(err: GitRunError): boolean {
   const output = `${err.stdout}\n${err.stderr}`;
   return /non-fast-forward|fetch first|rejected.*\(fetch first\)|rejected.*\(non-fast-forward\)/i.test(output);
@@ -314,8 +340,8 @@ async function pushNormally(
   const localRef = `refs/heads/${branch}`;
   const refspec = `${localRef}:${target.remoteRef}`;
   const args = target.hasUpstream
-    ? ['push', '--porcelain', target.remote, refspec]
-    : ['push', '--porcelain', '--set-upstream', target.remote, refspec];
+    ? ['push', '--porcelain', '--no-follow-tags', target.remote, refspec]
+    : ['push', '--porcelain', '--no-follow-tags', '--set-upstream', target.remote, refspec];
   try {
     const result = await runGit(args, { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES });
     return {
@@ -362,14 +388,22 @@ async function syncAndPush(
     if (preflight.conflict || !(await safeRebaseForPush(repoRoot, localRef, target.trackingRef))) {
       return needsForceResult(repoRoot, branch, status, target);
     }
+    const gitDir = (await runGit(['rev-parse', '--absolute-git-dir'], { cwd: repoRoot })).stdout.replace(/\r?\n$/, '');
+    if (rebaseEntries(gitDir).length) return needsForceResult(repoRoot, branch, status, target);
     try {
       await runGit(['rebase', '--no-autostash', target.trackingRef], {
         cwd: repoRoot,
         timeoutMs: 120_000,
         maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES,
       });
-    } catch {
-      await runGit(['rebase', '--abort'], { cwd: repoRoot, timeoutMs: 15_000 }).catch(() => {});
+    } catch (error) {
+      const state = interruptedRebaseState(error, gitDir);
+      if (state && await hasUnmergedIndex(repoRoot)) {
+        const current = interruptedRebaseState(error, gitDir);
+        if (current?.dir === state.dir && current.stat.ino === state.stat.ino && current.stat.dev === state.stat.dev) {
+          await runGit(['rebase', '--abort'], { cwd: repoRoot, timeoutMs: 15_000 }).catch(() => {});
+        }
+      }
       const fallback = await needsForceResult(repoRoot, branch, status, target);
       if (fallback.kind === 'needs-force') {
         return { ...fallback, canSyncCleanly: false };
@@ -399,6 +433,7 @@ async function pushWithLease(
     const result = await runGit([
       'push',
       '--porcelain',
+      '--no-follow-tags',
       `--force-with-lease=${target.remoteRef}:${confirmForce.expectedOid}`,
       target.remote,
       `${localRef}:${target.remoteRef}`,
