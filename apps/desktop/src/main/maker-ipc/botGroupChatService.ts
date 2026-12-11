@@ -154,7 +154,7 @@ export interface BotGroupChatServiceDeps {
   }) => Promise<BotGroupPreparedAttachments | BotGroupFailure>;
   abortLane: (sessionId: string, inputClientId?: string) => Promise<void>;
   closeLanes?: (sessionIds: string[]) => Promise<void>;
-  archiveGroupLanes?: (groupId: string) => Promise<void>;
+  archiveGroupLanes?: (groupId: string, isCurrent: () => boolean) => Promise<void>;
   listActiveCloudGroupLaneRoomIds?: () => Promise<string[]>;
   syncLanePermission?: (laneSessionId: string, botId: string) => Promise<void>;
   hasPendingInteraction?: (sessionId: string) => boolean;

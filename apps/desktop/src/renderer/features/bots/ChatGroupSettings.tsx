@@ -667,7 +667,7 @@ function TransferLeaveDialog({ candidates, selectedId, busy, onSelect, onClose, 
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
         <Dialog.Content
           data-testid="chat-group-transfer-leave-dialog"
-          onPointerDownOutside={event => { if (busy) event.preventDefault(); }}
+          onPointerDownOutside={event => event.preventDefault()}
           onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}
           className="modal-panel fixed inset-0 z-modal-raised m-auto flex h-fit max-h-[85vh] w-[min(440px,calc(100vw-32px))] flex-col gap-4 p-5 outline-none"
         >

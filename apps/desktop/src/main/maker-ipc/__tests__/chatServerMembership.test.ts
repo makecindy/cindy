@@ -563,6 +563,63 @@ describe('Chat Server membership notices', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'unsubscribe', scope: `conversation:${roomId}` }));
   });
+  it.each([false, true])('preserves a room subscribed during a stale list read (tracked=%s)', async tracked => {
+    lifecycle();
+    const archiveGroupLanes = vi.fn(async () => {});
+    service.dispose();
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      listActiveCloudGroupLaneRoomIds: async () => tracked ? [roomId] : [],
+      archiveGroupLanes,
+    } as unknown as BotGroupChatServiceDeps);
+    const listStarted = Promise.withResolvers<void>();
+    const staleList = Promise.withResolvers<{ body: unknown[] }>();
+    const previous = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.startsWith('/conversations?')) {
+        listStarted.resolve();
+        return staleList.promise;
+      }
+      return previous(route, method, body);
+    });
+    const listing = service.listGroups();
+    await listStarted.promise;
+    const group = await service.getGroup(roomId);
+    expect(group.ok, group.ok ? undefined : group.message).toBe(true);
+    staleList.resolve({ body: [] });
+    expect(await listing).toMatchObject({ ok: true, groups: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(archiveGroupLanes).not.toHaveBeenCalled();
+  });
+
+  it('abandons detached room cleanup when the owner changes during a history write', async () => {
+    lifecycle();
+    let current = true;
+    const clearing = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    const archiveGroupLanes = vi.fn(async () => {});
+    service.dispose();
+    service = withChatServer({ dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService, {
+      captureOwnerScope: () => ({ account: 'first' }),
+      isOwnerScopeCurrent: () => current,
+      archiveGroupLanes,
+      chatHistoryStore: () => ({
+        read: async () => undefined,
+        write: async (_room: string, state: unknown) => {
+          if (state === null) {
+            clearing.resolve();
+            await finishWrite.promise;
+          }
+        },
+      }),
+    } as unknown as BotGroupChatServiceDeps);
+    const dissolving = service.chatServer!.manage({ groupId: roomId, action: { type: 'dissolve', expectedRevision: 1 } });
+    expect(await Promise.race([clearing.promise.then(() => true), dissolving])).toBe(true);
+    current = false;
+    finishWrite.resolve();
+    await dissolving;
+    expect(archiveGroupLanes).not.toHaveBeenCalled();
+  });
+
   it('disconnects cleanly on dispose without mutating cloud group membership', async () => {
     lifecycle();
     await service.listGroups();

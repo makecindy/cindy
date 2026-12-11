@@ -2,7 +2,7 @@ import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
 import { createGroupThreadWrites } from './groupThreadWritesCore.js';
 import { createChatMessageEdits } from './chatMessageEditCore.js';
 import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
-import { createGroupAssistantSessionIdsLookup } from './groupAssistantSessionIdsCore.js';
+import { assistantKeyRoomId, createGroupAssistantSessionIdsLookup } from './groupAssistantSessionIdsCore.js';
 import { importGroupPlans } from './chatGroupImportPlans.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
@@ -574,10 +574,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     return wasFollowed;
   }
-  const touchedRoomsDuringReconcile = new Set<string>();
+  const pendingRoomLists = new Set<Set<string>>();
   let reconcileInFlight: Promise<void> | null = null;
   function noteRoomTouched(roomId: string) {
-    if (reconcileInFlight && id.safeParse(roomId).success) touchedRoomsDuringReconcile.add(roomId);
+    for (const touched of pendingRoomLists) touched.add(roomId);
   }
   function stopFollowingInactiveRoom(roomId: string, dissolved = false) {
     const existing = summaries.get(roomId)?.value;
@@ -588,9 +588,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (dissolved) retirePlanning(roomId);
     if (wasFollowed) history()?.invalidate(roomId, true);
   }
-  async function cleanupDetachedRoom(roomId: string, reason: 'left' | 'dissolved') {
-    if (!current() || !id.safeParse(roomId).success) return;
+  async function cleanupDetachedRoom(roomId: string, reason: 'left' | 'dissolved', untouched = () => true) {
+    if (!current() || !untouched() || !id.safeParse(roomId).success) return;
+    const actor = selfId;
     stopFollowingInactiveRoom(roomId, true);
+    const canCleanup = () => current() && selfId === actor && !rooms.has(roomId) && untouched();
     if (reason === 'left') inactiveSummaries.delete(roomId);
     invalidate(roomId);
     incompleteDetails.delete(roomId);
@@ -605,8 +607,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (sourceId === roomId || targetId === roomId) resolvedGroups.delete(sourceId);
     }
     await executionCore.abortRoomRuns(roomId).catch(() => undefined);
+    if (!canCleanup()) return;
     await history()?.clear(roomId).catch(() => undefined);
-    if (selfId && current()) {
+    if (!canCleanup()) return;
+    if (selfId) {
       try { workspaces().remove?.(roomId); } catch {}
       try {
         const autoRooms = chatServerAutoContinueRooms(config.baseUrl, selfId, current);
@@ -618,9 +622,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const assistantSessions = executionPorts.assistantSessionStore().remove?.(roomId) ?? [];
         if (assistantSessions.length) await deps.closeLanes?.(assistantSessions).catch(() => undefined);
       } catch {}
+      if (!canCleanup()) return;
       try { executionPorts.taskCardStore().removeRoom?.(roomId); } catch {}
     }
-    await deps.archiveGroupLanes?.(roomId).catch(() => undefined);
+    if (canCleanup()) await deps.archiveGroupLanes?.(roomId, canCleanup).catch(() => undefined);
   }
   async function collectLocalCloudRoomIds(): Promise<Set<string>> {
     const candidates = new Set<string>();
@@ -632,16 +637,25 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     for (const roomId of displayHistory.listRooms?.() ?? []) add(roomId);
     if (selfId && current()) {
       try { for (const roomId of workspaces().listRooms?.() ?? []) add(roomId); } catch {}
-      try { for (const roomId of Object.keys(executionPorts.assistantSessionStore().read())) add(roomId); } catch {}
+      try { for (const key of Object.keys(executionPorts.assistantSessionStore().read())) add(assistantKeyRoomId(key)); } catch {}
     }
     for (const roomId of await deps.listActiveCloudGroupLaneRoomIds?.().catch(() => []) ?? []) add(roomId);
     return candidates;
   }
+  async function withRoomListCandidates<T>(
+    read: (candidates: Set<string>, untouched: (roomId: string) => boolean) => Promise<T>,
+  ): Promise<T> {
+    const touched = new Set<string>();
+    pendingRoomLists.add(touched);
+    try {
+      return await read(await collectLocalCloudRoomIds(), roomId => !touched.has(roomId));
+    } finally {
+      pendingRoomLists.delete(touched);
+    }
+  }
   function reconcileRoomsOnSync(requestFn: typeof api = backgroundApi): Promise<void> {
     if (reconcileInFlight || !current() || !selfId) return reconcileInFlight ?? Promise.resolve();
-    touchedRoomsDuringReconcile.clear();
-    reconcileInFlight = (async () => {
-      const candidates = await collectLocalCloudRoomIds();
+    reconcileInFlight = withRoomListCandidates(async (candidates, untouched) => {
       if (!candidates.size || !current()) return;
       const activeJoined = new Set<string>();
       const dissolvedRooms = new Set<string>();
@@ -664,7 +678,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       if (!current()) return;
       const toCleanup: Array<{ roomId: string; reason: 'left' | 'dissolved' }> = [];
       for (const roomId of candidates) {
-        if (touchedRoomsDuringReconcile.has(roomId) || activeJoined.has(roomId)) continue;
+        if (!untouched(roomId) || activeJoined.has(roomId)) continue;
         if (dissolvedRooms.has(roomId)) {
           toCleanup.push({ roomId, reason: 'dissolved' });
         } else if (includeHidden || !personalList.hidden(roomId)) {
@@ -673,11 +687,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       for (const entry of toCleanup) {
         if (!current()) return;
-        await cleanupDetachedRoom(entry.roomId, entry.reason);
-        changed(entry.roomId, true, false);
+        if (!untouched(entry.roomId)) continue;
+        await cleanupDetachedRoom(entry.roomId, entry.reason, () => untouched(entry.roomId));
+        if (untouched(entry.roomId)) changed(entry.roomId, true, false);
       }
-    })().catch(() => undefined).finally(() => {
-      touchedRoomsDuringReconcile.clear();
+    }).catch(() => undefined).finally(() => {
       reconcileInFlight = null;
     });
     return reconcileInFlight;
@@ -1581,9 +1595,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 const changeActorId = (change.data as { actorId?: unknown } | undefined)?.actorId;
                 const changeState = (change.data as { state?: unknown; action?: unknown } | undefined)?.state
                   ?? (change.data as { action?: unknown } | undefined)?.action;
-                if (typeof change.entityId === 'string' && changeActorId === selfId
-                  && ['left', 'removed', 'banned'].includes(String(changeState ?? ''))) {
-                  void cleanupDetachedRoom(change.entityId, 'left');
+                if (typeof change.entityId === 'string' && changeActorId === selfId) {
+                  if (['left', 'removed', 'banned'].includes(String(changeState ?? ''))) {
+                    void cleanupDetachedRoom(change.entityId, 'left');
+                  } else if (changeState === 'joined' || changeState === 'join') noteRoomTouched(change.entityId);
                 }
                 membershipChanged(change.entityId);
               }
@@ -3508,48 +3523,51 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       else await ensureRegistered();
       await syncPersonalList(false, backgroundApi); beginUpgrade();
       if (optimisticReads.hasPending()) void flushOptimisticReads();
-      const groups: BotGroupDetail[] = [];
-      const joinedIds = new Set<string>();
-      const allJoinedRoomIds = new Set<string>();
-      const dissolvedRoomIds = new Set<string>();
-      const readAssistantSessionIds = createAssistantSessionIdsLookup(() => assistantOwnershipRevision);
-      let after: string | undefined;
-      do {
-        const page = await readChatRooms(backgroundApi, after);
-        for (const room of page) {
-          if (room.dissolved_at) dissolvedRoomIds.add(room.id);
-          else if (room.state === 'joined') allJoinedRoomIds.add(room.id);
-        }
-        const joined = page.filter(r => r.state === 'joined' && isGroupRoom(r) && !personalList.hidden(r.id));
-        const active: typeof joined = [];
-        const inactive: typeof joined = [];
-        for (const room of joined) {
-          if (isInactiveRoom(room)) {
-            if (room.dissolved_at) void cleanupDetachedRoom(room.id, 'dissolved');
-            else stopFollowingInactiveRoom(room.id, false);
-            inactive.push(room);
-          } else {
-            joinedIds.add(room.id);
-            active.push(room);
+      return withRoomListCandidates(async (candidates, untouched) => {
+        const groups: BotGroupDetail[] = [];
+        const joinedIds = new Set<string>();
+        const allJoinedRoomIds = new Set<string>();
+        const dissolvedRoomIds = new Set<string>();
+        const readAssistantSessionIds = createAssistantSessionIdsLookup(() => assistantOwnershipRevision);
+        let after: string | undefined;
+        do {
+          const page = await readChatRooms(backgroundApi, after);
+          for (const room of page) {
+            if (room.dissolved_at) dissolvedRoomIds.add(room.id);
+            else if (room.state === 'joined') allJoinedRoomIds.add(room.id);
+          }
+          const joined = page.filter(r => r.state === 'joined' && isGroupRoom(r) && !personalList.hidden(r.id));
+          const active: typeof joined = [];
+          const inactive: typeof joined = [];
+          for (const room of joined) {
+            if (isInactiveRoom(room)) {
+              if (room.dissolved_at) candidates.add(room.id);
+              else if (untouched(room.id)) stopFollowingInactiveRoom(room.id, false);
+              inactive.push(room);
+            } else {
+              joinedIds.add(room.id);
+              active.push(room);
+            }
+          }
+          if (active.length) groups.push(...settledValues(await settleBounded(active, SUMMARY_CONCURRENCY, room => summary(room, readAssistantSessionIds))));
+          groups.push(...inactive.map(inactiveRoomSummary));
+          after = page.length === 100 ? page.at(-1)!.id : undefined;
+        } while (after);
+        if (current()) {
+          for (const roomId of attentionGroups) {
+            if (candidates.has(roomId) && untouched(roomId) && !joinedIds.has(roomId)) clearGroupAttention(roomId);
+          }
+          for (const roomId of candidates) {
+            if (allJoinedRoomIds.has(roomId) || !untouched(roomId)) continue;
+            if (dissolvedRoomIds.has(roomId)) {
+              void cleanupDetachedRoom(roomId, 'dissolved', () => untouched(roomId));
+            } else if (!personalList.hidden(roomId)) {
+              void cleanupDetachedRoom(roomId, 'left', () => untouched(roomId));
+            }
           }
         }
-        if (active.length) groups.push(...settledValues(await settleBounded(active, SUMMARY_CONCURRENCY, room => summary(room, readAssistantSessionIds))));
-        groups.push(...inactive.map(inactiveRoomSummary));
-        after = page.length === 100 ? page.at(-1)!.id : undefined;
-      } while (after);
-      if (current()) {
-        for (const roomId of attentionGroups) if (!joinedIds.has(roomId)) clearGroupAttention(roomId);
-        const candidates = await collectLocalCloudRoomIds();
-        for (const roomId of candidates) {
-          if (allJoinedRoomIds.has(roomId)) continue;
-          if (dissolvedRoomIds.has(roomId)) {
-            void cleanupDetachedRoom(roomId, 'dissolved');
-          } else if (!personalList.hidden(roomId)) {
-            void cleanupDetachedRoom(roomId, 'left');
-          }
-        }
-      }
-      return { ok: true as const, groups: groups.filter(group => !personalList.hidden(group.id)) };
+        return { ok: true as const, groups: groups.filter(group => !personalList.hidden(group.id)) };
+      });
     }, error => {
       const retryAt = error instanceof WorkRequestDeferred ? error.retryAt
         : error instanceof SnapshotReadDeferred ? error.retryAt

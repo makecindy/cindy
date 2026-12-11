@@ -289,6 +289,8 @@ export default {
       await (await row(page, await ui.t('bots.groupChat.lifecycle.dissolve'))).waitFor();
       await (await row(page, await ui.t('bots.groupChat.lifecycle.leave'))).click();
       await page.getByTestId('chat-group-transfer-leave-dialog').waitFor();
+      await page.mouse.click(4, 4);
+      assert.equal(await page.getByTestId('chat-group-transfer-leave-dialog').isVisible(), true);
       await ui.capture('transfer-leave-dialog');
       await page.getByTestId('chat-group-transfer-leave-dialog').getByRole('button', { name: await ui.t('bots.cancel'), exact: true }).click();
       await page.getByTestId('chat-group-transfer-leave-dialog').waitFor({ state: 'detached' });

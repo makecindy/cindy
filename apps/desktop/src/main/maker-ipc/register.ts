@@ -16466,16 +16466,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     closeLanes: async (sessionIds) => {
       await Promise.all(sessionIds.map((id) => maker.closeSession(id).catch(() => undefined)));
     },
-    archiveGroupLanes: async (groupId) => {
-      const archived = (await getDbClient().tx('botGroups.archiveLanes', {
+    archiveGroupLanes: async (groupId, isCurrent) => {
+      if (!isCurrent()) return;
+      const db = getDbClient();
+      const archived = (await db.tx('botGroups.archiveLanes', {
         routeKey: botGroupLaneRouteKey(groupId),
         routeKeyPrefix: botGroupAllLanesRouteKeyPrefix(groupId),
         botIds: null,
         now: Date.now(),
       })).archivedSessionIds;
-      if (archived.length > 0) {
-        await Promise.all(archived.map((id) => maker.closeSession(id).catch(() => undefined)));
-      }
+      if (isCurrent()) await Promise.all(archived.map((id) => maker.closeSession(id).catch(() => undefined)));
     },
     listActiveCloudGroupLaneRoomIds: async () => {
       const rows = await getDbClient().drizzle

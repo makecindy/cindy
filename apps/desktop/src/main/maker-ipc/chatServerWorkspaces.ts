@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { assistantKeyRoomId } from './groupAssistantSessionIdsCore.js';
 
 function readPrimary<T>(file: string, schema: z.ZodType<T>): T | null {
   try {
@@ -210,13 +211,16 @@ export function chatServerAssistantSessions(endpoint: string, actorId: string, c
     remove(roomId: string): string[] {
       check();
       const validId = z.string().uuid().parse(roomId);
-      const currentMap = this.read();
-      const removed = currentMap[validId];
-      if (!removed) return [];
-      const next = { ...currentMap };
-      delete next[validId];
-      this.save(next);
-      return [...new Set([removed.sessionId, ...(removed.previousSessionIds ?? [])])];
+      const sessions = this.read();
+      const removedIds = new Set<string>();
+      for (const [key, entry] of Object.entries(sessions)) {
+        if (assistantKeyRoomId(key) !== validId) continue;
+        removedIds.add(entry.sessionId);
+        for (const previousId of entry.previousSessionIds ?? []) removedIds.add(previousId);
+        delete sessions[key];
+      }
+      if (removedIds.size) this.save(sessions);
+      return [...removedIds];
     },
   };
 }
