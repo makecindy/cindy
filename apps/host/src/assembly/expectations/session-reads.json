@@ -1,3 +1,3 @@
 {
-  "replyChannels": ["local-db:sessions:get-many", "local-db:sessions:interrupted-awaiting-answer", "local-db:sessions:resolve-references", "local-db:sessions:startup-auto-resume-summary", "maker:get-context-breakdown"]
+  "replyChannels": ["local-db:messages:around", "local-db:sessions:get-many", "local-db:sessions:interrupted-awaiting-answer", "local-db:sessions:resolve-references", "local-db:sessions:startup-auto-resume-summary", "maker:get-context-breakdown"]
 }

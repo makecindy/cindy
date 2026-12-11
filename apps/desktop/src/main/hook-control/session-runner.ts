@@ -39,7 +39,9 @@ import {
   visibleModelUnion,
 } from '@cindy/model-providers';
 
+import type { ImDefaultResolutionOptions } from '../im/shared/types.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
+import { isCreditsExcludedFallback, type ModelGroupResolveResult } from '../../shared/modelGroups.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { resolveLenientRoute } from '../maker-host/model-route-guard.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../shared/interruptedTurn.js';
@@ -132,11 +134,13 @@ import { groupLaneOf } from './groupWindow';
 
 import {
   HOOK_ROUTE_UNAVAILABLE_PREFIX,
+  sessionBusyBeforeDispatchOutcome,
   type HookContinuationWatchRequest,
   type HookRunOutcome,
   type HookRunRequest,
   type HookSessionRunner,
 } from './dispatcher.js';
+import { isSessionRunningError } from '../maker-ipc/compactDispatchReceiptCore.js';
 import { resolveHookSessionConfig, type ResolvedHookSessionConfig } from './defaults.js';
 import { resolvedImDefaultFingerprint, usesAutomaticImModel } from '../../shared/imAutomaticModel.js';
 import { decodeAttachments, sanitizeAttachmentName } from './attachments.js';
@@ -339,7 +343,7 @@ export function resolveSharedImProjectConfig(
   alias: string,
   log: { warn(msg: string): void },
   providerSnapshot?: ProviderView[],
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ) {
   return resolveNewSessionConfig(ports, { agentKind: null, model: null, effort: null, permissionMode: null },
     log, 'slack', { alias, teamId: null }, providerSnapshot, true, options);
@@ -353,7 +357,7 @@ async function resolveNewSessionConfig(
   workspaceCtx?: HookWorkspaceCtx,
   providerSnapshot?: ProviderView[],
   sharedProject = false,
-  options?: { dryRun?: boolean },
+  options?: ImDefaultResolutionOptions,
 ): Promise<ResolvedHookSessionConfig & { fingerprint: string; modelGroup?: string; modelGroupStart?: string }> {
   const inputs = hookDefaultInputs(overrides, sourceIm, workspaceCtx, sharedProject);
   const fingerprint = hookDefaultsFingerprint(inputs);
@@ -369,6 +373,7 @@ async function resolveNewSessionConfig(
   const { channel, mergedOverrides, workdirProviderId, workdirRoute, imDefaults } = inputs;
   const activeModelGroupId = workdirRoute?.modelGroup ?? (mergedOverrides.model === null && mergedOverrides.agentKind !== 'acp' ? imDefaults.modelGroup ?? undefined : undefined);
   const groupBridge = activeModelGroupId ? getModelGroupStartBridge() : null;
+  let resolvedModelGroup: ModelGroupResolveResult | null = null;
   if (activeModelGroupId && groupBridge) {
     let route: {
       agentKind: 'cc' | 'codex' | 'pi' | 'acp';
@@ -390,6 +395,7 @@ async function resolveNewSessionConfig(
         ? await groupBridge.prepare(activeModelGroupId, { keptModelName })
         : null;
       route = prepared?.route ?? (resolvedGroup?.outcome === 'routed' ? resolvedGroup.route : null);
+      resolvedModelGroup = prepared?.unavailable ?? resolvedGroup;
       preparedToken = prepared?.token;
     } catch (err) {
       log.warn(`hook model group unavailable; falling back to concrete route: ${err instanceof Error ? err.message : String(err)}`);
@@ -600,6 +606,9 @@ async function resolveNewSessionConfig(
   }
   if (!lenient.model) {
     throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} model disabled in settings${routeReselectHint()}`);
+  }
+  if (options?.newTask && isCreditsExcludedFallback(resolvedModelGroup, { providerId: lenient.providerId })) {
+    throw new Error(`${HOOK_ROUTE_UNAVAILABLE_PREFIX} ${imText('newChat.modelSelector.source.emptyTitle')}${routeReselectHint()}`);
   }
   if (lenient.degraded) {
     log.warn(
@@ -849,10 +858,138 @@ function refineHookTaskTitle(req: HookRunRequest, subject: string): void {
   });
 }
 
+function createAttachmentWriteReceipts() {
+  return {
+    imageUrls: new Map<number, string>(),
+    mediaFileUrls: new Map<number, string>(),
+    plainFilePaths: new Map<number, string>(),
+  };
+}
+
+async function recordAttachmentWrite(
+  receipts: Map<number, string>,
+  index: number,
+  write: () => Promise<string>,
+): Promise<string> {
+  const recorded = receipts.get(index);
+  if (recorded !== undefined) return recorded;
+  const result = await write();
+  receipts.set(index, result);
+  return result;
+}
+
+async function prepareInboundAttachments(
+  ports: Pick<HookSessionRunnerPorts, 'attachmentRoot' | 'ingestMedia' | 'isCindyMediaMime' | 'resolveCindyMediaUrl'>,
+  sessionId: string,
+  attachments: HookRunRequest['attachments'],
+  log: { warn(msg: string): void },
+  writes = createAttachmentWriteReceipts(),
+) {
+  const decoded =
+    attachments && attachments.length > 0
+      ? decodeAttachments(attachments, log)
+      : { images: [], files: [], skipped: 0 };
+  let inboundAttachmentFailures = decoded.skipped;
+  const readOnlyAttachmentPaths: string[] = [];
+  const imageBlocks: UserContentBlock[] = [];
+  const imageRefs: Array<{ url: string; mimeType: string; originalName: string }> = [];
+  const ingest = async (buffer: Buffer, mimeType: string): Promise<string> => {
+    const { url } = await ports.ingestMedia({
+      buffer,
+      mimeType,
+      refs: [{ refKind: 'session-attachment', refId: sessionId, originSessionId: sessionId, originKind: 'user' }],
+    });
+    return url;
+  };
+  for (const [index, img] of decoded.images.entries()) {
+    try {
+      const url = await recordAttachmentWrite(writes.imageUrls, index, () => ingest(img.bytes, img.mimeType));
+      const { absPath } = ports.resolveCindyMediaUrl(url);
+      imageBlocks.push({ type: 'image', path: absPath, mimeType: img.mimeType });
+      readOnlyAttachmentPaths.push(absPath);
+      imageRefs.push({
+        url,
+        mimeType: img.mimeType,
+        originalName: sanitizeAttachmentName(img.name ?? 'image'),
+      });
+    } catch (err) {
+      inboundAttachmentFailures += 1;
+      log.warn(
+        `hook image ingest failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  const fileBlocks: UserContentBlock[] = [];
+  const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
+  const plainFiles: typeof decoded.files = [];
+  for (const [index, file] of decoded.files.entries()) {
+    const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
+    if (!ports.isCindyMediaMime(mimeType)) {
+      if (/^(?:image|audio|video|model)\//.test(mimeType)) {
+        inboundAttachmentFailures += 1;
+        log.warn(`hook media attachment skipped (unsupported cindy-media MIME ${mimeType})`);
+      } else {
+        plainFiles.push(file);
+      }
+      continue;
+    }
+    try {
+      const url = await recordAttachmentWrite(writes.mediaFileUrls, index, () => ingest(file.bytes, mimeType));
+      const { absPath } = ports.resolveCindyMediaUrl(url);
+      fileBlocks.push({ type: 'file', path: absPath, mimeType });
+      readOnlyAttachmentPaths.push(absPath);
+      const safeName = sanitizeAttachmentName(file.name);
+      fileRefs.push({ name: safeName, path: url, mimeType });
+    } catch (err) {
+      inboundAttachmentFailures += 1;
+      log.warn(
+        `hook media ingest failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  if (plainFiles.length > 0) {
+    const attachRoot = ports.attachmentRoot();
+    const attachDir = path.join(attachRoot, sessionId);
+    if (!attachDir.startsWith(attachRoot + path.sep)) {
+      inboundAttachmentFailures += plainFiles.length;
+      log.warn(
+        `hook attachment dir escapes root (sessionId=${sessionId}), skipping file attachments`,
+      );
+    } else {
+      let directoryReady: ReturnType<typeof fs.mkdir> | undefined;
+      for (const [index, file] of plainFiles.entries()) {
+        const safeName = sanitizeAttachmentName(file.name);
+        try {
+          const absPath = await recordAttachmentWrite(writes.plainFilePaths, index, async () => {
+            await (directoryReady ??= fs.mkdir(attachDir, { recursive: true }));
+            const target = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
+            await fs.writeFile(target, file.bytes);
+            return target;
+          });
+          fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
+          readOnlyAttachmentPaths.push(absPath);
+          fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
+        } catch (err) {
+          inboundAttachmentFailures += 1;
+          log.warn(
+            `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+    }
+  }
+  return { inboundAttachmentFailures, readOnlyAttachmentPaths, imageBlocks, imageRefs, fileBlocks, fileRefs };
+}
+
 export function createMakerHookSessionRunner(
   ports: HookSessionRunnerPorts & { log: { info(msg: string): void; warn(msg: string): void } },
 ): HookSessionRunner {
   const { log } = ports;
+  const attachmentWriteReceipts = new WeakMap<object, {
+    sessionId: string;
+    attachments: HookRunRequest['attachments'];
+    writes: ReturnType<typeof createAttachmentWriteReceipts>;
+  }>();
 
   const formatHookFailureMessage = async (
     req: HookRunRequest,
@@ -938,6 +1075,9 @@ export function createMakerHookSessionRunner(
             log,
             req.source?.im,
             { alias: req.workspaceAlias, teamId: req.source?.teamId ?? null },
+            undefined,
+            false,
+            { newTask: true },
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
@@ -1606,115 +1746,14 @@ export function createMakerHookSessionRunner(
         ...(req.source?.im ? { surface: 'im' as const } : {}),
       } as const;
 
-      const decoded =
-        req.attachments && req.attachments.length > 0
-          ? decodeAttachments(req.attachments, log)
-          : { images: [], files: [], skipped: 0 };
-      let inboundAttachmentFailures = decoded.skipped;
-      const readOnlyAttachmentPaths: string[] = [];
-      const imageBlocks: UserContentBlock[] = [];
-      const imageRefs: Array<{ url: string; mimeType: string; originalName: string }> = [];
-      for (const img of decoded.images) {
-        try {
-          const { url } = await ports.ingestMedia({
-            buffer: img.bytes,
-            mimeType: img.mimeType,
-            refs: [
-              {
-                refKind: 'session-attachment',
-                refId: session.id,
-                originSessionId: session.id,
-                originKind: 'user',
-              },
-            ],
-          });
-          const { absPath } = ports.resolveCindyMediaUrl(url);
-          imageBlocks.push({ type: 'image', path: absPath, mimeType: img.mimeType });
-          readOnlyAttachmentPaths.push(absPath);
-          imageRefs.push({
-            url,
-            mimeType: img.mimeType,
-            originalName: sanitizeAttachmentName(img.name ?? 'image'),
-          });
-        } catch (err) {
-          inboundAttachmentFailures += 1;
-          log.warn(
-            `hook image ingest failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
+      const attachmentKey = req.isNew ? undefined : req.attachmentPreparationKey;
+      let preparation = attachmentKey ? attachmentWriteReceipts.get(attachmentKey) : undefined;
+      if (attachmentKey && (preparation?.sessionId !== session.id || preparation.attachments !== req.attachments)) {
+        preparation = { sessionId: session.id, attachments: req.attachments, writes: createAttachmentWriteReceipts() };
+        attachmentWriteReceipts.set(attachmentKey, preparation);
       }
-      const fileBlocks: UserContentBlock[] = [];
-      const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
-      const plainFiles: typeof decoded.files = [];
-      for (const file of decoded.files) {
-        const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
-        if (!ports.isCindyMediaMime(mimeType)) {
-          if (/^(?:image|audio|video|model)\//.test(mimeType)) {
-            inboundAttachmentFailures += 1;
-            log.warn(`hook media attachment skipped (unsupported cindy-media MIME ${mimeType})`);
-          } else {
-            plainFiles.push(file);
-          }
-          continue;
-        }
-        try {
-          const { url } = await ports.ingestMedia({
-            buffer: file.bytes,
-            mimeType,
-            refs: [
-              {
-                refKind: 'session-attachment',
-                refId: session.id,
-                originSessionId: session.id,
-                originKind: 'user',
-              },
-            ],
-          });
-          const { absPath } = ports.resolveCindyMediaUrl(url);
-          fileBlocks.push({ type: 'file', path: absPath, mimeType });
-          readOnlyAttachmentPaths.push(absPath);
-          const safeName = sanitizeAttachmentName(file.name);
-          fileRefs.push({ name: safeName, path: url, mimeType });
-        } catch (err) {
-          inboundAttachmentFailures += 1;
-          log.warn(
-            `hook media ingest failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-      if (plainFiles.length > 0) {
-        const attachRoot = ports.attachmentRoot();
-        const attachDir = path.join(attachRoot, session.id);
-        if (!attachDir.startsWith(attachRoot + path.sep)) {
-          inboundAttachmentFailures += plainFiles.length;
-          log.warn(
-            `hook attachment dir escapes root (sessionId=${session.id}), skipping file attachments`,
-          );
-        } else
-          try {
-            await fs.mkdir(attachDir, { recursive: true });
-            for (const file of plainFiles) {
-              const safeName = sanitizeAttachmentName(file.name);
-              const absPath = path.join(attachDir, `${randomUUID().slice(0, 8)}-${safeName}`);
-              try {
-                await fs.writeFile(absPath, file.bytes);
-                fileBlocks.push({ type: 'file', path: absPath, mimeType: file.mimeType });
-                readOnlyAttachmentPaths.push(absPath);
-                fileRefs.push({ name: safeName, path: absPath, mimeType: file.mimeType });
-              } catch (err) {
-                inboundAttachmentFailures += 1;
-                log.warn(
-                  `hook file attachment write failed (${safeName}): ${err instanceof Error ? err.message : String(err)}`,
-                );
-              }
-            }
-          } catch (err) {
-            inboundAttachmentFailures += plainFiles.length;
-            log.warn(
-              `hook attachment dir create failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-      }
+      const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs, readOnlyAttachmentPaths } =
+        await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes);
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });
@@ -2093,6 +2132,9 @@ export function createMakerHookSessionRunner(
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
           observer.stop();
+          if (!userMessagePersisted && isSessionRunningError(err)) {
+            return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
+          }
           const errMsg = err instanceof Error ? err.message : String(err);
           if (
             readImRuntimePorts().sessionControl.tryChannelModelGroupOverloadFallback &&
@@ -2563,6 +2605,7 @@ export function createMakerHookSessionRunner(
         status: 'error', finalText: '', errorMessage: imText('imBot.text.hook.run.cancelledBeforeRun'), durationMs: 0,
       });
       const reportPreDispatchFailure = async (err: unknown): Promise<HookRunOutcome> => {
+        if (isSessionRunningError(err)) return sessionBusyBeforeDispatchOutcome(0);
         const subscriptionNotice = subscriptionAccountErrorNotice(err);
         if (subscriptionNotice) return { status: 'error', finalText: '', errorMessage: subscriptionNotice, durationMs: 0 };
         if (isRemoteAgentFailure(err)) {

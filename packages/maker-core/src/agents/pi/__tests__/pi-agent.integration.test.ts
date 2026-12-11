@@ -647,7 +647,14 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
       expect(bodies.map(body => body.model)).toEqual(['pi-test-model', 'pi-test-small-model', 'pi-test-model']);
       expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
-      expect(bodies.map(body => body.system)).toEqual([bodies[0].system, bodies[0].system, bodies[0].system]);
+      const routerIdentity = '<model>\nYou are powered by the model Selected task routing (id: selected-task, provider: cindy-runtime-router).\n</model>';
+      const restoredIdentity = '<model>\nYou are powered by the model Pi Test Model (id: pi-test-model, provider: cindy).\n</model>';
+      const controlledSystem = bodies[0].system as Array<{ type: string; text: string }>;
+      expect(controlledSystem.filter(block => block.text.includes(routerIdentity))).toHaveLength(1);
+      expect(bodies[1].system).toEqual(controlledSystem);
+      expect(bodies[2].system).toEqual(controlledSystem.map(block => ({
+        ...block, text: block.text.replace(routerIdentity, restoredIdentity),
+      })));
       expect(bodies.map(body => body.tools)).toEqual([bodies[0].tools, bodies[0].tools, bodies[0].tools]);
       expect(bodies.slice(0, 2).every(body => body.max_tokens === 1234 &&
         body.messages.at(-1).content === 'Plugin reference material')).toBe(true);

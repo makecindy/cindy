@@ -62,7 +62,8 @@ export class CompanionLostHomeError extends Error {
 export function createCompanionUploader(deps: {
   api: CompanionApi;
   state: CompanionCloudState;
-  readValues: (botId: string, actorId: string) => Promise<CompanionPreferenceValue[]>;
+  readValues: (botId: string, actorId: string, assertCurrent: () => void) => Promise<CompanionPreferenceValue[]>;
+  canUpload?: (botId: string, actorId: string) => boolean;
   confirmHome?: (botId: string, actorId: string) => Promise<boolean>;
   onLostHome?: () => void;
   log?: CompanionLog;
@@ -74,15 +75,28 @@ export function createCompanionUploader(deps: {
   type Row = { key: string; value: unknown; revision: number };
   const readRows = (actorId: string): Promise<Row[]> => readPreferences(deps.api, actorId);
   const refused = new Map<string, string>();
+  const generations = new Map<string, number>();
 
-  async function write(actorId: string, key: string, value: unknown, json: string, expectedRevision: number) {
+  function requestFor(assertCurrent: () => void): CompanionApi {
+    return async <T>(route: string, method?: string, data?: unknown, actorId?: string): Promise<T> => {
+      assertCurrent();
+      const result = await deps.api<T>(route, method, data, actorId);
+      assertCurrent();
+      return result;
+    };
+  }
+
+  async function write(actorId: string, key: string, value: unknown, json: string, expectedRevision: number, assertCurrent: () => void) {
+    assertCurrent();
     const operationId = `cpref:${sha256(`${key}\n${expectedRevision}\n${json}`).slice(0, 48)}`;
     const result = await deps.api<{ revision?: number }>('/preferences', 'POST', { operationId, key, expectedRevision, value }, actorId);
+    assertCurrent();
     return typeof result?.revision === 'number' ? result.revision : expectedRevision + 1;
   }
 
-  async function seed(botId: string, actorId: string) {
+  async function seed(botId: string, actorId: string, assertCurrent: () => void) {
     const rows = await readRows(actorId);
+    assertCurrent();
     deps.state.update(botId, actorId, entry => {
       for (const row of rows) {
         if (!owned(row.key) || typeof row.revision !== 'number') continue;
@@ -95,30 +109,34 @@ export function createCompanionUploader(deps: {
     });
   }
 
-  async function resolveConflict(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, fallbackRevision: number) {
+  async function resolveConflict(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, fallbackRevision: number, assertCurrent: () => void) {
+    assertCurrent();
     if (deps.confirmHome && !(await deps.confirmHome(botId, actorId))) {
       deps.onLostHome?.();
       throw new CompanionLostHomeError();
     }
     const server = (await readRows(actorId)).find(row => row.key === key);
+    assertCurrent();
     if (server && valueHash(server.value) === hash) return server.revision;
-    return write(actorId, key, value, json, server?.revision ?? fallbackRevision);
+    return write(actorId, key, value, json, server?.revision ?? fallbackRevision, assertCurrent);
   }
 
-  async function writePreference(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string) {
+  async function writePreference(botId: string, actorId: string, key: string, value: unknown, json: string, hash: string, assertCurrent: () => void) {
     const prior = deps.state.bot(botId)?.prefs[key];
     let revision: number;
     try {
-      revision = await write(actorId, key, value, json, prior?.revision ?? 0);
+      revision = await write(actorId, key, value, json, prior?.revision ?? 0, assertCurrent);
     } catch (error) {
+      assertCurrent();
       const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
       if (!conflict || typeof conflict.revision !== 'number') throw error;
-      revision = await resolveConflict(botId, actorId, key, value, json, hash, conflict.revision);
+      revision = await resolveConflict(botId, actorId, key, value, json, hash, conflict.revision, assertCurrent);
     }
+    assertCurrent();
     deps.state.update(botId, actorId, entry => { entry.prefs[key] = { hash, revision, local: true }; });
   }
 
-  async function seedStore(botId: string, actorId: string, store: CompanionStore) {
+  async function seedStore(botId: string, actorId: string, store: CompanionStore, assertCurrent: () => void) {
     const server = await store.revisions(actorId);
     const superseded = new Set<string>();
     const kept = new Map<string, number>();
@@ -133,6 +151,7 @@ export function createCompanionUploader(deps: {
       if (pref.revision > current.prefRevision) superseded.add(key);
       else kept.set(key, current.prefRevision);
     }
+    assertCurrent();
     deps.state.update(botId, actorId, entry => {
       const stored = entry.stored ?? {};
       for (const [key, row] of server) {
@@ -147,13 +166,15 @@ export function createCompanionUploader(deps: {
     });
   }
 
-  async function resolveStoreConflict(botId: string, actorId: string, store: CompanionStore, key: string, value: unknown, hash: string) {
+  async function resolveStoreConflict(botId: string, actorId: string, store: CompanionStore, key: string, value: unknown, hash: string, assertCurrent: () => void) {
+    assertCurrent();
     if (deps.confirmHome && !(await deps.confirmHome(botId, actorId))) {
       deps.onLostHome?.();
       throw new CompanionLostHomeError();
     }
     const prefRevision = deps.state.bot(botId)?.prefs[key]?.revision ?? 0;
     const server = await store.entry(actorId, key);
+    assertCurrent();
     const same = !server.deleted && (server.blob ? server.hash === store.blobHash(value, prefRevision)
       : valueHash(server.value) === hash && ((server as { prefRevision?: number }).prefRevision ?? 0) >= prefRevision);
     if (same || (server.deleted && value === null)) return server.revision;
@@ -162,12 +183,22 @@ export function createCompanionUploader(deps: {
       deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { hash: server.hash, revision: server.revision, ...(serverPrefRevision !== undefined ? { prefRevision: serverPrefRevision } : {}) } }; });
       return null;
     }
-    return store.write(actorId, key, value, server.revision, prefRevision);
+    const revision = await store.write(actorId, key, value, server.revision, prefRevision, requestFor(assertCurrent));
+    assertCurrent();
+    return revision;
   }
 
   async function syncBot(botId: string, actorId: string, budget = Number.POSITIVE_INFINITY,
     options: { requireAll?: boolean; preferencesOnly?: boolean; validateValues?: (values: CompanionPreferenceValue[]) => void } = {}): Promise<number> {
-    const localValues = await deps.readValues(botId, actorId);
+    const generation = generations.get(botId) ?? 0;
+    const assertCurrent = () => {
+      if ((generations.get(botId) ?? 0) !== generation || deps.canUpload?.(botId, actorId) === false) {
+        throw new Error('COMPANION_CHANGED');
+      }
+    };
+    assertCurrent();
+    const localValues = await deps.readValues(botId, actorId, assertCurrent);
+    assertCurrent();
     const entry = deps.state.bot(botId);
     const blocked = new Set(entry?.actorId === actorId ? entry.restoreBlockedKeys : undefined);
     const reviewKey = COMPANION_AUTOMATION_PREFIX + LEGACY_REVIEW_CONFIG_ID;
@@ -175,6 +206,7 @@ export function createCompanionUploader(deps: {
     const reason = entry?.automationRestoreIssues?.[reviewKey];
     const reviewSource = customReview && (reason === 'retired-review' || reason === 'configuration')
       ? await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, reviewKey, options.requireAll === true) : undefined;
+    assertCurrent();
     let reviewPending = reviewSource !== undefined;
     const sourceConfig = (reviewSource?.source?.value as { config?: { id: string } } | null)?.config;
     const alreadyUploaded = customReview && reviewSource?.source
@@ -187,7 +219,8 @@ export function createCompanionUploader(deps: {
     if (unread.length && options.requireAll) throw new Error(COMPANION_READ_INCOMPLETE);
     const values = read.filter(entry => !entry.unread);
     options.validateValues?.(values);
-    if (deps.state.bot(botId)?.actorId !== actorId || !deps.state.bot(botId)?.prefsSeeded) await seed(botId, actorId);
+    if (deps.state.bot(botId)?.actorId !== actorId || !deps.state.bot(botId)?.prefsSeeded) await seed(botId, actorId, assertCurrent);
+    assertCurrent();
     const desired = new Map<string, unknown>();
     for (const { key, value } of values) desired.set(key, value);
     if (options.requireAll) deps.store?.retryNow();
@@ -200,11 +233,12 @@ export function createCompanionUploader(deps: {
       }
     }
     if (store && !deps.state.bot(botId)?.storeSeeded) {
-      try { await seedStore(botId, actorId, store); } catch (error) {
+      try { await seedStore(botId, actorId, store, assertCurrent); } catch (error) {
         if (store.active()) throw error;
         store = undefined;
       }
     }
+    assertCurrent();
     const known = deps.state.bot(botId);
     for (const [key, entry] of Object.entries(known?.prefs ?? {})) {
       if (blocked.has(key) || unread.some(prefix => key.startsWith(prefix))) continue;
@@ -217,6 +251,7 @@ export function createCompanionUploader(deps: {
     let writes = 0;
     let skipped = 0;
     for (const [key, value] of desired) {
+      assertCurrent();
       const json = canonicalJson(value);
       const inPreferences = key.length <= MAX_KEY_LENGTH && Buffer.byteLength(json) <= maxBytes;
       const hash = sha256(json);
@@ -229,8 +264,12 @@ export function createCompanionUploader(deps: {
       }
       async function writeStoreValue(target: CompanionStore, raw: unknown, revision: number, prefRevision: number) {
         try {
-          return await target.write(actorId, key, raw, revision, prefRevision);
+          assertCurrent();
+          const accepted = await target.write(actorId, key, raw, revision, prefRevision, requestFor(assertCurrent));
+          assertCurrent();
+          return accepted;
         } catch (error) {
+          assertCurrent();
           if (target.active() && !STORE_REFUSALS.has(errorCode(error))) throw error;
           if (!inPreferences) {
             if (target.active()) refused.set(`${actorId}\n${key}`, hash);
@@ -244,18 +283,20 @@ export function createCompanionUploader(deps: {
       }
       if (key === reviewKey && reviewSource) {
         const live = await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key, options.requireAll === true);
+        assertCurrent();
         if (live.prefRevision !== reviewSource.prefRevision || live.storeRevision !== reviewSource.storeRevision) continue;
         let saved = live.source;
         if (!alreadyUploaded) {
           if (writes >= budget) break;
           if (inPreferences) {
-            await write(actorId, key, value, json, reviewSource.prefRevision);
+            await write(actorId, key, value, json, reviewSource.prefRevision, assertCurrent);
           } else {
             if (await writeStoreValue(store!, value, reviewSource.storeRevision, reviewSource.prefRevision) === undefined) continue;
           }
           writes++;
           saved = (await readCompanionRestoreSnapshot(deps.api, deps.store, actorId, key, options.requireAll === true)).source;
         }
+        assertCurrent();
         if (saved && valueHash(saved.value) === hash) {
           deps.state.update(botId, actorId, state => {
             if (saved.fromStore) {
@@ -284,9 +325,10 @@ export function createCompanionUploader(deps: {
         } else {
           if (writes >= budget) break;
           writes += 1;
-          await writePreference(botId, actorId, key, value, json, hash);
+          await writePreference(botId, actorId, key, value, json, hash, assertCurrent);
         }
       }
+      assertCurrent();
       if (!inStore || !store?.active()) continue;
       const priorStored = deps.state.bot(botId)?.stored?.[key];
       const prefHere = deps.state.bot(botId)?.prefs[key];
@@ -300,6 +342,7 @@ export function createCompanionUploader(deps: {
       if (writes >= budget) break;
       if (storeValue !== null) {
         const current = await readPreference(deps.api, actorId, key);
+        assertCurrent();
         if (current && current.revision > prefRevision) {
           prefRevision = current.revision;
           storeHash = storedValueHash(value, prefRevision);
@@ -316,13 +359,15 @@ export function createCompanionUploader(deps: {
         writes++;
         revision = accepted;
       } catch (error) {
+        assertCurrent();
         const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
         if (!conflict) throw error;
-        const resolved = await resolveStoreConflict(botId, actorId, store, key, storeValue, inPreferences ? TOMBSTONE_HASH : hash);
+        const resolved = await resolveStoreConflict(botId, actorId, store, key, storeValue, inPreferences ? TOMBSTONE_HASH : hash, assertCurrent);
         writes++;
         if (resolved === null) continue;
         revision = resolved;
       }
+      assertCurrent();
       deps.state.update(botId, actorId, entry => { entry.stored = { ...entry.stored, [key]: { hash: storeHash, revision, local: true, ...(storeValue !== null ? { prefRevision } : {}) } }; });
     }
     if (options.requireAll && options.preferencesOnly && store?.active()) {
@@ -337,6 +382,7 @@ export function createCompanionUploader(deps: {
   }
 
   return {
+    invalidate(botId: string) { generations.set(botId, (generations.get(botId) ?? 0) + 1); },
     syncBot,
     async syncAll(bots: Array<{ botId: string; actorId: string }>, limit = COMPANION_UPLOAD_WRITES_PER_CYCLE): Promise<boolean> {
       let remaining = limit;

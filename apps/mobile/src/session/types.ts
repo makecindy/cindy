@@ -268,7 +268,13 @@ export interface QueuedRemoteMessage {
 
 export type ContinuationInFlightProjectionCapability = 'unknown' | 'legacy' | 'supported';
 
+export interface QueueProjectionSource {
+  deviceId: string;
+  connectionEpoch: number;
+}
+
 export interface InputProjection {
+  queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
   unsentInputs?: UnsentInput<QueuedRemoteMessage>[];
@@ -289,6 +295,8 @@ export interface InputProjection {
   errorRetryText: string | null;
   errorCanContinue?: boolean;
   tailRecovery?: AgentInputTailRecovery | null;
+  inputDeliveryVersion?: 1;
+  accepted?: boolean;
   autoResumePending?: Record<string, unknown> | null;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;

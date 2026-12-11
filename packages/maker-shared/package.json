@@ -8,6 +8,7 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./orca-saved-teams": "./src/orcaSavedTeams.ts",
     "./plugin-market-categories": "./src/pluginMarketCategories.ts",
     "./model-route": "./src/modelRoute.ts",
     "./model-name-cache": "./src/modelNameCache.ts",
@@ -51,6 +52,7 @@
     "./external-link": "./src/externalLink.ts",
     "./expanded-block-memory": "./src/expandedBlockMemory.ts",
     "./feishu-plugin": "./src/feishuPlugin.ts",
+    "./slack-plugin": "./src/slackPlugin.ts",
     "./file-browser": "./src/fileBrowser.ts",
     "./file-browser-grid": "./src/fileBrowserGrid.ts",
     "./file-preview": "./src/filePreview.ts",

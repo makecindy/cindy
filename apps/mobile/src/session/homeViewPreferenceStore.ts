@@ -155,14 +155,14 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
     }
   }
   if (patch.teammateFilter) {
-    if (patch.teammateFilter.value === 'none') {
+    if (patch.teammateFilter.value === 'all') {
       delete filters.teammateFilter;
       delete filters.teammateFilterOwner;
       delete filters.teammateFilterVersion;
     } else {
-      filters.teammateFilter = patch.teammateFilter.value === 'all' ? 'all' : [...patch.teammateFilter.value];
+      filters.teammateFilter = patch.teammateFilter.value === 'none' ? 'none' : [...patch.teammateFilter.value];
       filters.teammateFilterOwner = patch.teammateFilter.owner;
-      filters.teammateFilterVersion = 2;
+      filters.teammateFilterVersion = 3;
     }
   }
   if (patch.pluginFilter) {
@@ -249,11 +249,10 @@ function emptyPreferences(): HomeViewPreferences {
 }
 
 function normalizeStoredTeammateFilter(value: unknown, version: unknown): HomeTeammateFilter {
-  if (value === 'none') return 'none';
-  if (value === 'all') return version === 2 ? 'all' : 'none';
-  if (!Array.isArray(value)) return 'none';
-  const keys = normalizeProjectFilter(value);
-  return keys === 'all' ? 'none' : keys;
+  if (value === 'none') return version === 3 ? 'none' : 'all';
+  if (value === 'all') return 'all';
+  if (!Array.isArray(value)) return 'all';
+  return normalizeProjectFilter(value);
 }
 
 function readFilters(record: Record<string, unknown>, owner: string): HomeFilterSelection {
@@ -262,7 +261,7 @@ function readFilters(record: Record<string, unknown>, owner: string): HomeFilter
   const teammate = sameTeammateOwner ? record.teammateFilter : undefined;
   return {
     projectFilter: sameProjectOwner ? normalizeProjectFilter(record.projectFilter) : 'all',
-    teammateFilter: sameTeammateOwner ? normalizeStoredTeammateFilter(teammate, record.teammateFilterVersion) : 'none',
+    teammateFilter: sameTeammateOwner ? normalizeStoredTeammateFilter(teammate, record.teammateFilterVersion) : 'all',
     ...(owner && readString(record.pluginFilterOwner) === owner
       ? { pluginFilter: parsePluginSessionFilter(record.pluginFilter) } : {}),
     vendorFilter: normalizeVendorFilter(record.vendorFilter),

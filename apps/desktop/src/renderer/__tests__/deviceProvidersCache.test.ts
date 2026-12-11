@@ -386,6 +386,24 @@ it('expires a retained host snapshot without renewing it on cache reads or at ex
   } finally { providerCache.evictAllDeviceProviders(); vi.useRealTimers(); vi.unstubAllGlobals(); }
 });
 
+it('notifies passive directory observers without creating refresh demand at expiry', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const deviceId = 'share:task-list';
+  const invoke = vi.fn(async () => ({ ...result(deviceId), providerContinuity: { stale: true, remainingMs: 1000 } }));
+  vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+  const listener = vi.fn();
+  const off = providerCache.subscribeDeviceProviders(deviceId, listener, { observeOnly: true });
+  try {
+    await providerCache.prefetchDeviceProviders(deviceId);
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ status: 'ready' }));
+    expect(providerCache.hasDeviceProvidersInterest(deviceId)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(listener).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' }));
+    expect(providerCache.getCachedDeviceProviders(deviceId)).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally { off(); providerCache.evictAllDeviceProviders(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+});
+
 it('keeps the original host deadline while a retained refresh stays in flight', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
   let hold = false;
