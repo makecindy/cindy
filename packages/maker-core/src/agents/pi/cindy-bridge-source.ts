@@ -3656,17 +3656,30 @@ class CindyMcpGateway {
     });
   }
 
-  // Share deterministic input errors with the approval hook. Never unwrap or
-  // guess parameters: ghost_call and third-party tools legitimately accept args.
   private callInputError(input: unknown): string | null {
-    const record = recordInput(input);
+    const expected = 'Invalid cindy_mcp_call_tool input. Use {"server": <server>, "tool": <tool>, "args": {<tool parameters>}}; omit args only for tools that take none. ';
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return expected + 'The gateway input must be a JSON object.';
+    }
+    const record = input as Record<string, unknown>;
+    if (Object.keys(record).some((key) => key !== 'server' && key !== 'tool' && key !== 'args')) {
+      return expected + 'Only server, tool and args belong at the top level; put the selected tool parameters inside args, not arguments or flattened fields.';
+    }
+    const hasArgs = Object.prototype.hasOwnProperty.call(record, 'args');
+    if (hasArgs && (!record.args || typeof record.args !== 'object' || Array.isArray(record.args))) {
+      return expected + 'args must be a JSON object, not null, an array, a scalar or a JSON-encoded string.';
+    }
     const server = typeof record.server === 'string' ? this.resolveServerName(record.server) : null;
+    if (server === 'cindy_memory' && this.botMemoryFacadeEnabled) return null;
     const tool = server && typeof record.tool === 'string'
       ? this.tools.get(mcpGatewayKey(server, record.tool)) : undefined;
-    // Only the host plugin gateway is in scope. Other MCP tools retain their
-    // server-owned validation and the generic call_tool envelope diagnostics.
-    if (!tool || tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) return null;
+    if (!tool) return null;
     const schema = tool.inputSchema;
+    if (tool.serverName !== 'cindy' || !tool.name.startsWith('ghost_')) {
+      return !hasArgs && Array.isArray(schema.required) && schema.required.length > 0
+        ? expected + 'The selected tool declares required parameters. Inspect its schema with cindy_mcp_list_tools and provide them inside args.'
+        : null;
+    }
     const required = Array.isArray(schema.required)
       ? schema.required.filter((key): key is string => typeof key === 'string') : [];
     const args = recordInput(record.args);
@@ -3690,7 +3703,7 @@ class CindyMcpGateway {
     if (!tool) return null;
     return {
       qualifiedName: 'mcp__' + serverName + '__' + toolName,
-      args: recordInput(record.args),
+      args: (record.args as Record<string, unknown> | undefined) ?? {},
       tool,
     };
   }
