@@ -6,5 +6,5 @@ export {
 
 export { createWorkerBatchStore } from '../xdt-helper/create_workers.js';
 
-export type { SavedTeamWorkerCreation } from './savedTeamCreation.js';
+export type { SavedTeamStart, SavedTeamWorkerCreation } from './savedTeamCreation.js';
 export type { SavedTeamsToolErrorCode, SavedTeamsToolPort } from './savedTeams.js';

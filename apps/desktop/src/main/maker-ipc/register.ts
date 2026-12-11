@@ -4684,7 +4684,7 @@ interface OrcaCollabService {
   startTeam: (params: {
     leadSessionId: string;
     workerPermissionMode?: OrcaWorkerPermissionMode;
-    savedTeam?: { assertCurrent(): void };
+    savedTeam?: import('@cindy/mcps').SavedTeamStart;
   }) => Promise<
     | { ok: true; teamId: string; workerPermissionMode: OrcaWorkerPermissionMode; reused?: boolean }
     | { ok: false; errorCode: string; message: string }
@@ -18461,7 +18461,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
     return pluginTasks;
   };
-  const startOrcaTeamForCaller = async (leadSessionId: string, workerPermissionMode?: OrcaWorkerPermissionMode, assertCurrent?: (activationStarted?: boolean) => Promise<void>, completeOperation?: PluginTaskService['completeOperation'], persistWorkerPermissionMode?: false, savedTeam?: { assertCurrent(): void }) => {
+  const startOrcaTeamForCaller = async (leadSessionId: string, workerPermissionMode?: OrcaWorkerPermissionMode, assertCurrent?: (activationStarted?: boolean) => Promise<void>, completeOperation?: PluginTaskService['completeOperation'], persistWorkerPermissionMode?: false, savedTeam?: import('@cindy/mcps').SavedTeamStart) => {
       try {
         const ownerEpoch = getCurrentDbClientSnapshot()?.clientEpoch;
         if (savedTeam && await getActiveTeamByLead(leadSessionId))
@@ -18472,6 +18472,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const start = async () => {
             await assertCurrent?.();
             if (!savedTeam) return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind }, assertCurrent ? () => assertCurrent(true) : undefined);
+            if (!await savedTeam.checkRevision())
+              return { ok: false as const, errorCode: 'CONFLICT' as const, message: '常用团队在确认期间发生变化，请重新读取并确认。' };
             return orcaLifecycleService.startTeam({ ...params, admittedLeadAgentKind, requireNewTeam: true }, async () => {
               savedTeam.assertCurrent();
               await assertCurrent?.(true);
@@ -18489,6 +18491,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               orcaWorkerPermissionConfirmBridge.request(sessionId, {
                 title: t('newChat.chatInput.fullAccessConfirmation.title'),
                 description: `${t('newChat.chatInput.fullAccessConfirmation.description')} ${t('newChat.chatInput.fullAccessConfirmation.note')}`,
+                ...(savedTeam ? { action: { toolName: 'mcp__cindy_orca__start_team', input: savedTeam.approval,
+                  confirmation: 'orca_worker_full_access' } } : {}),
               }, () => ownerEpoch !== undefined && !isAppSessionBoundaryPending()
                 && getCurrentDbClientSnapshot()?.clientEpoch === ownerEpoch),
             startTeam,
@@ -22394,13 +22398,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertLeadCollabProjectEnabled(params.leadSessionId);
         if (!savedTeam) return await orcaLifecycleService.createWorker({ ...params, useCreationPrefs: true });
         return await createSavedTeamWorkerWithPermissionGate(params.leadSessionId, savedTeam.permissionMode, savedTeam.assertCurrent, {
+          isTeamCurrent: () => savedTeam.isTeamCurrent(savedTeam.teamId),
+          checkRevision: savedTeam.checkRevision,
           getLeadPermissionMode: id => maker.getSession(id)?.stablePermissionModeState?.mode ?? getSessionRowSnapshotStrict(id).then(row => row?.permissionMode),
           requestFullAccessConfirmation: id => orcaWorkerPermissionConfirmBridge.request(id, {
             title: t('newChat.chatInput.fullAccessConfirmation.title'),
             description: t('newChat.chatInput.fullAccessConfirmation.description'),
             action: {
               toolName: 'mcp__cindy_orca__create_workers',
-              input: { role: params.role, label: params.label, worker_permission_mode: 'bypassPermissions' },
+              input: { ...savedTeam.approval, worker_permission_mode: 'bypassPermissions' },
               confirmation: 'orca_worker_full_access',
             },
           }, () => {

@@ -71,7 +71,7 @@ export type SavedTeamsToolPort = (
   request: SavedTeamsToolRequest,
   signal?: AbortSignal,
 ) => Promise<
-  | { ok: true; teams: readonly OrcaSavedTeam[]; activeTeamId?: string; labels?: readonly string[]; assertCurrent?(): void }
+  | { ok: true; teams: readonly OrcaSavedTeam[]; activeTeamId?: string; labels?: readonly string[]; assertCurrent?(): void; assertReplayCurrent?(): void; checkRevision?(): Promise<boolean>; isTeamCurrent?(id: string): Promise<boolean> }
   | { ok: false; errorCode: SavedTeamsToolErrorCode; message: string }
 >;
 

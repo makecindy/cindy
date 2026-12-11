@@ -41,7 +41,8 @@ import { resolveLiziMcpSessionContext } from '../session-context.js';
 import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
 import type { SendToWorkerDeps } from '../xdt-helper/send_to_worker.js';
 import type { OrcaRosterReceipt } from './rosterReceipt.js';
-import type { SavedTeamLookup, SavedTeamWorkerCreation } from './savedTeamCreation.js';
+import { createSavedTeamCaller, type SavedTeamRequestIdentity } from './savedTeamCall.js';
+import type { SavedTeamLookup, SavedTeamStart, SavedTeamWorkerCreation } from './savedTeamCreation.js';
 import { registerSavedTeamsTools, type SavedTeamsToolPort } from './savedTeams.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
@@ -54,13 +55,13 @@ export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   startTeam: (params: {
     leadSessionId: string;
     workerPermissionMode?: 'auto' | 'bypassPermissions';
-    savedTeam?: { assertCurrent(): void };
+    savedTeam?: SavedTeamStart;
   }) => Promise<
     ControlResult<{
       teamId: string;
       workerPermissionMode: 'auto' | 'bypassPermissions';
       reused?: boolean;
-    }, 'USER_CANCELLED' | 'CONFIRM_TIMEOUT' | 'ALREADY_ENABLED'>
+    }, 'USER_CANCELLED' | 'CONFIRM_TIMEOUT' | 'ALREADY_ENABLED' | 'CONFLICT'>
   >;
   createWorker: (params: {
     leadSessionId: string;
@@ -288,7 +289,8 @@ export interface OrcaMcpSessionCtx {
 
 class DirectToolSink extends XdtHelperToolRegistry {
   constructor(private readonly mcp: McpServer, private readonly authorize: ToolCallAuthorizer | undefined, private readonly sessionId: () => string | undefined,
-    private readonly withInputAttempt?: OrcaMcpDeps['withInputAttempt']) {
+    private readonly withInputAttempt?: OrcaMcpDeps['withInputAttempt'],
+    private readonly savedTeamCall?: ReturnType<typeof createSavedTeamCaller>) {
     super();
   }
 
@@ -303,14 +305,17 @@ class DirectToolSink extends XdtHelperToolRegistry {
       name: string,
       description: string,
       paramsSchema: z.ZodRawShape,
-      cb: (args: Record<string, unknown>, extra?: { signal: AbortSignal }) => ReturnType<XdtHelperToolHandler>,
+      cb: (args: Record<string, unknown>, extra?: SavedTeamRequestIdentity) => ReturnType<XdtHelperToolHandler>,
     ) => void;
     directTool(
       def.name,
       def.description,
       def.inputShape,
       (args, extra) => {
-        const invoke = () => withToolCallAuthority(this.authorize,
+        const invoke = () => this.savedTeamCall && args.saved_team_id !== undefined &&
+          (def.name === 'start_team' || def.name === 'create_workers')
+          ? this.savedTeamCall(def.name, args, extra)
+          : withToolCallAuthority(this.authorize,
           { sessionId: this.sessionId(), server: 'cindy_orca', tool: def.name, args },
           () => (def.handler as unknown as XdtHelperToolHandler)(args, extra?.signal));
         return this.withInputAttempt ? this.withInputAttempt(invoke) : invoke();
@@ -447,7 +452,6 @@ export function createOrcaMcpServer(
     version: '1.0.0',
   });
 
-  const sink = new DirectToolSink(server, deps.authorizeCall, () => resolveLiziMcpSessionContext(ctx).sessionId, deps.withInputAttempt);
   const getSessionContext = () => resolveLiziMcpSessionContext(ctx);
   const savedTeams = deps.savedTeams && deps.isSavedTeamsSupported?.() !== false ? deps.savedTeams : undefined;
   const lookupSavedTeam: SavedTeamLookup | undefined = savedTeams && (async (id, expectedRevision, signal) => {
@@ -456,10 +460,14 @@ export function createOrcaMcpServer(
     const result = await savedTeams({ ...context, sessionId: context.sessionId }, { kind: 'use', id, expectedRevision }, signal);
     if (!result.ok) return result;
     const team = result.teams[0];
-    return team && result.assertCurrent
-      ? { ok: true, team, activeTeamId: result.activeTeamId, labels: result.labels ?? [], assertCurrent: result.assertCurrent }
+    return team && result.assertCurrent && result.assertReplayCurrent && result.checkRevision && result.isTeamCurrent
+      ? { ok: true, team: structuredClone(team), activeTeamId: result.activeTeamId, labels: result.labels ?? [],
+        assertCurrent: result.assertCurrent, assertReplayCurrent: result.assertReplayCurrent,
+        checkRevision: result.checkRevision, isTeamCurrent: result.isTeamCurrent }
       : { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '当前宿主不支持用常用团队创建成员。' };
   });
+  const sink = new DirectToolSink(server, deps.authorizeCall, () => getSessionContext().sessionId, deps.withInputAttempt,
+    lookupSavedTeam ? createSavedTeamCaller(deps, lookupSavedTeam, getSessionContext) : undefined);
   const batch = {
     captureRosterReceipt: deps.captureRosterReceipt,
     getWorkerBatchStore: deps.getWorkerBatchStore,
@@ -473,7 +481,7 @@ export function createOrcaMcpServer(
     vendorOptions: ctx.vendorOptions,
     getSessionContext,
     startTeam: deps.startTeam,
-    ...(lookupSavedTeam ? { savedTeam: { lookup: lookupSavedTeam, batch } } : {}),
+    supportsSavedTeams: Boolean(lookupSavedTeam),
   });
   registerCreateWorkerTool(sink, {
     captureRosterReceipt: deps.captureRosterReceipt,
@@ -481,7 +489,7 @@ export function createOrcaMcpServer(
     getSessionContext,
     createWorker: deps.createWorker,
   });
-  registerCreateWorkersTool(sink, { ...batch, lookupSavedTeam });
+  registerCreateWorkersTool(sink, { ...batch, supportsSavedTeams: Boolean(lookupSavedTeam) });
   registerListWorkersTool(sink, {
     captureRosterReceipt: deps.captureRosterReceipt,
     sessionId: ctx.sessionId,

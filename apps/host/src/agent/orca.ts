@@ -1,6 +1,6 @@
 import type { OrcaOkResult } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
 import type { MemberTarget } from '../assembly/orca-profile-operations.js';
-import type { SavedTeamWorkerCreation } from '@cindy/mcps';
+import type { SavedTeamStart, SavedTeamWorkerCreation } from '@cindy/mcps';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -1162,6 +1162,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
     maintenanceStarts: () => workerCreations.size + [...pendingTeamStarts.values()].reduce((n, scope) => n + scope.count, 0),
     createWorkerFromSavedTeam(params: Parameters<typeof createWorker>[0], savedTeam: SavedTeamWorkerCreation) {
       return createSavedTeamWorkerWithPermissionGate(params.leadSessionId, savedTeam.permissionMode, savedTeam.assertCurrent, {
+        isTeamCurrent: () => savedTeam.isTeamCurrent(savedTeam.teamId),
+        checkRevision: savedTeam.checkRevision,
         getLeadPermissionMode,
         requestFullAccessConfirmation: id => ports.hasConfirmationChannel(id)
           ? confirm.request(id, {
@@ -1169,7 +1171,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
             description: ports.t('newChat.chatInput.fullAccessConfirmation.description'),
             action: {
               toolName: 'mcp__cindy_orca__create_workers',
-              input: { role: params.role, label: params.label, worker_permission_mode: 'bypassPermissions' },
+              input: { ...savedTeam.approval, worker_permission_mode: 'bypassPermissions' },
               confirmation: 'orca_worker_full_access',
             },
           }, () => {
@@ -1182,7 +1184,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         }, savedTeam.assertCurrent),
       });
     },
-    async startTeam(id: string, mode?: typeof permissionMode, savedTeam?: { assertCurrent(): void }) {
+    async startTeam(id: string, mode?: typeof permissionMode, savedTeam?: SavedTeamStart) {
       const checkNew = ports.captureNewWork?.();
       const assertCurrent = captureAuthority();
       if (closingTeams.has(id)) throwIpcError('PRECONDITION_FAILED', 'Collaboration is ending');
@@ -1216,11 +1218,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
             const decision = await confirm.request(sessionId, {
               title: ports.t('newChat.chatInput.fullAccessConfirmation.title'),
               description: `${ports.t('newChat.chatInput.fullAccessConfirmation.description')} ${ports.t('newChat.chatInput.fullAccessConfirmation.note')}`,
+              ...(savedTeam ? { action: { toolName: 'mcp__cindy_orca__start_team', input: savedTeam.approval,
+                confirmation: 'orca_worker_full_access' } } : {}),
             });
             approval.confirmedUpgrade = decision.confirmed;
             return decision;
           },
           startTeam: params => withSessionRouteLock(id, async () => {
+            if (savedTeam && !await savedTeam.checkRevision())
+              return { ok: false as const, errorCode: 'CONFLICT' as const, message: '常用团队在确认期间发生变化，请重新读取并确认。' };
             const admittedLeadAgentKind = await admitLead(id, assertStartCurrent);
             assertStartCurrent();
             checkNew?.();

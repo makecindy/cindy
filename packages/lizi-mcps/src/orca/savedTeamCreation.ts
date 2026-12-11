@@ -16,17 +16,27 @@ export interface SavedTeamWorkerCreation {
   permissionMode?: 'auto' | 'bypassPermissions';
   followsWorkerPermissionDefault?: true;
   assertCurrent(): void;
+  isTeamCurrent(teamId: string): Promise<boolean>;
+  checkRevision(): Promise<boolean>;
+  approval: Record<string, unknown>;
+}
+
+export interface SavedTeamStart {
+  assertCurrent(): void;
+  checkRevision(): Promise<boolean>;
+  approval: Record<string, unknown>;
 }
 
 export type SavedTeamBatchMember = CreateWorkerSpec & {
   savedTeam?: SavedTeamWorkerCreation;
   templateError?: string;
+  approval?: Record<string, unknown>;
 };
 
 export type SavedTeamLookup = (
   id: string, expectedRevision: number | undefined, signal?: AbortSignal,
 ) => Promise<
-  | { ok: true; team: OrcaSavedTeam; activeTeamId?: string; labels: readonly string[]; assertCurrent(): void }
+  | { ok: true; team: OrcaSavedTeam; activeTeamId?: string; labels: readonly string[]; assertCurrent(): void; assertReplayCurrent(): void; checkRevision(): Promise<boolean>; isTeamCurrent(teamId: string): Promise<boolean> }
   | { ok: false; errorCode: string; message: string }
 >;
 
@@ -58,21 +68,28 @@ export function savedTeamBatchMembers(
       ...(member.worktree ? { new_worktree: { source_branch: member.worktree.sourceBranch } } : {}),
       ...(member.executionDeviceId ? { execution_device_id: member.executionDeviceId } : {}),
     };
+    const approval = {
+      ...input,
+      ...(member.projectPath ? { project_path: member.projectPath } : {}),
+      ...(member.workerDialogue ? { worker_dialogue: true } : {}),
+      ...(member.followsWorkerPermissionDefault ? { follows_worker_permission_default: true }
+        : member.workerPermissionMode ? { worker_permission_mode: member.workerPermissionMode } : {}),
+    };
     const parsed = createWorkerSpecSchema.safeParse(input);
     const incompatibleDialogue = member.workerDialogue && (workingDir !== undefined || member.worktree || member.executionDeviceId);
     const incompatibleModelLocation = member.modelGroup && member.agentDeviceId;
     if (!parsed.success || incompatibleDialogue || incompatibleModelLocation) {
       return {
-        role: member.role, label, agent: member.agent,
+        role: member.role, label, agent: member.agent, approval,
         templateError: !parsed.success ? parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('；')
           : incompatibleDialogue ? '独立对话不能同时使用项目目录、工作树或远端执行设备。'
           : '使用模型组时不能同时指定 Agent 位置。',
       };
     }
     return {
-      ...parsed.data,
+      ...parsed.data, approval,
       savedTeam: {
-        teamId, assertCurrent: template.assertCurrent,
+        teamId, assertCurrent: template.assertCurrent, isTeamCurrent: template.isTeamCurrent, checkRevision: template.checkRevision, approval,
         workerDialogue: member.workerDialogue,
         permissionMode: member.followsWorkerPermissionDefault ? undefined : member.workerPermissionMode,
         followsWorkerPermissionDefault: member.followsWorkerPermissionDefault,

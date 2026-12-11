@@ -40,7 +40,9 @@ type CreateWorkerErrorCode =
   | 'DELIVERY_UNKNOWN'
   | 'USER_CANCELLED'
   | 'CONFIRM_TIMEOUT'
-  | 'PERMISSION_DENIED';
+  | 'PERMISSION_DENIED'
+  | 'TEAM_ENDED_SKIPPED'
+  | 'CONFLICT';
 
 export const LOCAL_AGENT_DEVICE = 'local';
 

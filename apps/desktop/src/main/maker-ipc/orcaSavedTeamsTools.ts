@@ -224,6 +224,19 @@ export function createOrcaSavedTeamsToolPort(options: {
             ...result([selected]), activeTeamId: active?.id,
             labels: workers.flatMap(worker => worker.teamId === active?.id && worker.label ? [worker.label] : []),
             assertCurrent,
+            assertReplayCurrent: admission.assertCurrent,
+            async checkRevision() {
+              assertCurrent();
+              const latest = await service.get();
+              assertCurrent();
+              return latest.ok && latest.snapshot.favorites.some(team => team.id === selected.id && team.revision === selected.revision);
+            },
+            async isTeamCurrent(teamId: string) {
+              assertCurrent();
+              const current = await options.readActiveTeam!(id);
+              assertCurrent();
+              return current?.id === teamId;
+            },
           };
         }
         if (selected.revision !== request.expectedRevision) return failure('CONFLICT');
@@ -261,7 +274,8 @@ export function createOrcaSavedTeamsToolPort(options: {
       const selected = applied.snapshot.favorites.find(team => team.id === applied.valueId);
       return selected ? result([selected]) : failure('STORAGE_UNAVAILABLE');
     } catch {
-      if (signal?.aborted) return failure('USER_CANCELLED');
+      if (signal?.aborted) return request.kind === 'delete' ? failure('USER_CANCELLED')
+        : { ...failure('USER_CANCELLED'), message: '已取消读取常用团队。' };
       if (!check) return failure('PERMISSION_DENIED');
       try { check(); } catch { return failure('OWNER_SCOPE_CHANGED'); }
       return failure('STORAGE_UNAVAILABLE');

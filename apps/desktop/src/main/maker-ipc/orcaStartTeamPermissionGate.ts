@@ -60,18 +60,38 @@ export async function createSavedTeamWorkerWithPermissionGate<TResult>(
   assertCurrent: () => void,
   deps: Omit<OrcaStartTeamPermissionGateDeps<TResult>, 'startTeam' | 'getCurrentWorkerPermissionMode'> & {
     createWorker(mode: OrcaWorkerPermissionMode | undefined): Promise<TResult>;
+    isTeamCurrent(): Promise<boolean>;
+    checkRevision(): Promise<boolean>;
   },
-): Promise<OrcaStartTeamPermissionGateResult<TResult>> {
+): Promise<OrcaStartTeamPermissionGateResult<TResult> | { ok: false; errorCode: 'TEAM_ENDED_SKIPPED' | 'CONFLICT'; message: string }> {
+  const ended = { ok: false, errorCode: 'TEAM_ENDED_SKIPPED', message: '本批绑定的协同已结束或更换，未尝试创建。' } as const;
   assertCurrent();
+  if (!await deps.isTeamCurrent()) return ended;
+  let stoppedBeforeConfirmation = false;
+  let confirmedUpgrade = false;
   const result = await startOrcaTeamWithPermissionGate({ leadSessionId, workerPermissionMode }, {
-    ...deps,
+    getLeadPermissionMode: deps.getLeadPermissionMode,
     getCurrentWorkerPermissionMode: () => 'auto',
-    startTeam: params => {
+    requestFullAccessConfirmation: async id => {
+      if (!await deps.isTeamCurrent()) {
+        stoppedBeforeConfirmation = true;
+        return { confirmed: false, reason: 'cancelled' };
+      }
+      assertCurrent();
+      const decision = await deps.requestFullAccessConfirmation(id);
+      confirmedUpgrade = decision.confirmed;
+      return decision;
+    },
+    startTeam: async params => {
+      if (confirmedUpgrade && !await deps.checkRevision())
+        return { ok: false, errorCode: 'CONFLICT', message: '常用团队在确认期间发生变化，请重新读取并确认。' } as const;
+      if (!await deps.isTeamCurrent()) return ended;
       assertCurrent();
       return deps.createWorker(params.workerPermissionMode);
     },
   });
   assertCurrent();
+  if (stoppedBeforeConfirmation) return ended;
   if (result && typeof result === 'object' && 'ok' in result && result.ok === false && 'errorCode' in result) {
     if (result.errorCode === 'USER_CANCELLED') return { ok: false, errorCode: 'USER_CANCELLED', message: '用户未确认这个 Worker 的 Full access，本项未创建。' };
     if (result.errorCode === 'CONFIRM_TIMEOUT') return { ok: false, errorCode: 'CONFIRM_TIMEOUT', message: '这个 Worker 的 Full access 确认超时，本项未创建。' };
