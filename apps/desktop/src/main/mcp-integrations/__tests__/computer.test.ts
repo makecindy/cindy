@@ -2,7 +2,7 @@ import { EventEmitter, once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { linuxDesktopIdentity } from '../../linuxPasswordStore.js';
 import path from 'node:path';
 import os from 'node:os';
@@ -81,7 +81,7 @@ vi.mock('../../remote-desktop/inputHost.js', async (importOriginal) => ({
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: spawnMock,
-  execFileSync: vi.fn(),
+  execFile: vi.fn(),
 }));
 
 vi.mock('node:fs', async () => {
@@ -5071,7 +5071,24 @@ describe('foreground input while the person is using this computer', () => {
       peer.postMessage(action);
       await done;
     };
-    const lock = vi.mocked(execFileSync);
+    const lock = vi.mocked(execFile);
+    const respondLock = (output: string, matchExecutable?: string) => {
+      lock.mockImplementation(((executable: unknown, _args: unknown, _options: unknown, callback?: unknown) => {
+        const done = (typeof _options === 'function' ? _options : callback) as (
+          err: NodeJS.ErrnoException | null,
+          stdout: string,
+          stderr: string,
+        ) => void;
+        queueMicrotask(() => {
+          if (matchExecutable && executable !== matchExecutable) {
+            done(Object.assign(new Error('missing executable'), { code: 'ENOENT' }), '', '');
+            return;
+          }
+          done(null, output, '');
+        });
+        return { kill: vi.fn() } as unknown as ReturnType<typeof execFile>;
+      }) as typeof execFile);
+    };
     try {
       await once(peer, 'message');
       setPlatform('linux');
@@ -5080,10 +5097,7 @@ describe('foreground input while the person is using this computer', () => {
       vi.stubEnv('XDG_RUNTIME_DIR', dir);
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-test');
       vi.stubEnv('WAYLAND_SOCKET', '');
-      lock.mockImplementation((executable) => {
-        if (executable === '/run/current-system/sw/bin/gdbus') return '(false,)';
-        throw Object.assign(new Error('missing executable'), { code: 'ENOENT' });
-      });
+      respondLock('(false,)', '/run/current-system/sw/bin/gdbus');
       powerMonitorState.idleSeconds = 0;
       mcpListToolsMock.mockResolvedValue({ tools: COMPUTER_TOOLS.map(({ name }) => ({
         name, inputSchema: { type: 'object', properties: { target: {}, capture_id: {} }, additionalProperties: true },
@@ -5116,9 +5130,9 @@ describe('foreground input while the person is using this computer', () => {
       await expect(desktopClick('kde-before-input')).rejects.toMatchObject({ code: 'STALE_SNAPSHOT' });
       await capture('kde-after-input');
       await expect(desktopClick('kde-after-input')).resolves.toBeDefined();
-      lock.mockReturnValue('(true,)');
+      respondLock('(true,)');
       await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
-      lock.mockReturnValue('(false,)');
+      respondLock('(false,)');
       await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
       await event('disconnect');
       await expect(click()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });

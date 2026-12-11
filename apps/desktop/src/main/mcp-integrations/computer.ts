@@ -225,6 +225,7 @@ export interface ComputerRuntimePorts {
   assertAvailable?(): void;
   assertInputAvailable?(): void;
   beforeCall?(): Promise<void>;
+  prepareIdleSample?(): Promise<void> | void;
   getPath(name: 'home' | 'temp'): string;
   powerMonitor: {
     getSystemIdleTime(): number;
@@ -4043,6 +4044,13 @@ async function callComputerDriverTool(
       }
     }
   };
+  if (
+    !physicalInputShielded()
+    && (name === 'bring_to_front' || args.delivery_mode === 'foreground' || desktop)
+  ) {
+    const prepared = ports.prepareIdleSample?.();
+    if (prepared) await prepared;
+  }
   assertCurrent();
   return callComputerDriverToolImpl(name, args, context, assertCurrent);
 }
