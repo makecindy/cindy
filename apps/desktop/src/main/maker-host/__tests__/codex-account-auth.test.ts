@@ -340,6 +340,102 @@ describe('native Codex account credentials', () => {
     expect(result.rollbackCredentials?.()).toBe(true);
     expect(codexAccountState('account-a').authenticated).toBe(false);
   });
+  it.each([false, true])('rolls back after a model refresh without overwriting the new cache (previous cache: %s)', async (hadPreviousCache) => {
+    const originalCredentials = state.raw;
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    if (hadPreviousCache) fs.writeFileSync(cache, '{"models":[]}');
+    const refreshedCache = '{"models":[{"slug":"refreshed"}]}';
+    vi.mocked(broadcastCodexAccountAuthReady).mockImplementationOnce(() => {
+      fs.writeFileSync(cache, refreshedCache);
+    });
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(originalCredentials);
+    expect(codexAccountState('account-a')).toMatchObject({
+      authenticated: true,
+      identity: 'person-a@example.test',
+    });
+    expect(fs.readFileSync(cache, 'utf8')).toBe(refreshedCache);
+  });
+  it('never snapshots or restores model cache bytes reached through a link outside the account', async () => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const outside = path.join(state.root, 'outside-models.json');
+    fs.writeFileSync(outside, '{"models":[{"slug":"outside"}]}');
+    const cache = path.join(home, 'models_cache.json');
+    fs.symlinkSync(outside, cache, 'file');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+    expect(fs.existsSync(cache)).toBe(false);
+    expect(fs.readFileSync(outside, 'utf8')).toBe('{"models":[{"slug":"outside"}]}');
+  });
+  it('skips the optional model cache restore when the account directory was replaced', async () => {
+    const originalCredentials = state.raw;
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const moved = `${home}-moved`;
+    fs.renameSync(home, moved);
+    fs.mkdirSync(home);
+    for (const file of fs.readdirSync(moved)) fs.renameSync(path.join(moved, file), path.join(home, file));
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(originalCredentials);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+    expect(fs.existsSync(cache)).toBe(false);
+  });
+  it('still reports a completed credential rollback when the optional cache restore fails', async () => {
+    const originalCredentials = state.raw;
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    const open = fs.openSync.bind(fs);
+    const close = fs.closeSync.bind(fs);
+    const cacheFds = new Set<number>();
+    vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, flags?: fs.OpenMode, mode?: fs.Mode | null) => {
+      const fd = open(target, flags ?? 'r', mode);
+      if (target === cache) cacheFds.add(fd);
+      return fd;
+    }) as typeof fs.openSync);
+    vi.spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+      close(fd);
+      if (cacheFds.has(fd)) throw Object.assign(new Error('cache close failed'), { code: 'EIO' });
+    });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(cacheFds.size).toBe(1);
+    expect(fs.readFileSync(path.join(home, 'auth.json'), 'utf8')).toBe(originalCredentials);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+  });
+  it('never opens the model cache when an ancestor of the account directory is a link', async () => {
+    await loginCodexAccount('account-a', () => true);
+    const home = codexAccountHome('account-a');
+    const cache = path.join(home, 'models_cache.json');
+    fs.writeFileSync(cache, '{"models":[]}');
+    const parent = path.dirname(home);
+    fs.renameSync(parent, `${parent}-real`);
+    fs.symlinkSync(`${parent}-real`, parent, process.platform === 'win32' ? 'junction' : 'dir');
+    const openSync = vi.spyOn(fs, 'openSync');
+    state.raw = credential('person-b');
+    const result = await loginCodexAccount('account-a', () => true);
+    expect(result).toMatchObject({ ok: true, identityChanged: true });
+    expect(result.rollbackCredentials?.()).toBe(true);
+    expect(openSync.mock.calls.filter(([target]) => String(target).endsWith('models_cache.json'))).toEqual([]);
+    expect(codexAccountState('account-a').identity).toBe('person-a@example.test');
+  });
   it('keeps a later login of the same account with identical credentials', async () => {
     const stale = await loginCodexAccount('account-a', () => true);
     const latest = await loginCodexAccount('account-a', () => true);
