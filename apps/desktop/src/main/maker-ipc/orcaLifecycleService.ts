@@ -342,8 +342,8 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     try {
       await assertCreatedCurrent?.();
     } catch (err) {
-      check?.();
       await deps.rollbackCreatedWorker(created).catch(() => undefined);
+      check?.();
       return internalFailure(err);
     }
 
@@ -378,8 +378,8 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
         }, assertCreatedCurrent);
       }
     } catch (err) {
-      check?.();
       await deps.rollbackCreatedWorker(created).catch(() => undefined);
+      check?.();
       return internalFailure(err);
     }
     await deps.promoteSideChatLead?.(params.leadSessionId, team.id, created.workerId, assertCreatedCurrent);
@@ -403,21 +403,18 @@ export function createOrcaLifecycleService(deps: OrcaLifecycleDeps): OrcaLifecyc
     failure?: Extract<OrcaEnableTeamResult, { ok: false }>;
     check?: () => void;
   }): Promise<Extract<OrcaEnableTeamResult, { ok: false }>> {
-    params.check?.();
     if (params.workerId && params.workerSessionId) {
       await deps.rollbackCreatedWorker({
         workerId: params.workerId,
         workerSessionId: params.workerSessionId,
       }).catch(() => undefined);
     }
-    params.check?.();
     await deps.markTeamEnded(params.teamId, 'failed').catch(() => undefined);
-    params.check?.();
     await deps.setSessionOrcaRole(params.leadSessionId, null).catch(() => undefined);
     if (params.clearLeadVendorOptions) {
-      params.check?.();
       await deps.clearLeadVendorOptions(params.leadSessionId).catch(() => undefined);
     }
+    params.check?.();
     return params.failure ?? internalFailure(params.err);
   }
 

@@ -794,6 +794,30 @@ describe('hook installation ownership and admission', () => {
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it.each(['old project', 'fallback'])('installs a complete script without touching the previous %s script', async previousLocation => {
+    const fallbackDir = path.join(root, 'fallback');
+    const previousDir = previousLocation === 'fallback' ? fallbackDir : path.join(root, 'old', 'scripts', 'schedule-checks');
+    const workingDir = path.join(root, 'new');
+    mkdirSync(previousDir, { recursive: true });
+    mkdirSync(workingDir);
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('process.exit(0)'));
+    const deps = { maker: fakeMaker, fallbackDir, hasSystemNode: async () => true, requestText };
+    const currentCommand = buildHookCommand(previous);
+
+    await expect(generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' }))
+      .rejects.toThrow('outside the approved directory');
+    const result = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
+
+    expect(result.filePath).toBe(path.join(workingDir, 'scripts', 'schedule-checks', 'check.mjs'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(result.test.status).toBe('passed');
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
   it('checks the lease after model completion before creating any directories', async () => {
     let current = true;
     await expect(generateHookScript({

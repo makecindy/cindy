@@ -222,11 +222,14 @@ async function withHookScript(
   const root = path.resolve(workspace || deps.fallbackDir);
   const generatedDir = workspace ? path.join(root, 'scripts', 'schedule-checks') : root;
   const previous = parseGeneratedScriptPath(input.currentCommand);
-  const target = previous && (workspace || path.isAbsolute(previous)) ? path.resolve(root, previous) : null;
-  const relative = target && path.relative(root, target);
-  if (relative && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) {
+  const previousTarget = previous && (workspace || path.isAbsolute(previous)) ? path.resolve(root, previous) : null;
+  const relative = previousTarget && path.relative(root, previousTarget);
+  const outside = !!relative && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative));
+  const authored = !!input.script?.trim();
+  if (outside && !(authored && previous && path.isAbsolute(previous))) {
     throw Error('Hook script is outside the approved directory');
   }
+  const target = outside ? null : previousTarget;
 
   deps.assertCurrent?.();
   const generated = pinHookDirectory(generatedDir);
@@ -252,7 +255,6 @@ async function withHookScript(
       filePath = path.join(generatedDir, name);
     }
     const command = buildHookCommand(filePath);
-    const authored = !!input.script?.trim();
     deps.logger?.info?.(authored ? '[hook-script-generator] agent-authored script installed' : '[hook-script-generator] script written', {
       filePath, command, modified: old !== null, ...(!authored && { elapsedMs: Date.now() - startedAt }),
     });

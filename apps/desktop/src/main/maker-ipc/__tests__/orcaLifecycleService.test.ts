@@ -137,6 +137,45 @@ it.each(['create', 'enable'])('forwards the original creation lease for %s', asy
 });
 
 describe('OrcaLifecycleService', () => {
+  it.each(['created', 'placeholder'])('rolls back a Worker when its lease is revoked at %s', async stage => {
+    let revoked = false;
+    const error = new Error('lease revoked');
+    const check = () => { if (revoked) throw error; };
+    const { service, deps } = createDeps({ getActiveTeamByLead: async () => activeTeam() });
+    if (stage === 'created') {
+      vi.mocked(deps.createWorkerInTeam).mockImplementationOnce(async () => {
+        revoked = true;
+        return createdWorker();
+      });
+    } else {
+      vi.mocked(deps.sendWorkerReadyPlaceholder).mockImplementationOnce(async (_params, assertCurrent) => {
+        revoked = true;
+        await assertCurrent?.();
+      });
+    }
+    await expect(service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'codex' }, check)).rejects.toBe(error);
+    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith(expect.objectContaining({ workerId: 'worker-1', workerSessionId: 'worker-session-1' }));
+    expect(deps.markTeamEnded).not.toHaveBeenCalled();
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+  });
+
+  it('compensates a newly created team when its lease is revoked before the ready turn', async () => {
+    let revoked = false;
+    const error = new Error('lease revoked');
+    const check = () => { if (revoked) throw error; };
+    const { service, deps } = createDeps();
+    vi.mocked(deps.sendWorkerReadyPlaceholder).mockImplementationOnce(async (_params, assertCurrent) => {
+      revoked = true;
+      await assertCurrent?.();
+    });
+    await expect(service.enableTeam({ leadSessionId: 'lead-1', workerAgent: 'codex' }, check)).rejects.toBe(error);
+    expect(deps.rollbackCreatedWorker).toHaveBeenCalledWith({ workerId: 'worker-1', workerSessionId: 'worker-session-1' });
+    expect(deps.markTeamEnded).toHaveBeenCalledWith('team-1', 'failed');
+    expect(deps.setSessionOrcaRole).toHaveBeenLastCalledWith('lead-1', null);
+    expect(deps.clearLeadVendorOptions).toHaveBeenCalledWith('lead-1');
+    expect(deps.broadcastSessionCreated).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('publishes a companion entry only after committing the team (failure=%s)', async failure => {
     const notifyBotJoinedCollab = vi.fn(async () => {});
     const { service, deps } = createDeps({ notifyBotJoinedCollab });
