@@ -695,6 +695,8 @@ function imContextForHandoff(message: HandoffSourceMessage): string[] {
 }
 
 interface ReplayRecord {
+  scheduleId?: string;
+  toolId?: string;
   label: string;
   text: string;
   marker?: string;
@@ -956,6 +958,9 @@ function replayRecord(
       return {
         label: source ? `[User · ${source}]` : '[User]',
         text: combinedText,
+        ...(origin?.kind === 'scheduler' && typeof origin.scheduleId === 'string'
+          && origin.scheduleId && !origin.scheduleId.startsWith('hook:') && !marker
+          ? { scheduleId: origin.scheduleId } : {}),
         ...(marker ? { marker } : {}),
       };
     }
@@ -975,8 +980,8 @@ function replayRecord(
       const id = includeToolResults ? toolUseIdOf(msg, content) : '';
       const label = `[Tool] ${name}${id ? ` (id=${id})` : ''}`;
       return content?.input === undefined
-        ? { label, text: '' }
-        : { label: `${label}:`, text: excerpt(toolResultText(content.input, true), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
+        ? { label, toolId: id, text: '' }
+        : { label: `${label}:`, toolId: id, text: excerpt(toolResultText(content.input, true), HANDOFF_TOOL_USE_INPUT_MAX_CHARS) };
     }
     case 'tool_result': {
       if (!includeToolResults) return;
@@ -989,6 +994,7 @@ function replayRecord(
         const outcome = extractCommandOutcome(content) ?? 'ok';
         const status = isFailedOutcome(outcome) ? 'failed' : 'ok';
         return {
+          toolId: id,
           label: `[Tool result${id ? ` id=${id}` : ''}; compacted]`,
           text: `(older tool output compacted: ~${bytes}, ${status})`,
           outcome,
@@ -997,6 +1003,7 @@ function replayRecord(
       const text = toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content);
       const status = content?.isError === true ? 'failed' : 'recorded; verify outcome from result';
       return {
+        toolId: id,
         label: `[Tool result${id ? ` id=${id}` : ''}; ${status}]`,
         text: text || '(no text result retained)',
         outcome: extractCommandOutcome(content ?? { fullText: text }),
@@ -1140,13 +1147,43 @@ interface SelectedLine {
   bytes: number;
 }
 
-function condenseReplay(
+function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
+  const latest = (role: string) => entries.findLastIndex(entry => entry.role === role && !!entry.record);
+  const result = latest('tool_result');
+  const id = entries[result]?.record?.toolId;
+  const paired = id ? entries.findLastIndex((entry, index) =>
+    index < result && entry.role === 'tool_use' && entry.record?.toolId === id) : -1;
+  return [...new Set([latest('assistant'), result, paired, latest('tool_use')])].filter(index => index >= 0);
+}
+
+function abbreviateScheduledRepeats(entries: ReplayEntry[]) {
+  const latest = new Map<string, number>();
+  const repeats = new Map<number, number>();
+  const revised = entries.slice();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!;
+    const record = entry.record;
+    if (!record?.scheduleId || record.text.length <= HANDOFF_USER_EXCERPT_CHARS) continue;
+    const key = JSON.stringify([record.scheduleId, record.label, record.text]);
+    const original = latest.get(key);
+    if (original === undefined) {
+      latest.set(key, i);
+      continue;
+    }
+    repeats.set(i, original);
+    revised[i] = { ...entry, record: { ...record, text: '(Same scheduled instruction repeated later.)' } };
+  }
+  return { revised, repeats };
+}
+
+function selectReplay(
   entries: ReplayEntry[],
   charRoom: number,
   effectiveCharScale: number,
   unitRoom: number,
   byteRoom: number,
-): string[] {
+  priority: readonly number[],
+) {
   const selected: Array<SelectedLine | undefined> = Array(entries.length).fill(undefined);
   const emptyChars = charRoom - (entries.length ? REPLAY_GAP_CHARS : 0);
   const emptyUnits = unitRoom - (entries.length ? REPLAY_GAP_UNITS : 0);
@@ -1312,6 +1349,8 @@ function condenseReplay(
     recentToolReserveBytes = Math.floor(outcomeReserveBytes * 0.75);
   }
 
+  for (const index of priority) keepExcerpt(index, HANDOFF_RECENT_TOOL_EXCERPT_CHARS);
+
   const recentStart = users.at(-HANDOFF_RECENT_TURNS) ?? 0;
   const largeRecordLimit = Math.floor(effectiveCharScale * HANDOFF_TOOL_RESULT_MAX_FRACTION);
   const assistantsToExpand: number[] = [];
@@ -1358,6 +1397,7 @@ function condenseReplay(
       toolsToExpand.push(index);
       return;
     }
+    if (selected[index]) return;
     const stub = toolReplayStub(entry, record);
     if (stub.length <= limit && keep(index, stub) && recent && limit !== Infinity) toolsToExpand.push(index);
   };
@@ -1372,11 +1412,15 @@ function condenseReplay(
 
   const lines: string[] = [];
   const markers: Array<{ index: number; marker: string }> = [];
+  const markerPositions = new Map<number, number>();
   let inGap = false;
   for (const [index, entry] of selected.entries()) {
     if (entry !== undefined) {
       const marker = entries[index]?.record?.marker;
-      if (marker) markers.push({ index: lines.length, marker });
+      if (marker) {
+        markerPositions.set(index, lines.length);
+        markers.push({ index: lines.length, marker });
+      }
       lines.push(entry.line);
     } else if (!inGap) {
       lines.push(REPLAY_GAP);
@@ -1386,7 +1430,44 @@ function condenseReplay(
   if (markers.length && remChars > 0 && remUnits > 0 && remBytes > 0) {
     appendReplayMarkers(lines, markers, remChars, remUnits, remBytes);
   }
-  return lines;
+  const retainedMarker = (index: number) => {
+    const position = markerPositions.get(index);
+    return position !== undefined && lines[position]!.endsWith(entries[index]!.record!.marker!);
+  };
+  return { lines, selected, retainedMarker };
+}
+
+function condenseReplay(
+  entries: ReplayEntry[],
+  charRoom: number,
+  effectiveCharScale: number,
+  unitRoom: number,
+  byteRoom: number,
+  agentSwitch: boolean,
+): string[] {
+  const select = (source: ReplayEntry[], priority: number[]) =>
+    selectReplay(source, charRoom, effectiveCharScale, unitRoom, byteRoom, priority);
+  const baseline = select(entries, []);
+  if (!agentSwitch) return baseline.lines;
+  const priority = latestHandoffIndexes(entries);
+  const { revised, repeats } = abbreviateScheduledRepeats(entries);
+  if (!repeats.size && priority.every(i => baseline.selected[i])) return baseline.lines;
+  const candidate = select(revised, priority);
+  if (priority.some(i => !candidate.selected[i] ||
+    (candidate.selected[i]!.line.length < (baseline.selected[i]?.line.length ?? 0)))) return baseline.lines;
+  for (const [i, entry] of entries.entries()) {
+    if (entry.role !== 'user') continue;
+    if (entry.record?.marker && baseline.retainedMarker(i) && !candidate.retainedMarker(i)) return baseline.lines;
+    const original = repeats.get(i);
+    if (original !== undefined) {
+      if (!candidate.selected[i] || candidate.selected[original]?.line !== replayLine(entries[original]!.record!)) {
+        return baseline.lines;
+      }
+    } else if ((candidate.selected[i]?.line.length ?? 0) < (baseline.selected[i]?.line.length ?? 0)) {
+      return baseline.lines;
+    }
+  }
+  return candidate.lines;
 }
 
 export function buildHandoff(
@@ -1605,7 +1686,7 @@ function buildHandoffJointBudget(
   const unitRoom = unitLimit - tokenUnits(condensedFrame);
   const byteRoom = byteLimit - utf8Bytes(condensedFrame);
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
-    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom)
+    ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom, opts.reason === 'agent-switch')
     : [];
   const text = render(condensed, true);
   if (fitsAll(text)) {
@@ -1794,7 +1875,9 @@ function assembleHandoffSections(
     );
   }
 
-  const workSource = opts.workStateMessages ?? messages;
+  const workSource = opts.mode === 'delta' && opts.reason === 'agent-switch'
+    ? messages
+    : opts.workStateMessages ?? messages;
   const work = extractWorkState(stripRefusedTurnFragments(workSource, opts.stripAfterRefusedUserClientId));
   const workLedgerCount = work.changedFiles.length + work.commands.length + work.failedPaths.length;
   if (workLedgerCount > 0) {

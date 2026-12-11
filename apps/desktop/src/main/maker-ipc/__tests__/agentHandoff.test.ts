@@ -2057,3 +2057,66 @@ describe('Handoff V2 unified policy, multi-engine ledger, and edge contracts', (
     expect(built.handoff).not.toContain('Suppressed refusal partial B.');
   });
 });
+
+describe('agent-switch continuity under pressure', () => {
+  const opts = {
+    reason: 'agent-switch' as const, fromLabel: 'Claude Code', toLabel: 'Codex',
+    sessionId: 'task', targetContextWindow: 128_000, compactMode: true,
+  };
+  const prompt = 'Inspect the pending build. '.repeat(45);
+  const scheduled = (scheduleId: string, text = prompt) => ({
+    ...msg('user', text), agentMeta: { origin: { kind: 'scheduler', scheduleId } },
+  });
+  const use = (id: string) => msg('tool_use', { toolName: 'Bash', toolUseId: id, input: { command: 'run ' + id } });
+  const result = msg('tool_result', { toolUseId: 'a', output: 'build failed on step 3' });
+
+  it('folds only equivalent schedule triggers while retaining decisions, progress and parallel call IDs', () => {
+    const rows = [
+      msg('user', 'Do not release yet'), scheduled('different'), scheduled('check', 'new event'),
+      ...Array.from({ length: 44 }, () => scheduled('check')),
+      use('a'), use('b'), result, msg('assistant', 'waiting for review'),
+    ];
+    const built = buildHandoff(rows, opts);
+    expect(built.handoffCoverage).toBe('condensed');
+    expect(built.handoffTokens).toBeLessThanOrEqual(8000);
+    expect(built.handoff.split(prompt)).toHaveLength(3);
+    expect(built.handoff.match(/Same scheduled instruction/g)).toHaveLength(43);
+    for (const text of ['Do not release yet', 'new event', 'run a', 'run b', 'build failed on step 3', 'waiting for review']) {
+      expect(built.handoff).toContain(text);
+    }
+  });
+
+  it('keeps the latest result and its matching call before filling the budget with status messages', () => {
+    const built = buildHandoff([
+      msg('user', 'Only inspect'), use('a'), use('b'), result,
+      ...Array.from({ length: 15 }, () => msg('assistant', 'progress '.repeat(600))),
+      msg('assistant', 'review pending'),
+    ], { ...opts, maxUtf8Bytes: 12_000 });
+    expect(built.handoffBytes).toBeLessThanOrEqual(12_000);
+    for (const text of ['Only inspect', 'run a', 'run b', 'build failed on step 3', 'review pending']) {
+      expect(built.handoff).toContain(text);
+    }
+  });
+
+  it('leaves complete histories, hooks, ordinary input and rebuilds alone', () => {
+    const pair = [scheduled('check'), scheduled('check')];
+    expect(buildHandoffText(pair, opts).split(prompt)).toHaveLength(3);
+    const large = msg('assistant', 'x'.repeat(60_000));
+    const distinct = [scheduled('hook:a'), scheduled('hook:a'), msg('user', prompt), msg('user', prompt), large];
+    expect(buildHandoffText(distinct, opts).split(prompt)).toHaveLength(5);
+    expect(buildHandoffText([...pair, large], { ...opts, reason: 'message-rewind' }).split(prompt)).toHaveLength(3);
+  });
+
+  it('limits the ledger to changes while away and restores earlier work on fresh fallback', () => {
+    const delta = [use('recent')];
+    const history = [use('before'), ...delta];
+    const input = { ...opts, mode: 'delta' as const, workStateMessages: history };
+    const resumed = buildHandoff(delta, input);
+    expect(resumed.workLedgerCount).toBe(1);
+    expect(resumed.handoff).toContain('run recent');
+    expect(resumed.handoff).not.toContain('run before');
+    const fresh = buildHandoff(delta, { ...input, parkedContextTokens: 99_000 });
+    expect(fresh.effectiveMode).toBe('full');
+    expect(fresh.handoff).toContain('run before');
+  });
+});
