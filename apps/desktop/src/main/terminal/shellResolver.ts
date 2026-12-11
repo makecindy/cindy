@@ -107,27 +107,36 @@ function whichWindowsSync(bin: string, allowWindowsAppAliases = false): string |
   return appAliasFallback;
 }
 
-function whichAllWindowsFilesSync(bin: string): string[] {
-  const exts = windowsPathExtensions(bin);
-  const matches: string[] = [];
-  const seen = new Set<string>();
+function isWindowsUncPath(dir: string): boolean {
+  return dir.startsWith('\\\\') || dir.startsWith('//');
+}
+
+function* iterWindowsPathDirs(): Generator<string> {
   for (const rawDir of (process.env.PATH ?? process.env.Path ?? '').split(';')) {
     const dir = rawDir.trim().replace(/^"|"$/g, '');
-    if (!dir) continue;
-    for (const ext of exts) {
-      const candidate = path.win32.join(dir, bin + ext);
-      const key = candidate.toLowerCase();
-      if (seen.has(key)) continue;
-      try {
-        if (statSync(candidate).isFile()) {
-          seen.add(key);
-          matches.push(candidate);
-        }
-      } catch {
+    if (!dir || isWindowsUncPath(dir)) continue;
+    yield dir;
+  }
+}
+
+function* iterWindowsDirFilesSync(
+  dir: string,
+  bin: string,
+  exts: readonly string[],
+  seen: Set<string>,
+): Generator<string> {
+  for (const ext of exts) {
+    const candidate = path.win32.join(dir, bin + ext);
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      if (statSync(candidate).isFile()) {
+        yield candidate;
       }
+    } catch {
     }
   }
-  return matches;
 }
 
 function whichSync(bin: string, allowWindowsAppAliases = false): string | null {
@@ -172,24 +181,29 @@ function gitBashCandidatesFromGitExecutable(gitPath: string): string[] {
 }
 
 export function findGitBashExecutableOnWindows(): string | null {
-  for (const git of whichAllWindowsFilesSync('git.exe')) {
-    for (const c of gitBashCandidatesFromGitExecutable(git)) {
-      try {
-        if (existsSync(c)) return c;
-      } catch {
+  const gitExts = windowsPathExtensions('git.exe');
+  const launcherExts = windowsPathExtensions('git-bash.exe');
+  const seenCandidates = new Set<string>();
+  for (const dir of iterWindowsPathDirs()) {
+    for (const git of iterWindowsDirFilesSync(dir, 'git.exe', gitExts, seenCandidates)) {
+      for (const c of gitBashCandidatesFromGitExecutable(git)) {
+        try {
+          if (existsSync(c)) return c;
+        } catch {
+        }
       }
     }
-  }
 
-  for (const launcher of whichAllWindowsFilesSync('git-bash.exe')) {
-    const launcherDir = path.win32.dirname(launcher);
-    for (const c of [
-      path.win32.join(launcherDir, 'bin', 'bash.exe'),
-      path.win32.join(launcherDir, 'usr', 'bin', 'bash.exe'),
-    ]) {
-      try {
-        if (existsSync(c)) return c;
-      } catch {
+    for (const launcher of iterWindowsDirFilesSync(dir, 'git-bash.exe', launcherExts, seenCandidates)) {
+      const launcherDir = path.win32.dirname(launcher);
+      for (const c of [
+        path.win32.join(launcherDir, 'bin', 'bash.exe'),
+        path.win32.join(launcherDir, 'usr', 'bin', 'bash.exe'),
+      ]) {
+        try {
+          if (existsSync(c)) return c;
+        } catch {
+        }
       }
     }
   }

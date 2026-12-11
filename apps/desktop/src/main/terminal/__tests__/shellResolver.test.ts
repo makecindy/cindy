@@ -6,12 +6,14 @@ const fixture = vi.hoisted(() => ({
   files: new Set<string>(),
   statErrors: new Map<string, string>(),
   links: new Map<string, string>(),
+  statCalls: [] as string[],
 }));
 
 vi.mock('node:fs', () => {
   return {
     existsSync: (p: string) => fixture.existing.has(p),
     statSync: (p: string) => {
+      fixture.statCalls.push(p);
       const code = fixture.statErrors.get(p);
       if (code) throw Object.assign(new Error(code), { code });
       if (fixture.files.has(p)) return { isFile: () => true } as { isFile: () => boolean };
@@ -63,6 +65,7 @@ afterEach(() => {
   setExistingFiles([]);
   fixture.statErrors.clear();
   fixture.links.clear();
+  fixture.statCalls.length = 0;
 });
 
 describe('resolveAutoDetectShell — macOS', () => {
@@ -415,6 +418,35 @@ describe('resolveShellById', () => {
     ]);
     expect(resolveShellById('gitbash')?.command).toBe('D:\\PortableGit\\git-bash.exe');
     expect(findGitBashExecutableOnWindows()).toBe('D:\\PortableGit\\bin\\bash.exe');
+  });
+
+  it('findGitBashExecutableOnWindows 命中首个可用 git.exe 后立即停止扫描后续 PATH 目录', () => {
+    setPlatform('win32');
+    process.env.PATH = 'C:\\Program Files\\Git\\cmd;Z:\\slow-drive\\bin';
+    process.env.PATHEXT = '.EXE';
+    setExistingFiles([
+      'C:\\Program Files\\Git\\cmd\\git.exe',
+      'C:\\Program Files\\Git\\bin\\bash.exe',
+    ]);
+    expect(findGitBashExecutableOnWindows()).toBe('C:\\Program Files\\Git\\bin\\bash.exe');
+    expect(fixture.statCalls).toEqual(['C:\\Program Files\\Git\\cmd\\git.exe']);
+  });
+
+  it('findGitBashExecutableOnWindows 单趟命中 git-bash.exe 即停、跳过 UNC 与重复 PATH 项', () => {
+    setPlatform('win32');
+    process.env.PATH = '\\\\offline-server\\share\\bin;C:\\Tools;c:\\tools\\;D:\\PortableGit;Z:\\slow-drive\\bin';
+    process.env.PATHEXT = '.EXE';
+    setExistingFiles([
+      'D:\\PortableGit\\git-bash.exe',
+      'D:\\PortableGit\\bin\\bash.exe',
+    ]);
+    expect(findGitBashExecutableOnWindows()).toBe('D:\\PortableGit\\bin\\bash.exe');
+    expect(fixture.statCalls).toEqual([
+      'C:\\Tools\\git.exe',
+      'C:\\Tools\\git-bash.exe',
+      'D:\\PortableGit\\git.exe',
+      'D:\\PortableGit\\git-bash.exe',
+    ]);
   });
 });
 
