@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "需要你代為輸入",
       "label": "代輸入"
+    },
+    "plugin_publish_confirm": {
+      "title": "選擇可見範圍",
+      "label": "發佈"
     }
   },
   "rewind": {
@@ -565,5 +569,41 @@
     "attribution": "署名：{{name}}",
     "environment": "附帶執行環境",
     "identitySettings": "署名與帳號"
+  },
+  "pluginPublish": {
+    "confirmTitle": "發佈 {{name}}",
+    "cancel": "取消",
+    "confirm": "發佈",
+    "denied": {
+      "title": "無法發佈這個插件",
+      "forbidden": "本企業未開啟成員發佈，或你沒有發佈權限。可以聯絡管理員。",
+      "archived": "這個插件已封存，不能再發佈新版本。",
+      "commonManaged": "這個插件由管理員統一管理，不能在這裡發佈或修改。",
+      "repositoryManaged": "這個插件由程式碼倉庫發佈管理，請透過倉庫發佈新版本。"
+    },
+    "all": "全部成員",
+    "specified": "指定部門和成員",
+    "keepCurrent": "沿用目前範圍",
+    "blockedLocked": "你不能修改這個插件的可見範圍，或暫時讀不到它。可以取消後不指定範圍發佈，或請插件作者修改。",
+    "blockedLegacyRoles": "這個插件目前的範圍含舊的角色條件，發佈時不能修改。可以取消後不指定範圍發佈，發佈後到插件詳情修改範圍。",
+    "notFound": "找不到",
+    "ambiguous": "有多個同名，請在選擇器裡選",
+    "roleLabels": {
+      "owner": "超級管理員",
+      "admin": "管理員",
+      "finance": "財務",
+      "department_manager": "部門管理員",
+      "member": "一般成員"
+    },
+    "tooMany": "{{kind}}最多 {{max}} 項，目前 {{count}} 項，請先刪減。",
+    "search": "搜尋部門、成員姓名或電子郵件",
+    "remove": "移除 {{name}}",
+    "addEmail": "依電子郵件新增 {{email}}",
+    "loadMore": "載入更多",
+    "selected": "已選 {{count}} 項",
+    "retry": "重試",
+    "members": "成員",
+    "departments": "部門",
+    "loadFailed": "載入失敗"
   }
 }

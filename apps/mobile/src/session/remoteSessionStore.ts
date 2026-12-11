@@ -3549,6 +3549,10 @@ function cleanupRemovedSession(deviceId: string, sessionId: string): void {
   if (messageStateChanged) bumpMessageVersion(sessionId);
 }
 
+function isBackgroundInteraction(item: PendingInteraction): boolean {
+  return item.request.kind === 'phone_diagnostics' || item.request.kind === 'plugin_publish_confirm';
+}
+
 export const remoteSessionStore = {
   batch<T>(work: () => T): T {
     return batch(work);
@@ -4692,7 +4696,7 @@ export const remoteSessionStore = {
           typeof requestId === 'string' ? currentByRequestId.get(requestId) : undefined,
         );
       }));
-    const streamingChanged = options.finalizeStreaming === true && next.some(item => item.request.kind !== 'phone_diagnostics')
+    const streamingChanged = options.finalizeStreaming === true && next.some(item => !isBackgroundInteraction(item))
       ? flushAndFinalizeRemoteStreamingMessages(sessionId)
       : false;
     const authorityChanged = !pendingInteractionsAuthoritative.has(sessionId);
@@ -4953,9 +4957,9 @@ export const remoteSessionStore = {
 
   applyInteractionRequest(sessionId: string, item: PendingInteraction): void {
     if (isInteractionResolveSuppressed(sessionId, item)) return;
-    const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
-    const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
-    const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
+    const background = isBackgroundInteraction(item);
+    const streamingChanged = !background && flushAndFinalizeRemoteStreamingMessages(sessionId);
+    const reconnectCleared = !background && clearSessionReconnectAttempt(sessionId);
     const existing = pendingInteractions.get(sessionId) ?? [];
     const requestId = item.request.requestId;
     const fresher = pickFresherInteraction(

@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "Saisie déléguée requise",
       "label": "Saisie déléguée"
+    },
+    "plugin_publish_confirm": {
+      "title": "Choisir la visibilité",
+      "label": "Publier"
     }
   },
   "rewind": {
@@ -569,5 +573,41 @@
     "attribution": "Par {{name}}",
     "environment": "Environnement inclus",
     "identitySettings": "Nom et compte"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publier {{name}}",
+    "cancel": "Annuler",
+    "confirm": "Publier",
+    "denied": {
+      "title": "Impossible de publier ce plugin",
+      "forbidden": "La publication par les membres est désactivée dans votre organisation, ou vous n'avez pas l'autorisation de publier. Contactez un administrateur.",
+      "archived": "Ce plugin est archivé et ne peut plus recevoir de nouvelles versions.",
+      "commonManaged": "Ce plugin est géré par vos administrateurs et ne peut pas être publié ni modifié ici.",
+      "repositoryManaged": "Ce plugin est publié depuis son dépôt de code. Publiez les nouvelles versions depuis ce dépôt."
+    },
+    "all": "Tous les membres",
+    "specified": "Services et membres précis",
+    "keepCurrent": "Conserver la visibilité actuelle",
+    "blockedLocked": "Vous ne pouvez pas modifier la visibilité de ce plugin, ou elle n'a pas pu être lue pour le moment. Annulez et publiez sans la définir, ou demandez à l'auteur du plugin de la modifier.",
+    "blockedLegacyRoles": "La visibilité actuelle de ce plugin comporte d'anciennes conditions de rôle et ne peut pas être modifiée lors de la publication. Annulez et publiez sans la définir, puis modifiez-la dans les détails du plugin.",
+    "notFound": "Introuvable",
+    "ambiguous": "Plusieurs personnes portent ce nom. Choisissez dans le sélecteur.",
+    "roleLabels": {
+      "owner": "Propriétaire",
+      "admin": "Administrateur",
+      "finance": "Finance",
+      "department_manager": "Administrateur de service",
+      "member": "Membre"
+    },
+    "tooMany": "{{kind}} : {{max}} au maximum, {{count}} sélectionnés. Retirez-en d’abord.",
+    "search": "Rechercher un service, un nom de membre ou un e-mail",
+    "remove": "Retirer {{name}}",
+    "addEmail": "Ajouter par e-mail {{email}}",
+    "loadMore": "Charger plus",
+    "selected": "{{count}} sélectionné(s)",
+    "retry": "Réessayer",
+    "members": "Membres",
+    "departments": "Services",
+    "loadFailed": "Échec du chargement"
   }
 }

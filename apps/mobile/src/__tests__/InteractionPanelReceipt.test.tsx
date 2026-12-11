@@ -32,6 +32,11 @@ vi.mock('@/session/MessageRenderer', () => ({ MarkdownBody: ({ text }: { text: s
 
 const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
+const publishDirectory = vi.hoisted(() => vi.fn());
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ apiFetch: publishDirectory }) }));
+vi.mock('@/session/SheetModal', () => ({
+  SheetModal: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? children : null,
+}));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
 const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
@@ -1885,4 +1890,26 @@ it('requires two taps to trust a shared provider on mobile and hides the trust b
   });
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).toBeNull();
+});
+
+
+it('opens team publish confirmation and sends the selected department back to the computer', async () => {
+  publishDirectory.mockResolvedValue({ departments: [{ id: 'art', name: 'Art', parentId: null }] });
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny' }, members: [], unresolved: [] },
+  } }]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const confirm = host.querySelector<HTMLButtonElement>('[data-testid="interaction.publish.confirm"]')!;
+  expect(confirm.disabled).toBe(true);
+  const department = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Art');
+  expect(department).toBeDefined();
+  await act(async () => department!.click());
+  await click('interaction.publish.confirm');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    sessionId: 's1', kind: 'plugin_publish_confirm', confirmed: true, visibilityAudience: { type: 'matchAny', departmentIds: ['art'] },
+  });
 });

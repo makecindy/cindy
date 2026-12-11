@@ -1,3 +1,4 @@
+import type { MobilePluginPublishRequest } from '@cindy/device-link';
 import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
 import { clearIssueConfirmDraft } from './interactionDraftStore';
@@ -126,6 +127,10 @@ const PLAN_PREVIEW_LINE_HEIGHT = 20;
 
 const EMPTY_COLLAPSED_REQUEST_IDS: readonly string[] = [];
 
+const PluginPublishConfirmCard = lazy(async () => ({
+  default: (await import('./PluginPublishConfirmCard')).PluginPublishConfirmCard,
+}));
+
 const PhoneDiagnosticCard = lazy(async () => ({
   default: (await import('./PhoneDiagnosticCard')).PhoneDiagnosticCard,
 }));
@@ -140,6 +145,7 @@ const LOCALIZED_INTERACTION_KINDS = new Set([
   'plugin_setup',
   'input_handoff',
   'phone_diagnostics',
+  'plugin_publish_confirm',
 ]);
 
 function localizedInteractionKindKey(kind: string): string {
@@ -852,6 +858,10 @@ function InteractionItem({
         touchLayout={touchLayout}
       />
     );
+  }
+  if (kind === 'plugin_publish_confirm' && deviceId && !isScopedPeer(deviceId)) {
+    return <Suspense fallback={<ActivityIndicator />}><PluginPublishConfirmCard key={requestId} request={item.request as unknown as MobilePluginPublishRequest}
+      busy={busy} onDecision={decision => void submitDecision({ ...decision, sessionId }, { optimisticDismiss: false })} /></Suspense>;
   }
   if (kind === 'phone_diagnostics' && deviceId && !isScopedPeer(deviceId)) {
     return <Suspense fallback={<ActivityIndicator />}>

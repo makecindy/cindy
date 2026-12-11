@@ -91,3 +91,34 @@ describe('PluginPublisherConfirmBridge', () => {
     }
   });
 });
+
+it('recovers a task confirmation only for its owner and accepts the first decision across devices', async () => {
+  const bridge = new PluginPublisherConfirmBridge();
+  const editable = {
+    kind: 'editable' as const, isNew: true, current: { type: 'all' as const },
+    initial: { type: 'matchAny' as const }, members: [], unresolved: [],
+  };
+  let closed = 0;
+  const mobile = { sessionId: 'task', show: () => {}, dismiss: () => { closed++; } };
+  const stale = { ...ownerStamp, ownerGeneration: 2 };
+  const pending = bridge.request(0, facts, ownerStamp, () => true, undefined, editable, mobile);
+  expect(bridge.mobileSnapshots('other', ownerStamp)).toEqual([]);
+  expect(bridge.mobileSnapshots('task', stale)).toEqual([]);
+  const [{ requestId, kind }] = bridge.mobileSnapshots('task', ownerStamp);
+  const confirm = { sessionId: 'task', kind, confirmed: true, visibilityAudience: { type: 'matchAny', departmentIds: ['art'] } };
+  expect(bridge.resolveMobile(requestId, confirm, stale)).toBe(false);
+  expect(bridge.resolveMobile(requestId, { sessionId: 'task', kind, confirmed: true }, ownerStamp)).toBe(false);
+  expect(bridge.resolveMobile(requestId, { ...confirm, sessionId: 'other' }, ownerStamp)).toBe(false);
+  expect(bridge.resolveMobile(requestId, confirm, ownerStamp)).toBe(true);
+  expect(bridge.resolve(9, requestId, true)).toBe(false);
+  expect(bridge.mobileSnapshots('task', ownerStamp)).toEqual([]);
+  expect(closed).toBe(1);
+  await expect(pending).resolves.toEqual({ confirmed: true, visibilityAudience: confirm.visibilityAudience });
+
+  const next = bridge.request(0, facts, ownerStamp, () => true, undefined, editable, mobile);
+  const [second] = bridge.mobileSnapshots('task', ownerStamp);
+  expect(bridge.resolve(9, second.requestId, false)).toBe(true);
+  expect(bridge.resolveMobile(second.requestId, confirm, ownerStamp)).toBe(false);
+  await expect(next).resolves.toEqual({ confirmed: false });
+  expect(closed).toBe(2);
+});
