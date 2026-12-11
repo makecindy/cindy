@@ -75,6 +75,7 @@ export default {
       return;
     }
     if (ui.case === 'source-tasks') {
+      const pill = (row) => page.locator(`[data-source-route-member="${row}"] [data-provider-tasks-pill] button`);
       await pill(2).waitFor();
       await pill(3).waitFor();
       assert.equal(await pill(0).count(), 0);
