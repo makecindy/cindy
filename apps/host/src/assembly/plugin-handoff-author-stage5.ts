@@ -31,10 +31,15 @@ export function createPluginHandoffAuthorStage5(ports: {
   const route = createScopedGhostNewTaskRoute(createGhostNewTaskRouter(ports.route));
   function capture() {
     const op = ports.capture();
-    const assertCurrent = () => {
-      if (op.signal.aborted || op.owner !== ports.owner() || op.profileHoldGeneration !== ports.profileHoldGeneration())
+    const assertReplyCurrent = () => {
+      if (op.signal.aborted || op.owner !== ports.owner())
         throw new Error('Plugin operation authority changed');
       op.assertAuthorized();
+    };
+    const assertCurrent = () => {
+      if (op.profileHoldGeneration !== ports.profileHoldGeneration())
+        throw new Error('Plugin operation authority changed');
+      assertReplyCurrent();
     };
     const requireWrite = () => {
       assertCurrent();
@@ -42,7 +47,7 @@ export function createPluginHandoffAuthorStage5(ports: {
       op.assertWritable();
     };
     assertCurrent();
-    return { op, assertCurrent, requireWrite, assertWritable: op.assertWritable && requireWrite };
+    return { op, assertCurrent, assertReplyCurrent, requireWrite, assertWritable: op.assertWritable && requireWrite };
   }
   async function write<T>(run: (scope: ReturnType<typeof capture>) => Promise<T>) {
     const scope = capture();
@@ -58,7 +63,11 @@ export function createPluginHandoffAuthorStage5(ports: {
       scope.assertCurrent();
       return result;
     },
-    'ghosts:handoff-delete': (id: string, ref: string) => write(scope => handoff.delete(id, ref, scope)),
+    'ghosts:handoff-delete': async (id: string, ref: string) => {
+      const scope = capture();
+      scope.requireWrite();
+      return handoff.delete(id, ref, { assertCurrent: scope.assertReplyCurrent, assertWritable: scope.requireWrite });
+    },
     'ghosts:reuse-account': (id: string, payload: unknown) => write(scope => reuse(id, payload, scope.requireWrite)),
     'ghosts:start-task:route': (id: string, data: unknown) => write(scope => route(id, data, {
       signal: scope.op.signal, assertWritable: scope.requireWrite,

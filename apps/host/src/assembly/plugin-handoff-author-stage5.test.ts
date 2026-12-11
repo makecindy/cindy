@@ -14,12 +14,13 @@ test('binds handoff receipts to the original document and checks hold again at q
   const store = new GhostHandoffStore({ root: () => root });
   const folders = createHandoffFolderReceipts({ store: () => store, localOwner: () => 'account',
     owner: () => 'account', key: id => id, open: async () => '' });
-  let document = {}, generation = 1;
+  let document = {}, generation = 1, authorized = true;
   const unavailable = (): never => { throw Error('unexpected operation'); };
   const operations = createPluginHandoffAuthorStage5({
     owner: () => 'account', profileHoldGeneration: () => generation,
     capture: () => ({ owner: 'account', document, profileHoldGeneration: generation,
-      signal: new AbortController().signal, assertAuthorized() {}, assertWritable() {} }),
+      signal: new AbortController().signal,
+      assertAuthorized() { if (!authorized) throw Error('authorization revoked'); }, assertWritable() {} }),
     handoff: { store, folders, key: id => id },
     reuse: { find: unavailable, requireAvailable: unavailable, withLock: unavailable, notify: unavailable,
       saved: { reuse: unavailable, disconnect: unavailable },
@@ -42,7 +43,18 @@ test('binds handoff receipts to the original document and checks hold again at q
   generation++;
   await assert.rejects(deletion, /authority changed/);
   assert.equal((await store.list('art')).length, 1);
+  const rm = fs.rm;
+  let afterCommit = () => { generation++; };
+  t.mock.method(fs, 'rm', (target: Parameters<typeof rm>[0], options: Parameters<typeof rm>[1]) => {
+    if (typeof target === 'string' && path.basename(target).startsWith('del-')) afterCommit();
+    return rm(target, options);
+  });
   assert.deepEqual(await operations['ghosts:handoff-delete']('art', file.ref), { existed: true });
+  assert.equal(generation, 3);
+  assert.equal((await store.list('art')).length, 0);
+  const [other] = await store.import('art', [{ name: 'b.txt', bytes: Buffer.from('b') }], () => {});
+  afterCommit = () => { authorized = false; };
+  await assert.rejects(operations['ghosts:handoff-delete']('art', other.ref), /authorization revoked/);
   assert.equal((await store.list('art')).length, 0);
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     const delay = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] };

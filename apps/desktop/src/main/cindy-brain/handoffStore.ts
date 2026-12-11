@@ -1,6 +1,6 @@
 import type { HandoffAccess } from './ghostHandoffCommandsCore.js';
 import fs from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -133,22 +133,28 @@ export class GhostHandoffStore {
   }
 
   private async remove(dir: string, id: string, assertWritable?: () => void): Promise<boolean> {
-    const doomed = path.join(dir, TMP, `del-${randomUUID()}`);
+    const entry = path.join(dir, id);
+    const staging = path.join(dir, TMP);
+    const doomed = path.join(staging, `del-${randomUUID()}`);
     try {
-      assertWritable?.();
-      if (assertWritable && !await fs.lstat(path.join(dir, id), { bigint: true }).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return undefined;
-      })) return false;
-      assertWritable?.();
-      await fs.mkdir(path.join(dir, TMP), { recursive: true, mode: 0o700 });
-      assertWritable?.();
-      await fs.rename(path.join(dir, id), doomed);
+      if (assertWritable) {
+        assertWritable();
+        if (!await fs.lstat(entry, { bigint: true }).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+          return undefined;
+        })) return false;
+        assertWritable();
+        mkdirSync(staging, { recursive: true, mode: 0o700 });
+        assertWritable();
+        renameSync(entry, doomed);
+      } else {
+        await fs.mkdir(staging, { recursive: true, mode: 0o700 });
+        await fs.rename(entry, doomed);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
     }
-    assertWritable?.();
     await fs.rm(doomed, { recursive: true, force: true }).catch(() => {});
     return true;
   }
