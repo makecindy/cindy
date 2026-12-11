@@ -40,7 +40,10 @@ async function fixture(t: TestContext) {
   const retired: string[] = [];
   const make = () => createHostLocalMode({
     profile, admission: () => lease, snapshot: () => active, boundary,
-    async beginHostOwnerHandoff() { assert.equal(frozen, false); frozen = true; return () => { frozen = false; }; },
+    async beginHostOwnerHandoff() {
+      if (fault === 'handoff') throw Error('handoff unavailable');
+      assert.equal(frozen, false); frozen = true; return () => { frozen = false; };
+    },
     async drain(check) { await drain(); check(); },
     async closeRuntime(check) {
       check();
@@ -185,6 +188,25 @@ test('retains ambiguous intent and withholds write admission until the original 
   assert.deepEqual(f.prepared, []);
   fs.writeFileSync(f.session, previous);
   assert.equal((await recovered.recover()).mode, 'local');
+});
+
+test('a recovery that fails before reading the journal keeps account and local switches closed until recovery settles', async t => {
+  const f = await fixture(t);
+  f.setFault('pending');
+  await assert.rejects(f.core.exitLocal(noop), /crash/);
+  const recovered = f.restart();
+  f.setFault('handoff');
+  await assert.rejects(recovered.recover(), /handoff unavailable/);
+  assert.equal(f.frozen(), false);
+  await assert.rejects(f.login('B'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(recovered.enterLocal(noop), { code: 'PRECONDITION_FAILED' });
+  assert.ok(fs.existsSync(f.intent));
+  assert.deepEqual(f.prepared, []);
+  f.setFault('');
+  assert.equal((await recovered.recover()).mode, 'local');
+  assert.equal(f.frozen(), false);
+  assert.equal(fs.existsSync(f.intent), false);
+  assert.equal((await f.login('B')).errors.length, 0);
 });
 
 test('rejects redirected metadata, local DB and a changed physical profile at drain', async t => {

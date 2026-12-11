@@ -32,10 +32,10 @@ function validOwner(value: unknown): value is Owner {
   return value.mode === 'cloud' && typeof value.owner === 'string' && /^[^/\\:\x00-\x1f]{1,256}$/.test(value.owner) && !!value.owner.trim() && value.owner !== local.owner;
 }
 
-function openProfile(directory: string, lease: Lease) {
+function openProfile(directory: string, lease: Lease, writable = false) {
   lease.assertCurrent();
   if (fs.realpathSync.native(directory) !== lease.profile) unavailable();
-  const pin = openMaintenanceDirectory(directory);
+  const pin = openMaintenanceDirectory(directory, writable ? { createTail: 0 } : {});
   function check() {
     lease.assertCurrent();
     const logical = fs.lstatSync(directory, { bigint: true });
@@ -157,25 +157,29 @@ function journal(disk: Disk) {
 
 export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
   let held: (() => void) | undefined;
+  let recoveryPending = false;
   async function perform(action: 'enter' | 'exit' | 'recover', document: Guard) {
     const source = { ...ports.snapshot() };
     const lease = ports.admission();
     return serializeLocalTransition(ports.boundary, async () => {
-      if (action === 'recover') {
-        setOwnerRecoveryRequired(ports.boundary, true);
-        held ??= await ports.beginHostOwnerHandoff();
-      }
-      const disk = openProfile(ports.profile, lease);
-      const check = () => { disk.check(); document(); };
-      const original = () => {
-        check();
-        const now = ports.snapshot();
-        if (action === 'recover') return;
-        if (!validOwner(source) || source.mode !== now.mode || source.owner !== now.owner ||
-            source.generation !== now.generation || source.dbEpoch !== now.dbEpoch) unavailable();
-      };
-      let retain = !!held;
+      let retain = recoveryPending || !!held;
+      let opened: Disk | undefined;
       try {
+        if (recoveryPending && action !== 'recover') unavailable();
+        if (action === 'recover') {
+          retain = true;
+          setOwnerRecoveryRequired(ports.boundary, true);
+          held ??= await ports.beginHostOwnerHandoff();
+        }
+        const disk = opened = openProfile(ports.profile, lease, true);
+        const check = () => { disk.check(); document(); };
+        const original = () => {
+          check();
+          const now = ports.snapshot();
+          if (action === 'recover') return;
+          if (!validOwner(source) || source.mode !== now.mode || source.owner !== now.owner ||
+              source.generation !== now.generation || source.dbEpoch !== now.dbEpoch) unavailable();
+        };
         original();
         const intent = journal(disk);
         if (intent) {
@@ -243,7 +247,8 @@ export function createHostLocalMode<T>(ports: LocalModePorts<T>) {
         retain = false;
         return ports.state();
       } finally {
-        disk.close();
+        opened?.close();
+        recoveryPending = retain;
         setOwnerRecoveryRequired(ports.boundary, retain);
         if (!retain && held) { held(); held = undefined; }
       }

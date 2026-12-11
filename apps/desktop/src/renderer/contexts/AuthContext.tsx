@@ -586,14 +586,14 @@ export function AuthProvider({
 
   const exitLocalMode = useCallback(async () => {
     const delegated = window.electronAPI?.hostClientMode === true;
-    const operation = delegated ? ++loginOperationRef.current : loginOperationRef.current;
+    const operation = delegated ? ++loginOperationRef.current : undefined;
     const generation = activeDataOwnerGenerationRef.current;
     const service = authServiceRef.current;
     if (!service || !nativeLocalMode) throw new Error('Native window required');
     const state = await runDataOwnerBoundary(async () => {
       const reply = await service.exitLocalMode();
-      if (service !== authServiceRef.current || operation !== loginOperationRef.current ||
-          (delegated && (reply.mode !== 'signed-out' || reply.dataOwnerId !== null || reply.ownerBoundaryPending ||
+      if (service !== authServiceRef.current ||
+          (delegated && (operation !== loginOperationRef.current || reply.mode !== 'signed-out' || reply.dataOwnerId !== null || reply.ownerBoundaryPending ||
           reply.ownerGeneration <= generation || reply.ownerGeneration < activeDataOwnerGenerationRef.current)))
         throw new Error('Local mode exit was not confirmed');
       return reply;

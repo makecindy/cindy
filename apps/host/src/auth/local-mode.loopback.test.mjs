@@ -74,3 +74,35 @@ test('an unmounted Host returns unsupported and a retired document cannot receiv
     } finally { deliver.resolve(); await new Promise(resolve => server.close(resolve)); }
   }
 });
+
+test('a sign-out that starts and finishes during a local transition withholds its receipt', async t => {
+  const draining = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const committed = [];
+  const server = createHostServer({ token: 'fixture-native', instanceId: 'fixture-host', isStartupSettled: () => true,
+    logout: async () => ({ ok: true }),
+    localMode: {
+      captureDocument: () => ({ assertCurrent: () => {} }),
+      enterLocal: async check => {
+        check();
+        draining.resolve();
+        await resume.promise;
+        check();
+        committed.push('local');
+        return { mode: 'local' };
+      },
+    } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const headers = { authorization: 'Bearer fixture-native', 'x-cindy-host-instance': 'fixture-host' };
+  const transition = fetch(base + '/api/auth/enter-local', { method: 'POST', headers, body: JSON.stringify({ document: 'native-doc' }) });
+  await draining.promise;
+  const logout = await fetch(base + '/api/auth/logout', { method: 'POST', headers, body: '{}' });
+  assert.equal(logout.status, 200);
+  resume.resolve();
+  const receipt = await transition;
+  assert.notEqual(receipt.status, 200);
+  assert.equal('state' in await receipt.json(), false);
+  assert.deepEqual(committed, []);
+});

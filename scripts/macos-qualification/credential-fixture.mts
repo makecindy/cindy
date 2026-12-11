@@ -38,7 +38,7 @@ function loadMainAuth(file: string) {
   const body = declarations(main, ['authClosed', 'authRefreshFlight', 'authRefreshEpoch', 'refreshTimer', 'invalidation',
     'MAX_TIMER_DELAY_MS', 'DUE_ACCESS_TOKEN_RENEWAL_DELAY_MS', 'refreshAuthSession', 'clearAuthRefreshTimer', 'scheduleAuthRefresh',
     'deferAuthRefresh', 'armAuthRefreshTimer', 'performAuthRefresh', 'invalidateHostSession', 'endAuthRefreshes', 'projectAuthState']);
-  const boundary = declarations('../../apps/host/src/agent/owner-boundary.ts', ['runOwnerBoundary']);
+  const boundary = declarations('../../apps/host/src/agent/owner-boundary.ts', ['recoveryRequired', 'activeOwnerBoundaries', 'localTransitions', 'runOwnerBoundary']);
   const observe = `const originalInvalidate = invalidateHostSession;
     invalidateHostSession = reason => { reasons.push(reason); return originalInvalidate(reason); };`;
   const fixture = readFileSync(file, 'utf8');
