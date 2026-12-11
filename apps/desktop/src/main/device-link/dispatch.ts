@@ -2825,7 +2825,7 @@ function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerSt
       if (isCatalogPeerAllowed(dst, settings) && subscriptions.controllerHasTopic(dst, `session:${event.sessionId}`)
           && subscriptions.controllerSupports(dst, PLUGIN_PUBLISH_CONFIRM_CAPABILITY)
           && captureInboundController(dst)() && canUsePeerDataPath(activeClient, dst)) {
-        try { activeClient.sendPush(dst, channel, event, ownerStamp); } catch { }
+        sendPushBestEffortAuthorized(dst, channel, event, ownerStamp);
       }
     }
     return;

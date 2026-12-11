@@ -1,7 +1,7 @@
 import type { MobilePluginPublishRequest } from '@cindy/device-link';
 import type { ScrollViewInstance } from 'react-native';
 import { IssueConfirmCard, type MobileIssueConfirmRequest } from './IssueConfirmCard';
-import { clearIssueConfirmDraft } from './interactionDraftStore';
+import { clearIssueConfirmDraft, clearPluginPublishDraft } from './interactionDraftStore';
 import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   askAnswerError,
@@ -760,6 +760,7 @@ function InteractionItem({
       if (kind === 'ask_user_question') clearAskUserDraft(currentRequestId);
       if (kind === 'plan_review') clearPlanReviewDraft(currentRequestId);
       if (kind === 'issue_confirm') clearIssueConfirmDraft(currentRequestId);
+      if (kind === 'plugin_publish_confirm') clearPluginPublishDraft(currentRequestId);
       if (optimisticDismiss) {
         remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, currentRequestId, { kind: 'confirmed' });
       } else if (options.resolvedRevision !== undefined) {
@@ -860,7 +861,7 @@ function InteractionItem({
     );
   }
   if (kind === 'plugin_publish_confirm' && deviceId && !isScopedPeer(deviceId)) {
-    return <Suspense fallback={<ActivityIndicator />}><PluginPublishConfirmCard key={requestId} request={item.request as unknown as MobilePluginPublishRequest}
+    return <Suspense fallback={<ActivityIndicator />}><PluginPublishConfirmCard key={requestId} sessionId={sessionId} request={item.request as unknown as MobilePluginPublishRequest}
       busy={busy} onDecision={decision => void submitDecision({ ...decision, sessionId }, { optimisticDismiss: false })} /></Suspense>;
   }
   if (kind === 'phone_diagnostics' && deviceId && !isScopedPeer(deviceId)) {

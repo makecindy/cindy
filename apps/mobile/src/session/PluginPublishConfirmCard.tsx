@@ -1,19 +1,19 @@
 import { useEffect, useState } from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import type { MobilePluginPublishRequest, PublisherMember, PublisherVisibilityAudience } from '@cindy/device-link';
+import type { MobilePluginPublishRequest, PublisherMember } from '@cindy/device-link';
 import { VISIBILITY_AUDIENCE_MAX_ITEMS, VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH } from '@cindy/plugin-protocol';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { useAuth } from '@/auth/AuthContext';
 import { AUTH_API_BASE_URL } from '@/config/env';
+import { readPluginPublishDraft, savePluginPublishDraft, type PluginPublishDraft } from './interactionDraftStore';
 import { SheetModal } from './SheetModal';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { fontWeight, radius, spacing, textStyles, useTheme } from '@/theme';
 
 type Department = { id: string; name: string; parentId: string | null };
 type Group = 'departmentIds' | 'membershipIds' | 'emails' | 'roles';
-type Selection = Extract<PublisherVisibilityAudience, { type: 'matchAny' }>;
 
 function memberName(member: PublisherMember) {
   const name = member.displayName || member.email || member.membershipId;
@@ -21,7 +21,8 @@ function memberName(member: PublisherMember) {
   return detail && detail !== name ? `${name} · ${detail}` : name;
 }
 
-export function PluginPublishConfirmCard({ request, busy, onDecision }: {
+export function PluginPublishConfirmCard({ sessionId, request, busy, onDecision }: {
+  sessionId: string;
   request: MobilePluginPublishRequest;
   busy: boolean;
   onDecision(decision: Record<string, unknown>): void;
@@ -35,10 +36,16 @@ export function PluginPublishConfirmCard({ request, busy, onDecision }: {
   const [open, setOpen] = useState(true);
   const copy = 'interaction.pluginPublish';
   const initial = audience.kind === 'editable' ? audience.initial : undefined;
-  const [specified, setSpecified] = useState(initial?.type === 'matchAny');
-  const [selection, setSelection] = useState<Selection>(initial?.type === 'matchAny' ? initial : { type: 'matchAny' });
-  const [names, setNames] = useState(() => new Map(audience.kind === 'editable'
-    ? audience.members.map(member => [member.membershipId, memberName(member)]) : []));
+  const [draft, setDraft] = useState<PluginPublishDraft>(() => readPluginPublishDraft(sessionId, request.requestId) ?? {
+    specified: initial?.type === 'matchAny',
+    selection: initial?.type === 'matchAny' ? initial : { type: 'matchAny' },
+    memberNames: new Map(audience.kind === 'editable' ? audience.members.map(member => [member.membershipId, memberName(member)]) : []),
+  });
+  const { specified, selection, memberNames } = draft;
+  const updateDraft = (next: PluginPublishDraft) => {
+    savePluginPublishDraft(sessionId, request.requestId, next);
+    setDraft(next);
+  };
   const [departments, setDepartments] = useState<Department[]>([]);
   const [matches, setMatches] = useState<PublisherMember[]>([]);
   const [query, setQuery] = useState('');
@@ -73,10 +80,14 @@ export function PluginPublishConfirmCard({ request, busy, onDecision }: {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [specified, search, apiFetch, retry]);
 
-  const toggle = (group: Group, id: string) => setSelection(current => {
-    const ids = current[group] ?? [];
-    return { ...current, [group]: ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id] };
-  });
+  const toggle = (group: Group, id: string, name?: string) => {
+    const ids = selection[group] ?? [];
+    updateDraft({
+      ...draft,
+      selection: { ...selection, [group]: ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id] },
+      memberNames: name ? new Map(memberNames).set(id, name) : memberNames,
+    });
+  };
   const groups: Group[] = ['departmentIds', 'membershipIds', 'emails', 'roles'];
   const selectedCount = groups.reduce((n, group) => n + (selection[group]?.length ?? 0), 0);
   const overLimit = groups.some(group => (selection[group]?.length ?? 0) > VISIBILITY_AUDIENCE_MAX_ITEMS);
@@ -95,7 +106,8 @@ export function PluginPublishConfirmCard({ request, busy, onDecision }: {
   const title = t(copy + '.confirmTitle', { name: facts.name });
   return <>
     {action(title, () => setOpen(true))}
-    <SheetModal visible={open} keyboardAvoiding onRequestClose={() => setOpen(false)} onBackdropPress={() => setOpen(false)}>
+    <SheetModal visible={open} keyboardAvoiding keyboardAvoidingBehavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      onRequestClose={() => setOpen(false)} onBackdropPress={() => setOpen(false)}>
       <View style={{ gap: spacing.sm, maxHeight: '90%', padding: spacing.lg, paddingBottom: Math.max(insets.bottom, spacing.lg),
         borderTopLeftRadius: radius.container, borderTopRightRadius: radius.container, backgroundColor: colors.surfaceElevated }}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: spacing.sm }}>
@@ -105,13 +117,13 @@ export function PluginPublishConfirmCard({ request, busy, onDecision }: {
           {audience.kind === 'denied' && <Text style={body}>{t(copy + '.denied.' + audience.reason)}</Text>}
           {audience.kind === 'blocked' && <Text style={body}>{t(copy + (audience.reason === 'locked' ? '.blockedLocked' : '.blockedLegacyRoles'))}</Text>}
           {audience.kind === 'editable' && <>
-            {action(t(copy + '.all'), () => setSpecified(false), !specified)}
-            {action(t(copy + '.specified'), () => setSpecified(true), specified)}
+            {action(t(copy + '.all'), () => updateDraft({ ...draft, specified: false }), !specified)}
+            {action(t(copy + '.specified'), () => updateDraft({ ...draft, specified: true }), specified)}
             {specified && <View style={{ gap: spacing.xs }}>
               {audience.unresolved.map(item => <Text style={body} key={item.kind + item.text}>{item.text} · {t(copy + '.' + (item.reason === 'ambiguous' ? 'ambiguous' : 'notFound'))}</Text>)}
               <Text style={body}>{t(copy + '.selected', { count: selectedCount })}</Text>
               {groups.flatMap(group => (selection[group] ?? []).map(id => {
-                const name = group === 'departmentIds' ? departmentName(id) : group === 'membershipIds' ? names.get(id) || id :
+                const name = group === 'departmentIds' ? departmentName(id) : group === 'membershipIds' ? memberNames.get(id) || id :
                   group === 'roles' ? t(copy + '.roleLabels.' + id) : id;
                 return action(t(copy + '.remove', { name }), () => toggle(group, id), true, group + id);
               }))}
@@ -124,10 +136,7 @@ export function PluginPublishConfirmCard({ request, busy, onDecision }: {
                 {action(t(copy + '.retry'), () => setRetry(value => value + 1))}
               </>}
               {matches.length > 0 && <Text style={body}>{t(copy + '.members')}</Text>}
-              {matches.map(member => action(memberName(member), () => {
-                setNames(current => new Map(current).set(member.membershipId, memberName(member)));
-                toggle('membershipIds', member.membershipId);
-              }, selection.membershipIds?.includes(member.membershipId), 'member:' + member.membershipId))}
+              {matches.map(member => action(memberName(member), () => toggle('membershipIds', member.membershipId, memberName(member)), selection.membershipIds?.includes(member.membershipId), 'member:' + member.membershipId))}
               {email.length <= VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && action(t(copy + '.addEmail', { email }),
                 () => toggle('emails', email), selection.emails?.includes(email))}
               {filtered.length > 0 && <Text style={body}>{t(copy + '.departments')}</Text>}

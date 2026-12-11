@@ -847,6 +847,28 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     }
   });
 
+  it.each(['maker:interaction-request', 'maker:interaction-dismissed'])('repairs the publish confirmation after %s hits backpressure', async channel => {
+    const client = mkClient();
+    __testing.setActiveClient(client as never);
+    const stamp = { dataOwnerId: 'publish-owner', ownerGeneration: 4 };
+    const capabilities = [PLUGIN_PUBLISH_CONFIRM_CAPABILITY, CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1];
+    projectOwner.current = stamp;
+    try {
+      __testing.handleLinkOpen(client as never, 'phone', 'open', { ...backgroundOpen, capabilities });
+      subscriptions.subscribe('phone', ['session:task'], 'Phone', capabilities);
+      client.sendPush.mockImplementationOnce(() => { throw backpressure(); });
+      const event = channel === 'maker:interaction-request'
+        ? { request: { kind: 'plugin_publish_confirm', requestId: 'publish' } }
+        : { requestId: 'publish', reason: 'resolved' };
+      tapWindowBroadcast(channel, { ...event, sessionId: 'task', publisherConfirmation: true }, stamp);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(client.sendPush.mock.calls).toContainEqual(['phone', SESSION_SYNC_CHANNEL,
+        expect.objectContaining({ sessionId: 'task', resyncRequired: true }), stamp]);
+    } finally {
+      projectOwner.current = undefined;
+    }
+  });
+
   it('sends diagnostic cards only to the capable live target without offline replay', () => {
     const status = vi.fn(() => 'online');
     const client = mkClient({ getStatus: status });

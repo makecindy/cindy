@@ -58,7 +58,7 @@ import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { EMPTY_INPUT_PROJECTION, normalizeInputProjection } from '@/session/inputProjection';
 import { sortPendingInteractions } from '@/session/interactionModel';
-import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts } from '@/session/interactionDraftStore';
+import { clearAskUserDraft, clearIssueConfirmDraft, clearAllInteractionDrafts, clearPluginPublishDraft, prunePluginPublishDrafts } from '@/session/interactionDraftStore';
 import { applySessionModelPrefPush } from '@/session/sessionModelMirror';
 import { applyNewSessionHostModelGroupPush } from '@/session/newSessionHostDefaultsCache';
 import {
@@ -1324,6 +1324,7 @@ function sessionStateReadAllowed(sessionId: string, deviceId: string | undefined
 function clearSourcedSessionState(sessionId: string, sources: Map<string, string>): void {
   sources.delete(sessionId);
   if (sources === sessionInteractionSources) {
+    prunePluginPublishDrafts(sessionId);
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
   } else {
@@ -1409,6 +1410,7 @@ function invalidateSessionMessageWindowState(
 }
 
 function removeSessionRuntimeState(sessionId: string): void {
+  prunePluginPublishDrafts(sessionId);
   sessionRuntimeSources.delete(sessionId);
   sessionInteractionSources.delete(sessionId);
   protectedQuestions.delete(sessionId);
@@ -3534,6 +3536,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
 }
 
 function cleanupRemovedSession(deviceId: string, sessionId: string): void {
+  prunePluginPublishDrafts(sessionId);
   protectedQuestions.delete(sessionId);
   visibleInteractionCache.delete(sessionId);
   void clearHistoryDisk(deviceId, sessionId);
@@ -4682,6 +4685,7 @@ export const remoteSessionStore = {
     const presentIds = new Set(list
       .map((item) => item.request.requestId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0));
+    prunePluginPublishDrafts(sessionId, presentIds);
     for (const key of [...confirmedInteractionDismissals]) {
       if (!key.startsWith(sessionPrefix)) continue;
       if (!presentIds.has(key.slice(sessionPrefix.length))) confirmedInteractionDismissals.delete(key);
@@ -5340,6 +5344,7 @@ export const remoteSessionStore = {
           clearAskUserDraft(requestId);
         }
         clearIssueConfirmDraft(requestId);
+        clearPluginPublishDraft(requestId);
         this.dismissInteraction(sessionId, requestId);
         if (messageChanged && !pendingItem) emit();
       }
