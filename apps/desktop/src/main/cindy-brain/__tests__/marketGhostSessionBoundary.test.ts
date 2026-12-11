@@ -368,7 +368,7 @@ describe('market Ghost session boundary', () => {
       'runtime.stop(instanceId)',
     );
     const stopAndWaitIndex = helperBody.indexOf(
-      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');",
+      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update', updateReleased);",
     );
     const oauthLockIndex = helperBody.indexOf(
       'withCredentialMutation: sourceChanged ? undefined : run => withActiveOwnerGhostOauthMutationLock(',
@@ -387,7 +387,7 @@ describe('market Ghost session boundary', () => {
     expect(ledgerReadIndex).toBeGreaterThan(ledgerBindIndex);
     expect(ledgerReadIndex).toBeLessThan(runtimeStopIndex);
     expect(detachDecisionIndex).toBeGreaterThan(ledgerReadIndex);
-    expect(stopAndWaitIndex).toBeGreaterThan(runtimeStopIndex);
+    expect(stopAndWaitIndex).toBeLessThan(runtimeStopIndex);
     expect(detachIndex).toBeGreaterThan(stopAndWaitIndex);
     expect(helperBody.indexOf('if (isCurrent?.() === false)')).toBeGreaterThan(-1);
     expect(helperBody.indexOf('if (isCurrent?.() === false)')).toBeLessThan(stopAndWaitIndex);
@@ -413,8 +413,12 @@ describe('market Ghost session boundary', () => {
     expect(markRemovedStart).toBeGreaterThan(-1);
     expect(markRemovedEnd).toBeGreaterThan(markRemovedStart);
     const markRemovedBody = ledgerSource.slice(markRemovedStart, markRemovedEnd);
-    const optOutGuard = markRemovedBody.indexOf('if (userId) {');
-    const optOutWrite = markRemovedBody.indexOf('data.defaultInstallOptOuts[userId]');
+    expect(markRemovedBody).toContain('this.publishRemoval(record, userId)');
+    const publishStart = ledgerSource.indexOf('private publishRemoval(');
+    expect(publishStart).toBeGreaterThan(-1);
+    const publishBody = ledgerSource.slice(publishStart, ledgerSource.indexOf('\n  }\n', publishStart));
+    const optOutGuard = publishBody.indexOf('if (userId) {');
+    const optOutWrite = publishBody.indexOf('data.defaultInstallOptOuts[userId]');
     expect(optOutGuard).toBeGreaterThan(-1);
     expect(optOutWrite).toBeGreaterThan(optOutGuard);
     expect(helperBody).toContain('onPackagePlaced: () => {');
@@ -470,9 +474,9 @@ describe('market Ghost session boundary', () => {
     const appStop = body.indexOf('await stopPluginAppInstance(installedGhostStoragePart(installed));');
     expect(finalBusyCheck).toBeGreaterThan(-1);
     expect(finalBusyCheck).toBeLessThan(interruptionCheck);
-    expect(interruptionCheck).toBeLessThan(runtimeStop);
-    expect(runtimeStop).toBeLessThan(nodeStop);
-    expect(nodeStop).toBeLessThan(appStop);
+    expect(interruptionCheck).toBeLessThan(nodeStop);
+    expect(nodeStop).toBeLessThan(runtimeStop);
+    expect(runtimeStop).toBeLessThan(appStop);
     expect(body.slice(finalBusyCheck, nodeStop)).not.toMatch(/await/);
     expect(body).toContain('runtime.resetFuse(installedGhostStoragePart(result.ghost));');
     expect(body).toContain('...(!previousRelId ? { expectedInstalledInstanceId: installedGhostStoragePart(installed) } : {}),');
@@ -487,11 +491,12 @@ describe('market Ghost session boundary', () => {
     expect(body).toContain('const archiveUpdateOption = expected.sourceChanged ? { sourceStateArchiveId: ghostSourceStateArchiveId(installed) } : {};');
     expect(body).toContain('archivedPluginId: archiveUpdateOption.sourceStateArchiveId');
     expect(clearStaleActivity).toBeGreaterThan(confirmNamespace);
-    expect(clearStaleActivity).toBeLessThan(body.indexOf('spawnIfResident(result.ghost)'));
+    expect(clearStaleActivity).toBeLessThan(body.indexOf('resumeAfterUpdate(result.ghost)'));
+    expect(body).toContain('const resumeAfterUpdate = (ghost: InstalledGhost) => { releaseAdmission?.(); spawnIfResident(ghost); };');
     expect(body).not.toContain(
       'pluginStoragePart(createPluginLogicalIdentity(expected.namespace ?? null, expected.ghostId))',
     );
-    const restoreIndex = body.lastIndexOf('spawnIfResident(installed);');
+    const restoreIndex = body.lastIndexOf('resumeAfterUpdate(installed);');
     expect(restoreIndex).toBeGreaterThan(updateIndex);
   });
 
@@ -508,14 +513,14 @@ describe('market Ghost session boundary', () => {
     const helperBody = source.slice(helperStart, helperEnd);
 
     const waitIndex = helperBody.indexOf(
-      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');",
+      "await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update', updateReleased);",
     );
     const oauthLockIndex = helperBody.indexOf(
       'withCredentialMutation: sourceChanged ? undefined : run => withActiveOwnerGhostOauthMutationLock(',
     );
     const updateIndex = helperBody.indexOf('manager.update(cindyFilePath');
     const restoreIndex = helperBody.indexOf(
-      'spawnIfResident(previousGhost);',
+      'resumeAfterUpdate(previousGhost);',
     );
 
     expect(waitIndex).toBeGreaterThan(-1);
@@ -529,14 +534,6 @@ describe('market Ghost session boundary', () => {
     expect(provenanceBody).toContain('installationForPlugin({');
     expect(provenanceBody).toContain('...deliveryNamespaceFields(previousGhost)');
     expect(helperBody.indexOf('= readLocalGhostUpdateSource(')).toBeLessThan(waitIndex);
-    const stopHelperStart = source.indexOf('async function stopGhostNodeRuntimeForUpdate(');
-    const stopHelper = source.slice(stopHelperStart, source.indexOf('\n}\n', stopHelperStart));
-    expect(stopHelper.indexOf('await broker.stopAndWait(instanceId, reason);')).toBeGreaterThan(-1);
-    expect(stopHelper.indexOf('broker.whenProcessesExited(instanceId,'))
-      .toBeGreaterThan(stopHelper.indexOf('} catch (error) {'));
-    expect(stopHelper.indexOf('spawnIfResident(current);'))
-      .toBeGreaterThan(stopHelper.indexOf('broker.whenProcessesExited(instanceId,'));
-    expect(stopHelper).toContain('throw error;');
     expect(helperBody).toContain("throwIpcError('INTERNAL', 'Unable to detach the installed Plugin source');");
   });
 

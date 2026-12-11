@@ -7,7 +7,10 @@ import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
 import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
-import { writeMessageRow } from '../messageWrite.js';
+import type { GoalEdit } from '../../goal-host/goalEditCore.js';
+import { writeGoalEdit } from '../../goal-host/writeGoalEdit.js';
+import { assertTaskAcceptsInput } from '../../task-migration/moveFence.js';
+import { writeMessageRow, type MessageWriteOptions } from '../messageWrite.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 
 import { ipcMain, BrowserWindow } from 'electron';
@@ -1162,7 +1165,12 @@ export async function updateMessageContent(
   clientId: string,
   content: unknown,
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
-  finalSnapshot?: { isCurrent: () => boolean },
+  finalSnapshot?: {
+    isCurrent: () => boolean;
+    assertCommit?: () => void;
+    role?: MessageRole;
+    remoteReadCursor?: Parameters<typeof writeMessageContentRow>[6];
+  },
 ): Promise<Message | null> {
   const ownerScope = captureOwnerBroadcastScope();
   const dbClient = getDbClient();
@@ -1170,13 +1178,14 @@ export async function updateMessageContent(
   const isCurrent = () => isOwnerBroadcastScopeCurrent(ownerScope) && finalSnapshot?.isCurrent() !== false;
   const [original] = finalSnapshot
     ? await db.select().from(messages).where(and(eq(messages.sessionId, sessionId),
-      eq(messages.clientId, clientId), eq(messages.role, 'assistant'), isNull(messages.rewindAt))).limit(1)
+      eq(messages.clientId, clientId), eq(messages.role, finalSnapshot.role ?? 'assistant'), isNull(messages.rewindAt))).limit(1)
     : [];
   if (finalSnapshot && (!original || !isCurrent())) return null;
   invalidateSessionGetFlight(sessionId);
   let updated: Awaited<ReturnType<typeof writeMessageContentRow>>;
   try {
-    updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer);
+    updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer,
+      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor);
   } finally {
     invalidateSessionGetFlight(sessionId);
   }
@@ -1200,13 +1209,29 @@ export async function updateMessageContent(
     }));
     await maybeBroadcastSessionListPreview(sessionId, row, ownerScope, finalSnapshot?.isCurrent);
   }
-  if (original) await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
+  if (original?.role === 'assistant') await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
   else if (row && (row.role === 'user' || row.role === 'assistant')) {
     await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
   } else if (row && row.role === 'tool_result' && isCurrent()) {
     await reconcileUpdatedToolResultCards(row);
   }
   return row ? messageToCamel(row) : null;
+}
+
+export async function commitDesktopGoalEdit(edit: GoalEdit, assertCurrent: () => void, noteCommitted: () => void) {
+  const dbClient = getDbClient();
+  const ownerScope = captureOwnerBroadcastScope();
+  const { result, history } = await writeGoalEdit(dbClient, edit, () => {
+    assertCurrent();
+    if (getDbClient() !== dbClient) throw new Error('Goal database changed');
+    assertTaskAcceptsInput(edit.expected.sessionId);
+  });
+  noteCommitted();
+  if (history) {
+    await finishCreatedMessage(dbClient, history.sessionId, { role: 'user', clientId: edit.clientId },
+      history, ownerScope);
+  }
+  return result;
 }
 
 export async function createMessage(
@@ -1223,6 +1248,9 @@ export async function createMessage(
   opts?: {
     shouldBroadcast?: () => boolean;
     beforePublish?: () => Promise<void>;
+    onPublished?: () => void;
+    publicationGuard?: MessageWriteOptions['publicationGuard'];
+    assertCommit?: () => void;
     deferMediaRefs?: boolean;
     expectedClearBoundaryMs?: number | null;
     requireNoUserMessage?: boolean;
@@ -1240,6 +1268,14 @@ export async function createMessage(
   }
   const { row, created } = writeResult;
   if (!created) return messageToCamel(row);
+  return finishCreatedMessage(dbClient, sessionId, body, row, ownerScope, opts);
+}
+
+async function finishCreatedMessage(
+  dbClient: ReturnType<typeof getDbClient>, sessionId: string,
+  body: { role: MessageRole; clientId: string }, row: Awaited<ReturnType<typeof writeMessageRow>>['row'],
+  ownerScope: ReturnType<typeof captureOwnerBroadcastScope>, opts?: Parameters<typeof createMessage>[2],
+): Promise<Message> {
   const [restoredRow] = await restoreTaskImageRows(dbClient, [row]);
   const msg = messageToCamel(restoredRow);
   const commitMediaRefs = async (): Promise<void> => {

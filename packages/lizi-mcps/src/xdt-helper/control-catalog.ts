@@ -33,8 +33,10 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
+    '给另一个任务插话', '给已有任务插话', '向任务插话', '给任务插嘴',
     '任务发消息', '会话发消息', '跨任务发送', '跨会话发送',
     '给伙伴发消息', 'send to session', 'message another task', 'send a message to another task', 'send a message to another session',
+    'steer another task', 'steer a task',
   ],
   'native.list_dispatched_tasks': [
     '派出的任务', '派出去的任务', '我派出的任务', '派出任务一览', '新建的任务怎么样了', '派出去的任务怎么样了',

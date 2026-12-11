@@ -3279,6 +3279,8 @@ describe('AcpAgent (the acp engine)', () => {
     const [note, message, more] = agent.prompts[0]!.params.prompt as Array<{ text: string }>;
     expect(note!.text).toContain('/shadow/p');
     expect(note!.text).toContain('cindy_exec');
+    expect(note!.text).toContain('grep -r');
+    expect(note!.text).toContain('search stderr');
     expect(note!.text).toContain('You are a Worker.');
     expect(message).toEqual({ type: 'text', text: 'hi' });
     expect(more).toBeUndefined();
@@ -4182,6 +4184,30 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
       _xdt_actions: actions,
+    });
+  });
+
+  it('settles an image a plugin engine reports as one finished tool call with the image as process media', () => {
+    const generated = { kind: 'image' as const, data: 'Z2VuZXJhdGVkLWltYWdl', mimeType: 'image/jpeg' };
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-generated-image' });
+    const events = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'agy-generated-image-0123456789abcdef0123456789abcdef',
+      title: 'generate_image',
+      kind: 'other',
+      status: 'completed',
+      rawInput: { ImageName: 'red_apple' },
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Generated image: red_apple_1796793432001.jpg' } },
+        { type: 'content', content: { type: 'image', data: generated.data, mimeType: generated.mimeType } },
+      ],
+    });
+    expect(events.find((e) => e.type === 'tool_use')?.data).toMatchObject({ toolName: 'generate_image', input: { ImageName: 'red_apple' } });
+    expect(events.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'agy-generated-image-0123456789abcdef0123456789abcdef',
+      fullText: 'Generated image: red_apple_1796793432001.jpg',
+      isError: false,
+      processMedia: [generated],
     });
   });
 
@@ -7794,5 +7820,67 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
       ['ephemeral:e1', false],
       ['ephemeral:e1', false],
     ]);
+  });
+
+  it('does not publish host-routed session capabilities into the standalone harness model cache', async () => {
+    const capabilitiesSeen: Array<[string, readonly string[]]> = [];
+    const makeEngine = (agent: FakeAgent) => new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (harnessKey, capabilities) => {
+        capabilitiesSeen.push([harnessKey, capabilities.availableModels.map((model) => model.id)]);
+      },
+      endpoints: { connect: async () => agent.transport },
+    });
+
+    const hostAgent = createFakeAgent({
+      configOptions: [{
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-custom',
+        options: [{ value: 'gemini-custom', name: 'gemini-custom' }],
+      }],
+    });
+    const hostSession = await makeEngine(hostAgent).startSession({
+      workingDir: '/repo',
+      model: 'gemini-custom',
+      providerId: 'acp-plugin:agy:agy@google-gemini-api',
+    });
+    hostAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: [{
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-custom',
+        options: [{ value: 'gemini-custom', name: 'gemini-custom' }],
+      }],
+    });
+    await hostSession.close();
+    expect(capabilitiesSeen).toEqual([]);
+
+    const standaloneAgent = createFakeAgent({
+      configOptions: [{
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: 'gemini-4-neon',
+        options: [{ value: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      }],
+    });
+    const standaloneSession = await makeEngine(standaloneAgent).startSession({
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:agy:agy',
+    });
+    await standaloneSession.close();
+    expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
   });
 });

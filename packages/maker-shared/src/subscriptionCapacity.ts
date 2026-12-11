@@ -16,7 +16,10 @@ export interface SubscriptionCapacitySample {
   observedAtMs: number;
 }
 
+export type CodexCapacitySource = 'codex-app-server' | 'openai-web';
+
 export interface SubscriptionCapacityActiveWindow {
+  quotaSource?: CodexCapacitySource;
   resetsAtMs: number | null;
   windowMinutes: number;
   baselineUsedPercent: number;
@@ -45,7 +48,14 @@ export interface SubscriptionCapacityPoolRecord {
   updatedAtMs: number;
 }
 
+export interface GoogleCapacityPlan {
+  fingerprint: string;
+  changedAtMs: number;
+}
+
 export interface SubscriptionCapacityFile {
+  googlePlans?: Record<string, GoogleCapacityPlan>;
+  codexAccountFingerprints?: Record<string, string>;
   version: 1;
   pools: Record<string, SubscriptionCapacityPoolRecord>;
 }
@@ -83,6 +93,7 @@ export interface RecordCapacityTurnInput {
 }
 
 export interface ObserveCapacityQuotaInput {
+  quotaSource?: CodexCapacitySource;
   accountScopeKey: string;
   poolKey: string;
   poolLabel?: string;
@@ -382,11 +393,20 @@ export function observeCapacityQuota(
     record !== undefined &&
     record.windowMinutes > 0 &&
     Math.max(record.windowMinutes, windowMinutes) / Math.min(record.windowMinutes, windowMinutes) > 2;
+  const prior = record?.active;
+  const sourceChanged = !!input.quotaSource && !!prior?.quotaSource && input.quotaSource !== prior.quotaSource;
+  if (record && prior && sourceChanged && !windowLengthChanged) {
+    const previousEnd = prior.resetsAtMs ?? prior.baselineAtMs + prior.windowMinutes * MINUTE_MS;
+    const distinctReset = prior.resetsAtMs !== null && resetsAtMs !== null
+      && Math.abs(resetsAtMs - prior.resetsAtMs) > CAPACITY_RESET_TOLERANCE_MS;
+    if (atMs < previousEnd && !distinctReset) return { sampleEmitted: false, record };
+  }
   const existingSamples = windowLengthChanged ? [] : pruneSamples(record?.samples ?? [], atMs, percentPrecision);
 
   const freshActive = (): SubscriptionCapacityActiveWindow => ({
     resetsAtMs,
     windowMinutes,
+    ...(input.quotaSource && { quotaSource: input.quotaSource }),
     baselineUsedPercent: usedPercent,
     baselineAtMs: atMs,
     lastUsedPercent: usedPercent,
@@ -400,7 +420,7 @@ export function observeCapacityQuota(
     lastTurnAtMs: null,
   });
 
-  if (!record || !record.active || windowLengthChanged) {
+  if (!record || !record.active || windowLengthChanged || sourceChanged || (input.quotaSource && !record.active.quotaSource)) {
     return {
       sampleEmitted: false,
       record: {
@@ -439,6 +459,7 @@ export function observeCapacityQuota(
   let nextSamples = existingSamples;
   let nextActive: SubscriptionCapacityActiveWindow = {
     ...active,
+    ...(input.quotaSource && { quotaSource: input.quotaSource }),
     resetsAtMs: nextResetsAtMs,
     windowMinutes,
     lastUsedPercent: Math.max(active.lastUsedPercent, usedPercent),
@@ -721,6 +742,7 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
         Number.isFinite(a.baselineAtMs)
       ) {
         active = {
+          ...(a.quotaSource === 'openai-web' || a.quotaSource === 'codex-app-server' ? { quotaSource: a.quotaSource } : {}),
           resetsAtMs:
             typeof a.resetsAtMs === 'number' && Number.isFinite(a.resetsAtMs) && a.resetsAtMs > 0
               ? a.resetsAtMs
@@ -828,7 +850,25 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
       updatedAtMs,
     };
   }
-  return { version: 1, pools };
+  const bindings = obj.codexAccountFingerprints;
+  const fingerprints = Object.fromEntries(Object.entries(bindings && typeof bindings === 'object' ? bindings : {})
+    .filter(([key, value]) => key.startsWith('openai:') && typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)));
+  const googlePlans: Record<string, GoogleCapacityPlan> = {};
+  if (obj.googlePlans && typeof obj.googlePlans === 'object' && !Array.isArray(obj.googlePlans)) {
+    for (const [key, value] of Object.entries(obj.googlePlans)) {
+      if (!key.startsWith('plugin:') || !value || typeof value !== 'object') continue;
+      const { fingerprint, changedAtMs } = value as Record<string, unknown>;
+      if (typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint)
+        && typeof changedAtMs === 'number' && Number.isSafeInteger(changedAtMs) && changedAtMs >= 0) {
+        googlePlans[key] = { fingerprint, changedAtMs };
+      }
+    }
+  }
+  return {
+    version: 1, pools,
+    ...(Object.keys(fingerprints).length > 0 && { codexAccountFingerprints: fingerprints }),
+    ...(Object.keys(googlePlans).length > 0 && { googlePlans }),
+  };
 }
 
 export interface NormalizedCapacityPlanTier {

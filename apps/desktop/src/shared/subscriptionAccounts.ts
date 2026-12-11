@@ -139,6 +139,7 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   running: number;
   usage?: SubscriptionAccountUsage;
   usageUpdatedAt?: number;
+  usageRefreshTimedOut?: true;
   capacity?: SubscriptionCapacityEstimate[];
   coolingScopes?: Record<string, number>;
 }

@@ -1,8 +1,7 @@
-import { defaultWireProtocol } from './user-provider.js';
+import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
 import type { ModelRegistry } from './modelAccessBean.js';
 import { isModelSelectableForNewRoute } from './classification.js';
 import { findBaseModel } from './modelMetadataLayers.js';
-import { providerWireProtocolForApi } from './providerInterfaceRoutes.js';
 import type { AgentKind, CatalogModel, Provider, ProviderWireProtocol } from './types.js';
 
 export interface SelectionAliasEvidence {

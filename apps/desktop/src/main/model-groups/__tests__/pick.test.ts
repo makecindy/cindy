@@ -23,6 +23,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupTraceQuota,
 } from '../../../shared/modelGroups.js';
+import { buildModelGroupRouteNote, modelGroupWhyText } from '../../../shared/modelGroupRouteNoteText.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
@@ -821,6 +822,19 @@ describe('createModelGroupResolver with sources on other computers', () => {
     expect(await onlyRemote.resolver.resolve({ selection }, { readOnlyLocal: true })).not.toMatchObject({ outcome: 'routed' });
   });
 
+  it('skips a hidden local model for a restricted preview without changing ordinary group selection', async () => {
+    const saved = { agentKind: 'codex', providerId: 'a', model: 'gpt' } as const;
+    const fallback = { ...saved, providerId: 'b' };
+    const { deps, resolver } = make(groups('order', [REMOTE, saved, fallback]));
+    const request = { selection, dryRun: true };
+    expect(await resolver.resolve(request, { readOnlyLocal: true })).toMatchObject({ outcome: 'routed', route: saved });
+    const restricted = await resolver.resolve(request, { readOnlyLocal: true, acceptLocalModel: view => view.id === 'b' });
+    expect(restricted).toMatchObject({ outcome: 'routed', route: fallback });
+    expect(restricted).not.toHaveProperty('decisionId');
+    expect(deps.remoteViews).not.toHaveBeenCalled();
+    expect(await resolver.resolve(request, { readOnlyLocal: true, acceptLocalModel: () => false })).toMatchObject({ outcome: 'unavailable' });
+  });
+
   it('uses only remote-callable connections when another computer runs the agent here', async () => {
     const local = { agentKind: 'codex', providerId: 'b', model: 'gpt' } as const;
     const { resolver } = make(groups('order', [local, { agentKind: 'codex', providerId: 'a', model: 'gpt' }]),
@@ -1388,5 +1402,163 @@ describe('flattened multi-account plugin engine candidates', () => {
       'OpenAI · dashhuang@gmail.com',
       '工作池 · work@example.test',
     ]);
+  });
+});
+
+describe('subscription accounts that can go on with credits', () => {
+  const acct = (accountId: string): ModelGroupRoute['candidates'][number] =>
+    ({ agentKind: 'codex', providerId: 'openai', accountId, model: 'gpt' });
+  const api = { agentKind: 'codex', providerId: 'api', model: 'gpt' } as const;
+  const creditRoute = (
+    strategy: ModelGroupRoute['strategy'],
+    candidates: ModelGroupRoute['candidates'] = [acct('spent'), acct('plain'), acct('fresh'), api],
+    extra: Partial<ModelGroupRoute> = {},
+  ): ModelGroupRoute => ({ id: 'rc', name: 'OpenAI', strategy, candidates, ...extra });
+  const spent = (resetInHours: number, available = true): ModelGroupCandidateFacts =>
+    ({ ...fact([week(100, resetInHours)], available), credits: true });
+  const payg = (available = true): ModelGroupCandidateFacts => ({ ...fact(null, available), payAsYouGo: true });
+
+  it('uses sources with quota and pay-as-you-go keys first, then credits, and only then the one that recovers first', () => {
+    const order = creditRoute('order');
+    const pick = (facts: ModelGroupCandidateFacts[]) => pickModelGroupCandidate(order, facts, { now: NOW });
+
+    expect(pick([spent(50), fact([week(100, 3)]), fact([week(20, 30)]), payg()]).index).toBe(2);
+    expect(pick([spent(50), fact([week(100, 3)]), fact(null, false), payg()]).index).toBe(3);
+
+    const credits = pick([spent(50), fact([week(100, 3)]), fact(null, false), payg(false)]);
+    expect(credits.index).toBe(0);
+    expect(credits.trace[0]).toMatchObject({ state: 'picked', why: 'creditsFallback', limitedUntilMs: NOW + 50 * HOUR });
+    expect(credits.trace[1]).toMatchObject({ state: 'skipped', why: 'limited' });
+
+    const soonest = pick([fact([week(100, 50)]), fact([week(100, 3)]), fact(null, false), payg(false)]);
+    expect(soonest.index).toBe(1);
+    expect(soonest.trace[1]).toMatchObject({ state: 'picked', why: 'soonest' });
+  });
+
+  it('keeps a pay-as-you-go key set as fallback ahead of credits', () => {
+    const route = creditRoute('expiring', [acct('spent'), { ...api, tier: 'fallback' }]);
+    const picked = pickModelGroupCandidate(route, [spent(50), payg()], { now: NOW });
+    expect(picked.index).toBe(1);
+    expect(picked.trace[1]).toMatchObject({ state: 'picked', why: 'paygFallback' });
+    expect(picked.trace[0]).toMatchObject({ state: 'skipped', why: 'limited' });
+  });
+
+  it('picks among several credit accounts by the route\'s own rule', () => {
+    const two = [acct('spent'), acct('spent2'), api];
+    const facts = [spent(50), spent(10), payg(false)];
+    const rotate = creditRoute('rotate', two);
+    const after = (accountId: string) => pickModelGroupCandidate(rotate, facts, {
+      now: NOW, lastPickedKey: modelGroupCandidateKey(acct(accountId)),
+    });
+    expect(after('spent').index).toBe(1);
+    expect(after('spent2').index).toBe(0);
+    expect(after('spent2').trace[0]).toMatchObject({ why: 'creditsFallback' });
+
+    const auto = pickModelGroupCandidate(creditRoute('expiring', two), facts, { now: NOW });
+    expect(auto.index).not.toBeNull();
+    expect(auto.trace[auto.index!]).toMatchObject({ state: 'picked', why: 'creditsFallback' });
+
+    const weighted = creditRoute('weighted', [{ ...acct('spent'), weight: 1 }, { ...acct('spent2'), weight: 3 }, api]);
+    expect(pickModelGroupCandidate(weighted, facts, { now: NOW }).weightStep).toBeDefined();
+  });
+
+  it('picks among credit accounts inside a combined source by that source\'s own rule', () => {
+    const combined = (accountId: string): ModelGroupRoute['candidates'][number] =>
+      ({ ...acct(accountId), via: { key: 'combined', name: 'Combined', strategy: 'rotate' } });
+    const ordered = creditRoute('order', [combined('spent'), combined('spent2'), api]);
+    const facts = [spent(50), spent(10), payg(false)];
+    const after = (accountId: string) => pickModelGroupCandidate(ordered, facts, {
+      now: NOW, lastPickedKey: modelGroupCandidateKey(acct(accountId)),
+    });
+    expect(after('spent').index).toBe(1);
+    expect(after('spent').trace[1]).toMatchObject({ state: 'picked', why: 'creditsFallback' });
+    expect(after('spent2').index).toBe(0);
+  });
+
+  it('reads credits only from accounts on this computer and says which account it went on with', async () => {
+    const view = (id: string, name: string) => ({
+      id, name, source: 'builtin', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
+      models: { codex: [{ id: 'gpt', name: 'GPT', mode: 'chat', efforts: [] }] },
+    }) as unknown as ProviderView;
+    const route = creditRoute('order', [
+      acct('plain'), acct('spent'), { ...acct('shared'), agentDeviceId: 'dev-2' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
+      { agentKind: 'codex', providerId: 'openai', model: 'gpt', agentDeviceId: 'dev-2' },
+    ]);
+    const localAccount = vi.fn((_providerId: string, accountId: string) => ({
+      available: true, label: `${accountId}@example.com`, credits: accountId === 'spent',
+    }));
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [route] }),
+      views: async () => [view('openai', 'OpenAI')],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      localAccount,
+      localSubscriptionQuota: (view, accountId) => ({ credits: view.id === 'openai' && accountId === undefined }),
+      locations: async () => ({ locations: [] }),
+      quotaWindows: async () => new Map([
+        [modelGroupQuotaKey(undefined, 'openai', 'plain'), [{ usedPercent: 100, resetAtMs: NOW + HOUR, windowMs: WEEK }]],
+        [modelGroupQuotaKey(undefined, 'openai', 'spent'), [{ usedPercent: 100, resetAtMs: NOW + 90 * HOUR, windowMs: WEEK }]],
+      ]),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const facts = await resolver.candidateFacts(route);
+    expect(facts.map((item) => item.credits ?? false)).toEqual([false, true, false, true, false]);
+    expect(localAccount).not.toHaveBeenCalledWith('openai', 'shared', expect.anything(), expect.anything());
+
+    route.candidates[3].off = true;
+    const result = await resolver.resolve({ selection: { type: 'route', id: 'rc' }, dryRun: true });
+    expect(result).toMatchObject({
+      outcome: 'routed', why: 'creditsFallback', sourceName: 'OpenAI · spent@example.com',
+      route: { providerId: 'openai', accountId: 'spent' },
+    });
+  });
+
+  describe('a running task bound to an account that is going on with credits', () => {
+    const route = creditRoute('order', [acct('spent'), acct('spent2'), acct('plain'), acct('fresh')]);
+    const evaluate = (facts: ModelGroupCandidateFacts[], autoSwitch?: false) => evaluateModelGroupBeforeSend({
+      readBinding: () => ({ selection: { type: 'route', id: 'rc' }, pickedKey: modelGroupCandidateKey(acct('spent')), at: NOW }),
+      config: () => normalizeModelGroupsConfig({ routes: [{ ...route, ...(autoSwitch === false ? { autoSwitch } : {}) }] }),
+      candidateFacts: async () => facts,
+      now: () => NOW,
+    }, 's1', { source: 'desktop', agentKind: 'codex', providerId: 'openai', model: 'gpt' }, { hasImages: false });
+
+    it('moves to a source with quota when auto switch is on', async () => {
+      expect(await evaluate([spent(50), spent(10), fact([week(100, 2)]), fact([week(20, 30)])])).toMatchObject({
+        action: 'switch', cause: 'preflight-unavailable', crossAccount: true, target: { providerId: 'openai', accountId: 'fresh' },
+      });
+    });
+
+    it('stays put when only credit accounts and exhausted ones are left, or when auto switch is off', async () => {
+      const noQuotaLeft = [spent(50), spent(10), fact([week(100, 2)]), fact(null, false)];
+      expect(await evaluate(noQuotaLeft)).toEqual({ action: 'keep', reason: 'no-alternative' });
+      expect(await evaluate([spent(50), spent(10), fact([week(100, 2)]), fact([week(20, 30)])], false))
+        .toEqual({ action: 'keep', reason: 'auto-switch-off' });
+    });
+  });
+
+  it('sends older phones and computers the soonest reason, with the credits one alongside', () => {
+    const entry = { agentKind: 'codex', providerId: 'openai', accountId: 'spent', model: 'gpt', modelName: 'GPT', sourceName: 'OpenAI · spent', quota: null } as const;
+    const result: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'G', route: { agentKind: 'codex', providerId: 'openai', accountId: 'spent', model: 'gpt' },
+      modelName: 'GPT', sourceName: 'OpenAI · spent', why: 'creditsFallback', quota: null,
+      trace: [{ ...entry, state: 'picked', why: 'creditsFallback', limitedUntilMs: NOW + HOUR }],
+    };
+    const wire = JSON.parse(JSON.stringify(modelGroupResolveResultForRemote(result)));
+    expect([wire.why, wire.pickWhy, wire.trace[0].why, wire.trace[0].pickWhy]).toEqual(['soonest', 'creditsFallback', 'soonest', 'creditsFallback']);
+    expect(modelGroupResolveResultFromRemote(wire)).toEqual(result);
+  });
+
+  it('writes in the note which account goes on with credits', () => {
+    const t = (key: string, values?: Record<string, unknown>) => (values?.source ? `${key}:${String(values.source)}` : key);
+    expect(modelGroupWhyText({ why: 'creditsFallback', quota: null, sourceName: 'OpenAI · spent' }, t, 'en'))
+      .toBe('modelGroups.why.creditsFallbackSource:OpenAI · spent');
+    expect(modelGroupWhyText({ why: 'creditsFallback', quota: null }, t, 'en')).toBe('modelGroups.why.creditsFallback');
+    const note = buildModelGroupRouteNote({
+      outcome: 'routed', groupName: 'G', route: { agentKind: 'codex', providerId: 'openai', accountId: 'spent', model: 'gpt' },
+      modelName: 'GPT', sourceName: 'OpenAI · spent', why: 'creditsFallback', quota: null, trace: [],
+    }, 'GPT', t, 'en', () => '');
+    expect(note).toMatchObject({ outcome: 'routed', reason: 'modelGroups.why.creditsFallbackSource:OpenAI · spent' });
   });
 });

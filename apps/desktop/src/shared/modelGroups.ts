@@ -115,7 +115,7 @@ export function modelGroupsConfigForRemote(
   if (!options?.includeSourceRoutes) return { routes };
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels')) as ModelGroupSourceRoute)
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
     .map(legacyStrategyRoute);
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
@@ -152,6 +152,7 @@ const LEGACY_WHY: Partial<Record<ModelGroupTraceWhy, ModelGroupTraceWhy>> = {
   secondaryReserve: 'standby',
   tierFallback: 'order',
   tierReserve: 'standby',
+  creditsFallback: 'soonest',
 };
 
 type WithPickWhy<T> = T & { pickWhy?: ModelGroupTraceWhy };
@@ -235,6 +236,14 @@ export interface ModelGroupSource {
   sameModelsOnly?: true;
 }
 
+export interface ModelGroupAccountSettings {
+  providerId: string;
+  accountId: string;
+  off?: boolean;
+  weight?: number;
+  tier?: ModelGroupTier;
+}
+
 export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'sameModelsOnly'>): boolean {
   return !source.off && !source.sameModelsOnly;
 }
@@ -244,6 +253,8 @@ export interface ModelGroupSourceRoute {
   name: string;
   strategy: ModelGroupStrategy;
   sources: ModelGroupSource[];
+  accountSettings?: ModelGroupAccountSettings[];
+  sourceOrder?: string[];
   effort?: string;
   autoSwitch?: false;
   exceptions?: ModelGroupException[];
@@ -252,6 +263,11 @@ export interface ModelGroupSourceRoute {
   auto?: true;
   customName?: true;
   hidden?: true;
+}
+
+export function replaceModelGroupSources(route: ModelGroupSourceRoute, sources: ModelGroupSource[]): ModelGroupSourceRoute {
+  const { accountSettings: _settings, sourceOrder: _order, ...rest } = route;
+  return { ...rest, sources };
 }
 
 export interface ModelGroupsConfig {
@@ -265,6 +281,19 @@ export interface ModelGroupsConfig {
   autoExceptions?: Record<string, ModelGroupException[]>;
   autoModelPriorities?: Record<string, number>;
   autoModelShown?: Record<string, Record<string, boolean>>;
+}
+
+export const SOURCE_ROUTE_METADATA_FIELDS = ['name', 'strategy', 'effort', 'autoSwitch', 'exceptions', 'modelShown'] as const;
+
+export type ModelGroupSourceRowEdit =
+  | { id: string; change: 'order' }
+  | { id: string; change: 'setting'; key: string; field: 'off' | 'weight' | 'tier' };
+
+export type ModelGroupSourceRouteEdit = ModelGroupSourceRowEdit
+  | { id: string; change: 'metadata' | 'members' | 'remove'; metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[] };
+
+export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
+  sourceRouteEdits?: ModelGroupSourceRouteEdit[];
 }
 
 export function sourceRouteModelShown(route: Pick<ModelGroupSourceRoute, 'modelShown'>, child: Pick<ModelGroupRoute, 'parent'>, membersShow: boolean): boolean {
@@ -299,6 +328,7 @@ export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
+export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
 export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, note: 300, id: 64, field: 256, effort: 32, weight: 1000 } as const;
 
 export function sanitizeModelGroupNote(value: unknown): string | undefined {
@@ -332,7 +362,7 @@ export type ModelGroupTraceState = 'picked' | 'standby' | 'skipped';
 export type ModelGroupTraceWhy =
   | 'expiring' | 'order' | 'rotate' | 'cheapest' | 'cheapestFree' | 'only' | 'soonest'
   | 'drain' | 'drainNext' | 'headroom' | 'weighted'
-  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback'
+  | 'usageHabit' | 'autoBalance' | 'lessBusy' | 'secondaryFallback' | 'paygFallback' | 'tierFallback' | 'creditsFallback'
   | 'standby' | 'secondaryReserve' | 'paygReserve' | 'tierReserve'
   | 'off' | 'unavailable' | 'limited' | 'tight' | 'noVision';
 
@@ -737,6 +767,25 @@ function normalizeModelShown(raw: unknown): Record<string, boolean> {
     .slice(0, MODEL_GROUP_MODEL_SHOWN_LIMIT));
 }
 
+function normalizeAccountSettings(raw: unknown): ModelGroupAccountSettings[] {
+  const settings = new Map<string, ModelGroupAccountSettings>();
+  for (const row of Array.isArray(raw) ? raw : []) {
+    const providerId = text(row?.providerId, MODEL_GROUP_LIMITS.field);
+    const accountId = modelGroupAccountId(row?.accountId);
+    if (!providerId || !accountId) continue;
+    const tier = modelGroupTier(row.tier);
+    const setting = {
+      providerId, accountId,
+      ...(typeof row.off === 'boolean' ? { off: row.off } : {}),
+      ...(typeof row.weight === 'number' ? { weight: modelGroupWeight(row.weight) } : {}),
+      ...(tier ? { tier } : {}),
+    };
+    settings.set(modelGroupSourceKey(setting), setting);
+    if (settings.size >= MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) break;
+  }
+  return [...settings.values()];
+}
+
 function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -744,6 +793,10 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const name = text(value.name, MODEL_GROUP_LIMITS.name);
   if (!id || !name || isExpandedModelGroupId(id)) return null;
   const sources = normalizeSources(value.sources);
+  const accountSettings = normalizeAccountSettings(value.accountSettings);
+  const sourceOrder = Array.isArray(value.sourceOrder)
+    ? [...new Set(value.sourceOrder.filter((key): key is string => typeof key === 'string' && key.length <= MODEL_GROUP_LIMITS.field * 3 + 2))].slice(0, MODEL_GROUP_SOURCE_PREFERENCE_LIMIT)
+    : [];
   const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.pick)
     ?? MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
@@ -751,7 +804,10 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const exceptions = normalizeExceptions(value.exceptions);
   const modelShown = normalizeModelShown(value.modelShown);
   return {
-    id, name, strategy, sources, ...(effort ? { effort } : {}),
+    id, name, strategy, sources,
+    ...(accountSettings.length ? { accountSettings } : {}),
+    ...(sourceOrder.length ? { sourceOrder } : {}),
+    ...(effort ? { effort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(Object.keys(modelShown).length > 0 ? { modelShown } : {}),

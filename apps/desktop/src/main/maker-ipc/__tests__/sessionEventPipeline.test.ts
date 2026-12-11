@@ -18,8 +18,11 @@ import { createPiTranslateContext, translatePiEvent } from '../../../../../../pa
 import { openAcpSession } from '../../../../../../packages/maker-core/src/agents/acp/session.js';
 import type { AcpLineTransport } from '../../../../../../packages/maker-core/src/agents/acp/line-transport.js';
 import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
+import * as activeTurnMarkers from '../../localDb/sessionActiveTurn.js';
+import { createAutoResumeTurnEnd } from '../autoResumeTurnEnd.js';
 import { createRemoteAgentHandle } from '../../remote-agent/controller/proxyHandle.js';
 import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
@@ -217,7 +220,8 @@ vi.mock('../../subagentObservationRewindFence.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   persistSessionFields: effects.fn('persistSessionFields'),
 }));
-vi.mock('../../localDb/sessionActiveTurn.js', () => ({
+vi.mock('../../localDb/sessionActiveTurn.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../localDb/sessionActiveTurn.js')>(),
   markSessionTurnStarted: effects.fn('markSessionTurnStarted'),
 }));
 vi.mock('../../remote-ssh/index.js', () => ({
@@ -399,6 +403,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       onExternalTurnSettled: vi.fn(),
       isAutoResumePending: vi.fn(() => false),
       isAutoResumeDeferred: vi.fn(() => false),
+      isExecutionPaused: vi.fn(() => false),
       getProviderGroupSwitchHoldId: vi.fn((): number | null => null),
       getAutoResumeAttemptToken: vi.fn(() => 5),
       getAutoResumeDeferredOwner: vi.fn(() => null),
@@ -418,6 +423,8 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     deferredCodexRestartHolder: null,
     refreshRemoteCodexMcpOnTurnSettledHolder: null,
     markTurnEndedAfterPersistDrain: effects.fn('turn-drain'),
+    noteTurnEndHeldForAutoResume: effects.fn('hold-turn-end'),
+    clearHeldTurnEndForAutoResume: effects.fn('clear-turn-end-hold'),
     noteSessionListActivity: effects.fn('list-activity'),
     contextOverflowRolloverHolder: null,
     lastReportedModelUsageBySession: new Map(),
@@ -1060,8 +1067,8 @@ describe('production Session event pipeline', () => {
   });
 
   it.each([
-    ["en", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable."],
-    ["en", "CINDY_EXPECTED_HELPER_UNVERIFIED", "Could not verify cindy_helper for this task. Task result reporting may be unavailable."],
+    ["en", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable."],
+    ["en", "CINDY_EXPECTED_HELPER_UNVERIFIED", "Could not verify cindy_helper for this session. Session result reporting may be unavailable."],
     ["zh-CN", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。"],
     ["zh-CN", "CINDY_EXPECTED_HELPER_UNVERIFIED", "未能核实此任务的 cindy_helper 是否可用，任务结果可能无法回传。"],
     ["zh-TW", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。"],
@@ -3946,6 +3953,207 @@ describe('usage through the production event pipeline', () => {
     } finally { await h.dispose(); }
   });
 
+  it('includes a BYOK child receipt in its parent turn estimate once', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const execution = { model: requestModel, providerId, credentialMode: 'provider-oauth' };
+    const root = { ...segment, id: 'codex:1:1', model: 'served-model', requestModel };
+    const child = { ...segment, id: 'codex-child:1:2', model: 'served-model', requestModel,
+      inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel
+        ? { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+            approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+        rootTurnId: 'root-turn', usage: {
+          execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50, segments: [child],
+        } }));
+      h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details).toMatchObject({ inputTokens: 400, outputTokens: 60, cacheReadTokens: 60,
+        totalTokens: 520, perModelTokens: [{ model: 'served-model', inputTokens: 400,
+          outputTokens: 60, cacheReadTokens: 60 }] });
+      expect(details?.perModelCost).toHaveLength(1);
+      expect(details?.perModelCost?.[0]).toMatchObject({ model: 'served-model',
+        money: { amount: 0.000526 }, providerId, billingSource: 'provider' });
+      expect(effects.fn('recordModelTurnUsage').mock.calls
+        .filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(2);
+    } finally { await h.dispose(); }
+  });
+
+  function byokChildTurn(h: ReturnType<typeof harness>) {
+    pricing(false);
+    const providerId = 'byok-openai-codex';
+    const requestModel = `${providerId}/gpt-6.1-sol`;
+    const execution = { model: requestModel, providerId, credentialMode: 'provider-oauth' };
+    const root = { ...segment, id: 'codex:1:1', model: 'served-model', requestModel };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === requestModel
+        ? { providerId, modelId: requestModel, currency: 'USD', source: 'provider-reference',
+            approximate: true, inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    const emitChild = (id: string, rootTurnId = 'root-turn', model = requestModel, responseModel = 'served-model') => {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true, rootTurnId, usage: {
+        execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+        segments: [{ ...segment, id, model: responseModel, requestModel: model,
+          inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+      } }));
+    };
+    const emitDone = (rootTurnId = 'root-turn') => {
+      h.emit(event('done', { raw: { id: rootTurnId }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+    };
+    return { emitChild, emitDone, execution, root, requestModel };
+  }
+
+  it('adds a late BYOK child receipt only to its matching completed turn', async () => {
+    const h = harness();
+    const { emitChild, emitDone } = byokChildTurn(h);
+    try {
+      emitDone();
+      await microtasks();
+      emitChild('codex-child:1:2', 'other-turn');
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      emitChild('codex-child:1:3');
+      await microtasks();
+      const calls = effects.fn('recordSchedulerTurnCost').mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[1]?.[0]).toMatchObject({ clientId: 'assistant-row', requireMessage: true });
+      expect(calls[1]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+      expect(calls[1]?.[0]?.turnUsageDetails).toMatchObject({ totalTokens: 520,
+        perModelCost: [{ model: 'served-model', money: { amount: 0.000526 } }] });
+      emitChild('codex-child:1:3');
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(2);
+    } finally { await h.dispose(); }
+  });
+
+  it('adds multiple BYOK child receipts without counting the root receipt again', async () => {
+    const h = harness();
+    const { emitChild, emitDone, execution, root } = byokChildTurn(h);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10, segments: [root],
+      } }));
+      emitChild('codex-child:1:2');
+      emitChild('codex-child:1:3');
+      emitDone();
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000911, 9);
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details).toMatchObject({ totalTokens: 910, perModelCost: [{ model: 'served-model' }] });
+      expect(details?.perModelCost?.[0]?.money.amount).toBeCloseTo(0.000911, 9);
+      expect(effects.fn('recordModelTurnUsage').mock.calls.filter(([row]) => row.inputTokensDelta > 0)).toHaveLength(3);
+    } finally { await h.dispose(); }
+  });
+
+  it('keeps another child response model in separate token and cost rows', async () => {
+    const h = harness();
+    const { emitChild, emitDone, requestModel } = byokChildTurn(h);
+    try {
+      emitChild('codex-child:1:2', 'root-turn', requestModel, 'other-served-model');
+      emitDone();
+      await microtasks();
+      const details = effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails;
+      expect(details?.perModelTokens).toMatchObject([
+        { model: 'served-model', inputTokens: 100 },
+        { model: 'other-served-model', inputTokens: 300 },
+      ]);
+      expect(details?.perModelCost).toMatchObject([
+        { model: 'served-model', money: { amount: 0.000141 } },
+        { model: 'other-served-model', money: { amount: 0.000385 } },
+      ]);
+    } finally { await h.dispose(); }
+  });
+
+  it('does not show a partial BYOK child subtotal when one child model is unpriced', async () => {
+    const h = harness();
+    const { emitChild, emitDone } = byokChildTurn(h);
+    try {
+      emitChild('codex-child:1:2');
+      emitChild('codex-child:1:3', 'root-turn', 'byok-openai-codex/unpriced');
+      emitDone();
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000141, 9);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.turnUsageDetails).toMatchObject({
+        totalTokens: 130, perModelCost: [{ model: 'served-model', money: { amount: 0.000141 } }],
+      });
+    } finally { await h.dispose(); }
+  });
+
+  it('includes a direct API provider child receipt priced by its response model', async () => {
+    const h = harness();
+    pricing(false);
+    const providerId = 'direct-api-provider';
+    const execution = { model: 'selected-model', providerId, credentialMode: 'provider-oauth' };
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('isUserProviderSession').mockReturnValue(true);
+    effects.fn('getModelPriceQuote').mockImplementation((_pricing, provider, model) =>
+      provider === providerId && model === 'served-model'
+        ? { providerId, modelId: model, currency: 'USD', source: 'provider-reference', approximate: true,
+            inputPerMtok: 1, outputPerMtok: 2, cacheReadPerMtok: 0.1 }
+        : undefined);
+    try {
+      h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+        rootTurnId: 'root-turn', usage: {
+          execution, promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+          segments: [{ ...segment, id: 'codex-child:1:2', model: 'served-model',
+            inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+        } }));
+      h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+        execution, promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+        segments: [{ ...segment, id: 'codex:1:1', model: 'served-model' }],
+      } }));
+      await microtasks();
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000526, 9);
+    } finally { await h.dispose(); }
+  });
+
+  it.each([['xd', false], ['openai', true]] as const)(
+    'keeps %s child receipt out of the parent message estimate', async (_provider, subscription) => {
+      const h = harness();
+      pricing(subscription);
+      try {
+        h.emit(event('account_usage', { type: 'codex/usage_receipt', isSubagent: true,
+          rootTurnId: 'root-turn', usage: {
+            execution: { model: 'test-model', providerId: subscription ? 'openai' : 'xd',
+              credentialMode: subscription ? 'oauth-bearer' : 'gateway-key' },
+            promptTokens: 300, completionTokens: 40, cachedTokens: 50,
+            segments: [{ ...segment, id: 'codex-child:1:2', inputTokens: 300, outputTokens: 40, cacheReadTokens: 50 }],
+          } }));
+        h.emit(event('done', { raw: { id: 'root-turn' }, usage: {
+          execution: { model: 'test-model', providerId: subscription ? 'openai' : 'xd',
+            credentialMode: subscription ? 'oauth-bearer' : 'gateway-key' },
+          promptTokens: 100, completionTokens: 20, cachedTokens: 10,
+          segments: [{ ...segment, id: 'codex:1:1' }],
+        } }));
+        await microtasks();
+        expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledTimes(1);
+        expect(effects.fn('recordSchedulerTurnCost').mock.calls[0]?.[0]?.money.amount).toBeCloseTo(0.000141, 9);
+      } finally { await h.dispose(); }
+    });
+
   it('reports BYOK Codex company usage under the response model', async () => {
     const h = harness();
     pricing(false);
@@ -4715,6 +4923,28 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    const clientId = 'bot-group:g1:turn:bot-a';
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(clientId);
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(pending);
+    h.emit(event('error', {
+      isTerminal: true, willRetry: false, reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.',
+    }));
+    await microtasks();
+    const terminal = expect.objectContaining({ activeInputClientId: clientId, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
+    if (pending) {
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', terminal);
+      expect(settleLaneTurn).not.toHaveBeenCalled();
+    } else {
+      expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(terminal);
+      expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).not.toHaveBeenCalled();
+    }
+    await h.dispose();
+  });
+
   it('settles a recovered group reply against its original input and holds recoverable failures', async () => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);
@@ -5268,4 +5498,197 @@ it('reports only a top-level product safety refusal to the teammate receipt hand
     h.emit(event('error', data));
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:'task', instanceId:h.session.instanceId}));
   } finally { await h.dispose(); }
+});
+
+describe('auto-resume turn-ended marker hold', () => {
+  it.each(['abandon', 'pause', 'idle then abandon', 'close then abandon'] as const)(
+    'settles a silent continuation in SQLite after %s', async (boundary) => {
+      const fixture = harness(undefined, 'claude-code');
+      const { session } = fixture;
+      const id = session.id;
+      const sqlite = new Database(':memory:');
+      sqlite.exec(
+        'CREATE TABLE sessions (id TEXT PRIMARY KEY, active_turn_started_at INTEGER, last_turn_ended_at INTEGER);' +
+        "INSERT INTO sessions (id) VALUES ('task');",
+      );
+      const readTiming = sqlite.prepare('SELECT active_turn_started_at AS started, last_turn_ended_at AS ended FROM sessions');
+      const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+      effects.fn('getDbClient').mockReturnValue(db);
+      const barrier = Promise.withResolvers<void>();
+      const endAfterDrain = (sessionId: string, terminal: Parameters<typeof activeTurnMarkers.markSessionTurnEndedAfterBarrier>[2]) =>
+        activeTurnMarkers.markSessionTurnEndedAfterBarrier(sessionId, barrier.promise, terminal);
+      const holds = createAutoResumeTurnEnd({
+        getCoordinator: () => coordinator,
+        hasPendingProviderGroupContinuation: () => false,
+        markTurnEndedAfterPersistDrain: endAfterDrain,
+      });
+      const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+        sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), touchUserSend: vi.fn(),
+        emitProjection: ({ sessionId }) => holds.reconcileHeldTurnEndForAutoResume(sessionId),
+        isTurnRunning: () => false, hasPendingInteraction: () => false,
+        getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'provider',
+        getTurnSessionIdentity: () => session, getTurnGeneration: () => session.getTurnGeneration(),
+        isResumableTurnErrorCandidate: ({ sdkError }) => sdkError === 'server_error',
+        onResumableTurnError: () => ({ attempt: 1, maxAttempts: 2, sessionTotal: 1 }),
+      });
+      Object.assign(fixture.dependencies, holds, {
+        agentInputCoordinatorHolder: coordinator,
+        markTurnEndedAfterPersistDrain: endAfterDrain,
+      });
+      const lifecycle = createSessionBindingLifecycle<Session, boolean>({
+        log: fixture.deps.log, restoreInteractionListener: vi.fn(), beforeReplace: vi.fn(),
+        onBind: vi.fn(), broadcastStatus: vi.fn(), beforeCloseTeardown: vi.fn(),
+        captureCloseContext: (closing) => coordinator.isAutoResumePending(closing.id),
+        cleanupClosedSession: (closing, preserveAutoResumeIntent) =>
+          coordinator.onSessionClosed(closing.id, { preserveAutoResumeIntent }),
+        finalizeClosedSession: holds.finalizeClosedTurnEnd,
+      });
+      if (boundary === 'close then abandon') lifecycle.attachStatusListener(lifecycle.beginBinding(session)!);
+      const source = 'claude-code';
+      const productStarted = 1_000;
+      const productEnded = 2_000;
+      const continuationStarted = 3_000;
+      const recoveryEnded = 4_000;
+      try {
+        vi.setSystemTime(productStarted);
+        await activeTurnMarkers.markSessionTurnStartedDurable(id);
+        vi.setSystemTime(productEnded);
+        activeTurnMarkers.markSessionTurnEnded(id);
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        vi.setSystemTime(continuationStarted);
+        await session.send('continue');
+        const identity = { sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration() };
+        const warn = vi.fn();
+        await activeTurnMarkers.markSessionSilentContinuationStarted(
+          id, identity.sessionInstanceId, identity.sessionTurnGeneration, () => db, () => true, warn,
+        );
+        expect(warn).not.toHaveBeenCalled();
+        const item: AgentInputQueuedMessage = {
+          clientId: 'continuation', text: 'continue', persistedContent: 'continue', model: 'fixture', effort: '',
+          workingDir: '/unused', permissionMode: 'auto', createOpts: { agentKind: source, model: 'fixture', workingDir: '/unused' },
+          chatMessage: { clientId: 'continuation', role: 'user', content: 'continue', createdAt: new Date().toISOString() },
+        };
+        coordinator.rememberDirectSessionInput(session, identity.sessionTurnGeneration, item,
+          coordinator.getInputAbortSignal(id), { permissionMode: 'auto', planMode: false }, { allowTrustedHostDirect: true });
+        const failure = { message: 'provider unavailable', sdkError: 'server_error', isTerminal: true };
+        if (boundary === 'idle then abandon' || boundary === 'close then abandon') {
+          coordinator.onTurnEvent(id, 'error', failure.message, failure, identity);
+        } else {
+          fixture.emit(event('error', failure, { source, ...identity }));
+        }
+        expect(coordinator.isAutoResumePending(id)).toBe(true);
+        if (boundary === 'pause') fixture.emit(event('status', { isRunning: false }, { source }));
+        if (boundary === 'idle then abandon') fixture.emit(event('status', { isRunning: false }, { source, ...identity }));
+        if (boundary === 'close then abandon') {
+          await session.close();
+          expect(lifecycle.getSession(id)).toBeUndefined();
+        }
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: productEnded });
+
+        vi.setSystemTime(recoveryEnded);
+        if (boundary === 'pause') coordinator.setExecutionPaused(id, true);
+        else coordinator.abandonAutoResume(id, failure.message, 1);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: productEnded });
+        barrier.resolve();
+        await Promise.resolve();
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        expect(readTiming.get()).toEqual({ started: continuationStarted, ended: recoveryEnded });
+      } finally {
+        barrier.resolve();
+        await activeTurnMarkers.drainSessionActiveTurnWrites(id);
+        await fixture.dispose();
+        activeTurnMarkers._resetSessionActiveTurnStateForTests();
+        sqlite.close();
+      }
+    },
+  );
+
+  it.each(['pending', 'deferred'] as const)(
+    'holds last_turn_ended_at across suppressed error, idle status, and paired done while auto-resume is %s',
+    async (mode) => {
+      const h = harness(undefined, 'acp');
+      try {
+        h.emit(event('status', { isRunning: true }));
+        expect(effects.fn('clear-turn-end-hold')).toHaveBeenCalledWith('task');
+        effects.fn('clear-turn-end-hold').mockClear();
+        effects.fn('turn-drain').mockClear();
+        effects.fn('hold-turn-end').mockClear();
+
+        if (mode === 'pending') h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+        else h.deps.agentInputCoordinatorHolder.isAutoResumeDeferred.mockReturnValue(true);
+
+        h.emit(event('error', { message: 'plugin process exited', reason: 'process_exited' }));
+        h.emit(event('status', { isRunning: false }));
+        h.emit(event('done', {}));
+
+        expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+        expect(effects.fn('hold-turn-end')).toHaveBeenCalledTimes(3);
+        expect(effects.fn('hold-turn-end')).toHaveBeenCalledWith('task', expect.objectContaining({ type: 'error' }));
+      } finally {
+        await h.dispose();
+      }
+    },
+  );
+
+  it('does not hold last_turn_ended_at when execution is already paused', async () => {
+    const h = harness(undefined, 'acp');
+    try {
+      h.emit(event('status', { isRunning: true }));
+      effects.fn('turn-drain').mockClear();
+      effects.fn('hold-turn-end').mockClear();
+
+      h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+      h.deps.agentInputCoordinatorHolder.isExecutionPaused.mockReturnValue(true);
+
+      h.emit(event('error', { message: 'plugin process exited', reason: 'process_exited' }));
+      h.emit(event('status', { isRunning: false }));
+
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(2);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('uses hasPendingInMemoryAutoResumeRecovery to hold late paired done and idle status after pending transitions to queued or provider-group hold', async () => {
+    const h = harness(undefined, 'acp');
+    Object.assign(h.dependencies, {
+      hasPendingInMemoryAutoResumeRecovery: vi.fn(() => true),
+    });
+    try {
+      h.emit(event('status', { isRunning: true }));
+      effects.fn('turn-drain').mockClear();
+      effects.fn('hold-turn-end').mockClear();
+
+      h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(false);
+      h.deps.agentInputCoordinatorHolder.isAutoResumeDeferred.mockReturnValue(false);
+
+      h.emit(event('status', { isRunning: false }));
+      h.emit(event('done', {}));
+
+      expect(effects.fn('turn-drain')).not.toHaveBeenCalled();
+      expect(effects.fn('hold-turn-end')).toHaveBeenCalledTimes(2);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('still marks turn ended for normal errors, done, and silent-stop continuations without auto-resume hold', async () => {
+    const h = harness(undefined, 'claude-code');
+    try {
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('done', { silentStop: true }));
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+
+      effects.fn('turn-drain').mockClear();
+      h.emit(event('status', { isRunning: true }));
+      h.emit(event('error', { message: 'hard failure', reason: 'sdk_crash' }));
+      expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(1);
+      expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
 });

@@ -12,9 +12,11 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner 
 import { getSecureItem, setSecureItem } from '@/auth/secureStorage';
 import { AUTH_API_BASE_URL, getActiveMobileSessionRealm } from '@/config/env';
 import { currentMobileAgentNetIdentity } from './agentNetIdentity';
+import { mobileAgentNetMediaRoute } from './agentNetMediaRouteStore';
 import { MobileAgentNetEngine, type NativeAgentNetOptions } from './agentNetNative';
 import { getMobileAgentNetPreferences, mobileAgentNetAllowsLegacy, subscribeMobileAgentNetPreferences } from './agentNetPreferences';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation, verifyMobileAgentNetSignature } from './agentNetProtocol';
+import { getActiveSelfHostedRelay, isAgentNetOnlyRoute } from './selfHostedRelayRouting';
 
 export interface MobileSharingContext {
   deviceId: string;
@@ -55,8 +57,48 @@ export function isMobileAgentNetPrivateOwnedTask(sharedTaskId: string): boolean 
   try { current?.guard(); return current?.ownedPrivateTasks.has(sharedTaskId) ?? false; }
   catch { return false; }
 }
+export type MobileAgentNetSharedTaskTransportBlocker =
+  | 'agent-net-disabled'
+  | 'agent-net-update-required'
+  | 'only-encrypted-blocks-legacy'
+  | 'relay-blocks-legacy';
+
+export function mobileAgentNetSharedTaskTransportPolicy(): { relayEnforcesAgentNet: boolean; onlyEncrypted: boolean } {
+  const preferences = getMobileAgentNetPreferences();
+  return {
+    relayEnforcesAgentNet: isAgentNetOnlyRoute(getActiveSelfHostedRelay()),
+    onlyEncrypted: preferences.ready && preferences.enabled && preferences.onlyEncrypted,
+  };
+}
+
 export function mobileAgentNetSharingEnabled(): boolean {
   const p = getMobileAgentNetPreferences(); return p.ready && p.enabled && MobileAgentNetEngine.available();
+}
+export function mobileAgentNetSharedTaskTransportBlocker(
+  sharedTaskId: string,
+  options?: { isOwner?: boolean },
+): MobileAgentNetSharedTaskTransportBlocker | null {
+  const preferences = getMobileAgentNetPreferences();
+  let hasAgentNetRoute = false;
+  try {
+    current?.guard();
+    hasAgentNetRoute = !!current?.book.routes.some(
+      route => route.kind === 'shared-task' && route.resourceId === sharedTaskId && !route.retired,
+    );
+  } catch {
+    hasAgentNetRoute = false;
+  }
+  if (hasAgentNetRoute) {
+    if (!MobileAgentNetEngine.available()) return 'agent-net-update-required';
+    if (!preferences.ready || !preferences.enabled) return 'agent-net-disabled';
+    return null;
+  }
+  if (!options?.isOwner) {
+    const policy = mobileAgentNetSharedTaskTransportPolicy();
+    if (policy.relayEnforcesAgentNet) return 'relay-blocks-legacy';
+    if (policy.onlyEncrypted) return 'only-encrypted-blocks-legacy';
+  }
+  return null;
 }
 let sharingSessions: SessionConfig | null = null;
 export function useMobileAgentNetSharingSessions(config: SessionConfig | null): void {
@@ -352,7 +394,8 @@ async function prepareLive(state: State, route: Route): Promise<Live> {
 function guestApi(route: Route, signer: MobileAgentNetEngine, delegation: Delegation, guard: () => void) {
   return new PortableAgentNetClient(route.server, signer, delegation.issuerCertificate, route.rootPublicKey, {
     delegation, assertCurrent: guard, sha256: bytes => toBase64Url(sha256(bytes)), createWebSocket: binarySocket,
-    verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation });
+    verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
+    mediaRoute: mobileAgentNetMediaRoute(route.server) });
 }
 function install(state: State, route: Route): void {
   if (!state.binding || state.pins.has(routeKey(route))) return;
