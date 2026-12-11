@@ -22404,6 +22404,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     releaseOwnQueueHold: (params) => orcaTeamService.releaseOwnQueueHold(params),
     approveSavedTeamBatch: batch => approveSavedTeamBatch(batch, {
       confirm: orcaWorkerPermissionConfirmBridge,
+      getActiveTeam: getActiveTeamByLead,
       getCurrentWorkerPermissionMode: getWorkerPermissionModeFromCreationPrefs,
       getLeadPermissionMode: id => maker.getSession(id)?.stablePermissionModeState?.mode ?? getSessionRowSnapshotStrict(id).then(row => row?.permissionMode),
       copy: {
@@ -22418,7 +22419,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!savedTeam) return await orcaLifecycleService.createWorker({ ...params, useCreationPrefs: true });
         return await orcaLifecycleService.createWorker({
           ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue,
-          followsWorkerPermissionDefault: savedTeam.followsWorkerPermissionDefault, useCreationPrefs: false,
+          useCreationPrefs: false,
         }, savedTeam.assertCurrent);
       } catch (err) {
         return {

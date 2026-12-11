@@ -1172,7 +1172,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     async approveSavedTeamBatch(batch: SavedTeamBatchApproval) {
       await alignWorkerPermissionMode();
       return approveSavedTeamBatch(batch, {
-        confirm, getCurrentWorkerPermissionMode: currentWorkerPermissionMode, getLeadPermissionMode,
+        confirm, getActiveTeam: store.getActiveTeamByLead, getCurrentWorkerPermissionMode: currentWorkerPermissionMode, getLeadPermissionMode,
         hasConfirmationChannel: id => ports.hasConfirmationChannel(id),
         copy: {
           title: ports.t('newChat.chatInput.fullAccessConfirmation.title'),
@@ -1183,7 +1183,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     createWorkerFromSavedTeam(params: Parameters<typeof createWorker>[0], savedTeam: SavedTeamWorkerCreation) {
       return createWorker({
         ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue,
-        followsWorkerPermissionDefault: savedTeam.followsWorkerPermissionDefault, useCreationPrefs: false,
+        useCreationPrefs: false,
       }, savedTeam.assertCurrent);
     },
     async startTeam(id: string, mode?: typeof permissionMode, savedTeam?: SavedTeamStart) {

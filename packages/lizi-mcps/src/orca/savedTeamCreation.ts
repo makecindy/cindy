@@ -10,11 +10,12 @@ export const savedTeamCreationInput = {
     .describe('可选，只能和 saved_team_id 一起传。填写读取该条目时看到的 revision；不一致时先重新读取并确认目标。'),
 };
 
+type WorkerPermissionMode = 'auto' | 'bypassPermissions';
+
 export interface SavedTeamWorkerCreation {
   teamId: string;
   workerDialogue?: true;
-  permissionMode?: 'auto' | 'bypassPermissions';
-  followsWorkerPermissionDefault?: true;
+  permissionMode: WorkerPermissionMode;
   assertCurrent(): void;
 }
 
@@ -30,22 +31,30 @@ export interface SavedTeamBatchApproval {
   batchId: string;
   teamId?: string;
   tool: 'start_team' | 'create_workers';
-  workerPermissionMode?: 'auto' | 'bypassPermissions';
+  workerPermissionMode?: WorkerPermissionMode;
   approval: Record<string, unknown>;
-  fullAccessWorkers: readonly Record<string, unknown>[];
+  workers: readonly {
+    label: string;
+    requestedMode?: WorkerPermissionMode;
+    preview: Record<string, unknown>;
+  }[];
   assertCurrent(): void;
   isTeamCurrent(): Promise<boolean>;
   signal?: AbortSignal;
 }
 
 export type SavedTeamBatchApprovalResult =
-  | { ok: true; confirmedUpgrade: boolean; persistWorkerPermissionMode?: false }
+  | {
+    ok: true;
+    permissionByLabel: ReadonlyMap<string, WorkerPermissionMode>;
+    confirmedUpgrade: boolean;
+    persistWorkerPermissionMode?: false;
+  }
   | { ok: false; errorCode: string; message: string };
 
 export type SavedTeamBatchMember = CreateWorkerSpec & {
   savedTeam?: SavedTeamWorkerCreation;
   templateError?: string;
-  approval?: Record<string, unknown>;
 };
 
 export type SavedTeamLookup = (
@@ -61,8 +70,11 @@ export function validSavedTeamSize(team: OrcaSavedTeam): boolean {
 
 export function savedTeamBatchMembers(
   template: Extract<Awaited<ReturnType<SavedTeamLookup>>, { ok: true }>,
-  teamId: string,
-): SavedTeamBatchMember[] {
+): (SavedTeamBatchMember & {
+  approval: Record<string, unknown>;
+  requestedMode?: WorkerPermissionMode;
+  workerDialogue?: true;
+})[] {
   const labels = [...template.labels];
   return template.team.members.map(member => {
     const label = createWorkerLabel(member.role, labels);
@@ -103,12 +115,8 @@ export function savedTeamBatchMembers(
     }
     return {
       ...parsed.data, approval,
-      savedTeam: {
-        teamId, assertCurrent: template.assertCurrent,
-        workerDialogue: member.workerDialogue,
-        permissionMode: member.followsWorkerPermissionDefault ? undefined : member.workerPermissionMode,
-        followsWorkerPermissionDefault: member.followsWorkerPermissionDefault,
-      },
+      workerDialogue: member.workerDialogue,
+      requestedMode: member.followsWorkerPermissionDefault ? undefined : member.workerPermissionMode,
     };
   });
 }

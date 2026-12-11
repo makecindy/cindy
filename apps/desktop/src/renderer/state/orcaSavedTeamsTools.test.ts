@@ -120,8 +120,11 @@ async function setup(profileDir: string, supported: boolean, timeoutMs?: number)
   const authorizeCall = vi.fn<NonNullable<OrcaMcpDeps['authorizeCall']>>(async () => ({ ok: true }));
   const broadcast = vi.fn();
   const confirm = new OrcaWorkerPermissionConfirmBridge({ broadcast, timeoutMs });
+  type PermissionMode = 'auto' | 'bypassPermissions';
+  const permissions = { preference: 'auto' as PermissionMode, lead: 'auto' as PermissionMode, team: null as PermissionMode | null };
   const approveBatch = vi.fn<NonNullable<OrcaMcpDeps['approveSavedTeamBatch']>>(batch => approveSavedTeamBatch(batch, {
-    confirm, getCurrentWorkerPermissionMode: () => 'auto', getLeadPermissionMode: () => 'auto',
+    confirm, getCurrentWorkerPermissionMode: () => permissions.preference, getLeadPermissionMode: () => permissions.lead,
+    getActiveTeam: async () => team.active ? { id: team.active, workerPermissionMode: permissions.team } : null,
     copy: { title: 'Full access', description: 'Confirm these workers' },
   }));
   const endTeam = createOrcaTeamEnd({
@@ -188,7 +191,7 @@ async function setup(profileDir: string, supported: boolean, timeoutMs?: number)
   return {
     client, server, clientTransport, serverTransport, call, authorizeCall, profileFile: ownerScopedPath(profileDir, owner, 'orca-saved-teams.json'),
     caller, worker, service, readTask, confirmDelete, readWorkers, lifecycle, groups, sessions, workerRow, worktrees, profileDir, team,
-    broadcast, confirm, readConfirmation, approve, endTeam,
+    broadcast, confirm, readConfirmation, approve, endTeam, permissions,
   };
 }
 
@@ -925,8 +928,8 @@ it('does not start a team or create any member when the mixed-permission confirm
     expect(lifecycle.createWorker).not.toHaveBeenCalled();
   }, true, 20));
 
-it('uses one confirmation for both the new team default and its Full access members', () =>
-  withFixture(async ({ call, worker, team, lifecycle, readConfirmation, approve, broadcast }) => {
+it('confirms both an explicit Full access member and one inheriting the new team default before it starts', () =>
+  withFixture(async ({ call, worker, team, lifecycle, readConfirmation, approve, confirm, broadcast }) => {
     lifecycle.startTeam.mockImplementation(async params => {
       expect(params.workerPermissionMode).toBe('bypassPermissions');
       expect(params.savedTeam?.confirmedUpgrade).toBe(true);
@@ -935,17 +938,72 @@ it('uses one confirmation for both the new team default and its Full access memb
     });
     lifecycle.createWorker.mockImplementation(async params => ({ ok: true, workerId: params.label, workerSessionId: params.label }));
     const saved = await call('save_team', { name: 'Review', members: [
-      { ...toolMember, role: 'auto', worker_permission_mode: 'auto' },
-      { ...toolMember, role: 'full', worker_permission_mode: 'bypassPermissions' },
+      { ...toolMember, role: 'explicit', worker_permission_mode: 'bypassPermissions', working_dir: '/local/project',
+        worktree: { source_branch: 'main' } },
+      { ...toolMember, role: 'inherited', follows_worker_permission_default: true, working_dir: '/remote/project',
+        execution_device_id: 'remote-device' },
     ] });
-    const pending = call('start_team', { saved_team_id: saved.saved_team.saved_team_id, worker_permission_mode: 'bypassPermissions' });
+    const args = { saved_team_id: saved.saved_team.saved_team_id, worker_permission_mode: 'bypassPermissions' };
+    const preview = { worker_permission_mode: 'bypassPermissions', workers: [
+      { role: 'explicit', worker_permission_mode: 'bypassPermissions', working_dir: '/local/project', new_worktree: { source_branch: 'main' } },
+      { role: 'inherited', worker_permission_mode: 'bypassPermissions', working_dir: '/remote/project', execution_device_id: 'remote-device' },
+    ] };
+    const first = call('start_team', args);
+    const declined = await readConfirmation();
+    expect(declined.input).toMatchObject(preview);
+    expect(confirm.resolve(declined.requestId, { kind: 'permission', behavior: 'deny' })).toBe(true);
+    expect(await first).toMatchObject({ ok: false, errorCode: 'USER_CANCELLED' });
+    expect(team.active).toBeUndefined();
+    expect(lifecycle.startTeam).not.toHaveBeenCalled();
+    expect(lifecycle.createWorker).not.toHaveBeenCalled();
+
+    broadcast.mockClear();
+    const second = call('start_team', args);
+    const accepted = await readConfirmation();
+    expect(accepted.input).toMatchObject(preview);
+    expect(approve(accepted.requestId)).toBe(true);
+    expect(await second).toMatchObject({ ok: true, success_count: 2 });
+    expect(lifecycle.startTeam).toHaveBeenCalledOnce();
+    expect(lifecycle.createWorker.mock.calls.map(([params]) => [params.role, params.savedTeam?.permissionMode]))
+      .toEqual([['explicit', 'bypassPermissions'], ['inherited', 'bypassPermissions']]);
+    expect(broadcast.mock.calls.filter(([channel]) => channel === MAKER_PUSH.INTERACTION_REQUEST)).toHaveLength(1);
+  }));
+
+it('does not upgrade an inherited Auto member when the preference changes during confirmation', () =>
+  withFixture(async ({ call, worker, team, lifecycle, readConfirmation, approve, permissions }) => {
+    team.active = worker.teamId;
+    lifecycle.createWorker.mockImplementation(async params => ({ ok: true, workerId: params.label, workerSessionId: params.label }));
+    const saved = await call('save_team', { name: 'Review', members: [
+      { ...toolMember, role: 'explicit', worker_permission_mode: 'bypassPermissions' },
+      { ...toolMember, role: 'inherited', follows_worker_permission_default: true },
+    ] });
+    const pending = call('create_workers', { saved_team_id: saved.saved_team.saved_team_id });
     const extra = await readConfirmation();
-    expect(extra.input).toMatchObject({ worker_permission_mode: 'bypassPermissions', workers: [{ role: 'full' }] });
+    expect(extra.input).toMatchObject({ workers: [{ role: 'explicit', worker_permission_mode: 'bypassPermissions' }] });
+    permissions.preference = 'bypassPermissions';
     expect(approve(extra.requestId)).toBe(true);
     expect(await pending).toMatchObject({ ok: true, success_count: 2 });
-    expect(lifecycle.createWorker.mock.calls.map(([params]) => params.savedTeam?.permissionMode))
-      .toEqual(['auto', 'bypassPermissions']);
-    expect(broadcast.mock.calls.filter(([channel]) => channel === MAKER_PUSH.INTERACTION_REQUEST)).toHaveLength(1);
+    expect(lifecycle.createWorker.mock.calls.map(([params]) => [params.role, params.savedTeam?.permissionMode]))
+      .toEqual([['explicit', 'bypassPermissions'], ['inherited', 'auto']]);
+  }));
+
+it('uses the active team default and the explicit member mode before the Lead and preference fallback', () =>
+  withFixture(async ({ call, worker, team, lifecycle, readConfirmation, approve, permissions }) => {
+    team.active = worker.teamId;
+    permissions.team = 'bypassPermissions';
+    lifecycle.createWorker.mockImplementation(async params => ({ ok: true, workerId: params.label, workerSessionId: params.label }));
+    const saved = await call('save_team', { name: 'Review', members: [
+      { ...toolMember, role: 'explicit', worker_permission_mode: 'auto' },
+      { ...toolMember, role: 'inherited', follows_worker_permission_default: true },
+    ] });
+    const pending = call('create_workers', { saved_team_id: saved.saved_team.saved_team_id });
+    const extra = await readConfirmation();
+    expect(extra.input).toMatchObject({ workers: [{ role: 'inherited', worker_permission_mode: 'bypassPermissions' }] });
+    permissions.team = 'auto';
+    expect(approve(extra.requestId)).toBe(true);
+    expect(await pending).toMatchObject({ ok: true, success_count: 2 });
+    expect(lifecycle.createWorker.mock.calls.map(([params]) => [params.role, params.savedTeam?.permissionMode]))
+      .toEqual([['explicit', 'auto'], ['inherited', 'bypassPermissions']]);
   }));
 
 it('dismisses the ending team confirmation, settles the old batch, and lets the next team open a new card', () =>

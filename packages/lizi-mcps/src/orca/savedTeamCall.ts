@@ -69,7 +69,7 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
       if (tool === 'create_workers' && !activeTeamId)
         return errorPayload('NOT_FOUND', '当前没有开启协同，请使用 start_team。');
       if (!validSavedTeamSize(template.team)) return errorPayload('INVALID_PARAMS', '常用团队必须有 1–20 位成员。');
-      const workers = savedTeamBatchMembers(template, activeTeamId ?? '');
+      const workers = savedTeamBatchMembers(template);
       const approval = {
         ...args, expected_revision: template.team.revision,
         workers: workers.map(worker => worker.approval),
@@ -86,8 +86,9 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
       return withToolCallAuthority(deps.authorizeCall, { sessionId: lead, server: 'cindy_orca', tool, args: approval }, async () => {
         const preflight = await approveBatch({
           leadSessionId: lead, batchId, teamId: activeTeamId, tool, workerPermissionMode: mode, approval,
-          fullAccessWorkers: workers.flatMap(worker =>
-            worker.savedTeam?.permissionMode === 'bypassPermissions' && worker.approval ? [worker.approval] : []),
+          workers: workers.flatMap(worker => worker.templateError ? [] : [{
+            label: worker.label, requestedMode: worker.requestedMode, preview: worker.approval,
+          }]),
           assertCurrent: template.assertCurrent, isTeamCurrent, signal: request?.signal,
         });
         if (!preflight.ok) {
@@ -97,6 +98,12 @@ export function createSavedTeamCaller(deps: OrcaMcpDeps, lookup: SavedTeamLookup
         if (!await isTeamCurrent()) return runBatch(async () => false);
         if (!await template.checkRevision()) return errorPayload('CONFLICT', '常用团队在确认期间发生变化，请重新读取并确认。');
         template.assertCurrent();
+        for (const worker of workers) {
+          if (worker.templateError) continue;
+          const permissionMode = preflight.permissionByLabel.get(worker.label);
+          if (!permissionMode) return errorPayload('INTERNAL', '无法确定本批成员的权限，未开启协同或创建成员。');
+          worker.savedTeam = { teamId: activeTeamId ?? '', workerDialogue: worker.workerDialogue, permissionMode, assertCurrent: template.assertCurrent };
+        }
         let teamId = activeTeamId;
         let teamReceipt: Record<string, unknown> | undefined;
         if (tool === 'start_team') {
