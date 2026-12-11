@@ -2,18 +2,19 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import test, { afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import {
+  readLocalWorkerCreationSelection,
+  readWorkerCreationPrefs,
+  readWorkerRolePrefs,
+  rememberWorkerRoleSubmission,
+  workerModelSelectionScope,
+  writeWorkerCreationPrefs,
+} from '../../desktop/src/renderer/state/workerCreationPrefs.ts';
 import { buildWebShim } from './web-client-build.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
 
-// Production entry: evaluate the browser shim and invoke its public preload API.
-// Regression: auth aliases doubled /api, local entry spread a Promise and
-// invented access, and listActive wrapped options in an array. Server tests do
-// not exercise this adapter. Tier: unit, no sockets or real account state.
-// Measured standalone: node --test apps/host/src/web-shim.test.mjs, < 250 ms.
-// Exercise the actual browser bundle (including the shared contract), once per
-// file. Regressions: shadowed pricing routes, incompatible approval/steer shapes,
-// and success-shaped placeholders. Minimal inputs below hit public API methods.
 const source = await buildWebShim(fileURLToPath(new URL('../../web/shim.js', import.meta.url)));
 const cleanups = [];
 afterEach(() => { for (const close of cleanups.splice(0)) close(); });
@@ -28,9 +29,8 @@ function browser(respond = () => ({}), script = source, openEvents = (_url, { si
   const context = vm.createContext({
     window, navigator: { language: 'en', platform: 'test', clipboard: { writeText() {} } },
     document: { createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
-    location: { href: 'http://127.0.0.1:1234/#/cc-agent/old', replace(url) { redirects.push(url); } }, console, TextDecoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
+    location: { href: 'http://127.0.0.1:1234/#/cc-agent/old', replace(url) { redirects.push(url); } }, console, TextDecoder, TextEncoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
     fetch: async (url, options) => {
-      // Keep the background event subscription pending, without timers/handles.
       if (url.startsWith('/events')) return openEvents(url, options);
       const body = JSON.parse(options.body);
       calls.push({ url, body, credentials: options.credentials });
@@ -40,14 +40,12 @@ function browser(respond = () => ({}), script = source, openEvents = (_url, { si
     },
   });
   vm.runInContext(script, context);
-  calls.length = 0; // Ignore the independent plugin-list boot read.
+  calls.length = 0;
   const close = () => listeners.get('pagehide')?.({ persisted: false });
   cleanups.push(close);
   return { api: window.electronAPI, window, calls, redirects, opened, focus: () => listeners.get('focus')?.(), close };
 }
 
-// Browser Files have no local filesystem authority, and opening a task must
-// stay on this Host origin. These public preload paths were missing entirely.
 test('browser-only task actions preserve synchronous paths and same-origin navigation', async () => {
   const b = browser();
   assert.equal(b.api.getFilePath({ name: 'test.txt' }), '');
@@ -57,9 +55,71 @@ test('browser-only task actions preserve synchronous paths and same-origin navig
   assert.equal(b.opened.length, 1);
 });
 
-// Regression: a release built with `--harnesses pi-bin` has no Claude Code or
-// Codex, and the startup check required both, so the web client stayed on its
-// startup failure screen. Minimal inputs: Pi only passes; no ready agent fails.
+function observeScopeCall(derive, ownerId) {
+  const result = derive(ownerId);
+  result?.catch?.(() => {});
+  return result;
+}
+
+test('browser worker preference scope matches Desktop synchronously without SubtleCrypto or RPC', () => {
+  const b = browser();
+  const derive = b.api.workerPrefsOwnerScopeKey;
+  for (const ownerId of ['浏览器 👩🏻‍💻', 'a'.repeat(256)]) {
+    assert.equal(observeScopeCall(derive, ownerId), dataOwnerStorageKey(ownerId));
+  }
+  for (const ownerId of [null, '', 'a'.repeat(257), { toJSON: () => 'a'.repeat(256) }]) {
+    assert.throws(() => observeScopeCall(derive, ownerId), { message: 'Invalid owner id' });
+  }
+  assert.equal(b.calls.length, 0);
+});
+
+test('browser worker preferences migrate old keys and maintain separation on an account switch', () => {
+  const b = browser();
+  const ownerA = 'fixture-account-a';
+  const ownerB = 'fixture-account-b';
+  const route = { agent: 'codex', agentDeviceId: null, model: 'fixture-model', effort: 'high', fast: false, providerId: null };
+  const legacyModelKey = JSON.stringify([ownerA, 'local']);
+  const storage = new Map([['workerCreationPrefs', JSON.stringify({
+    modelSelectionByHost: { [legacyModelKey]: route },
+    rolesByOwner: {
+      [JSON.stringify([ownerA])]: {
+        recentRoles: ['Tester'],
+        memory: { Tester: { task: 'Old task', modelSelectionByHost: { [legacyModelKey]: route } } },
+      },
+      [JSON.stringify(['v2', dataOwnerStorageKey(ownerB)])]: {
+        recentRoles: ['Reviewer'],
+        memory: { Reviewer: { task: 'Other account task' } },
+      },
+    },
+  })]]);
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    electronAPI: { workerPrefsOwnerScopeKey: ownerId => observeScopeCall(b.api.workerPrefsOwnerScopeKey, ownerId) },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    dispatchEvent() {},
+  };
+  try {
+    const migrated = readWorkerCreationPrefs();
+    const role = readWorkerRolePrefs(migrated, ownerA).memory.Tester;
+    assert.equal(role?.task, 'Old task');
+    assert.deepEqual(role.modelSelectionByHost[workerModelSelectionScope(ownerA, 'local')], route);
+    assert.deepEqual(readLocalWorkerCreationSelection(ownerA), route);
+    assert.equal(readLocalWorkerCreationSelection(ownerB), null);
+    assert.deepEqual(readWorkerRolePrefs(migrated, ownerB).recentRoles, ['Reviewer']);
+    assert.ok(!storage.get('workerCreationPrefs').includes(ownerA));
+
+    writeWorkerCreationPrefs(rememberWorkerRoleSubmission(migrated, ownerB, { role: 'Reviewer', task: 'New task' }));
+    const saved = readWorkerCreationPrefs();
+    assert.equal(readWorkerRolePrefs(saved, ownerB).memory.Reviewer?.task, 'New task');
+    assert.deepEqual(readWorkerRolePrefs(saved, ownerA).recentRoles, ['Tester']);
+    assert.equal(readWorkerRolePrefs(saved, ownerA).memory.Tester.task, 'Old task');
+    assert.equal(b.calls.length, 0);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
 test('the startup check passes when any bundled agent is ready', async () => {
   const b = browser();
   for (const [harness, passed] of [
@@ -94,8 +154,6 @@ test('installation and business confirmations use the authenticated Host routes'
   ]);
 });
 
-// #10601: a state query silently accepted local entry. Unit: public shim API;
-// no Host identity exists, so entry must reject without querying signed-out auth.
 test('browser local entry is unavailable without querying Host auth', async () => {
   const b = browser();
   assert.equal(b.api.hostConnection.client, 'browser');
@@ -120,8 +178,6 @@ test('active task queries retain their options object', async () => {
   assert.equal(result.format, 'active-sessions-v2');
 });
 
-// Event delivery is part of the same preload contract as IPC. Retractions,
-// persisted errors and subagent changes must update a connected browser too.
 test('history events reach the browser preload subscribers exactly once', async () => {
   const frames = [
     { seq: 1, type: 'message_deleted', sessionId: 'task', clientId: 'draft', clientIds: ['draft'] },
@@ -146,17 +202,12 @@ test('history events reach the browser preload subscribers exactly once', async 
     frames[0], { sessionId: 'task', persistId: 'err' }, frames[2],
     { payload: frames[3].payload, ownerStamp: frames[3].ownerStamp },
   ]);
-  // Host stop receipts belong to /chat, not the Agent timeline. A real text
-  // event must still reach the renderer exactly once after that receipt.
   assert.equal(agentEvents.length, 1);
   assert.equal(agentEvents[0].event.type, 'text');
   assert.equal(agentEvents[0].event.data.text, 'next reply');
   b.close();
 });
 
-// Real preload -> Host service contract. The task menu failed on execute(),
-// while search silently returned null. Plain boot/list tests missed both routes.
-// Minimal unit input: one tag request and one keyword query; no network or DB.
 test('task tags and conversation search reach the Host business service', async () => {
   const requests = [];
   const tags = { tags: [{ id: 'tag', name: 'Review', color: 'blue' }], sessions: [] };
@@ -173,8 +224,6 @@ test('task tags and conversation search reach the Host business service', async 
   assert.deepEqual(requests, [tagRequest, searchRequest]);
 });
 
-// An unsupported write used to resolve successfully even though nothing was
-// saved. Exercise both the generic fallback and explicit placeholder routes.
 test('unsupported web actions cannot report a successful save or execution', async () => {
   const b = browser();
   for (const action of [
@@ -201,19 +250,17 @@ test('unsupported web actions cannot report a successful save or execution', asy
   assert.equal(b.calls.length, 0);
 });
 
-// Regression: the generic read fallback answered `modelGroups.get()` with `null`;
-// the renderer stored it as the model group config and the model picker crashed
-// reading `config.routes`. Minimal input: one call, which must reject.
-test('the model groups read rejects instead of answering a null config', async () => {
-  const b = browser();
-  await assert.rejects(b.api.modelGroups.get(), { code: 'HOST_CHANNEL_UNSUPPORTED' });
-  assert.equal(b.calls.length, 0);
+test('the model groups API routes through the Host contract endpoints', async () => {
+  const b = browser((url) => (url === '/api/model-groups/get' ? { version: 3, routes: [] } : { ok: true, unbound: true }));
+  const config = await b.api.modelGroups.get({ includeSourceRoutes: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(config)), { version: 3, routes: [] });
+  assert.equal(b.calls[0].url, '/api/model-groups/get');
+  assert.deepEqual(JSON.parse(JSON.stringify(b.calls[0].body)), { includeSourceRoutes: true });
+  const unbound = await b.api.modelGroups.unbindSession({ sessionId: 'task-1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(unbound)), { ok: true, unbound: true });
+  assert.equal(b.calls[1].url, '/api/model-groups/unbind-session');
 });
 
-// Real-browser regression: opening a task and finishing a reply invoked these
-// desktop presentation hooks without awaiting them, causing unhandled rejections.
-// No native window or notification surface exists in this client; settings writes
-// above must still reject. Tier: unit, actual bundled shim, no Host side effects.
 test('desktop presentation hooks do not reject during the web task lifecycle', async () => {
   const b = browser();
   await assert.doesNotReject(async () => {
@@ -229,7 +276,7 @@ test('interaction and steer results preserve rejection, matching the preload con
     const b = browser(url => url.endsWith('/respond') ? { accepted, ok: true } : { ok: accepted });
     const decision = { behavior: 'allow' };
     const answer = await b.api.maker.resolveInteraction('req-1', decision);
-    assert.equal(answer.accepted, accepted); // ok is not a permission verdict
+    assert.equal(answer.accepted, accepted);
     assert.deepEqual(b.calls[0].body, { requestId: 'req-1', decision });
     assert.equal(await b.api.maker.input.steer('task-1', { text: 'next' }), accepted);
   }
@@ -247,7 +294,6 @@ test('pricing and history use the Host instead of placeholders or losing paginat
   ]);
   await b.api.localDb.messages.list('task-1', { before: 'm-2', limit: 20 });
   assert.deepEqual(b.calls.at(-1).body, { sessionId: 'task-1', before: 'm-2', limit: 20 });
-  // The preload name is listTurnChangeSets, not turnChangeSets.list.
   assert.equal((await b.api.maker.listTurnChangeSets('task-1')).source, 'host');
   assert.deepEqual(b.calls.at(-1), {
     url: '/api/turn-change-sets/list', body: { sessionId: 'task-1' }, credentials: 'same-origin',
@@ -275,8 +321,6 @@ test('a failed capabilities request can recover without reloading the page', asy
   assert.equal(attempt, 2);
 });
 
-// The served script must execute before the renderer without a module loader.
-// This exercises HTTP delivery and the actual bundle, not source text patterns.
 test('the Host serves an executable browser bundle with shared RPC routes', async (t) => {
   const server = createHostServer({
     token: 'test-token',
@@ -294,8 +338,6 @@ test('the Host serves an executable browser bundle with shared RPC routes', asyn
   assert.equal(b.calls[0].url, '/api/interactions/respond');
 });
 
-// Local setters must invalidate synchronous reads without waiting for SSE:
-// otherwise the next drag or appearance edit starts from the old snapshot.
 test('local setting writes and resets invalidate their synchronous snapshots', async () => {
   const b = browser(url => url.includes('/reset') ? { value: 'reset' } : { value: 'saved' });
   for (const [get, write, reset, unwrap] of [
@@ -307,8 +349,6 @@ test('local setting writes and resets invalidate their synchronous snapshots', a
   }
 });
 
-// The browser stays mounted through both SSE and RPC 401. Pairing uses the
-// existing short-lived cookie; returning to this tab resumes reads, not inputs.
 test('an expired browser pairing keeps the page and can reconnect after pairing again', async t => {
   let authorized = false;
   const b = browser(url => {
@@ -344,18 +384,6 @@ test('an expired browser pairing keeps the page and can reconnect after pairing 
   assert.deepEqual(b.redirects, []);
 });
 
-/*
- * 甲-1 (release table): the Host web page runs a prebuilt renderer whose TapDB collector was fixed
- * when it was built; the Host must not add a cross-region upload of the signed-in account's usage.
- * Production entry: the real shim bundle plus the real vendored TapDB SDK, initialized the way the
- * renderer's tapdbClient does (ajax, device_login). The fake collector is the page's own
- * XMLHttpRequest, navigator.sendBeacon and image pixel, recording what would leave the browser.
- * Gap: the shim tests above stub no network primitives, and the renderer's TapDB tests run in
- * Electron where the build region and the account region are checked by the Desktop.
- * Minimal failure: account realm cn, renderer collector global: any recorded request is a leak.
- * Tier: unit (vm, no sockets).
- */
-// Bundled once, only by the test that needs it (the other shim tests do not pay for it).
 let tapdbSdk;
 async function loadTapdbSdk() {
   const { build: bundle } = await import('esbuild');
@@ -391,14 +419,11 @@ function analyticsPage(auth, frames = [], authState = { authenticated: Boolean(a
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     TextEncoder, ReadableStream, Response,
-    // The stream's opening /api/auth/state read answers authState; the event stream carries the
-    // frames (auth_changed); every other request stays pending.
     fetch: (url) => {
       if (String(url).startsWith('/api/auth/state')) {
         return Promise.resolve({ ok: true, text: async () => JSON.stringify({ ...authState, user: null, dataOwnerId: null }) });
       }
       if (String(url).startsWith('/events')) {
-        // Open (never closed), so the stream reaches its opening auth read for every case.
         return Promise.resolve(new Response(new ReadableStream({ start(controller) {
           if (frames.length) controller.enqueue(new TextEncoder().encode(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
         } })));
@@ -421,7 +446,6 @@ test('Host web usage statistics leave only for the signed-in account region', as
     ['account cn, renderer global', { realm: 'cn' }, 'global', false],
     ['account global, renderer cn', { realm: 'global' }, 'cn', false],
     ['no signed-in account', undefined, 'global', false],
-    // auth_changed keeps the stored realm when signed out; the shim must not keep reporting.
     ['signed out after boot', { realm: 'global' }, 'global', false, [signedOut]],
   ]) {
     const page = analyticsPage(auth, frames);
@@ -440,15 +464,11 @@ test('Host web usage statistics leave only for the signed-in account region', as
     } else {
       assert.deepEqual(toCollector, [], `${label}: nothing reaches the other region's collector`);
     }
-    // Other origins are untouched by the guard.
     page.beacon('https://example.invalid/collect');
     assert.deepEqual(page.sent.at(-1), ['beacon', 'https://example.invalid/collect'], label);
   }
 });
 
-// 并存方案 A 的 W（审核方 2026-11-17 定）：网页端把 Host 的 typed 错误体还原成 `[CODE] message`（带 code），
-// 让 renderer 共用的解码（公共映射、发送失败横幅）按窗口那样认出“桌面版占用数据”的拒绝；之前用户看到的是
-// 一段 JSON。启动被拒的 409 带原因码时与窗口的 host-ipc-proxy 同样加标记。其余错误体与之前完全相同。
 test('typed Host errors reach the renderer as [CODE] message; other failures as before', async () => {
   let reply;
   const b = browser(() => reply());
@@ -467,4 +487,35 @@ test('typed Host errors reach the renderer as [CODE] message; other failures as 
     const text = typeof body === 'string' ? body : JSON.stringify(body);
     await assert.rejects(b.api.localDb.sessions.list(), { code: `HTTP_${status}`, message: text });
   }
+});
+
+test('shortcut changes reach the Host as single operations, never as the page mirror', async () => {
+  const combo = { code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false };
+  const boot = { appShortcuts: { overrides: { 'rename-task': { ...combo, alt: true } }, platform: 'darwin' } };
+  const b = browser(() => ({ overrides: {}, platform: 'darwin' }), `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`);
+  await b.api.appShortcuts.setOverride('toggle-sidebar', combo);
+  await b.api.appShortcuts.clearOverride('toggle-sidebar');
+  await b.api.appShortcuts.resetAll();
+  assert.deepEqual(b.calls.map(call => [call.url, call.body]), [
+    ['/api/settings/shortcuts/set', { op: 'set', id: 'toggle-sidebar', combo }],
+    ['/api/settings/shortcuts/set', { op: 'clear', id: 'toggle-sidebar' }],
+    ['/api/settings/shortcuts/set', { op: 'reset' }],
+  ]);
+});
+
+test('sidebar changes reach the Host as single operations, never as the page mirror', async () => {
+  const saved = { pinnedOrder: ['local:/p'], hiddenProjectKeys: ['local:/a'], hiddenMainViewGhostIds: ['g'] };
+  const boot = { auth: { ownerId: 'owner-1' }, sidebar: { pinnedOrder: ['local:/stale'], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] } };
+  const b = browser(() => saved, `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`);
+  const stamp = b.api.sidebarSettings.loadSnapshot();
+  const mutation = { kind: 'reorder', baseOrder: ['local:/stale'], order: ['local:/p'] };
+  assert.deepEqual(Array.from(await b.api.sidebarSettings.mutatePinnedOrder(mutation, stamp)), saved.pinnedOrder);
+  assert.equal(await b.api.sidebarSettings.setProjectHidden('/a', true, stamp), true);
+  assert.deepEqual(Array.from(await b.api.sidebarSettings.setMainViewHidden('g', true, stamp)), saved.hiddenMainViewGhostIds);
+  assert.deepEqual(b.calls.map(call => [call.url, call.body.value]), [
+    ['/api/settings/sidebar/set', { op: 'pinnedOrder', mutation, dataOwnerId: 'owner-1' }],
+    ['/api/settings/sidebar/set', { op: 'projectHidden', projectKey: '/a', hidden: true, dataOwnerId: 'owner-1' }],
+    ['/api/settings/sidebar/set', { op: 'mainViewHidden', ghostId: 'g', hidden: true, dataOwnerId: 'owner-1' }],
+  ]);
+  assert.deepEqual(Array.from(b.api.sidebarSettings.loadSnapshot().hiddenProjectKeys), saved.hiddenProjectKeys);
 });

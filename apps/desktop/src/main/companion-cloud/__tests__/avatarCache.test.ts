@@ -34,7 +34,6 @@ describe('companion avatar cache', () => {
   it('keys only avatars held elsewhere', () => {
     expect(companionAvatarKey(CLOUD)).toBe(`companion-avatar:${CLOUD}`);
     expect(companionAvatarKey(BLOB, 'laptop')).toBe(`companion-avatar:blob:${HASH}`);
-    // A local blob needs no copy; emoji and presets are not addresses.
     expect(companionAvatarKey(BLOB)).toBeNull();
     expect(companionAvatarKey('🦊')).toBeNull();
     expect(companionAvatarKey('http://insecure.example/a.png')).toBeNull();
@@ -47,7 +46,6 @@ describe('companion avatar cache', () => {
     const copy = await t.cache.resolve({ avatar: CLOUD, fetch: true });
     expect(copy).toMatch(/^cindy-media:\/\/blobs\//);
     expect(t.deps.put).toHaveBeenCalledWith(`companion-avatar:${CLOUD}`, PNG, 'image/png');
-    // Offline from now on: the copy still answers, nothing is fetched again.
     vi.mocked(t.deps.fetchPublic).mockRejectedValue(new Error('offline'));
     expect(await t.cache.resolve({ avatar: CLOUD, fetch: true })).toBe(copy);
     expect(t.deps.fetchPublic).toHaveBeenCalledTimes(1);
@@ -89,7 +87,6 @@ describe('companion avatar cache', () => {
     const first = t.cache.resolve({ avatar: CLOUD, fetch: true });
     await vi.waitFor(() => expect(t.deps.fetchPublic).toHaveBeenCalledOnce());
     t.account.key = 'owner-b';
-    // The new account does not join the old account's download.
     const second = t.cache.resolve({ avatar: CLOUD, fetch: true });
     await vi.waitFor(() => expect(t.deps.fetchPublic).toHaveBeenCalledTimes(2));
     finish[0]!();

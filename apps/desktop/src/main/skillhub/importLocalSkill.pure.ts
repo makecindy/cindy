@@ -1,8 +1,3 @@
-/**
- * Pure helpers for local skill import (zip / SKILL.md inspection).
- * No fs / Electron — unit-testable without I/O.
- */
-
 import path from 'node:path';
 
 import matter from 'gray-matter';
@@ -29,15 +24,10 @@ export interface SkillImportMetadata {
 const DEFAULT_VERSION = '0.1.0';
 const SKILL_MD_NAMES = new Set(['SKILL.md', 'skill.md']);
 
-/** Registry / folder name rule (same as sanitizeSkillName). */
 export function isValidImportSkillName(name: string): boolean {
   return /^[a-z0-9-]{1,200}$/.test(name);
 }
 
-/**
- * Locate the package root inside a zip entry list.
- * Accepts SKILL.md at zip root, or under a single top-level directory.
- */
 export function findZipSkillPackageRoot(
   entryNames: ReadonlyArray<string>,
 ): { packageRoot: string } | { error: string } {
@@ -61,7 +51,6 @@ export function findZipSkillPackageRoot(
     return { packageRoot: '' };
   }
   if (rootLevel.length > 0) {
-    // Root has SKILL.md; ignore nested copies only when exactly one root hit.
     if (rootLevel.length === 1) {
       return { packageRoot: '' };
     }
@@ -81,7 +70,6 @@ export function findZipSkillPackageRoot(
   return { packageRoot: `${top}/` };
 }
 
-/** Strip packageRoot prefix from a zip entry path; null if outside package. */
 export function relativizeZipEntry(entryName: string, packageRoot: string): string | null {
   const name = entryName.replace(/\\/g, '/').replace(/^\/+/, '');
   if (name.startsWith('__MACOSX/')) return null;
@@ -169,12 +157,6 @@ function pathNameEquals(actual: string, expected: string): boolean {
     : actual === expected;
 }
 
-/**
- * Resolve the final install directory for a local import.
- * - omit installPath → `~/.agents/skills/<name>`
- * - otherwise require an absolute path whose basename is `name`, under
- *   `<root>/.agents/skills/<name>` or `<root>/.claude/skills/<name>`
- */
 export function resolveImportInstallPath(
   name: string,
   installPath: string | undefined,
@@ -222,10 +204,6 @@ export function resolveImportInstallPath(
   return { finalDir };
 }
 
-/**
- * Running total of declared uncompressed sizes. Returns false as soon as the
- * budget is exceeded (used to reject zip bombs before inflate).
- */
 export function fitsUncompressedBudget(
   sizes: ReadonlyArray<number>,
   maxTotal: number,

@@ -41,10 +41,26 @@ beforeEach(() => {
 });
 
 describe('implicit context settings use the startup source in history protection', () => {
+  it('resolves route wire aliases without borrowing another provider or window variant', () => {
+    const catalog = dualCatalog('claude-code');
+    const xd = catalog.providers.find(provider => provider.id === 'xd')!;
+    xd.routing['claude-code'] = {
+      upstream: 'https://example.invalid',
+      authStrategy: 'oauth-passthrough',
+      modelIdRewrite: { stripPrefix: 'gateway/' },
+    };
+    expect(resolveDesktopModelContextProviderId(catalog, 'claude-code', null, 'gateway/shared-model')).toBe('xd');
+    expect(resolveConfiguredContextWindow(catalog, 'claude-code', 'xd', 'gateway/shared-model', null, 'required')).toBe(128_000);
+    expect(resolveConfiguredContextWindow(catalog, 'claude-code', 'anthropic', 'gateway/shared-model', null, 'required')).toBeNull();
+    expect(resolveConfiguredContextWindow(catalog, 'claude-code', 'xd', 'shared-model[1m]', null, 'required')).toBeNull();
+    xd.models['claude-code']![0]!.contextWindowMax = 256_000;
+    expect(resolveConfiguredContextWindow(catalog, 'claude-code', 'xd', 'gateway/shared-model', 500_000, 'required')).toBe(256_000);
+    xd.models['claude-code']![0]!.contextWindowVerified = false;
+    expect(resolveConfiguredContextWindow(catalog, 'claude-code', 'xd', 'gateway/shared-model', null, 'required')).toBeNull();
+  });
   it.each(['claude-code', 'codex'] as const)('%s resolves a smaller XD budget before history switching', (agent) => {
     const catalog = dualCatalog(agent);
     state.limits.set(`${agent}:xd:shared-model`, 100_000);
-    // Claude login does not override the existing gateway default.
     state.claudeOAuth = true;
     expect(resolveDesktopModelContextProviderId(catalog, agent, null, 'shared-model')).toBe('xd');
     const target = resolveConfiguredContextWindow(catalog, agent, null, 'shared-model');
@@ -59,7 +75,7 @@ describe('implicit context settings use the startup source in history protection
   it.each(['claude-code', 'codex'] as const)('%s selects its implicit subscription when applicable', (agent) => {
     const catalog = dualCatalog(agent);
     const provider = agent === 'claude-code' ? 'anthropic' : 'openai';
-    state.gateway = agent === 'codex'; // Codex subscription wins even with an available gateway.
+    state.gateway = agent === 'codex';
     state.claudeOAuth = true;
     state.codexOAuth = true;
     state.limits.set(`${agent}:${provider}:shared-model`, 80_000);
@@ -73,7 +89,6 @@ describe('implicit context settings use the startup source in history protection
     const catalog = dualCatalog(agent);
     state.limits.set(`${agent}:xd:shared-model`, 1_000_000);
     expect(resolveConfiguredContextWindow(catalog, agent, null, 'shared-model')).toBe(128_000);
-    // Stored/native budget stays untouched by the history ceiling.
     expect(state.limits.get(`${agent}:xd:shared-model`)).toBe(1_000_000);
   });
 
@@ -132,14 +147,12 @@ describe('route efforts follow the session source', () => {
       .toEqual(['low', 'high', 'xhigh', 'max']);
     expect(resolveDesktopModelEfforts(catalog, 'claude-code', 'xd', 'shared-model'))
       .toEqual(['low', 'medium', 'high', 'max']);
-    // Implicit sessions use the same startup source as the context settings (gateway here).
     expect(resolveDesktopModelEfforts(catalog, 'claude-code', null, 'shared-model'))
       .toEqual(['low', 'medium', 'high', 'max']);
     expect(resolveDesktopModelEfforts(catalog, 'claude-code', 'missing', 'shared-model')).toBeNull();
   });
 });
 
-// Exercise the real catalog projection before applying task budgets; no network or credentials.
 describe('custom fallback capacity provenance through the active catalog', () => {
   afterEach(() => {
     setCustomProviders([]);

@@ -7,9 +7,7 @@ export const DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL =
 export type DbSlimmingBackupLocation = 'database-directory' | 'custom-directory';
 
 export interface DbSlimmingScanInput {
-  /** Legacy wire key retained so existing numeric month requests stay readable. */
   archiveAgeMonths: DbSlimmingArchiveAge;
-  /** Explicit opt-in: active tasks are excluded from cleanup by default. */
   includeActiveTasks?: boolean;
 }
 
@@ -59,7 +57,6 @@ export interface DbSlimmingMaintenanceProgress {
   cancellable: boolean;
 }
 
-/** Renderer-safe startup projection. It intentionally contains no database or backup path. */
 export interface DbSlimmingStartupProgress
   extends Omit<DbSlimmingMaintenanceProgress, 'phase'> {
   requestId: string;
@@ -88,7 +85,6 @@ export type DbSlimmingResult =
       status: 'completed';
       finishedAt: number;
       archiveAgeMonths: DbSlimmingArchiveAge;
-      /** Missing on results written before active-task cleanup was introduced. */
       activeTaskCount?: number;
       deletedTaskCount: number;
       archivedTaskCount: number;

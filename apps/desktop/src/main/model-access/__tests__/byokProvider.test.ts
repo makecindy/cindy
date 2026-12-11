@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { buildRegistry, isModelSelectableForNewRoute, type Catalog } from '@cindy/model-providers';
+import { checkModelRoute, pickEnabledFallbackModel } from '../../maker-host/model-route-guard.js';
 import { buildByokPricing } from '../byokPricing.js';
 import { resolveModelPricePresentation } from '../../../renderer/lib/modelPricePresentation.js';
 import { modelPriceDetailRows, modelPriceDiscountLabelValues } from '../../../renderer/lib/modelPriceFormat.js';
@@ -175,7 +177,6 @@ it.each(['openai-responses', 'anthropic-messages', 'openai-completions'] as cons
   };
   const provider = buildByokProvider({ provider: { id: 'byok-a', name: 'Enterprise',
     connectionRevision: 1, models: [model] }, credential });
-  // LiteLLM serves Messages and Responses for every backend; only Cindy's local conversion stays off by default.
   expect(Object.fromEntries(model.agents.map(agent => [agent, provider.models[agent]?.[0]?.defaultEnabled])))
     .toEqual({ 'claude-code': true, codex: true, pi: true });
   expect(byokNativeConfigs([provider])[0]?.runtimes.pi?.models[0]).toMatchObject({
@@ -210,9 +211,6 @@ it.each(['byok-a/chat', 'gpt-6-sol'])('preserves an explicit per-engine null def
   expect(provider.models.pi?.[0]).toMatchObject({ efforts: ['low', 'high'], defaultEffort: null });
 });
 
-// Regression: BYOK selection/settings displayed undiscounted reference prices.
-// Existing provider tests cover capability projection only. Public directory -> provider/quote
-// -> shared picker/settings presentation must retain original, effective and discount. Tier: unit.
 it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in picker/settings details', (costDiscount) => {
   const directory = { id: 'byok-a', name: 'Enterprise', connectionRevision: 1,
     models: [{ ...chatModel, costDiscount, inputCostPerToken: 0.000002, outputCostPerToken: 0.000006,
@@ -244,4 +242,57 @@ it.each([undefined, 0, 0.2, 1])('shows enterprise discount %s consistently in pi
     expect(presentation.original).toBeUndefined();
     expect(presentation.discount).toBeUndefined();
   }
+});
+
+it('keeps a supplier that needs an upstream application visible but locked out of routing and defaults', () => {
+  const upstreamAccess = { state: 'requires_application' as const, reason: 'not_listed' as const,
+    applyUrl: 'https://apply.example.test/22' };
+  const locked = buildByokProvider({ provider: { id: 'byok-a', name: 'Pool', connectionRevision: 1,
+    models: [chatModel], upstreamAccess }, credential });
+  const open = buildByokProvider({ provider: { id: 'byok-b', name: 'Open', connectionRevision: 1,
+    models: [{ ...chatModel, id: 'byok-b/chat' }] }, credential: { ...credential, providerId: 'byok-b' } });
+  expect(locked.models.pi).toEqual([expect.objectContaining({
+    id: 'byok-a/chat', availability: 'requires_payment', upstreamAccess,
+  })]);
+  expect(isModelSelectableForNewRoute(locked.models.pi![0]!)).toBe(false);
+  expect(open.models.pi?.[0]).not.toHaveProperty('upstreamAccess');
+  expect(open.models.pi?.[0]?.availability).toBeUndefined();
+
+  const views = buildRegistry({ providers: [locked, open] } as Catalog, { 'byok-a': true, 'byok-b': true });
+  expect(checkModelRoute(views, 'pi', 'byok-a/chat', 'byok-a')).toEqual({
+    kind: 'reject', reason: 'upstream-application-required',
+  });
+  expect(checkModelRoute(views, 'pi', 'byok-b/chat', 'byok-b')).toEqual({ kind: 'pass' });
+  expect(pickEnabledFallbackModel(views, 'pi')).toEqual({ model: 'byok-b/chat', providerId: 'byok-b' });
+});
+
+it('shows a plugin-only BYOK model’s own directory rates without an engine quote', () => {
+  const pluginOnlyModel = {
+    ...chatModel, id: 'byok-a/plugin-only', agents: [], perAgent: {},
+    pluginEngine: { wireProtocol: 'anthropic-messages' as const },
+    inputCostPerToken: 0.000001, outputCostPerToken: 0.000002,
+  };
+  const free = { ...pluginOnlyModel, id: 'byok-a/free', inputCostPerToken: 0, outputCostPerToken: 0 };
+  const unknown = { ...pluginOnlyModel, id: 'byok-a/unknown', outputCostPerToken: undefined };
+  const directory = {
+    id: 'byok-a', name: 'Enterprise', connectionRevision: 1,
+    pluginEngine: { market: 'organization' as const, pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+    models: [chatModel, pluginOnlyModel, free, unknown],
+  };
+  const projected = buildByokProvider({ provider: directory, credential });
+  const referencePricing = buildByokPricing([directory]);
+  const priceOf = (modelId: string) => resolveModelPricePresentation({
+    providerId: directory.id, modelId, agent: null, providers: [{ ...projected, connected: true }],
+    gatewayPricing: null, referencePricing,
+  });
+
+  const priced = priceOf(pluginOnlyModel.id);
+  expect(priced?.kind).toBe('priced');
+  if (priced?.kind !== 'priced') throw new Error('missing catalog rates for plugin model');
+  expect(modelPriceDetailRows(priced.current)).toEqual([
+    { kind: 'input', value: '¥1' },
+    { kind: 'output', value: '¥2' },
+  ]);
+  expect(priceOf(free.id)).toEqual({ kind: 'free' });
+  expect(priceOf(unknown.id)).toBeNull();
 });

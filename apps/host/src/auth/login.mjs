@@ -1,12 +1,3 @@
-/**
- * Browser login for `cindy-host`, reusing the Desktop flow.
- *
- * Same authorize URL builder, same PKCE, same hosted-callback polling helper and
- * the same stored session record as the Electron main process. The only
- * substitutions are platform facts: global fetch instead of Electron net, a
- * system browser launcher, and this process's own loopback server.
- */
-
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 
@@ -29,7 +20,7 @@ function pkce() {
   return { verifier, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') };
 }
 
-function pickMethod(providers, requested) {
+async function pickMethod(providers, requested, choosePersonalMethod) {
   const social = providers.social ?? [];
   const supported = social.map((provider) => ({ type: 'social', providerOrConnectionId: provider }));
   if (requested) {
@@ -47,11 +38,17 @@ function pickMethod(providers, requested) {
       'no browser login is available for this account; email/phone sign-in is not implemented for cindy-host yet',
     );
   }
+  if (choosePersonalMethod) {
+    const chosen = await choosePersonalMethod(social);
+    const match = supported.find((method) => method.providerOrConnectionId === chosen);
+    if (match) return match;
+    throw new Error(`unsupported login method "${chosen}"; available: ${social.join(', ')}`);
+  }
   throw new Error(`choose a login method with --method=: ${social.join(', ')}`);
 }
 
-async function enterpriseLoginMethod(client, organization, requested) {
-  const { connections } = await client.discoverSsoOrg(organization);
+async function enterpriseLoginMethod(client, organization, requested, discovery) {
+  const { connections } = discovery ?? await client.discoverSsoOrg(organization);
   const match = requested
     ? connections.find(({ connectionId }) => connectionId === requested)
     : connections.length === 1 ? connections[0] : undefined;
@@ -61,11 +58,6 @@ async function enterpriseLoginMethod(client, organization, requested) {
   return { type: 'sso', providerOrConnectionId: match.connectionId };
 }
 
-/**
- * The exchange returns a LoginOutcome; only `ok` carries tokens. The other
- * outcomes need an interactive step the CLI does not offer. The message names
- * the step only, never the tickets or masked targets in the outcome.
- */
 function unfinishedLoginMessage(outcome) {
   switch (outcome?.status) {
     case 'binding_required':
@@ -80,7 +72,6 @@ function unfinishedLoginMessage(outcome) {
   }
 }
 
-/** Bind the loopback listener and resolve once it owns a real port. */
 function listenOnLoopback(server) {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -105,7 +96,9 @@ function listenOnLoopback(server) {
  *   hostedCallbackUrl?: string,
  *   openBrowser: (url: string) => Promise<void>,
  *   method?: string,
+ *   choosePersonalMethod?: (methods: string[]) => Promise<string>,
  *   organization?: string,
+ *   organizationDiscovery?: import('@cindy/auth-client').SsoOrgDiscovery,
  *   onAuthorizeUrl?: (url: string) => void,
  *   onSignedIn?: (accessToken: string) => Promise<void>,
  *   signal?: AbortSignal,
@@ -125,8 +118,8 @@ export async function runHostLogin(deps) {
     }
   } else {
     method = deps.organization
-      ? await enterpriseLoginMethod(deps.client, deps.organization, deps.method)
-      : pickMethod(await deps.client.getProviders(), deps.method);
+      ? await enterpriseLoginMethod(deps.client, deps.organization, deps.method, deps.organizationDiscovery)
+      : await pickMethod(await deps.client.getProviders(), deps.method, deps.choosePersonalMethod);
     const {verifier,challenge}=pkce();
     const authorization=deps.hostedCallbackUrl
       ? await authorizeViaHostedCallback({...deps,method,challenge})
@@ -139,34 +132,23 @@ export async function runHostLogin(deps) {
     await endRefusedSession(deps, pair.accessToken);
     throw new Error('Enterprise sign-in requires an organization membership.');
   }
-  // H-1, as the Desktop: a personal account of another region is refused before anything is saved.
   try {
     assertHostSessionRegion({ packageRegion: deps.packageRegion ?? hostPackageRegion(), sessionRealm: deps.region,
       membershipKind: pair.membership?.kind });
-    // A running serve with another account's runtime: that account must stop first (login-cli.mjs).
     deps.admitAccount?.(pair.membership);
   } catch (error) {
     await endRefusedSession(deps, pair.accessToken);
     throw error;
   }
   const record = deps.deviceId ? serializeHostSession(deps.region, pair.refreshToken, deps.deviceId) : serializeAuthSessionRecord(deps.region, pair.refreshToken);
-  // The Skill projection owner commit (login-cli.mjs) saves the session inside its own transaction.
   if (deps.persistSession) {
-    // A save or commit that fails leaves an issued session nobody holds: end it, as a refusal does.
-    try { await deps.persistSession(record, pair.membership); }
+    try { await deps.persistSession(record, pair.membership, pair); }
     catch (error) { await endRefusedSession(deps, pair.accessToken); throw error; }
   } else deps.store.write(AUTH_SESSION_KEY, record);
   if (deps.onSignedIn && typeof pair.accessToken === 'string' && pair.accessToken) await deps.onSignedIn(pair.accessToken);
   return { authenticated: true, realm: deps.region, method: method.providerOrConnectionId ?? method.type };
 }
 
-/**
- * The exchange above already issued a session that nobody will hold. The Desktop has no such path
- * (its personal code login always uses the build region); the Host ends it so no orphan is left.
- * Only through the client that exchanged the code, i.e. the account's own region's sign-in service,
- * never the package region's. Best effort: a few seconds at most, a failure is logged without the
- * token or the account, and the refusal stands either way.
- */
 async function endRefusedSession(deps, accessToken) {
   const warn = deps.warn ?? ((line) => console.warn(line));
   if (!accessToken || typeof deps.client.logout !== 'function') return;

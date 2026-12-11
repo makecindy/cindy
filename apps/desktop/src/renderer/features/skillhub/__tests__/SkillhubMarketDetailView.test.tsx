@@ -122,7 +122,6 @@ describe('published Skill rejection feedback', () => {
   });
 
   it.each(['team', 'market'] as const)('reads a managed rejected version from the native record for %s', async (catalogScope) => {
-    // Match the server boundary: scoped catalog reads cannot expose unapproved versions.
     getScanStatus.mockImplementation(async (request) => request.catalogScope
       ? { success: false } : feedback);
     render(<SkillhubMarketDetailView skill={{ ...skill, catalogScope }} open onClose={vi.fn()} />);

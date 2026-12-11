@@ -1,0 +1,1465 @@
+// @vitest-environment jsdom
+import { renderHook } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockState = vi.hoisted(() => ({
+  providers: [] as Array<Record<string, unknown>>,
+  engines: [] as Array<Record<string, unknown>>,
+  pools: new Map<string, unknown>(),
+}));
+
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+const i18nMock = { t: (key: string) => key, i18n: { language: 'en' } };
+vi.mock('react-i18next', () => ({ useTranslation: () => i18nMock }));
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({
+  useModelGroupCandidateNames: () => (candidate: { model: string; providerId: string }) => ({
+    modelName: candidate.model,
+    sourceName: candidate.providerId === 'anthropic' ? 'Anthropic' : candidate.providerId === 'acp-plugin:antigravity:agy' ? 'Antigravity' : candidate.providerId,
+    sourceLabel: candidate.providerId === 'anthropic' ? 'Anthropic' : candidate.providerId === 'acp-plugin:antigravity:agy' ? 'Antigravity' : candidate.providerId,
+    known: true,
+    connected: true,
+  }),
+}));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}) }));
+vi.mock('@/hooks/usePluginEngines', () => ({ usePluginEngines: () => mockState.engines }));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: mockState.providers }) }));
+vi.mock('@/hooks/useLiveQuotaForeground', () => ({ useLiveQuotaForeground: (live: boolean) => live }));
+vi.mock('@/features/model-groups/providerAccountPools', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../providerAccountPools')>();
+  return {
+    ...actual,
+    useProviderAccountPools: (ids: readonly string[]) =>
+      new Map(ids.flatMap((id) => (mockState.pools.has(id) ? [[id, mockState.pools.get(id)]] : []))),
+    useRemoteProviderAccountPools: () => new Map(),
+    useShareQuotaAccounts: () => new Map(),
+  };
+});
+
+import type { TFunction } from 'i18next';
+import { accountRemainingPercent } from '@cindy/maker-shared/mixed-balance';
+import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
+import { capacityGroupPoolKey } from '@cindy/maker-shared/subscription-capacity';
+
+import type { ModelGroupRoute, ModelGroupsConfig, ModelGroupSourceRoute } from '../../../../shared/modelGroups';
+import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
+import { accountResetSoon, shareAccountLeftPercent } from '../providerAccountPools';
+import {
+  buildRelationGraph,
+  quotaProbes,
+  reachableCredits,
+  referenceBalanceKey,
+  relatedGraph,
+  routeBalanceKey,
+  routeBalanceSignature,
+  scopedAccountLeft,
+  useRelationGraphData,
+  useSelectionBalance,
+  type CandidateNames,
+  type MapNode,
+  type RelationGraphInput,
+} from '../relationGraph';
+
+beforeEach(() => {
+  mockState.providers = [];
+  mockState.engines = [];
+  mockState.pools = new Map();
+});
+
+const HOUR = 3_600;
+const nowSec = () => Math.floor(Date.now() / 1000);
+it('loads the single local subscription used by the overview', () => {
+  const providerId = 'openai';
+  mockState.providers = [{ id: providerId, connected: true }];
+  const single = { providerId, accounts: [{ id: 'default', accountKey: 'verified' }] };
+  mockState.pools.set(providerId, single);
+  const config: ModelGroupsConfig = { routes: [{ id: 'r', name: 'OpenAI', strategy: 'order',
+    candidates: [{ agentKind: 'codex', providerId, model: 'sol' }] }] };
+  const { result } = renderHook(() => useRelationGraphData(config));
+  expect(result.current.pools.get(providerId)).toBe(single);
+});
+const t = ((key: string, options?: Record<string, unknown>) => (options ? `${key} ${JSON.stringify(options)}` : key)) as unknown as TFunction;
+
+it.each([
+  { label: 'local newer', remoteNewer: false, remoteKey: 'same', duration: 300, off: false, expected: 65 },
+  { label: 'remote newer', remoteNewer: true, remoteKey: 'same', duration: 300, off: false, expected: 65 },
+  { label: 'different login', remoteNewer: false, remoteKey: 'distinct', duration: 300, off: false, expected: 50 },
+  { label: 'unknown login', remoteNewer: false, remoteKey: undefined, duration: 300, off: false, expected: 50 },
+  { label: 'different window', remoteNewer: false, remoteKey: 'same', duration: 10080, off: false, expected: 50 },
+  { label: 'disabled source', remoteNewer: false, remoteKey: 'same', duration: 300, off: true, expected: 90 },
+])('aggregates OpenAI windows for $label', ({ remoteNewer, remoteKey, duration, off, expected }) => {
+  const reset = nowSec() + HOUR;
+  const slot = (id: string, accountKey: string | undefined, left: number, updatedAt: number, windowMinutes = 300): SubscriptionAccountView => ({
+    ...account(id, 0, HOUR), accountKey,
+    usage: { codex: { credits: null, buckets: { codex: {
+      limitId: 'codex', limitName: null, updatedAt, primary: { usedPercent: 100 - left, windowMinutes, resetsAt: reset },
+      secondary: id === 'one' ? { usedPercent: 10, windowMinutes: 10080, resetsAt: reset + 86400 } : null,
+    } } } },
+  });
+  const pool = (...accounts: SubscriptionAccountView[]): SubscriptionPoolView => ({
+    providerId: 'openai', configured: true, strategy: 'expiring', accounts,
+  });
+  const local = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
+  const remote = { ...local, agentDeviceId: 'laptop', off };
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [local, remote] }], providerRoutes: [], standalone: [],
+    pools: new Map([['openai', pool(slot('one', 'same', remoteNewer ? 20 : 80, remoteNewer ? 1 : 2))]]),
+    remotePools: new Map([['laptop\u0000openai', pool(slot('two', remoteKey, remoteNewer ? 80 : 20, remoteNewer ? 2 : 1, duration), slot('three', 'other', 40, 2))]]),
+    shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+    decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+  });
+  expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(expected);
+});
+const account = (id: string, weekUsed: number, weekResetIn: number, extra: Partial<SubscriptionAccountView> = {}): SubscriptionAccountView => ({
+  id, identity: `${id}@example.com`, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0,
+  usage: { claude: {
+    fiveHour: { utilization: 10, resetsAt: nowSec() + HOUR },
+    sevenDay: { utilization: weekUsed, resetsAt: nowSec() + weekResetIn },
+  } },
+  ...extra,
+} as unknown as SubscriptionAccountView);
+
+it.each(['Ultra', 'Max'])('weights the canonical Max 20x tier instead of the %s display name', (planDisplayName) => {
+  const providerId = 'anthropic';
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [{ agentKind: 'cc', providerId, model: 'opus' }] }],
+    providerRoutes: [], standalone: [],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts: [
+      account('max', 100, 48 * HOUR, { planTier: 'max_20x', planDisplayName }),
+      account('pro', 0, 48 * HOUR, { plan: 'Pro' }),
+    ] }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Anthropic',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: () => ({ provider: undefined, modelName: 'Opus', sourceName: 'Anthropic', sourceLabel: 'Anthropic', known: true, connected: true }), t, locale: 'en',
+  });
+  expect(graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'))?.left).toBe(9);
+});
+
+it.each([false, true])('counts each independent quota group of a verified plugin login once (reversed: %s)', (reversed) => {
+  const providerId = 'acp-plugin:antigravity:agy';
+  const now = Date.now();
+  const windows = [
+    { label: 'Claude · weekly', models: ['claude-opus-5-5', 'claude-sonnet-5'], remainingPercent: 100 },
+    { label: 'Gemini · weekly', models: ['gemini-4-neon'], remainingPercent: 0 },
+  ];
+  const candidates = windows.flatMap((window) => window.models.map((model) => ({ agentKind: 'acp' as const, providerId, model })));
+  const subscription = account('agy', 0, 48 * HOUR, {
+    accountKey: 'verified-plugin',
+    usage: { plugin: { updatedAt: now, windows: windows.map((window) => ({
+      ...window, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000,
+    })) } },
+    capacity: ([['Claude', 100], ['Gemini', 900]] as const).map(([group, usd]) => ({
+      poolKey: capacityGroupPoolKey(group), windowMinutes: 10_080, status: 'ready',
+      fullUsd: usd, fullTokens: null, remainingUsd: null, remainingTokens: null,
+      remainingPercent: null, currentWindowUsd: 0, currentWindowTokens: 0,
+      cacheReadRatio: null, sampleCount: 1, observedDeltaPercent: 20, requiredDeltaPercent: 10, updatedAtMs: now,
+    })),
+  });
+  const graph = buildRelationGraph({
+    userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: reversed ? candidates.reverse() : candidates }],
+    providerRoutes: [], standalone: [],
+    pools: new Map([[providerId, { providerId, configured: true, strategy: 'expiring', accounts: [subscription] }]]),
+    remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'Antigravity',
+    providerIcon: () => null, payAsYouGo: () => false, decisions: [], liveQuota: new Map(), liveNames: new Map(),
+    onOpenRoute: () => {}, providerOpener: null,
+    namesOf: (candidate) => ({ provider: undefined, modelName: candidate.model, sourceName: 'Antigravity', sourceLabel: 'Antigravity', known: true, connected: true }), t, locale: 'en',
+  });
+  const route = graph.groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('r'));
+  expect(route?.left).toBe(10);
+  expect(route?.poolSummary?.measuredMemberCount).toBe(2);
+});
+
+it('flags only quota that is about to reset unused: long windows within a day, never the 5-hour window', () => {
+  const now = Date.now();
+  expect(accountResetSoon(account('a', 50, 5 * HOUR), now)).toMatchObject({ level: 'crit', remaining: 50 });
+  expect(accountResetSoon(account('a', 50, 20 * HOUR), now)).toMatchObject({ level: 'warn', remaining: 50 });
+  expect(accountResetSoon(account('a', 50, 72 * HOUR), now)).toBeNull();
+  expect(accountResetSoon(account('a', 99, 5 * HOUR), now)).toBeNull();
+  expect(accountResetSoon(account('a', 92, 5 * HOUR), now)).toBeNull();
+  expect(accountResetSoon(account('a', 85, 5 * HOUR), now)).toMatchObject({ level: 'crit', remaining: 15 });
+  expect(accountResetSoon({ usage: { claude: { fiveHour: { utilization: 5, resetsAt: nowSec() + 600 } } } } as unknown as SubscriptionAccountView, now)).toBeNull();
+});
+
+it('gives a route the average of the accounts it uses and lists the ones about to reset unused, skipping paused accounts and switched-off sources', () => {
+  const route: ModelGroupRoute = { id: 'main', name: 'Main', strategy: 'order',
+    candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'opus' }] };
+  const pool = { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [
+    account('soon', 50, 5 * HOUR),
+    account('fine', 20, 100 * HOUR),
+    account('held', 50, 5 * HOUR, { paused: true }),
+  ] } as unknown as SubscriptionPoolView;
+  const namesOf = (() => ({ modelName: 'Opus', sourceName: 'Anthropic', sourceLabel: 'Anthropic', known: true, connected: true })) as unknown as CandidateNames;
+  const input = (routes: ModelGroupRoute[]): RelationGraphInput => ({
+    userRoutes: routes, providerRoutes: [], standalone: [], pools: new Map([['anthropic', pool]]), remotePools: new Map(), shareQuota: new Map(),
+    providerGroups: {}, providerName: () => 'Anthropic', providerIcon: () => null, payAsYouGo: () => false, decisions: [],
+    liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null, namesOf, t, locale: 'en',
+  });
+  const routeNode = (routes: ModelGroupRoute[]) => buildRelationGraph(input(routes)).groups
+    .flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey('main'))!;
+  const merged = { ...input([]), providerRoutes: [{ route: { id: 'auto:anthropic', name: 'Anthropic', strategy: 'order' as const,
+    sources: [{ providerId: 'anthropic' }] }, children: [route] }] };
+  const source = buildRelationGraph({ ...merged, availability: { candidate: () => null, source: () => null } })
+    .groups.flatMap(group => group.sources).find(node => node.candidate?.providerId === 'anthropic')!;
+  const billingCell = (agents: Array<'pi' | 'cc'>) => buildRelationGraph({
+    ...merged, pools: new Map(), payAsYouGo: (_id, agent) => agent === 'pi',
+    providerRoutes: merged.providerRoutes.map(item => ({
+      ...item, children: [{ ...route, candidates: agents.map(agentKind => ({ ...route.candidates[0]!, agentKind })) }],
+    })),
+  }).groups.flatMap(group => group.sources).find(node => node.candidate?.providerId === 'anthropic');
+  expect(billingCell(['pi'])?.payg).toBe(true);
+  expect(billingCell(['pi', 'cc'])?.payg).toBe(false);
+  expect(billingCell(['cc', 'pi'])?.payg).toBe(false);
+
+  expect(source.left).toBe(65);
+  expect(source.usageCard?.details).toContainEqual(expect.stringContaining('modelGroups.overview.balance.off'));
+
+  const node = routeNode([route]);
+  expect(node.left).toBe(65);
+  expect(node.resetSoon).toEqual([expect.objectContaining({ name: 'soon@example.com', level: 'crit', remaining: 50 })]);
+  expect(node.usageCard?.expiring).toEqual(node.resetSoon);
+  expect(node.usageCard?.notices ?? []).toEqual([]);
+  expect(node.usageCard?.identity ?? '').not.toContain('average');
+
+  const own = buildRelationGraph(input([route])).accounts.filter((cell) => cell.poolMembers?.length === 1);
+  expect(own.length).toBeGreaterThan(0);
+  for (const cell of own) expect(cell.poolMembers![0]!.id).toBe(cell.id);
+  const weighted = computeWeightedQuotaPool(own.map((cell) => cell.poolMembers![0]!), Date.now())!;
+  const balance = { name: 'Main', left: node.left ?? null, usageCard: node.usageCard ?? null, resetSoon: node.resetSoon ?? [], pool: weighted };
+  const moved = { ...weighted, members: weighted.members.map((member, index) => (index === 0 ? { ...member, sharePercent: member.sharePercent + 1 } : member)) };
+  expect(routeBalanceSignature({ ...balance, pool: moved })).not.toBe(routeBalanceSignature(balance));
+
+  const off = routeNode([{ ...route, candidates: [{ ...route.candidates[0]!, off: true }] }]);
+  expect(off.resetSoon ?? []).toEqual([]);
+  expect(off.usageCard?.expiring ?? []).toEqual([]);
+});
+
+it('scopes account remaining, reset-soon, and share left percentages strictly to the selected model windows', () => {
+  const now = Date.now();
+  const fableAccount = account('a', 20, 72 * HOUR, {
+    usage: {
+      claude: {
+        fiveHour: { utilization: 10, resetsAt: nowSec() + HOUR },
+        sevenDay: { utilization: 20, resetsAt: nowSec() + 72 * HOUR },
+        scoped: [
+          { modelId: null, modelDisplayName: 'Fable', utilization: 100, resetsAt: nowSec() + 48 * HOUR },
+        ],
+      },
+    },
+  });
+  expect(accountRemainingPercent(fableAccount.usage, now)).toBe(0);
+  expect(accountRemainingPercent(fableAccount.usage, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toBe(0);
+  expect(accountRemainingPercent(fableAccount.usage, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
+
+  const reset = Math.floor(now / 1000);
+  const fableExpiring = account('b', 20, 72 * HOUR, {
+    usage: {
+      claude: {
+        fiveHour: { utilization: 10, resetsAt: reset + HOUR },
+        sevenDay: { utilization: 20, resetsAt: reset + 72 * HOUR },
+        scoped: [
+          { modelId: null, modelDisplayName: 'Haiku', utilization: 20, resetsAt: reset },
+          { modelId: null, modelDisplayName: 'Sonnet', utilization: 10, resetsAt: reset + 5 * HOUR },
+          { modelId: null, modelDisplayName: 'Fable', utilization: 50, resetsAt: reset + 2 * HOUR },
+        ],
+      },
+    },
+  });
+  const fableReminder = { level: 'crit', remaining: 50, resetsAt: reset + 2 * HOUR };
+  expect(accountResetSoon(fableExpiring, now)).toEqual(fableReminder);
+  expect(accountResetSoon(fableExpiring, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toEqual(fableReminder);
+  expect(accountResetSoon(fableExpiring, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBeNull();
+  expect(accountResetSoon(fableExpiring, (reset + 2 * HOUR) * 1000)).toEqual({
+    level: 'crit', remaining: 90, resetsAt: reset + 5 * HOUR,
+  });
+
+  const codexUsage = {
+    codex: {
+      buckets: {
+        codex: { primary: { usedPercent: 30, resetsAt: nowSec() + HOUR }, secondary: { usedPercent: 20, resetsAt: nowSec() + 72 * HOUR } },
+        spark: { limitName: 'GPT-5.3-Codex-Spark', primary: { usedPercent: 85, resetsAt: nowSec() + HOUR } },
+      },
+    },
+  };
+  expect(accountRemainingPercent(codexUsage, now, { id: 'chatgpt/gpt-5.3-codex-spark' })).toBe(15);
+  expect(accountRemainingPercent(codexUsage, now, { id: 'gpt-5.4' })).toBe(70);
+
+  const claudeHealthyTight = { claude: {
+    fiveHour: { utilization: 95, resetsAt: nowSec() + HOUR },
+    sevenDay: { utilization: 2, resetsAt: nowSec() + 6 * 24 * HOUR },
+  } };
+  const claudeBlocked = { claude: {
+    fiveHour: { utilization: 100, resetsAt: nowSec() + HOUR },
+    sevenDay: { utilization: 2, resetsAt: nowSec() + 6 * 24 * HOUR },
+  } };
+  expect(accountRemainingPercent(claudeHealthyTight, now)).toBe(98);
+  expect(accountRemainingPercent(claudeBlocked, now)).toBe(0);
+  const pluginHealthyAndBlocked = (shortRemaining: number) => ({
+    plugin: {
+      windows: [
+        { label: 'Gemini Models · weekly', models: ['gemini-4-neon'], windowMinutes: 10080, remainingPercent: 98, resetsAt: now + 6 * 24 * 3600_000 },
+        { label: '5h', windowMinutes: 300, remainingPercent: shortRemaining, resetsAt: now + 3 * 3600_000 },
+      ],
+    },
+  });
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(93), now)).toBe(98);
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(0.4), now)).toBe(98);
+  expect(accountRemainingPercent(pluginHealthyAndBlocked(0), now)).toBe(0);
+
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 40, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(95);
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 0.4, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(95);
+  expect(shareAccountLeftPercent({
+    state: 'ready',
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session', label: '5h', remainingPercent: 0, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week', label: '7d', remainingPercent: 95, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  }, now)).toBe(0);
+
+  const sharedAccount = {
+    state: 'ready' as const,
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'session' as const, label: '5h', remainingPercent: 90, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+      { kind: 'week' as const, label: '7d', remainingPercent: 80, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10080 },
+      { kind: 'scoped' as const, label: 'Fable', remainingPercent: 0, resetsAt: now + 48 * HOUR * 1000, windowMinutes: 10080 },
+    ],
+  };
+  expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toBe(0);
+  expect(shareAccountLeftPercent(sharedAccount, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
+});
+
+it.each([false, true])('keeps short-only shared plugin quota separate from other cycles (reversed: %s)', (reversed) => {
+  const now = Date.now();
+  const windows = [
+    { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080 },
+    { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 2, resetsAt: now + HOUR * 1000, windowMinutes: 300 },
+    { kind: 'session' as const, label: 'Claude Models · 1h', remainingPercent: 10, resetsAt: now + HOUR * 1000, windowMinutes: 60 },
+  ];
+  const account = { state: 'ready' as const, updatedAt: now, balance: null, windows: reversed ? [...windows].reverse() : windows };
+  expect(shareAccountLeftPercent(account, now)).toBe(10);
+  expect(shareAccountLeftPercent(account, now, { id: 'gemini-4-neon' })).toBe(80);
+});
+
+it('shareAccountLeftPercent matches explicit window.models before label heuristics', () => {
+  const now = Date.now();
+  const account = {
+    state: 'ready' as const,
+    updatedAt: now,
+    balance: null,
+    windows: [
+      { kind: 'week' as const, label: 'Weekly', remainingPercent: 92, resetsAt: now + 72 * HOUR * 1000, windowMinutes: 10_080, models: ['MODEL_PLACEHOLDER_M37'] },
+      { kind: 'week' as const, label: 'Weekly', remainingPercent: 0, resetsAt: now + 24 * HOUR * 1000, windowMinutes: 10_080, models: ['claude-sonnet-4-6'] },
+    ],
+  };
+  expect(shareAccountLeftPercent(account, now, { id: 'MODEL_PLACEHOLDER_M37', displayName: 'Gemini 3.1 Pro' })).toBe(92);
+  expect(shareAccountLeftPercent(account, now, { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6' })).toBe(0);
+});
+
+it('useSelectionBalance scopes expanded merged routes strictly to that model and its serving members', () => {
+  const anthropicA = account('acc-a', 20, 72 * HOUR, {
+    identity: 'a@anthropic.test',
+    usage: {
+      claude: {
+        fiveHour: { utilization: 10, resetsAt: nowSec() + HOUR },
+        sevenDay: { utilization: 20, resetsAt: nowSec() + 72 * HOUR },
+        scoped: [{ modelId: null, modelDisplayName: 'Fable', utilization: 100, resetsAt: nowSec() + 48 * HOUR }],
+      },
+    },
+  });
+  const anthropicB = account('acc-b', 30, 72 * HOUR, {
+    identity: 'b@anthropic.test',
+    usage: {
+      claude: {
+        fiveHour: { utilization: 15, resetsAt: nowSec() + HOUR },
+        sevenDay: { utilization: 30, resetsAt: nowSec() + 72 * HOUR },
+        scoped: [{ modelId: null, modelDisplayName: 'Fable', utilization: 80, resetsAt: nowSec() + 48 * HOUR }],
+      },
+    },
+  });
+  const agyAccount = {
+    id: 'agy-1', identity: 'agy@example.com', paused: false, limit: 4, weight: 1, directory: 'agy', status: 'ready', running: 0,
+    usage: {
+      plugin: {
+        windows: [
+          { label: 'Claude', remainingPercent: 42, resetsAt: Date.now() + 4 * HOUR * 1000, models: ['claude-opus-4-7-thinking'] },
+          { label: 'Gemini', remainingPercent: 10, resetsAt: Date.now() + 4 * HOUR * 1000, models: ['gemini-3-pro'] },
+        ],
+      },
+    },
+  } as unknown as SubscriptionAccountView;
+
+  const otherAgyAccount = (id: string): SubscriptionAccountView => ({
+    ...agyAccount,
+    id,
+    identity: id + '@example.com',
+    usage: { plugin: { updatedAt: Date.now(), windows: [
+      { label: 'Claude', remainingPercent: 94, resetsAt: Date.now() + 4 * HOUR * 1000, windowMinutes: 10080, models: ['claude-opus-4-7-thinking'] },
+    ] } },
+  });
+
+  mockState.providers = [
+    { id: 'anthropic', name: 'Anthropic', connected: true, subscriptionAccountPool: 'anthropic' },
+  ];
+  mockState.engines = [
+    { key: 'antigravity', providerId: 'acp-plugin:antigravity:agy', name: 'Antigravity', accounts: true },
+  ];
+  mockState.pools = new Map<string, SubscriptionPoolView>([
+    ['anthropic', { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [anthropicA, anthropicB] } as unknown as SubscriptionPoolView],
+    ['acp-plugin:antigravity:agy', { providerId: 'acp-plugin:antigravity:agy', configured: true, strategy: 'expiring', accounts: [agyAccount, otherAgyAccount('agy-off'), otherAgyAccount('agy-not-in-model')] } as unknown as SubscriptionPoolView],
+  ]);
+
+  const sourceRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: 'anthropic', accountId: 'acc-a' },
+      { providerId: 'anthropic', accountId: 'acc-b' },
+      { providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-1' },
+      { providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-off', off: true },
+      { providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-not-in-model' },
+    ],
+  };
+  const fableRoute: ModelGroupRoute = {
+    id: 'src:fable',
+    name: 'Fable 5.2',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-fable-5-2' },
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'acc-a', model: 'claude-fable-5-2' },
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'acc-b', model: 'claude-fable-5-2' },
+    ],
+  };
+  const opusRoute: ModelGroupRoute = {
+    id: 'src:opus',
+    name: 'Opus 4.7',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-7' },
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'acc-a', model: 'claude-opus-4-7' },
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'acc-b', model: 'claude-opus-4-7' },
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-1', model: 'claude-opus-4-7-thinking' },
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-off', model: 'claude-opus-4-7-thinking', off: true },
+    ],
+  };
+  const customWithMerged: ModelGroupRoute = {
+    id: 'custom:fable',
+    name: '主写代码',
+    strategy: 'order',
+    candidates: [
+      {
+        agentKind: 'cc',
+        providerId: 'anthropic',
+        accountId: 'acc-a',
+        model: 'claude-fable-5-2',
+        merged: { id: 'auto:anthropic', model: 'claude-fable-5-2' },
+      },
+    ],
+  };
+  const config: ModelGroupsConfig = {
+    routes: [fableRoute, opusRoute, customWithMerged],
+    sourceRoutes: [sourceRoute],
+  };
+
+  const fable = renderHook(() => useSelectionBalance(config, {
+    routeId: 'src:fable',
+    providerId: 'anthropic',
+    modelId: 'claude-fable-5-2',
+    modelName: 'Fable 5.2',
+  }));
+  expect(fable.result.current?.name).toBe('Fable 5.2 · Anthropic');
+  expect(fable.result.current?.left).toBe(10);
+  expect(fable.result.current?.usageCard?.windows.map((w) => [w.title, Math.round(100 - w.window.utilization)])).toEqual([
+    ['a@anthropic.test', 0],
+    ['b@anthropic.test', 20],
+  ]);
+
+  const opus = renderHook(() => useSelectionBalance(config, {
+    routeId: 'src:opus',
+    providerId: 'anthropic',
+    modelId: 'claude-opus-4-7',
+    modelName: 'Opus 4.7',
+  }));
+  expect(opus.result.current?.name).toBe('Opus 4.7 · Anthropic');
+  expect(opus.result.current?.left).toBe(64);
+  expect(opus.result.current?.usageCard?.windows.map((w) => [w.title, Math.round(100 - w.window.utilization)])).toEqual([
+    ['Anthropic', 75],
+    ['Antigravity', 42],
+  ]);
+  expect(opus.result.current?.usageCard?.expiring ?? []).toEqual([]);
+
+  const custom = renderHook(() => useSelectionBalance(config, { routeId: 'custom:fable', providerId: 'anthropic' }));
+  expect(custom.result.current?.left).toBe(10);
+  const customOpus: ModelGroupRoute = {
+    ...customWithMerged,
+    id: 'custom:opus',
+    candidates: [{ ...opusRoute.candidates[0]!, merged: { id: sourceRoute.id, model: 'claude-opus-4-7' } }],
+  };
+  const customOpusBalance = renderHook(() => useSelectionBalance(
+    { ...config, routes: [...config.routes, customOpus] }, { routeId: customOpus.id, providerId: 'anthropic' },
+  ));
+  expect(customOpusBalance.result.current?.left).toBe(64);
+  expect(customOpusBalance.result.current?.usageCard?.expiring ?? []).toEqual([]);
+
+  const standaloneOpus = renderHook(() => useSelectionBalance(config, {
+    routeId: null,
+    providerId: 'anthropic',
+    modelId: 'claude-opus-4-7',
+    modelName: 'Opus 4.7',
+  }));
+  expect(standaloneOpus.result.current?.name).toBe('Opus 4.7 · Anthropic');
+  expect(standaloneOpus.result.current?.left).toBe(75);
+
+  const standaloneFable = renderHook(() => useSelectionBalance(config, {
+    routeId: null,
+    providerId: 'anthropic',
+    modelId: 'claude-fable-5-2',
+    modelName: 'Fable 5.2',
+  }));
+  expect(standaloneFable.result.current?.name).toBe('Fable 5.2 · Anthropic');
+  expect(standaloneFable.result.current?.left).toBe(10);
+
+  const singleFableConfig: ModelGroupsConfig = {
+    routes: [{
+      ...fableRoute,
+      candidates: [{ agentKind: 'cc', providerId: 'anthropic', accountId: 'acc-a', model: 'claude-fable-5-2' }],
+    }],
+    sourceRoutes: [{
+      ...sourceRoute,
+      sources: [
+        { providerId: 'anthropic', accountId: 'acc-a' },
+        { providerId: 'acp-plugin:antigravity:agy', sameModelsOnly: true },
+      ],
+    }],
+  };
+  const singleFable = renderHook(() => useSelectionBalance(singleFableConfig, {
+    routeId: 'src:fable',
+    providerId: 'anthropic',
+    modelId: 'claude-fable-5-2',
+    modelName: 'Fable 5.2',
+  }));
+  expect(singleFable.result.current).toBeNull();
+});
+
+it('draws shared plugin engine accounts, scoped quota, and standalone shared plugin engine nodes in buildRelationGraph', () => {
+  const now = Date.now();
+  const shareMultiBareId = 'friend-agy-multi';
+  const shareSingleBareId = 'friend-agy-single';
+  const shareMultiId = `share:${shareMultiBareId}`;
+  const shareSingleId = `share:${shareSingleBareId}`;
+  const pluginProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const sharedMultiQuota = {
+    group: false,
+    accounts: [
+      {
+        state: 'ready' as const,
+        updatedAt: now,
+        balance: null,
+        windows: [
+          { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 80, resetsAt: now + 4 * HOUR * 1000, windowMinutes: 10_080 },
+          { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 10, resetsAt: now + 4 * HOUR * 1000, windowMinutes: 300 },
+        ],
+      },
+      {
+        state: 'ready' as const,
+        updatedAt: now,
+        balance: null,
+        windows: [
+          { kind: 'scoped' as const, label: 'Claude', remainingPercent: 40, resetsAt: now + 4 * HOUR * 1000, windowMinutes: 300 },
+          { kind: 'scoped' as const, label: 'Gemini', remainingPercent: 30, resetsAt: now + 4 * HOUR * 1000, windowMinutes: 300 },
+        ],
+      },
+    ],
+  };
+  const sharedSingleQuota = {
+    group: false,
+    accounts: [
+      {
+        state: 'ready' as const,
+        updatedAt: now,
+        balance: null,
+        windows: [
+          { kind: 'scoped' as const, label: 'Claude', remainingPercent: 64, resetsAt: now + 4 * HOUR * 1000, windowMinutes: 300 },
+        ],
+      },
+    ],
+  };
+  const route: ModelGroupRoute = {
+    id: 'custom:shared-acp',
+    name: 'Shared Opus',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'acp', providerId: pluginProviderId, agentDeviceId: shareMultiId, model: 'claude-opus-4-7-thinking' },
+    ],
+  };
+  const opened: Array<{ providerId: string; agentDeviceId?: string }> = [];
+  const namesOf = ((candidate: { providerId: string; agentDeviceId?: string; model: string }) => ({
+    modelName: candidate.model,
+    sourceName: 'Antigravity',
+    sourceLabel: 'Antigravity · 来自朋友',
+    location: '来自朋友',
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const input: RelationGraphInput = {
+    userRoutes: [route],
+    providerRoutes: [],
+    standalone: [
+      {
+        providerId: pluginProviderId,
+        agentDeviceId: shareMultiId,
+        name: 'Antigravity',
+        location: '来自朋友（双账号）',
+      },
+      {
+        providerId: pluginProviderId,
+        agentDeviceId: shareSingleId,
+        name: 'Antigravity',
+        location: '来自朋友（单账号）',
+      },
+    ],
+    pools: new Map(),
+    remotePools: new Map(),
+    shareQuota: new Map([
+      [shareMultiBareId, sharedMultiQuota],
+      [shareSingleBareId, sharedSingleQuota],
+    ]),
+    providerGroups: {},
+    providerName: () => 'Antigravity',
+    providerIcon: () => null,
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map(),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: (source) => () => opened.push({ providerId: source.providerId, agentDeviceId: source.agentDeviceId }),
+    namesOf,
+    t,
+    locale: 'en',
+  };
+  const graph = buildRelationGraph(input);
+
+  const allRoutes = graph.groups.flatMap((g) => g.routes);
+  const routeNode = allRoutes.find((n) => n.id === routeBalanceKey('custom:shared-acp'))!;
+  expect(routeNode.left).toBe(60);
+  const shareAccountNodes = graph.accounts.filter((a) => a.id.startsWith(`account:${shareMultiId}\u0000${pluginProviderId}\u0000#`));
+  expect(shareAccountNodes).toHaveLength(2);
+  const standaloneMulti = allRoutes.find((n) => n.id === `route:standalone\u0000${shareMultiId}\u0000${pluginProviderId}`)!;
+  expect(standaloneMulti).toBeTruthy();
+  expect(standaloneMulti.left).toBe(20);
+  const standaloneSingle = allRoutes.find((n) => n.id === `route:standalone\u0000${shareSingleId}\u0000${pluginProviderId}`)!;
+  expect(standaloneSingle).toBeTruthy();
+  expect(standaloneSingle.left).toBeNull();
+  expect(standaloneSingle.usageCard?.windows).toEqual([]);
+  const scoped = buildRelationGraph({ ...input, userRoutes: [], scopedModel: { id: 'claude-opus-4-7-thinking' } });
+  const scopedMulti = scoped.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneMulti.id);
+  expect(scopedMulti?.left).toBe(60);
+  expect(scoped.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneSingle.id)?.left).toBe(64);
+  const claudeOnly = buildRelationGraph({
+    ...input,
+    shareQuota: new Map([
+      [shareMultiBareId, { ...sharedMultiQuota, accounts: [sharedSingleQuota.accounts[0]!, sharedSingleQuota.accounts[0]!] }],
+      [shareSingleBareId, sharedSingleQuota],
+    ]),
+  });
+  const emptyMulti = claudeOnly.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneMulti.id)!;
+  expect(emptyMulti.left).toBeNull();
+  expect(emptyMulti.scopedLeft).toEqual({});
+  expect(emptyMulti.usageCard?.windows).toEqual([]);
+  expect(emptyMulti.resetSoon).toBeUndefined();
+  const geminiRoute: ModelGroupSourceRoute = {
+    id: 'auto:antigravity', name: 'Google Gemini', strategy: 'expiring',
+    sources: [{ providerId: pluginProviderId, agentDeviceId: shareSingleId }],
+  };
+  const geminiChild: ModelGroupRoute = {
+    id: 'auto:antigravity:gemini', name: 'Gemini', strategy: 'expiring',
+    parent: { id: geminiRoute.id, name: geminiRoute.name, model: 'gemini-4-neon' },
+    candidates: [{ agentKind: 'acp', providerId: pluginProviderId, agentDeviceId: shareSingleId, model: 'gemini-4-neon' }],
+  };
+  const claudeOnlyWindow = { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 3 * HOUR * 1000, windowMinutes: 10_080 };
+  const opaqueGeminiWindow = { kind: 'week' as const, label: 'Gemini Models · weekly', models: ['MODEL_PLACEHOLDER_M37'], remainingPercent: 72, resetsAt: now + 48 * HOUR * 1000, windowMinutes: 10_080 };
+  for (const geminiWindows of [[], [opaqueGeminiWindow], [{ ...opaqueGeminiWindow, resetsAt: now - 1 }]]) {
+    const shareGraph = buildRelationGraph({
+      ...input, userRoutes: [], standalone: [], providerRoutes: [{ route: geminiRoute, children: [geminiChild] }],
+      shareQuota: new Map([[shareSingleBareId, { ...sharedSingleQuota, accounts: [{ ...sharedSingleQuota.accounts[0]!, windows: [claudeOnlyWindow, ...geminiWindows] }] }]]),
+    });
+    const source = shareGraph.groups.find((group) => group.key === 'provider')!.sources[0]!;
+    const hasLiveGemini = geminiWindows.some((window) => window.resetsAt > now);
+    expect(source.left).toBe(hasLiveGemini ? 72 : null);
+    expect(source.usageCard?.windows).toEqual(hasLiveGemini ? [expect.objectContaining({ title: opaqueGeminiWindow.label, window: { utilization: 28, resetsAt: opaqueGeminiWindow.resetsAt / 1000 } })] : []);
+    expect(source.poolMembers?.flatMap((member) => member.windows ?? []).map((window) => window.label)).toEqual(hasLiveGemini ? [opaqueGeminiWindow.label] : []);
+    expect(source.resetSoon ?? []).toEqual([]);
+    expect(source.poolSummary?.recovery.waves.map((wave) => wave.atMs) ?? []).not.toContain(claudeOnlyWindow.resetsAt);
+  }
+  const sharedWindow = { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 80, resetsAt: now + 2 * HOUR * 1000, windowMinutes: 10_080 };
+  const local = account('local', 20, 48 * HOUR, { usage: { plugin: { updatedAt: now, windows: [
+    { label: sharedWindow.label, remainingPercent: 80, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000 },
+    { label: 'Claude and GPT models · 5h', remainingPercent: 25, windowMinutes: 300, resetsAt: now + HOUR * 1000 },
+  ] } } });
+  const mixedRoute = buildRelationGraph({
+    ...input, standalone: [], userRoutes: [{ ...route, candidates: [
+      { ...route.candidates[0]!, agentDeviceId: shareSingleId },
+      { ...route.candidates[0]!, agentDeviceId: undefined },
+    ] }],
+    pools: new Map([[pluginProviderId, { providerId: pluginProviderId, configured: true, strategy: 'expiring', accounts: [local] }]]),
+    shareQuota: new Map([[shareSingleBareId, { ...sharedSingleQuota, accounts: [{ ...sharedSingleQuota.accounts[0]!, windows: [
+      sharedWindow,
+      { ...sharedWindow, kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 25, windowMinutes: 300 },
+      { ...sharedWindow, label: 'Gemini Models · weekly', remainingPercent: 0 },
+    ] }] }]]),
+  }).groups.flatMap((group) => group.routes).find((node) => node.id === routeBalanceKey(route.id));
+  expect(mixedRoute?.left).toBe(80);
+  expect(mixedRoute?.poolSummary?.recovery.nextWave).toMatchObject({ atMs: sharedWindow.resetsAt, projectedPercent: 90 });
+  standaloneSingle.open?.();
+  expect(opened).toEqual([{ providerId: pluginProviderId, agentDeviceId: shareSingleId }]);
+});
+
+it('scopes merged model reference edges, source counts, and hover highlights strictly to members supporting that model', () => {
+  const agyProviderId = 'acp-plugin:antigravity:agy';
+  const anthropicA = account('sub1', 20, 72 * HOUR, {
+    identity: 'sub1@huang.co',
+    usage: {
+      claude: {
+        fiveHour: { utilization: 10, resetsAt: nowSec() + HOUR },
+        sevenDay: { utilization: 20, resetsAt: nowSec() + 72 * HOUR },
+        scoped: [{ modelId: null, modelDisplayName: 'Fable', utilization: 100, resetsAt: nowSec() + 48 * HOUR }],
+      },
+    },
+  });
+  const anthropicB = account('sub3', 30, 72 * HOUR, {
+    identity: 'sub3@huang.co',
+    usage: {
+      claude: {
+        fiveHour: { utilization: 15, resetsAt: nowSec() + HOUR },
+        sevenDay: { utilization: 30, resetsAt: nowSec() + 72 * HOUR },
+        scoped: [{ modelId: null, modelDisplayName: 'Fable', utilization: 100, resetsAt: nowSec() + 48 * HOUR }],
+      },
+    },
+  });
+  const agyAccount = {
+    id: 'agy-1', identity: 'sub1@huang.co', paused: false, limit: 4, weight: 1, directory: 'agy', status: 'ready', running: 0,
+    usage: {
+      plugin: {
+        windows: [
+          { label: 'Claude', remainingPercent: 62, resetsAt: Date.now() + 4 * HOUR * 1000, models: ['claude-opus-5-5'] },
+          { label: 'Gemini', remainingPercent: 40, resetsAt: Date.now() + 4 * HOUR * 1000, models: ['gemini-3-pro'] },
+        ],
+      },
+    },
+  } as unknown as SubscriptionAccountView;
+  const agyAccount2 = {
+    ...agyAccount,
+    id: 'agy-2',
+    identity: 'sub2@huang.co',
+  } as unknown as SubscriptionAccountView;
+
+  const sourceRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: 'anthropic', accountId: 'sub1' },
+      { providerId: 'anthropic', accountId: 'sub3' },
+      { providerId: 'anthropic', agentDeviceId: 'mini' },
+      { providerId: agyProviderId, sameModelsOnly: true },
+    ],
+  };
+  const fableChild: ModelGroupRoute = {
+    id: 'src:fable',
+    name: 'Fable 5.2',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-fable-5-2' },
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-fable-5-2' },
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub3', model: 'claude-fable-5-2' },
+      { agentKind: 'cc', providerId: 'anthropic', agentDeviceId: 'mini', model: 'claude-fable-5-2' },
+    ],
+  };
+  const opusChild: ModelGroupRoute = {
+    id: 'src:opus',
+    name: 'Opus 5.5',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-5-5' },
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-opus-5-5' },
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub3', model: 'claude-opus-5-5' },
+      { agentKind: 'cc', providerId: 'anthropic', agentDeviceId: 'mini', model: 'claude-opus-5-5' },
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-5-5' },
+    ],
+  };
+  const topAesthetic: ModelGroupRoute = {
+    id: 'top',
+    name: '顶级审美',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-fable-5-2', merged: { id: 'auto:anthropic', model: 'claude-fable-5-2' } },
+    ],
+  };
+  const dailyWork: ModelGroupRoute = {
+    id: 'work',
+    name: '工作主力',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-opus-5-5', merged: { id: 'auto:anthropic', model: 'claude-opus-5-5' } },
+    ],
+  };
+  const namesOf = ((candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    modelName: candidate.model === 'claude-fable-5-2' ? 'Fable 5.2' : 'Opus 5.5',
+    sourceName: candidate.providerId === agyProviderId ? 'Antigravity' : 'Anthropic',
+    sourceLabel: candidate.providerId === agyProviderId ? 'Antigravity' : 'Anthropic',
+    ...(candidate.agentDeviceId ? { location: 'Mac mini' } : {}),
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const graph = buildRelationGraph({
+    userRoutes: [topAesthetic, dailyWork],
+    providerRoutes: [{ route: sourceRoute, children: [fableChild, opusChild] }],
+    standalone: [],
+    pools: new Map<string, SubscriptionPoolView>([
+      ['anthropic', { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [anthropicA, anthropicB] } as unknown as SubscriptionPoolView],
+      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [agyAccount, agyAccount2] } as unknown as SubscriptionPoolView],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      ['mini\u0000anthropic', { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [account('sub2', 20, 72 * HOUR, { identity: 'sub2@huang.co' })] } as unknown as SubscriptionPoolView],
+    ]),
+    shareQuota: new Map(),
+    providerGroups: {},
+    providerName: (id) => (id === agyProviderId ? 'Antigravity' : 'Anthropic'),
+    providerIcon: () => null,
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map(),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: null,
+    namesOf,
+    t,
+    locale: 'en',
+  });
+
+  const modelSources = graph.groups.find((group) => group.key === 'model')!.sources;
+  const providerSources = graph.groups.find((group) => group.key === 'provider')!.sources;
+  const fableRef = modelSources.find((node) => node.name === 'Fable 5.2 · Anthropic')!;
+  const opusRef = modelSources.find((node) => node.name === 'Opus 5.5 · Anthropic')!;
+  const agyMember = providerSources.find((node) => node.name === 'Antigravity')!;
+  const localAnthropicMember = providerSources.find((node) => node.name === 'Anthropic' && !node.detail)!;
+  const miniAnthropicMember = providerSources.find((node) => node.name === 'Anthropic' && node.detail === 'Mac mini')!;
+  const agyAccountIds = graph.accounts.filter((acc) => acc.id.startsWith(`account:${agyProviderId}\u0000`)).map((acc) => acc.id);
+  const anthropicAccountIds = graph.accounts.filter((acc) => acc.id.startsWith('account:anthropic\u0000') || acc.id.startsWith('account:mini\u0000anthropic\u0000')).map((acc) => acc.id);
+
+  expect(fableRef.detail).toContain('{"count":3}');
+  expect(opusRef.detail).toContain('{"count":4}');
+  expect(opusRef.scopedLeft?.['account:anthropic\u0000sub1']).toBe(80);
+  expect(opusRef.scopedLeft?.['account:anthropic\u0000sub3']).toBe(70);
+  expect(opusRef.scopedLeft?.[`account:${agyProviderId}\u0000agy-1`]).toBe(62);
+  expect(fableRef.scopedLeft?.['account:anthropic\u0000sub1']).toBe(0);
+  expect(fableRef.scopedLeft?.[`account:${agyProviderId}\u0000agy-1`]).toBeUndefined();
+
+  for (const hoveredId of [routeBalanceKey('top'), fableRef.id]) {
+    const rel = relatedGraph(hoveredId, graph.edges);
+    expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
+    expect(rel.nodes.has(localAnthropicMember.id)).toBe(true);
+    expect(rel.nodes.has(miniAnthropicMember.id)).toBe(true);
+    for (const accId of anthropicAccountIds) expect(rel.nodes.has(accId)).toBe(true);
+    expect(rel.nodes.has(agyMember.id)).toBe(false);
+    expect(rel.edges.has(`route:auto:anthropic>${agyMember.id}`)).toBe(false);
+    for (const accId of agyAccountIds) expect(rel.nodes.has(accId)).toBe(false);
+  }
+
+  const opusRel = relatedGraph(opusRef.id, graph.edges);
+  expect(opusRel.nodes.has(agyMember.id)).toBe(true);
+  expect(opusRel.edges.has(`route:auto:anthropic>${agyMember.id}`)).toBe(true);
+  for (const accId of agyAccountIds) expect(opusRel.nodes.has(accId)).toBe(true);
+
+  for (const hoveredId of [agyMember.id, agyAccountIds[0]!]) {
+    const rel = relatedGraph(hoveredId, graph.edges);
+    expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
+    expect(rel.nodes.has(opusRef.id)).toBe(true);
+    expect(rel.nodes.has(routeBalanceKey('work'))).toBe(true);
+    expect(rel.nodes.has(fableRef.id)).toBe(false);
+    expect(rel.nodes.has(routeBalanceKey('top'))).toBe(false);
+    expect(rel.edges.has(`${fableRef.id}>route:auto:anthropic`)).toBe(false);
+  }
+
+  const ownerRel = relatedGraph('route:auto:anthropic', graph.edges);
+  expect(ownerRel.nodes.has(agyMember.id)).toBe(true);
+  expect(ownerRel.nodes.has(fableRef.id)).toBe(true);
+  expect(ownerRel.nodes.has(opusRef.id)).toBe(true);
+});
+
+it.each([
+  { localReading: 'older', expectedLeft: 20, expectedClaude: 20, expectedGemini: 23 },
+  { localReading: 'missing', expectedLeft: 20, expectedClaude: 20, expectedGemini: undefined },
+  { localReading: 'newer', expectedLeft: 23, expectedClaude: 87, expectedGemini: 23 },
+  { localReading: 'older with a distinct remote window', expectedLeft: 0, expectedClaude: 0, expectedGemini: 23 },
+  { localReading: 'older but more complete', expectedLeft: 0, expectedClaude: 0, expectedGemini: 23 },
+])('deduplicates remote plugin accounts and combines scoped readings when the local reading is $localReading', ({
+  localReading, expectedLeft, expectedClaude, expectedGemini,
+}) => {
+  const agyProviderId = 'acp-plugin:antigravity:agy';
+  const now = Date.now();
+  const resetMs = now + 3 * HOUR * 1000;
+  const agyAcc = (id: string, identity: string, accountKey: string, geminiLeft: number, claudeLeft: number): SubscriptionAccountView => ({
+    id,
+    identity,
+    accountKey,
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: id,
+    status: 'ready',
+    running: 0,
+    usage: {
+      plugin: {
+        updatedAt: now - 1000,
+        windows: [
+          { label: 'Gemini', remainingPercent: geminiLeft, resetsAt: resetMs, models: ['gemini-4-neon'] },
+          { label: 'Claude', remainingPercent: claudeLeft, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] },
+        ],
+      },
+    },
+  });
+
+  const localShared = agyAcc('local-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 87);
+  if (localReading === 'older but more complete') {
+    localShared.usage!.plugin!.windows!.push({ label: 'Claude', remainingPercent: 0, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] });
+  }
+  const localOther = agyAcc('local-2', 'dash@gmail.com', 'plugin:antigravity:agy:fp-dash', 58, 91);
+  const remoteShared = {
+    ...agyAcc('mini-1', 'sub1@huang.co', 'plugin:antigravity:agy:fp-sub1', 23, 20),
+    usage: { plugin: { updatedAt: now - 500, windows: [
+      { label: 'Claude', remainingPercent: 20, resetsAt: resetMs, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] },
+      ...(localReading === 'older with a distinct remote window'
+        ? [{ label: 'Claude', remainingPercent: 0, resetsAt: resetMs + HOUR * 1000, windowMinutes: 60, models: ['claude-opus-5-5', 'claude-sonnet-5'] }]
+        : []),
+    ] } },
+  };
+  const localPoolShared = localReading === 'missing' ? { ...localShared, usage: undefined }
+    : localReading === 'newer' ? { ...localShared, usage: { plugin: { ...localShared.usage!.plugin!, updatedAt: now } } }
+      : localShared;
+  const remoteOnly = agyAcc('mini-2', 'cindy@huang.co', 'plugin:antigravity:agy:fp-cindy', 80, 100);
+  remoteOnly.usage!.plugin!.windows!.push({ label: 'Gemini', remainingPercent: 40, resetsAt: resetMs, models: ['gemini-4-neon'] });
+
+  const anthropicRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId, sameModelsOnly: true },
+      { providerId: agyProviderId, agentDeviceId: 'cindy-mini', sameModelsOnly: true },
+    ],
+  };
+  const opusChild: ModelGroupRoute = {
+    id: 'auto:anthropic:opus',
+    name: 'Opus 5.5',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-5-5' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-5-5' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cindy-mini', model: 'claude-opus-5-5' },
+    ],
+  };
+  const agyRoute: ModelGroupSourceRoute = {
+    id: 'auto:antigravity',
+    name: 'Antigravity',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId },
+      { providerId: agyProviderId, agentDeviceId: 'cindy-mini' },
+    ],
+  };
+  const geminiChild: ModelGroupRoute = {
+    id: 'auto:antigravity:gemini',
+    name: 'Gemini 4 Neon',
+    strategy: 'expiring',
+    parent: { id: 'auto:antigravity', name: 'Antigravity', model: 'gemini-4-neon' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'cindy-mini', model: 'gemini-4-neon' },
+    ],
+  };
+
+  const iconsSeen: Array<[string, string | undefined]> = [];
+  const namesOf = ((candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    provider: undefined,
+    pluginEngine: {
+      providerId: candidate.providerId,
+      name: 'Antigravity',
+      iconDataUrl: candidate.agentDeviceId ? 'data:image/png;base64,REMOTE' : 'data:image/png;base64,LOCAL',
+      accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+    },
+    modelName: candidate.model === 'claude-opus-5-5' ? 'Opus 5.5' : 'Gemini 4 Neon',
+    sourceName: 'Antigravity',
+    sourceLabel: candidate.agentDeviceId ? "Antigravity · Cindy's Mac mini" : 'Antigravity',
+    ...(candidate.agentDeviceId ? { location: "Cindy's Mac mini" } : {}),
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const graph = buildRelationGraph({
+    userRoutes: [],
+    providerRoutes: [
+      { route: anthropicRoute, children: [opusChild, {
+        ...opusChild, id: 'auto:anthropic:sonnet', name: 'Sonnet 5',
+        parent: { ...opusChild.parent!, model: 'claude-sonnet-5' },
+        candidates: opusChild.candidates.map((candidate) => ({ ...candidate, model: 'claude-sonnet-5' })),
+      }] },
+      { route: agyRoute, children: [geminiChild] },
+    ],
+    standalone: [],
+    pools: new Map<string, SubscriptionPoolView>([
+      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [localPoolShared, localOther] }],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      [`cindy-mini\u0000${agyProviderId}`, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [remoteShared, remoteOnly] } as unknown as SubscriptionPoolView],
+    ]),
+    shareQuota: new Map(),
+    providerGroups: {},
+    providerName: () => 'Antigravity',
+    providerIcon: (id, iconDataUrl) => { iconsSeen.push([id, iconDataUrl]); return null; },
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map(),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: null,
+    namesOf,
+    t,
+    locale: 'en',
+  });
+
+  expect(graph.accounts.map((acc) => acc.name)).toEqual(['sub1@huang.co', 'dash@gmail.com', 'cindy@huang.co']);
+  const sharedAccount = graph.accounts.find((acc) => acc.name === 'sub1@huang.co')!;
+  expect(sharedAccount.left).toBe(expectedLeft);
+  if (localReading === 'older with a distinct remote window' || localReading === 'older but more complete') {
+    const windows = sharedAccount.usageCard!.windows.filter((window) => window.title === 'Claude');
+    expect(windows.map((window) => window.window.utilization))
+      .toEqual(localReading === 'older but more complete' ? [13, 100] : [80, 100]);
+    expect(new Set(windows.map((window) => window.key)).size).toBe(2);
+  }
+  expect(sharedAccount.usageCard?.windows.find((window) => window.title === 'Gemini')?.window.utilization)
+    .toBe(expectedGemini === undefined ? undefined : 100 - expectedGemini);
+  const cindyAccount = graph.accounts.find((acc) => acc.name === 'cindy@huang.co')!;
+  expect(cindyAccount.detail).toBe("Cindy's Mac mini");
+  expect(cindyAccount.left).toBe(40);
+  expect(cindyAccount.usageCard?.windows.filter((window) => window.title === 'Gemini')
+    .map((window) => window.window.utilization)).toEqual([20, 60]);
+  expect(iconsSeen).toContainEqual([agyProviderId, 'data:image/png;base64,REMOTE']);
+
+  const providerSources = graph.groups.find((group) => group.key === 'provider')!.sources;
+  const remoteWhole = providerSources.find((node) => node.detail === "Cindy's Mac mini")!;
+  const remoteSameOnly = providerSources.find((node) => node.detail?.startsWith("Cindy's Mac mini · "))!;
+
+  expect(remoteWhole.left).toBe(expectedGemini === undefined ? 40 : Math.round((expectedGemini + 40) / 2));
+  expect(remoteWhole.scopedLeft).toEqual({
+    ...(expectedGemini === undefined ? {} : { [`account:${agyProviderId}\u0000local-1`]: expectedGemini }),
+    [`account:cindy-mini\u0000${agyProviderId}\u0000mini-2`]: 40,
+  });
+  expect(remoteSameOnly.left).toBe(Math.round((expectedClaude + 100) / 2));
+  expect(remoteSameOnly.scopedLeft).toEqual({
+    [`account:${agyProviderId}\u0000local-1`]: expectedClaude,
+    [`account:cindy-mini\u0000${agyProviderId}\u0000mini-2`]: 100,
+  });
+});
+
+it('scopes Google Gemini smart provider balances, recovery waves, probes, and hover account percentages to Gemini instead of exhausted Claude and GPT', () => {
+  const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const now = Date.now();
+  const claudeResetA = now + (2 * 24 + 5) * HOUR * 1000;
+  const claudeResetB = now + (2 * 24 + 11) * HOUR * 1000;
+  const geminiResetA = now + 5 * 24 * HOUR * 1000;
+  const geminiResetB = now + 6 * 24 * HOUR * 1000;
+  const makeAgyAccount = (
+    id: string,
+    identity: string,
+    accountKey: string,
+    geminiWeekly: number | null,
+    claudeWeekly: number,
+    geminiReset: number,
+    claudeReset: number,
+    legacy = false,
+  ): SubscriptionAccountView => ({
+    id,
+    identity,
+    accountKey,
+    paused: false,
+    limit: 4,
+    weight: 1,
+    directory: id,
+    status: 'ready',
+    running: 0,
+    usage: {
+      plugin: {
+        updatedAt: now - 1_000,
+        windows: [
+          ...(geminiWeekly === null
+            ? []
+            : [
+                {
+                  label: 'Gemini models · 5h',
+                  remainingPercent: 100,
+                  resetsAt: now + 4 * HOUR * 1000,
+                  windowMinutes: 300,
+                  ...(legacy ? {} : { models: ['gemini-4-neon', 'gemini-3.1-pro-high'] }),
+                },
+                {
+                  label: 'Gemini models · weekly',
+                  remainingPercent: geminiWeekly,
+                  resetsAt: geminiReset,
+                  windowMinutes: 10_080,
+                  ...(legacy ? {} : { models: ['gemini-4-neon', 'gemini-3.1-pro-high'] }),
+                },
+              ]),
+          {
+            label: 'Claude and GPT models · 5h',
+            remainingPercent: 0,
+            resetsAt: now + 3 * HOUR * 1000,
+            windowMinutes: 300,
+            ...(legacy ? {} : { models: ['claude-opus-4-6-thinking', 'gpt-oss-120b-medium'] }),
+          },
+          {
+            label: 'Claude and GPT models · weekly',
+            remainingPercent: claudeWeekly,
+            resetsAt: claudeReset,
+            windowMinutes: 10_080,
+            ...(legacy ? {} : { models: ['claude-opus-4-6-thinking', 'gpt-oss-120b-medium'] }),
+          },
+        ],
+      },
+    },
+  });
+
+  const sub1 = makeAgyAccount('sub1', 'sub1@huang.co', 'plugin:agy:fp-sub1', 80, 0, geminiResetA, claudeResetA);
+  const dash = makeAgyAccount('dash', 'dashhuang@gmail.com', 'plugin:agy:fp-dash', 100, 0, geminiResetA, claudeResetA);
+  const sub2 = makeAgyAccount('sub2', 'sub2@huang.co', 'plugin:agy:fp-sub2', 60, 0, geminiResetB, claudeResetB);
+  const cherry = makeAgyAccount('cherry', 'cherry@huang.co', 'plugin:agy:fp-cherry', 92, 0, geminiResetB, claudeResetB);
+
+  const anthropicRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId, sameModelsOnly: true },
+      { providerId: agyProviderId, agentDeviceId: 'mini', sameModelsOnly: true },
+    ],
+  };
+  const anthropicOpusChild: ModelGroupRoute = {
+    id: 'auto:anthropic:opus',
+    name: 'Claude Opus 4.6',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-6-thinking' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-4-6-thinking' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'mini', model: 'claude-opus-4-6-thinking' },
+    ],
+  };
+  const geminiRoute: ModelGroupSourceRoute = {
+    id: 'auto:antigravity',
+    name: 'Google Gemini',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: agyProviderId },
+      { providerId: agyProviderId, agentDeviceId: 'mini' },
+    ],
+  };
+  const agyClaudeChild: ModelGroupRoute = {
+    id: 'auto:antigravity:claude',
+    name: 'Claude Opus 4.6',
+    strategy: 'expiring',
+    parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'claude-opus-4-6-thinking' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-4-6-thinking' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'mini', model: 'claude-opus-4-6-thinking' },
+    ],
+  };
+  const agyGeminiChild: ModelGroupRoute = {
+    id: 'auto:antigravity:gemini',
+    name: 'Gemini 4 Neon',
+    strategy: 'expiring',
+    parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+    candidates: [
+      { agentKind: 'acp', providerId: agyProviderId, model: 'gemini-4-neon' },
+      { agentKind: 'acp', providerId: agyProviderId, agentDeviceId: 'mini', model: 'gemini-4-neon' },
+    ],
+  };
+
+  expect(
+    quotaProbes([], [{ route: geminiRoute, children: [agyClaudeChild, agyGeminiChild] }]).map((item) => item.id),
+  ).toEqual(['auto:antigravity:gemini']);
+
+  const namesOf = ((candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    provider: undefined,
+    pluginEngine: {
+      providerId: candidate.providerId,
+      name: 'Google Gemini',
+      harnessBrand: 'antigravity',
+      accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+    },
+    modelName: candidate.model === 'claude-opus-4-6-thinking' ? 'Claude Opus 4.6' : 'Gemini 4 Neon',
+    sourceName: 'Google Gemini',
+    sourceLabel: candidate.agentDeviceId ? 'Google Gemini · Mac mini' : 'Google Gemini',
+    ...(candidate.agentDeviceId ? { location: 'Mac mini' } : {}),
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const baseInput: RelationGraphInput = {
+    userRoutes: [],
+    providerRoutes: [
+      { route: anthropicRoute, children: [anthropicOpusChild] },
+      { route: geminiRoute, children: [agyClaudeChild, agyGeminiChild] },
+    ],
+    standalone: [],
+    pools: new Map<string, SubscriptionPoolView>([
+      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [sub1, dash, sub2] }],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      [`mini\u0000${agyProviderId}`, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [cherry] }],
+    ]),
+    shareQuota: new Map(),
+    providerGroups: {},
+    providerName: () => 'Google Gemini',
+    providerIcon: () => null,
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map([
+      [`acp\u0000\u0000${agyProviderId}\u0000\u0000claude-opus-4-6-thinking`, { usedPercent: 100, resetAtMs: claudeResetA, windowMs: 7 * 24 * HOUR * 1000 }],
+      [`acp\u0000mini\u0000${agyProviderId}\u0000\u0000claude-opus-4-6-thinking`, { usedPercent: 100, resetAtMs: claudeResetB, windowMs: 7 * 24 * HOUR * 1000 }],
+    ]),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: null,
+    namesOf,
+    t,
+    locale: 'en',
+  };
+
+  const graph = buildRelationGraph(baseInput);
+  const providerGroup = graph.groups.find((group) => group.key === 'provider')!;
+  const geminiNode = providerGroup.routes.find((node) => node.id === routeBalanceKey('auto:antigravity'))!;
+  const anthropicNode = providerGroup.routes.find((node) => node.id === routeBalanceKey('auto:anthropic'))!;
+  const localGeminiSource = providerGroup.sources.find((node) => node.name === 'Google Gemini' && !node.detail)!;
+  const remoteGeminiSource = providerGroup.sources.find((node) => node.name === 'Google Gemini' && node.detail === 'Mac mini')!;
+
+  expect(geminiNode.left).toBe(83);
+  expect(localGeminiSource.left).toBe(80);
+  expect(remoteGeminiSource.left).toBe(92);
+  expect(anthropicNode.left).toBe(0);
+
+  const waveTimes = (geminiNode.poolSummary?.recovery.waves ?? []).map((wave) => wave.atMs);
+  expect(waveTimes.every((atMs) => atMs >= geminiResetA - 60_000)).toBe(true);
+  expect(waveTimes).not.toContain(claudeResetA);
+  expect(waveTimes).not.toContain(claudeResetB);
+
+  const allNodes = new Map<string, MapNode>();
+  for (const node of [...graph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...graph.accounts]) {
+    allNodes.set(node.id, node);
+  }
+  const geminiHover = scopedAccountLeft(geminiNode.id, graph.edges, allNodes);
+  expect(geminiHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(80);
+  expect(geminiHover.get(`account:${agyProviderId}\u0000dash`)).toBe(100);
+  expect(geminiHover.get(`account:${agyProviderId}\u0000sub2`)).toBe(60);
+  expect(geminiHover.get(`account:mini\u0000${agyProviderId}\u0000cherry`)).toBe(92);
+
+  const anthropicHover = scopedAccountLeft(anthropicNode.id, graph.edges, allNodes);
+  expect(anthropicHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(0);
+  expect(anthropicHover.get(`account:mini\u0000${agyProviderId}\u0000cherry`)).toBe(0);
+
+  const claudeOnlyLegacy = makeAgyAccount('legacy', 'legacy@huang.co', 'plugin:agy:fp-legacy', null, 0, geminiResetA, claudeResetA, true);
+  const legacyGraph = buildRelationGraph({
+    ...baseInput,
+    providerRoutes: [{ route: geminiRoute, children: [agyClaudeChild, agyGeminiChild] }],
+    pools: new Map<string, SubscriptionPoolView>([
+      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [sub1, claudeOnlyLegacy] }],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      [`mini\u0000${agyProviderId}`, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [claudeOnlyLegacy] }],
+    ]),
+  });
+  const legacyGroup = legacyGraph.groups.find((group) => group.key === 'provider')!;
+  const legacyGeminiRoute = legacyGroup.routes.find((node) => node.id === routeBalanceKey('auto:antigravity'))!;
+  const legacyRemoteSource = legacyGroup.sources.find((node) => node.detail === 'Mac mini')!;
+  expect(legacyGeminiRoute.left).toBe(80);
+  expect(legacyRemoteSource.left).toBeNull();
+  expect(legacyRemoteSource.usageCard?.windows).toEqual([]);
+
+  const legacyAllNodes = new Map<string, MapNode>();
+  for (const node of [...legacyGraph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...legacyGraph.accounts]) {
+    legacyAllNodes.set(node.id, node);
+  }
+  const legacyHover = scopedAccountLeft(legacyGeminiRoute.id, legacyGraph.edges, legacyAllNodes);
+  expect(legacyHover.get(`account:${agyProviderId}\u0000sub1`)).toBe(80);
+  expect(legacyHover.get(`account:${agyProviderId}\u0000legacy`)).toBeNull();
+
+  const standaloneGraph = buildRelationGraph({
+    ...baseInput,
+    providerRoutes: [],
+    standalone: [{ providerId: agyProviderId, name: 'Google Gemini' }],
+  });
+  const standaloneNode = standaloneGraph.groups.find((group) => group.key === 'provider')!.routes[0]!;
+  expect(standaloneNode.left).toBe(80);
+  const emptyStandalone = buildRelationGraph({
+    ...baseInput,
+    providerRoutes: [],
+    standalone: [{ providerId: agyProviderId, name: 'Google Gemini' }],
+    pools: new Map([[agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [claudeOnlyLegacy, makeAgyAccount('legacy2', 'legacy2@huang.co', 'plugin:agy:fp-legacy2', null, 20, geminiResetA, claudeResetA, true)] }]]),
+  }).groups.find((group) => group.key === 'provider')!.routes[0]!;
+  expect(emptyStandalone.left).toBeNull();
+  expect(emptyStandalone.scopedLeft).toEqual({});
+  expect(emptyStandalone.usageCard?.windows).toEqual([]);
+  expect(emptyStandalone.resetSoon).toBeUndefined();
+  for (const only of [sub1, claudeOnlyLegacy]) {
+    const singleGraph = buildRelationGraph({
+      ...baseInput, standalone: [],
+      providerRoutes: [{ route: { ...geminiRoute, sources: [{ providerId: agyProviderId }] }, children: [{ ...agyGeminiChild, candidates: [agyGeminiChild.candidates[0]!] }] }],
+      pools: new Map([[agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [only] }]]),
+      remotePools: new Map(),
+    });
+    const singleSource = singleGraph.groups.find((group) => group.key === 'provider')!.sources[0]!;
+    expect(singleSource.left).toBe(only === sub1 ? 80 : null);
+    expect(singleSource.usageCard?.windows.map((window) => window.title)).toEqual(only === sub1 ? [expect.stringContaining('Gemini'), expect.stringContaining('Gemini')] : []);
+    expect(singleSource.resetSoon ?? []).not.toContainEqual(expect.objectContaining({ resetsAt: claudeResetA / 1000 }));
+  }
+
+  const explicitClaudeGraph = buildRelationGraph({
+    ...baseInput,
+    providerRoutes: [{ route: geminiRoute, children: [agyClaudeChild] }],
+    scopedModel: { id: 'claude-opus-4-6-thinking', displayName: 'Claude Opus 4.6' },
+  });
+  const explicitClaudeRoute = explicitClaudeGraph.groups.find((group) => group.key === 'provider')!.routes[0]!;
+  expect(explicitClaudeRoute.left).toBe(0);
+
+  const claudeRefCandidate = {
+    agentKind: 'acp' as const,
+    providerId: agyProviderId,
+    model: 'claude-opus-4-6-thinking',
+    merged: { id: 'auto:antigravity', model: 'claude-opus-4-6-thinking' },
+  };
+  const geminiRefCandidate = {
+    agentKind: 'acp' as const,
+    providerId: agyProviderId,
+    model: 'gemini-4-neon',
+    merged: { id: 'auto:antigravity', model: 'gemini-4-neon' },
+  };
+  const customRefGraph = buildRelationGraph({
+    ...baseInput,
+    userRoutes: [{
+      id: 'coding',
+      name: 'Coding',
+      strategy: 'expiring',
+      candidates: [claudeRefCandidate, geminiRefCandidate],
+    }],
+    providerRoutes: [{ route: geminiRoute, children: [agyClaudeChild, agyGeminiChild] }],
+  });
+  const customSources = customRefGraph.groups.find((group) => group.key === 'model')!.sources;
+  expect(customSources.find((node) => node.id === referenceBalanceKey(claudeRefCandidate))?.left).toBe(0);
+  expect(customSources.find((node) => node.id === referenceBalanceKey(geminiRefCandidate))?.left).toBe(83);
+});
+
+describe('credits left on spent OpenAI subscriptions', () => {
+  const spent = (id: string, credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, extra: Partial<SubscriptionAccountView> = {}): SubscriptionAccountView => ({
+    ...account(id, 0, HOUR), accountKey: `codex:${id}`,
+    usage: { codex: { credits, buckets: { codex: {
+      limitId: 'codex', limitName: null, updatedAt: Date.now(),
+      primary: { usedPercent: 40, windowMinutes: 300, resetsAt: nowSec() + HOUR },
+      secondary: { usedPercent: 100, windowMinutes: 10_080, resetsAt: nowSec() + 72 * HOUR },
+    } } } },
+    ...extra,
+  });
+  const pool = (...accounts: SubscriptionAccountView[]): SubscriptionPoolView => ({ providerId: 'openai', configured: true, strategy: 'expiring', accounts });
+  const graphOf = (local: SubscriptionPoolView, remote?: SubscriptionPoolView) => {
+    const candidate = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
+    return buildRelationGraph({
+      userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [candidate, ...(remote ? [{ ...candidate, agentDeviceId: 'laptop' }] : [])] }],
+      providerRoutes: [], standalone: [], pools: new Map([['openai', local]]),
+      remotePools: new Map(remote ? [['laptop\u0000openai', remote]] : []),
+      shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+      decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+    });
+  };
+
+  it('marks a single local account source with its remaining credits', () => {
+    const source = graphOf(pool(spent('only', { hasCredits: true, unlimited: false, balance: '33,804.31' }))).groups.flatMap((group) => group.sources)[0]!;
+    expect(source.left).toBe(0);
+    expect(source.credits).toEqual({ unlimited: false, balance: 33_804.31 });
+  });
+
+  it('marks only local accounts that still hold credits', () => {
+    const graph = graphOf(
+      pool(
+        spent('rich', { hasCredits: true, unlimited: false, balance: '120' }),
+        spent('broke', { hasCredits: false, unlimited: false, balance: '0' }),
+        spent('endless', { hasCredits: true, unlimited: true, balance: null }),
+        spent('held', { hasCredits: true, unlimited: false, balance: '50' }, { paused: true }),
+      ),
+      pool(spent('remote', { hasCredits: true, unlimited: false, balance: '900' })),
+    );
+    const cell = (id: string) => graph.accounts.find((node) => node.id.endsWith(`\u0000${id}`))!;
+    expect(cell('rich').credits).toEqual({ unlimited: false, balance: 120 });
+    expect(cell('endless').credits).toEqual({ unlimited: true, balance: 0 });
+    expect(cell('broke').credits).toBeNull();
+    expect(cell('held').credits).toBeNull();
+    expect(cell('remote').credits).toBeUndefined();
+  });
+
+  it('adds up only the credits of accounts a referenced model actually uses', () => {
+    const sourceRoute: ModelGroupSourceRoute = {
+      id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true,
+      sources: [{ providerId: 'openai', accountId: 'small' }, { providerId: 'openai', accountId: 'big' }],
+    };
+    const child = (model: string, accountId: string): ModelGroupRoute => ({
+      id: `src:${model}`, name: model, strategy: 'expiring', parent: { id: sourceRoute.id, name: 'OpenAI', model },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', accountId, model }],
+    });
+    const graph = buildRelationGraph({
+      userRoutes: [{ id: 'r', name: 'Route', strategy: 'order', candidates: [
+        { agentKind: 'codex', providerId: 'openai', accountId: 'small', model: 'sol', merged: { id: sourceRoute.id, model: 'sol' } },
+      ] }],
+      providerRoutes: [{ route: sourceRoute, children: [child('sol', 'small'), child('terra', 'big')] }],
+      standalone: [],
+      pools: new Map([['openai', pool(
+        spent('small', { hasCredits: true, unlimited: false, balance: '100' }),
+        spent('big', { hasCredits: true, unlimited: false, balance: '900' }),
+      )]]),
+      remotePools: new Map(), shareQuota: new Map(), providerGroups: {}, providerName: () => 'OpenAI', providerIcon: () => null, payAsYouGo: () => false,
+      decisions: [], liveQuota: new Map(), liveNames: new Map(), onOpenRoute: () => {}, providerOpener: null,
+      namesOf: () => ({ provider: undefined, modelName: 'sol', sourceName: 'OpenAI', sourceLabel: 'OpenAI', known: true, connected: true }), t, locale: 'en',
+    });
+    const nodes = new Map<string, MapNode>();
+    for (const node of [...graph.groups.flatMap((group) => [...group.routes, ...group.sources]), ...graph.accounts]) nodes.set(node.id, node);
+    const creditsAt = reachableCredits(graph.edges, nodes);
+    const reference = graph.groups.flatMap((group) => group.sources).find((node) => node.sameAs)!;
+    expect(creditsAt(reference.id)).toEqual({ unlimited: false, balance: 100 });
+    expect(creditsAt(routeBalanceKey('r'))).toEqual({ unlimited: false, balance: 100 });
+    expect(creditsAt(routeBalanceKey(sourceRoute.id))).toEqual({ unlimited: false, balance: 1000 });
+  });
+});

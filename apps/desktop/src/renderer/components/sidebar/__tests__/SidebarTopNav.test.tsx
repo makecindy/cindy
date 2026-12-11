@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { createContext, useContext, useState, type ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
 import { SidebarRailNavigation, SidebarTopNav, type SidebarRailSearchOptions } from '../SidebarTopNav';
@@ -13,14 +14,17 @@ import {
 
 const OWNER = 'owner-1';
 const searchMock = vi.hoisted(() => ({ query: '', lockedProjectKey: null as string | null }));
-type MainViewMock = { ghostId: string; instanceId: string; title: string; icon: 'globe'; manifest: { name: string } };
+type MainViewMock = { defaultAtTop?: boolean; ghostId: string; instanceId: string; title: string; icon: 'globe'; manifest: { name: string } };
 const mainViewsMock = vi.hoisted(() => ({
   routeCapable: [] as MainViewMock[],
   sidebarVisible: [] as MainViewMock[],
 }));
 const authMock = vi.hoisted(() => ({ owner: 'owner-1' as string | null }));
+const toastError = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/toast', () => ({ toast: { error: toastError } }));
+const preloadPluginPage = vi.hoisted(() => vi.fn());
+vi.mock('@/features/plugin/GhostPluginRoute', () => ({ preloadPluginPage }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: authMock.owner }) }));
-// A non-empty installed roster marks the plugin list as loaded (Main sends none mid-switch).
 const installedMock = vi.hoisted(() => ({ ghosts: [{ manifest: { id: 'bundled' } }] as unknown[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => installedMock.ghosts,
   readInstalledGhostsSnapshot: () => installedMock.ghosts }));
@@ -50,7 +54,6 @@ vi.mock('../GhostMainViewNavEntries', () => ({
   MAIN_VIEW_ICONS: { globe: () => null },
 }));
 vi.mock('@/features/cc-agent/sidebar/SidebarInlineSearch', () => ({
-  // Clicking stands in for typing a query: the real row reports that search became active.
   SidebarInlineSearch: ({ openSignal, onFocusLeave, onSearchActive }: {
     openSignal: number; onFocusLeave?: () => void; onSearchActive?: () => void;
   }) =>
@@ -62,12 +65,13 @@ vi.mock('@/features/cc-agent/sidebar/conversationSearchContext', () => ({
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-/** Pretend the owner's first run already happened, so plugins keep their default (More). */
 function seedKnownPlugins(ids: string[]) {
   localStorage.setItem('sidebar-navigation:apps:v1', JSON.stringify({ [OWNER]: { known: ids, unseen: [] } }));
   navigationTesting.resetArrivals();
 }
 beforeEach(() => {
+  toastError.mockClear();
+  preloadPluginPage.mockClear();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   searchMock.query = '';
   searchMock.lockedProjectKey = null;
@@ -101,15 +105,70 @@ function NavigationHarness() {
   );
 }
 
+const RouteFixtureContext = createContext<ReactNode>(null);
+
+function RouteFixture() {
+  return useContext(RouteFixtureContext);
+}
+
+function SidebarTestRouter({ initialEntries, children }: { initialEntries: string[]; children: ReactNode }) {
+  const [router] = useState(() => createMemoryRouter(
+    [{ path: '*', element: <RouteFixture /> }],
+    { initialEntries },
+  ));
+  return (
+    <RouteFixtureContext.Provider value={children}>
+      <RouterProvider router={router} />
+    </RouteFixtureContext.Provider>
+  );
+}
+
 function Harness({ initialPath, owner = 'one' }: { initialPath: string; owner?: string }) {
   return (
     <MainViewHistoryProvider key={owner}>
-      <MemoryRouter initialEntries={[initialPath]}>
+      <SidebarTestRouter initialEntries={[initialPath]}>
         <NavigationHarness />
-      </MemoryRouter>
+      </SidebarTestRouter>
     </MainViewHistoryProvider>
   );
 }
+
+it('requests an early plugin load only on intent at the sidebar entry', () => {
+  render(<Harness initialPath="/cc-agent/session-1" />);
+  const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+  expect(preloadPluginPage).not.toHaveBeenCalled();
+  fireEvent.focus(screen.getByRole('button', { name: 'ccAgent.layout.automations' }));
+  expect(preloadPluginPage).not.toHaveBeenCalled();
+  fireEvent.mouseEnter(plugins);
+  expect(preloadPluginPage).toHaveBeenCalledTimes(1);
+  fireEvent.focus(plugins);
+  expect(preloadPluginPage).toHaveBeenCalledTimes(2);
+});
+
+it('selects Plugins while keeping the task visible until the plugin module is ready', async () => {
+  const module = Promise.withResolvers<{ Component: () => React.JSX.Element }>();
+  const router = createMemoryRouter([{
+    element: <><SidebarTopNav /><Outlet /></>,
+    children: [
+      { path: '/cc-agent/session-1', element: <main>Current task</main> },
+      { path: '/plugins', lazy: () => module.promise },
+    ],
+  }], { initialEntries: ['/cc-agent/session-1'] });
+  render(<MainViewHistoryProvider><RouterProvider router={router} /></MainViewHistoryProvider>);
+  const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+  const task = screen.getByRole('main');
+  expect(plugins.getAttribute('aria-current')).toBeNull();
+
+  await act(async () => { fireEvent.click(plugins); });
+  expect(plugins.getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('main')).toBe(task);
+  expect(screen.queryByRole('status')).toBeNull();
+
+  await act(async () => { module.resolve({ Component: () => <main>Installed plugins</main> }); });
+  expect(screen.getByRole('main').textContent).toBe('Installed plugins');
+  expect(plugins.getAttribute('aria-current')).toBe('page');
+  expect(screen.queryByRole('status')).toBeNull();
+});
 
 describe('Retirement attention across sidebar navigation placements', () => {
   it.each(['row', 'more', 'rail', 'rail-more'] as const)(
@@ -125,11 +184,11 @@ describe('Retirement attention across sidebar navigation placements', () => {
       }
       const ui = () => (
         <MainViewHistoryProvider>
-          <MemoryRouter initialEntries={['/cc-agent/session-1']}>
+          <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
             {placement.startsWith('rail')
               ? <SidebarRailNavigation renderSearch={() => null} />
               : <SidebarTopNav />}
-          </MemoryRouter>
+          </SidebarTestRouter>
         </MainViewHistoryProvider>
       );
       const view = render(ui());
@@ -144,7 +203,6 @@ describe('Retirement attention across sidebar navigation placements', () => {
       );
       expect(dot('awaiting')).toBeTruthy();
 
-      // Acknowledging retirement must preserve another plugin's ordinary unread dot.
       installedMock.ghosts = [{ manifest: { id: 'ios-simulator' }, retirement: { unread: false } }];
       unreadMock.ordinary = true;
       view.rerender(ui());
@@ -172,7 +230,6 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.queryByRole('button', { name: 'sidebar.tabs.bots' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'sidebar.backToSessions' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open teammate' }));
-    // On a teammate chat the same rows stay; there is no "back to tasks" swap.
     expect(screen.queryByRole('button', { name: 'sidebar.backToSessions' })).toBeNull();
     expect(screen.getByRole('button', { name: 'sidebar.tabs.plugins' })).toBeTruthy();
     openMore();
@@ -228,7 +285,6 @@ describe('Sidebar navigation rows and More', () => {
         visible: ['automations', 'search'],
       });
       render(<Harness initialPath="/cc-agent" />);
-      // Hover never moves focus: whatever had it (here the search row) keeps it throughout.
       const focused = screen.getByRole('button', { name: 'Search row' });
       act(() => { focused.focus(); });
       const more = screen.getByRole('button', { name: 'sidebar.navigation.more' });
@@ -238,10 +294,8 @@ describe('Sidebar navigation rows and More', () => {
       const menu = screen.getByRole('menu');
       expect(within(menu).getByRole('menuitem', { name: 'sidebar.tabs.plugins' })).toBeTruthy();
       expect(document.activeElement).toBe(focused);
-      // A click on the already open trigger keeps the menu.
       fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
       expect(screen.getByRole('menu')).toBeTruthy();
-      // Crossing from the trigger into the menu keeps it open.
       fireEvent.mouseLeave(more);
       fireEvent.mouseEnter(menu);
       act(() => { vi.advanceTimersByTime(300); });
@@ -302,24 +356,61 @@ describe('Sidebar navigation rows and More', () => {
     searchMock.query = 'needle';
     view.rerender(<Harness initialPath="/cc-agent" />);
     expect(screen.getByRole('button', { name: 'Search row' })).toBeTruthy();
-    // More stays reachable while the query is pinned.
     expect(screen.getByRole('button', { name: 'sidebar.navigation.more' })).toBeTruthy();
     searchMock.query = '';
     view.rerender(<Harness initialPath="/cc-agent" />);
     expect(screen.queryByRole('button', { name: 'Search row' })).toBeNull();
   });
 
-  it('keeps entries after a mid-list Search reachable while a query is pinned', () => {
+  it.each(['', 'needle'])('pins one Search in its saved order with query %j', (query) => {
     setSidebarNavigationPrefs(OWNER, {
       order: ['automations', 'search', 'plugins'],
       visible: ['automations', 'search', 'plugins'],
     });
-    searchMock.query = 'needle';
+    searchMock.query = query;
     render(<Harness initialPath="/cc-agent" />);
     const search = screen.getByRole('button', { name: 'Search row' });
+    expect(search.closest('.sticky')).toBeTruthy();
     const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
     expect(search.compareDocumentPosition(plugins) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: 'sidebar.navigation.more' })).toBeTruthy();
+  });
+
+  it('clips list content below the pinned Search and restores styles on unmount', () => {
+    const { unmount } = render(
+      <MainViewHistoryProvider>
+        <SidebarTestRouter initialEntries={['/cc-agent']}>
+          <div data-testid="scroll-area" style={{ scrollPaddingTop: '4px' }}>
+            <SidebarTopNav section="scrollable" />
+            <div data-testid="sessions" style={{ clipPath: 'inset(1px)' }} />
+          </div>
+        </SidebarTestRouter>
+      </MainViewHistoryProvider>,
+    );
+    const scroller = screen.getByTestId('scroll-area');
+    const sessions = screen.getByTestId('sessions');
+    const row = screen.getByRole('button', { name: 'Search row' }).parentElement!;
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 84, 248, 656));
+    const rowBounds = vi.spyOn(row, 'getBoundingClientRect');
+    const listBounds = vi.spyOn(sessions, 'getBoundingClientRect');
+
+    rowBounds.mockReturnValue(new DOMRect(0, 152, 248, 32));
+    listBounds.mockReturnValue(new DOMRect(0, 224, 248, 800));
+    fireEvent.scroll(scroller);
+    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('0px');
+    expect(sessions.style.clipPath).toBe('inset(1px)');
+
+    rowBounds.mockReturnValue(new DOMRect(0, 84, 248, 32));
+    listBounds.mockReturnValue(new DOMRect(0, 60, 248, 800));
+    fireEvent.scroll(scroller);
+    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('32px');
+    expect(sessions.style.clipPath).toBe('inset(56px 0 0)');
+    expect(scroller.style.scrollPaddingTop).toBe('32px');
+
+    unmount();
+    expect(scroller.style.scrollPaddingTop).toBe('4px');
+    expect(scroller.style.getPropertyValue('--sidebar-scroll-fade-start')).toBe('');
+    expect(sessions.style.clipPath).toBe('inset(1px)');
   });
 
   it('keeps a hidden Search accessible for a project-scoped search', () => {
@@ -379,7 +470,6 @@ describe('Sidebar navigation rows and More', () => {
     const manage = within(item).getByRole('button', { name: 'settings.ghosts.page.manageAria: XD Sites' });
     fireEvent.click(manage);
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=ghosts&ghost=' + instanceId);
-    // The flag is one-shot: the next plain selection opens the plugin page again.
     openMore();
     fireEvent.click(screen.getByRole('menuitem', { name: /站点/ }));
     expect(screen.getByTestId('location').textContent).toBe('/apps/' + instanceId);
@@ -411,11 +501,9 @@ describe('Sidebar navigation rows and More', () => {
       .toEqual(['sidebar.navigation.customize.title']);
   });
   it('renders nothing in the rail slot other features borrow', () => {
-    // Teammates used to lend other features' rails a tile here; the task rail's
-    // CollapsedView owns that entry now.
-    const view = render(<MainViewHistoryProvider><MemoryRouter initialEntries={['/plugins']}>
+    const view = render(<MainViewHistoryProvider><SidebarTestRouter initialEntries={['/plugins']}>
       <SidebarTopNav section="rail" />
-    </MemoryRouter></MainViewHistoryProvider>);
+    </SidebarTestRouter></MainViewHistoryProvider>);
     expect(view.container.childElementCount).toBe(0);
   });
 
@@ -426,7 +514,6 @@ describe('Sidebar navigation rows and More', () => {
     expect(screen.getByRole('button', { name: 'ccAgent.layout.automations' }).getAttribute('aria-current')).toBe('page');
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.tabs.plugins' }));
     expect(screen.getByTestId('location').textContent).toBe('/plugins');
-    // Searching outside the task view returns to it, where the results are drawn.
     activateSearch();
     expect(screen.getByTestId('location').textContent).toBe(sessionPath);
     expect(screen.getByRole('button', { name: 'ccAgent.layout.automations' }).hasAttribute('aria-current')).toBe(false);
@@ -444,7 +531,6 @@ describe('Sidebar navigation rows and More', () => {
   );
 
   it('keeps a teammate chat open when search becomes active on it', () => {
-    // Teammates share the task sidebar, so results show in place instead of leaving the chat.
     render(<Harness initialPath="/bots/teammate-2" />);
     activateSearch();
     expect(screen.getByTestId('location').textContent).toBe('/bots/teammate-2');
@@ -464,7 +550,7 @@ describe('Sidebar navigation rows and More', () => {
       );
     }
     function PersistentRouter({ owner }: { owner: string }) {
-      return <MemoryRouter initialEntries={[oldPath]}><OwnerRouter owner={owner} /></MemoryRouter>;
+      return <SidebarTestRouter initialEntries={[oldPath]}><OwnerRouter owner={owner} /></SidebarTestRouter>;
     }
     const view = render(<PersistentRouter owner="one" />);
     view.rerender(<PersistentRouter owner="two" />);
@@ -511,9 +597,9 @@ describe('Narrow rail navigation', () => {
   }
   const renderRail = (props: { forceSearch?: boolean } = {}) => render(
     <MainViewHistoryProvider>
-      <MemoryRouter initialEntries={['/cc-agent/session-1']}>
+      <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
         <RailHarness {...props} />
-      </MemoryRouter>
+      </SidebarTestRouter>
     </MainViewHistoryProvider>,
   );
   const openMore = () => {
@@ -621,9 +707,9 @@ describe('Plugins joining the sidebar', () => {
   const NEWCOMER: MainViewMock = { ghostId: 'newcomer', instanceId: 'newcomer', title: 'Newcomer', icon: 'globe', manifest: { name: 'Newcomer' } };
   const renderNav = () => render(
     <MainViewHistoryProvider>
-      <MemoryRouter initialEntries={['/cc-agent']}>
+      <SidebarTestRouter initialEntries={['/cc-agent']}>
         <SidebarTopNav section="all" />
-      </MemoryRouter>
+      </SidebarTestRouter>
     </MainViewHistoryProvider>,
   );
   const openMore = (name: string | RegExp = /sidebar\.navigation\.more/) => {
@@ -647,13 +733,12 @@ describe('Plugins joining the sidebar', () => {
     mainViewsMock.sidebarVisible = [SITES, NEWCOMER];
     view.rerender(
       <MainViewHistoryProvider>
-        <MemoryRouter initialEntries={['/cc-agent']}>
+        <SidebarTestRouter initialEntries={['/cc-agent']}>
           <SidebarTopNav section="all" />
-        </MemoryRouter>
+        </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
     expect(screen.queryByRole('button', { name: 'Newcomer' })).toBeNull();
-    // The newcomer needs no placement write: plugins default to More.
     expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual(['app:xd-sites']);
     const more = screen.getByRole('button', { name: 'sidebar.navigation.more · sidebar.navigation.new' });
     expect(within(more).getByText('sidebar.navigation.new')).toBeTruthy();
@@ -675,9 +760,9 @@ describe('Plugins joining the sidebar', () => {
     authMock.owner = 'owner-1';
     view.rerender(
       <MainViewHistoryProvider>
-        <MemoryRouter initialEntries={['/cc-agent']}>
+        <SidebarTestRouter initialEntries={['/cc-agent']}>
           <SidebarTopNav section="all" />
-        </MemoryRouter>
+        </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
     expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
@@ -691,9 +776,9 @@ describe('Plugins joining the sidebar', () => {
     mainViewsMock.sidebarVisible = [NEWCOMER];
     render(
       <MainViewHistoryProvider>
-        <MemoryRouter initialEntries={['/cc-agent']}>
+        <SidebarTestRouter initialEntries={['/cc-agent']}>
           <SidebarRailNavigation renderSearch={() => null} />
-        </MemoryRouter>
+        </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
     expect(screen.queryByRole('button', { name: 'Newcomer' })).toBeNull();
@@ -710,9 +795,9 @@ describe('Plugins joining the sidebar', () => {
     authMock.owner = 'owner-2';
     view.rerender(
       <MainViewHistoryProvider>
-        <MemoryRouter initialEntries={['/cc-agent']}>
+        <SidebarTestRouter initialEntries={['/cc-agent']}>
           <SidebarTopNav section="all" />
-        </MemoryRouter>
+        </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
     expect(screen.queryByRole('button', { name: 'sidebar.tabs.plugins' })).toBeNull();
@@ -736,31 +821,175 @@ describe('Plugins joining the sidebar', () => {
     const view = renderNav();
     openMore();
     fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.navigation.customize.title' }));
-    // Account A unchecks Plugins in the draft (Search stays checked), then the account
-    // switches before Done.
     fireEvent.click(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.plugins' }));
     authMock.owner = 'owner-2';
     view.rerender(
       <MainViewHistoryProvider>
-        <MemoryRouter initialEntries={['/cc-agent']}>
+        <SidebarTestRouter initialEntries={['/cc-agent']}>
           <SidebarTopNav section="all" />
-        </MemoryRouter>
+        </SidebarTestRouter>
       </MainViewHistoryProvider>,
     );
-    expect(screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }).getAttribute('aria-checked'))
-      .toBe('false');
+    expect((screen.getByRole('checkbox', { name: 'sidebar.navigation.items.search' }) as HTMLInputElement).checked)
+      .toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs('owner-2').visible).toEqual(['automations']);
     expect(getSidebarNavigationPrefs(OWNER).visible).toEqual(['automations', 'plugins', 'search']);
   });
 });
 
-// Sidebar/rail must show the same result semantics as the author's detail, using
-// existing AttentionDot tokens. Previously only rejection selected error (unit).
 it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the result tone for an unread %s event', status => {
   reviewMock.updates = [{ status, unread: true }];
   render(<Harness initialPath="/cc-agent/session-1" />);
   const entry = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
   const tone = status === 'enabled' || status === 'approved' ? 'done' : 'error';
   expect([...entry.querySelectorAll('span')].some(span => span.className.includes(`--card-status-${tone}`))).toBe(true);
+});
+
+describe('left navigation New button open-in-new-window', () => {
+  const stubDesktopApi = (
+    platform: 'darwin' | 'win32' | 'linux',
+    openSessionInNewWindow = vi.fn(async () => undefined),
+  ) => {
+    vi.stubGlobal('electronAPI', {
+      platform,
+      maker: { openSessionInNewWindow },
+    });
+    return openSessionInNewWindow;
+  };
+
+  it('opens a new window on Command+Click on macOS while keeping plain click and Ctrl+Click in-window', async () => {
+    const openSessionInNewWindow = stubDesktopApi('darwin');
+    render(<Harness initialPath="/cc-agent/session-1" />);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+
+    fireEvent.click(newButton, { metaKey: true });
+    await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/new', undefined));
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/session-1');
+
+    openSessionInNewWindow.mockClear();
+    fireEvent.click(newButton, { ctrlKey: true });
+    expect(openSessionInNewWindow).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
+  });
+
+  it('opens a new window on Ctrl+Click on Windows while keeping Meta+Click in-window', async () => {
+    const openSessionInNewWindow = stubDesktopApi('win32');
+    render(<Harness initialPath="/cc-agent/session-1" />);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+
+    fireEvent.click(newButton, { ctrlKey: true });
+    await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/new', undefined));
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/session-1');
+
+    openSessionInNewWindow.mockClear();
+    fireEvent.click(newButton, { metaKey: true });
+    expect(openSessionInNewWindow).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/new');
+  });
+
+  it('opens a new window from the right-click and keyboard context menu and reports failures', async () => {
+    const openSessionInNewWindow = stubDesktopApi('darwin');
+    render(<Harness initialPath="/cc-agent/session-1" />);
+    const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+
+    fireEvent.contextMenu(newButton, { clientX: 48, clientY: 88 });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' }));
+    await waitFor(() => expect(openSessionInNewWindow).toHaveBeenCalledWith('/cc-agent/new', undefined));
+    expect(screen.getByTestId('location').textContent).toBe('/cc-agent/session-1');
+
+    openSessionInNewWindow.mockRejectedValueOnce(new Error('window failed'));
+    fireEvent.keyDown(newButton, { key: 'F10', shiftKey: true });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith('ccAgent.common.openFailed'));
+  });
+
+  it.each([
+    ['darwin', 'ccAgent.sidebar.sessionMenu.openInNewWindowShortcutMac'],
+    ['win32', 'ccAgent.sidebar.sessionMenu.openInNewWindowShortcutOther'],
+    ['linux', 'ccAgent.sidebar.sessionMenu.openInNewWindowShortcutOther'],
+  ] as const)(
+    'displays the %s modifier-click shortcut hint beside Open in new window',
+    async (platform, expectedShortcutKey) => {
+      stubDesktopApi(platform);
+      render(<Harness initialPath="/cc-agent/session-1" />);
+      const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
+
+      fireEvent.contextMenu(newButton, { clientX: 48, clientY: 88 });
+      const menuItem = await screen.findByRole('menuitem', {
+        name: 'ccAgent.sidebar.sessionMenu.openInNewWindow',
+      });
+      const shortcut = within(menuItem).getByText(expectedShortcutKey);
+      expect(shortcut.getAttribute('aria-hidden')).toBe('true');
+    },
+  );
+});
+
+it.each([false, true])('shows default plugins at top (rail=%s), clears stale arrivals and respects opt-out', rail => {
+  const org = { ...SITES, instanceId: '_ns__acme__helper', defaultAtTop: true };
+  mainViewsMock.sidebarVisible = [org];
+  seedKnownPlugins([]);
+  if (rail) render(<MainViewHistoryProvider><SidebarTestRouter initialEntries={['/cc-agent']}><SidebarRailNavigation renderSearch={() => <button aria-label="Rail search" />} /></SidebarTestRouter></MainViewHistoryProvider>);
+  else render(<Harness initialPath="/cc-agent" />);
+  expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
+  expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
+  act(() => setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+  }, ['app:_ns__acme__helper']));
+  expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'sidebar.navigation.more' }), { button: 0, ctrlKey: false });
+  const entry = screen.getByRole('menuitem', { name: /站点/ });
+  expect(entry.textContent).not.toContain('sidebar.navigation.new');
+  cleanup();
+});
+it('does not snapshot default top placement during first-run upgrade', () => {
+  mainViewsMock.sidebarVisible = [{ ...SITES, defaultAtTop: true }];
+  render(<Harness initialPath="/cc-agent" />);
+  expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
+  expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
+});
+it('keeps a default organization plugin completely hidden when its own sidebar switch is off', () => {
+  mainViewsMock.routeCapable = [{ ...SITES, defaultAtTop: true }];
+  render(<Harness initialPath="/cc-agent" />);
+  expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'sidebar.navigation.more' }), { button: 0, ctrlKey: false });
+  expect(screen.queryByRole('menuitem', { name: /站点/ })).toBeNull();
+});
+
+it('clears an unseen arrival when catalog backfill promotes it, before the user moves it into More', () => {
+  seedKnownPlugins([]);
+  mainViewsMock.sidebarVisible = [SITES];
+  const view = render(<Harness initialPath="/cc-agent" />);
+  expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([SITES.instanceId]);
+  mainViewsMock.sidebarVisible = [{ ...SITES, defaultAtTop: true }];
+  view.rerender(<Harness initialPath="/cc-agent" />);
+  expect(JSON.parse(localStorage.getItem('sidebar-navigation:apps:v1')!)[OWNER].unseen).toEqual([]);
+  act(() => setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', 'plugins', 'search'], visible: ['automations', 'plugins', 'search'], appsAtTop: [],
+  }, ['app:xd-sites']));
+  expect(screen.queryByRole('button', { name: /sidebar.navigation.more · sidebar.navigation.new/ })).toBeNull();
+});
+
+it('does not re-run first-run migration or re-pin a plugin when the user unchecks it after a failed first-run write', () => {
+  mainViewsMock.sidebarVisible = [SITES];
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('storage unavailable');
+  });
+  try {
+    render(<Harness initialPath="/cc-agent" />);
+  } finally {
+    setItem.mockRestore();
+  }
+  expect(screen.getByRole('button', { name: '站点' })).toBeTruthy();
+  expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
+
+  act(() => setSidebarNavigationPrefs(OWNER, {
+    order: ['automations', 'plugins', 'search'],
+    visible: ['automations', 'plugins', 'search'],
+    appsAtTop: [],
+  }, []));
+  expect(screen.queryByRole('button', { name: '站点' })).toBeNull();
+  expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
+  expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
+  expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
 });

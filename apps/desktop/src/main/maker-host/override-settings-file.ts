@@ -1,4 +1,35 @@
 import fs from 'node:fs';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import { createHmac, randomBytes } from 'node:crypto';
+
+const revisionKey = randomBytes(32);
+
+export type OverrideSettingsSnapshot<T> =
+  | (OverrideSettingsState<T> & { status: 'ready'; revision: string })
+  | { status: 'unreadable'; revision: null };
+
+export interface OverrideSettingsMutation<T> {
+  set?: Partial<T>;
+  clear?: Array<keyof T>;
+}
+type OverrideSettingsPatchOptions = { preserveDefaults?: boolean; repairMalformedFile?: boolean };
+type OverrideSettingsMutationFactory<T> = (current: OverrideSettingsState<T>, overrides: Readonly<Partial<T> & Record<string, unknown>>) => OverrideSettingsMutation<T>;
+
+export interface OverrideSettingsCommitOptions {
+  expectedRevision?: string;
+  compactIfOversized?: boolean;
+  maxGrowthBytes?: number;
+  assertCurrent?: () => void;
+  assertWritable?: () => void;
+  beforePublish?: () => Promise<void>;
+}
+
+export class OverrideSettingsError extends Error {
+  constructor(readonly code: 'CONFLICT' | 'UNREADABLE' | 'BUSY' | 'SCOPE_CHANGED') {
+    super(`Settings ${code.toLowerCase()}`);
+  }
+}
 
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 
@@ -16,59 +47,42 @@ export interface OverrideSettingsState<T> {
 
 export interface OverrideSettingsFile<T> {
   read(): T;
-  /** Fresh read for durable decisions: only ENOENT counts as absence. */
   readStrict(): T;
   readState(): OverrideSettingsState<T>;
-  writePatch(patch: Partial<T>, options?: { preserveDefaults?: boolean }): void;
-  /** 跨进程锁内强制现读盘上 overrides，再合并 patch 并原子替换文件。 */
-  writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean }): Promise<void>;
-  /** 在同一把跨进程锁内基于最新磁盘快照计算并写入 patch。 */
+  inspect(): OverrideSettingsSnapshot<T>;
+  commitAtomic(
+    mutation: OverrideSettingsMutation<T> | OverrideSettingsMutationFactory<T>,
+    options?: OverrideSettingsCommitOptions,
+  ): Promise<OverrideSettingsSnapshot<T> & { status: 'ready' }>;
+  onChanged(listener: () => void): () => void;
+  writePatch(patch: Partial<T>, options?: OverrideSettingsPatchOptions): void;
+  writePatchAtomic(patch: Partial<T>, options?: { preserveDefaults?: boolean; assertWritable?: () => void }): Promise<void>;
   updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    options?: { preserveDefaults?: boolean },
+    options?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
   ): Promise<T>;
   reset(): T;
-  /** 跨进程锁内删除 override 文件。 */
-  resetAtomic(): Promise<T>;
-  /**
-   * 文件被进程外修改(用户/agent 手改配置)时失效缓存,下次 read 现读。
-   * 文件身份守卫(dev/ino/size/mtime):文件没变时零开销(一次 stat),不重读不重复打 loaded 日志。
-   * 同一 mtime 刻度内的原子替换(rename 换 inode)或改长度也会失效缓存。
-   * 支持"直接改文件即生效"语义的 store 在读取入口调用;不调用 = 原缓存语义。
-   */
-  invalidateIfChanged(): void;
-  /** 文件存在但读不了(只有 preserveUnreadableFile 的 store 会区分)；此时 read() 返回的是默认值。 */
+  resetAtomic(options?: { assertWritable?: () => void }): Promise<T>;
+  invalidateIfChanged(maxAgeMs?: number): void;
   isUnreadable(): boolean;
 }
 
 interface CachedState<T> extends OverrideSettingsState<T> {
   overrides: Record<string, unknown>;
   readStatus: 'missing' | 'readable' | 'unreadable';
+  malformed?: boolean;
 }
 
-/**
- * The process-wide value of `preserveUnreadableFile` for stores that do not set it. The desktop
- * never changes it, so an unreadable file is deleted as before. The Host sets it once at boot:
- * while it shares a settings directory with the desktop window process, it must not delete a
- * user settings file it cannot read. A store's own `preserveUnreadableFile` takes precedence.
- */
 let preserveUnreadableFilesByDefault = false;
 
 export function setPreserveUnreadableSettingsFilesByDefault(preserve: boolean): void {
   preserveUnreadableFilesByDefault = preserve;
 }
 
-/** The same default, for the settings files read outside createOverrideSettingsFile. */
 export function isPreservingUnreadableSettingsFilesByDefault(): boolean {
   return preserveUnreadableFilesByDefault;
 }
 
-/**
- * Atomic mutations use the ordinary/advisory lock tier and still require the
- * lock to be held. `scopeKey` guards owner/session drift separately; neither
- * concern is an authorization decision that should inherit the plugin
- * security-boundary lock's process-identity and durable-recovery machinery.
- */
 export function createOverrideSettingsFile<T>(options: {
   filePath: () => string;
   defaults: T | (() => T);
@@ -81,34 +95,29 @@ export function createOverrideSettingsFile<T>(options: {
   }) => Record<string, unknown>;
   log: Logger;
   label: string;
-  /** owner/session 跨 await 切换时让原子写 fail closed。 */
   scopeKey?: () => string;
-  /** 读写文件的大小硬上限；超限时拒绝读取或落盘，避免主进程无界分配。 */
   maxBytes?: number;
-  /** 读取/解析失败时保留原文件并拒绝普通写入；reset 仍可显式恢复。 */
-  preserveUnreadableFile?: boolean;
-  /** 设置值可能含敏感数据时，仅记录加载状态，不把 normalized value 写入日志。 */
+  preserveUnreadableFile?: boolean | 'until-write';
   logLoadedValue?: boolean;
-  /** 读取错误可能带出原文件片段时，不把错误详情写入日志。 */
   logReadErrorDetails?: boolean;
+  validateOverrides?: (overrides: Record<string, unknown>) => void;
+  assertWritable?: () => void;
 }): OverrideSettingsFile<T> {
+  const listeners = new Set<() => void>();
   let cached: CachedState<T> | null = null;
   let cachedResolvedPath: string | null = null;
-  /** 缓存装载时文件的身份;null = 装载时文件不存在(默认态)。 */
+  let cachedScopeKey: string | undefined;
+  let lastIdentityCheckAt: number | null = null;
   let cachedFileIdentity: string | null = null;
 
   const defaults = (): T =>
     clone(typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
 
-  /**
-   * 当前文件身份;文件不存在/不可 stat 时 null(与"无文件"同态)。只比 mtime 不够:
-   * 文件系统的 mtime 有刻度(Linux 常见 4ms),刻度内的替换或改写 mtime 不变。
-   */
   function statFileIdentity(): string | null {
     try {
       return fileIdentity(fs.statSync(options.filePath(), { bigint: true }));
-    } catch {
-      return null;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? null : 'error';
     }
   }
 
@@ -121,7 +130,10 @@ export function createOverrideSettingsFile<T>(options: {
     if (cached) return toPublicState(cached);
     const file = options.filePath();
     cachedResolvedPath = file;
+    cachedScopeKey = options.scopeKey?.();
+    lastIdentityCheckAt = Date.now();
     let readStatus: CachedState<T>['readStatus'] = 'missing';
+    let malformed = false;
     const preserveUnreadableFile = options.preserveUnreadableFile ?? preserveUnreadableFilesByDefault;
     try {
       let stat: fs.BigIntStats | null;
@@ -137,8 +149,11 @@ export function createOverrideSettingsFile<T>(options: {
           throw new Error(`file exceeds ${options.maxBytes} byte limit`);
         }
         const text = fs.readFileSync(file, 'utf-8');
-        const parsed = JSON.parse(text);
+        let parsed: unknown;
+        try { parsed = JSON.parse(text); }
+        catch (error) { malformed = error instanceof SyntaxError; throw error; }
         if (preserveUnreadableFile && !isLoggableObject(parsed)) {
+          malformed = true;
           throw new Error('settings file root must be an object');
         }
         const overrides = isLoggableObject(parsed) ? parsed : {};
@@ -175,13 +190,10 @@ export function createOverrideSettingsFile<T>(options: {
         try {
           fs.unlinkSync(file);
         } catch {
-          // no-op
         }
       }
     }
 
-    // 保留坏文件时记住它的身份，避免每次读取重复解析/刷日志；用户修复后
-    // invalidateIfChanged 会看到文件变化并自动重试。
     cachedFileIdentity = readStatus === 'unreadable' ? statFileIdentity() : null;
     cached = {
       value: defaults(),
@@ -190,21 +202,136 @@ export function createOverrideSettingsFile<T>(options: {
       customizedKeys: [],
       overrides: {},
       readStatus,
+      malformed,
     };
     return toPublicState(cached);
   }
 
-  function invalidateIfChanged(): void {
+  function inspect(maxBytes = options.maxBytes ?? 64 * 1024): OverrideSettingsSnapshot<T> {
+    const file = options.filePath();
+    const currentDefaults = defaults();
+    let overrides: Record<string, unknown> = {};
+    let readStatus: CachedState<T>['readStatus'] = 'missing';
+    try {
+      let text: string | undefined;
+      try {
+        const bytes = readBoundedFileNoFollowSync(file, maxBytes);
+        if (bytes === null) return { status: 'unreadable', revision: null };
+        text = bytes.toString('utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      if (text !== undefined) {
+        const parsed: unknown = JSON.parse(text);
+        if (!isLoggableObject(parsed)) throw new Error('invalid settings');
+        overrides = parsed;
+        options.validateOverrides?.(overrides);
+        readStatus = 'readable';
+      }
+      const state: CachedState<T> = {
+        value: options.normalize({ ...currentDefaults, ...overrides }),
+        defaults: currentDefaults,
+        customizedKeys: Object.keys(overrides),
+        isCustomized: Object.keys(overrides).length > 0,
+        overrides,
+        readStatus,
+      };
+      cached = state;
+      cachedFileIdentity = null;
+      cachedResolvedPath = file;
+      cachedScopeKey = options.scopeKey?.();
+      lastIdentityCheckAt = Date.now();
+      const revision = createHmac('sha256', revisionKey)
+        .update(stableStringify({ file, scope: options.scopeKey?.(), defaults: currentDefaults, overrides }))
+        .digest('base64url');
+      return { ...clone(toPublicState(state)), status: 'ready', revision };
+    } catch {
+      return { status: 'unreadable', revision: null };
+    }
+  }
+
+  async function commitAtomic(
+    mutation: OverrideSettingsMutation<T> | OverrideSettingsMutationFactory<T>,
+    commitOptions: OverrideSettingsCommitOptions = {},
+  ): Promise<OverrideSettingsSnapshot<T> & { status: 'ready' }> {
+    const checkWritable = () => {
+      options.assertWritable?.();
+      commitOptions.assertWritable?.();
+    };
+    const file = options.filePath();
+    const scope = options.scopeKey?.();
+    checkWritable();
+    commitOptions.assertCurrent?.();
+    fs.mkdirSync(pathDirname(file), { recursive: true });
+    return withCrossProcessLock(
+      `${file}.lock`,
+      { label: `${options.label}-settings`, waitMs: 12_000, beforeAttempt: checkWritable },
+      async (lock) => {
+        if (!lock.held) throw new OverrideSettingsError('BUSY');
+        if (options.filePath() !== file || options.scopeKey?.() !== scope) {
+          throw new OverrideSettingsError('SCOPE_CHANGED');
+        }
+        checkWritable();
+        commitOptions.assertCurrent?.();
+        let maxBytes = options.maxBytes;
+        if (commitOptions.maxGrowthBytes !== undefined) {
+          try {
+            const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+            maxBytes = Math.min(maxBytes ?? Infinity, Number(stat?.size ?? 0n) + commitOptions.maxGrowthBytes);
+          } catch {
+            throw new OverrideSettingsError('UNREADABLE');
+          }
+        }
+        const before = inspect(maxBytes);
+        if (before.status !== 'ready') throw new OverrideSettingsError('UNREADABLE');
+        if (commitOptions.expectedRevision !== undefined && before.revision !== commitOptions.expectedRevision) {
+          throw new OverrideSettingsError('CONFLICT');
+        }
+        const change = typeof mutation === 'function' ? mutation(before, clone(cached!.overrides) as Partial<T> & Record<string, unknown>) : mutation;
+        if (!Object.keys(change.set ?? {}).length && !change.clear?.length) {
+          checkWritable();
+          commitOptions.assertCurrent?.();
+          return before;
+        }
+        const overrides = { ...cached!.overrides };
+        for (const key of change.clear ?? []) delete overrides[String(key)];
+        Object.assign(overrides, change.set ?? {});
+        options.validateOverrides?.(overrides);
+        const prepared = prepareState(overrides, before.defaults);
+        const receipt = { ...clone(toPublicState(prepared)), status: 'ready' as const,
+          revision: createHmac('sha256', revisionKey).update(stableStringify({ file, scope, defaults: before.defaults, overrides })).digest('base64url') };
+        if (commitOptions.beforePublish) await commitOptions.beforePublish();
+        checkWritable();
+        commitOptions.assertCurrent?.();
+        writeOverrides(overrides, prepared, maxBytes, commitOptions.compactIfOversized);
+        return receipt;
+      },
+    );
+  }
+
+  function notifyChanged(): void {
+    for (const listener of listeners) {
+      try { listener(); } catch { }
+    }
+  }
+
+  function invalidateIfChanged(maxAgeMs = 0): void {
     invalidateIfPathChanged();
     if (!cached) return;
+    const at = Date.now();
+    const age = lastIdentityCheckAt === null ? Infinity : at - lastIdentityCheckAt;
+    if (Number.isFinite(maxAgeMs) && age >= 0 && age < maxAgeMs) return;
+    lastIdentityCheckAt = at;
     if (statFileIdentity() !== cachedFileIdentity) {
       cached = null;
       cachedFileIdentity = null;
     }
   }
 
-  function writePatch(patch: Partial<T>, writeOptions?: { preserveDefaults?: boolean }): void {
-    const current = readWritableState();
+  function writePatch(patch: Partial<T>, writeOptions?: OverrideSettingsPatchOptions): void {
+    const repairOnWrite = options.preserveUnreadableFile === 'until-write' && !preserveUnreadableFilesByDefault;
+    if (repairOnWrite || writeOptions?.repairMalformedFile) invalidateIfChanged();
+    const current = readWritableState(writeOptions?.repairMalformedFile);
     const next = options.normalize({ ...current.value, ...patch });
     const currentDefaults = defaults();
     const currentOverrides = cached?.overrides ?? {};
@@ -227,19 +354,36 @@ export function createOverrideSettingsFile<T>(options: {
           }
           return overrides;
         })();
+    if (repairOnWrite) {
+      for (const key in currentDefaults) {
+        if (Object.hasOwn(nextOverrides, key)) nextOverrides[key] = next[key];
+      }
+    }
+    if (
+      cached?.readStatus !== 'unreadable' &&
+      !(Object.keys(nextOverrides).length === 0 && cached?.readStatus === 'readable') &&
+      isEqual(nextOverrides, currentOverrides)
+    ) {
+      return;
+    }
     writeOverrides(nextOverrides);
   }
 
   async function writePatchAtomic(
     patch: Partial<T>,
-    writeOptions?: { preserveDefaults?: boolean },
+    writeOptions?: { preserveDefaults?: boolean; assertWritable?: () => void },
   ): Promise<void> {
+    const checkWritable = () => {
+      options.assertWritable?.();
+      writeOptions?.assertWritable?.();
+    };
     const file = options.filePath();
     const scopeKey = options.scopeKey?.();
+    checkWritable();
     fs.mkdirSync(pathDirname(file), { recursive: true });
     await withCrossProcessLock(
       `${file}.lock`,
-      { label: `${options.label}-settings`, waitMs: 12_000 },
+      { label: `${options.label}-settings`, waitMs: 12_000, beforeAttempt: checkWritable },
       async (status) => {
         if (!status.held) {
           throw new Error(`${options.label} settings are busy in another process`);
@@ -249,7 +393,8 @@ export function createOverrideSettingsFile<T>(options: {
             `${options.label} settings scope changed while waiting for the write lock`,
           );
         }
-        invalidate();
+        checkWritable();
+        refreshLockedState();
         writePatch(patch, writeOptions);
       },
     );
@@ -257,14 +402,19 @@ export function createOverrideSettingsFile<T>(options: {
 
   async function updateAtomic(
     updater: (current: OverrideSettingsState<T>) => Partial<T> | null,
-    writeOptions?: { preserveDefaults?: boolean },
+    writeOptions?: { preserveDefaults?: boolean; assertWritable?: () => void; prepareLockedWrite?: () => void },
   ): Promise<T> {
+    const checkWritable = () => {
+      options.assertWritable?.();
+      writeOptions?.assertWritable?.();
+    };
     const file = options.filePath();
     const scopeKey = options.scopeKey?.();
+    checkWritable();
     fs.mkdirSync(pathDirname(file), { recursive: true });
     return withCrossProcessLock(
       `${file}.lock`,
-      { label: `${options.label}-settings`, waitMs: 12_000 },
+      { label: `${options.label}-settings`, waitMs: 12_000, beforeAttempt: checkWritable },
       async (status) => {
         if (!status.held) {
           throw new Error(`${options.label} settings are busy in another process`);
@@ -274,48 +424,78 @@ export function createOverrideSettingsFile<T>(options: {
             `${options.label} settings scope changed while waiting for the write lock`,
           );
         }
-        invalidate();
+        checkWritable();
+        writeOptions?.prepareLockedWrite?.();
+        refreshLockedState();
         const current = readWritableState();
         const patch = updater(current);
         if (patch === null) return current.value;
+        checkWritable();
         writePatch(patch, writeOptions);
         return readState().value;
       },
     );
   }
 
-  function writeOverrides(overrides: Record<string, unknown>): void {
+  function prepareState(overrides: Record<string, unknown>, currentDefaults = defaults()): CachedState<T> {
+    return {
+      value: options.normalize({ ...currentDefaults, ...overrides }),
+      defaults: currentDefaults,
+      isCustomized: Object.keys(overrides).length > 0,
+      customizedKeys: Object.keys(overrides),
+      overrides,
+      readStatus: Object.keys(overrides).length > 0 ? 'readable' : 'missing',
+    };
+  }
+
+  function writeOverrides(
+    overrides: Record<string, unknown>,
+    prepared = prepareState(overrides),
+    maxBytes = options.maxBytes,
+    compactIfOversized = false,
+  ): void {
     if (Object.keys(overrides).length === 0) {
       reset();
       return;
     }
     const file = options.filePath();
-    const tmp = `${file}.tmp`;
-    const serialized = JSON.stringify(overrides, null, 2);
-    if (
-      options.maxBytes !== undefined &&
-      Buffer.byteLength(serialized, 'utf-8') > options.maxBytes
-    ) {
-      throw new Error(`file exceeds ${options.maxBytes} byte limit`);
+    const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+    let serialized = JSON.stringify(overrides, null, 2);
+    if (maxBytes !== undefined && Buffer.byteLength(serialized, 'utf-8') > maxBytes) {
+      if (compactIfOversized) serialized = JSON.stringify(overrides);
+      if (!compactIfOversized || Buffer.byteLength(serialized, 'utf-8') > maxBytes) {
+        throw new Error(`file exceeds ${maxBytes} byte limit`);
+      }
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
-    fs.writeFileSync(tmp, serialized, 'utf-8');
-    fs.renameSync(tmp, file);
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+      | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    let replaced = false;
+    try {
+      try {
+        fs.writeFileSync(fd, serialized, 'utf-8');
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+      renameSyncWithRetry(tmp, file, true);
+      replaced = true;
+    } finally {
+      if (!replaced) {
+        try { fs.rmSync(tmp, { force: true }); } catch { }
+      }
+    }
     cachedFileIdentity = statFileIdentity();
-    const next = options.normalize({ ...defaults(), ...overrides });
-    cached = {
-      value: next,
-      isCustomized: Object.keys(overrides).length > 0,
-      defaults: defaults(),
-      customizedKeys: Object.keys(overrides),
-      overrides,
-      readStatus: 'readable',
-    };
+    cachedResolvedPath = file;
+    cachedScopeKey = options.scopeKey?.();
+    lastIdentityCheckAt = Date.now();
+    cached = prepared;
+    notifyChanged();
   }
 
   function reset(): T {
     const file = options.filePath();
     cachedResolvedPath = file;
+    cachedScopeKey = options.scopeKey?.();
+    lastIdentityCheckAt = Date.now();
     try {
       if (fs.existsSync(file)) {
         fs.unlinkSync(file);
@@ -337,16 +517,22 @@ export function createOverrideSettingsFile<T>(options: {
       readStatus: 'missing',
     };
     options.log.info(`${options.label} settings reset to defaults`, { path: file });
+    notifyChanged();
     return cached.value;
   }
 
-  async function resetAtomic(): Promise<T> {
+  async function resetAtomic(resetOptions?: { assertWritable?: () => void }): Promise<T> {
+    const checkWritable = () => {
+      options.assertWritable?.();
+      resetOptions?.assertWritable?.();
+    };
     const file = options.filePath();
     const scopeKey = options.scopeKey?.();
+    checkWritable();
     fs.mkdirSync(pathDirname(file), { recursive: true });
     return withCrossProcessLock(
       `${file}.lock`,
-      { label: `${options.label}-settings`, waitMs: 12_000 },
+      { label: `${options.label}-settings`, waitMs: 12_000, beforeAttempt: checkWritable },
       async (status) => {
         if (!status.held) {
           throw new Error(`${options.label} settings are busy in another process`);
@@ -356,6 +542,7 @@ export function createOverrideSettingsFile<T>(options: {
             `${options.label} settings scope changed while waiting for the write lock`,
           );
         }
+        checkWritable();
         invalidate();
         return reset();
       },
@@ -366,6 +553,9 @@ export function createOverrideSettingsFile<T>(options: {
     read: () => readState().value,
     readStrict: () => readState(true).value,
     readState,
+    inspect,
+    commitAtomic,
+    onChanged: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     writePatch,
     writePatchAtomic,
     updateAtomic,
@@ -382,44 +572,55 @@ export function createOverrideSettingsFile<T>(options: {
     cached = null;
     cachedFileIdentity = null;
     cachedResolvedPath = null;
+    cachedScopeKey = undefined;
+    lastIdentityCheckAt = null;
+  }
+
+  function refreshLockedState(): void {
+    invalidateIfPathChanged();
+    if (!cached || cached.readStatus !== 'readable' || cachedFileIdentity === null || cachedFileIdentity === 'error') {
+      invalidate();
+      return;
+    }
+    const currentIdentity = statFileIdentity();
+    lastIdentityCheckAt = Date.now();
+    if (currentIdentity !== cachedFileIdentity) {
+      invalidate();
+      return;
+    }
+    try {
+      fs.accessSync(options.filePath(), fs.constants.R_OK);
+    } catch {
+      invalidate();
+    }
   }
 
   function invalidateIfPathChanged(): void {
     const currentPath = options.filePath();
-    if (cachedResolvedPath === null || cachedResolvedPath === currentPath) return;
+    if (cachedResolvedPath === null || (cachedResolvedPath === currentPath && cachedScopeKey === options.scopeKey?.())) return;
     cached = null;
     cachedFileIdentity = null;
     cachedResolvedPath = currentPath;
+    cachedScopeKey = options.scopeKey?.();
+    lastIdentityCheckAt = null;
   }
 
-  function readWritableState(): OverrideSettingsState<T> {
+  function readWritableState(repairMalformedFile = false): OverrideSettingsState<T> {
     const state = readState();
-    if (cached?.readStatus === 'unreadable') {
+    if (cached?.readStatus === 'unreadable' &&
+        !(repairMalformedFile && cached.malformed) &&
+        (options.preserveUnreadableFile !== 'until-write' || preserveUnreadableFilesByDefault)) {
       throw new Error(`${options.label} settings file is unreadable; refusing to overwrite it`);
     }
     return state;
   }
 }
 
-/**
- * Narrow handle for new-computer setup (docs/product-rules/new-device-setup-migration.md):
- * read only the values the user changed here, and apply another computer's changed values
- * through this store's own normalize/merge rules and atomic write. Excluded keys (absolute
- * paths, device-bound values) are neither exported nor accepted.
- */
 export interface PortableOverrideSettings {
-  /** Values the user changed on this computer (normalized), minus excluded keys. */
   readCustomized(): Record<string, unknown>;
-  /**
-   * Writes another computer's changed values; the store still normalizes every key.
-   * `select` runs inside this store's cross-process write lock and receives the values
-   * customized here at that moment, so a key changed after the preview (in any process) is
-   * never overwritten. Resolves whether anything was written.
-   */
   applyPatch(select: (customizedHere: Record<string, unknown>) => Record<string, unknown>): Promise<boolean>;
 }
 
-/** Thrown inside the write lock to leave the file untouched when nothing remains to write. */
 class NothingToWrite extends Error {}
 
 const PORTABLE_SETTINGS_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,127}$/;
@@ -428,12 +629,7 @@ export function portableOverrideSettings<T>(
   file: OverrideSettingsFile<T> | (() => OverrideSettingsFile<T>),
   options: {
     omitKeys?: readonly string[];
-    /**
-     * Keys this store accepts that its defaults leave out (optional fields). Without them a
-     * fresh computer would not recognize, and would drop, these values.
-     */
     optionalKeys?: readonly string[];
-    /** Drops values that only make sense on the source computer. */
     filter?: (values: Record<string, unknown>) => Record<string, unknown>;
   } = {},
 ): PortableOverrideSettings {
@@ -462,11 +658,7 @@ export function portableOverrideSettings<T>(
     },
     async applyPatch(select) {
       try {
-        // An explicit choice on the other computer stays explicit here, even when it equals
-        // this version's default.
         await resolve().updateAtomic((state) => {
-          // Keys this version does not know would normalize to nothing yet still mark the
-          // store as customized; only accept keys this store can represent.
           const known = new Set([
             ...Object.keys(state.defaults as Record<string, unknown>),
             ...Object.keys(state.value as Record<string, unknown>),
@@ -488,9 +680,7 @@ export function portableOverrideSettings<T>(
 }
 
 function fileIdentity(stat: fs.BigIntStats): string {
-  // Windows file IDs are 64-bit; number-valued Stats can round distinct IDs to
-  // one value, so keep the bigint form.
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.mode}`;
 }
 
 function pathDirname(filePath: string): string {
@@ -527,12 +717,11 @@ function sortObjectKeys(value: unknown): unknown {
     return value.map(sortObjectKeys);
   }
   if (isLoggableObject(value)) {
-    return Object.keys(value)
-      .sort()
-      .reduce<Record<string, unknown>>((acc, key) => {
-        acc[key] = sortObjectKeys(value[key]);
-        return acc;
-      }, {});
+    const acc = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value).sort()) {
+      acc[key] = sortObjectKeys(value[key]);
+    }
+    return acc;
   }
   return value;
 }

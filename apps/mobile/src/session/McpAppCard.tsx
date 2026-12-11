@@ -15,6 +15,9 @@ import { getLoadedMobileHeights, getMobileHeights, subscribeMobileHeights } from
 
 interface McpAppCardProps {
   initialHeight?: unknown;
+  pageSession?: true;
+  onPageReady?(ready: boolean): void;
+  onManagePlugin?(): void;
   plugin?: unknown; customMcp?: unknown;
   deviceId?: string; sessionId: string; clientId: string; title: string; active?: boolean; fallbackText?: string;
 }
@@ -32,7 +35,7 @@ function McpAppIdentity({ title, plugin, customMcp }: Pick<McpAppCardProps, 'tit
 export function McpAppCard(props: McpAppCardProps) {
   const { colors } = useTheme();
   const { t } = useTranslation();
-  if (isSharedTaskPeer(props.deviceId)) return (
+  if (isSharedTaskPeer(props.deviceId) && !props.pageSession) return (
     <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
       <View style={styles.header}>
         <McpAppIdentity {...props} />
@@ -45,13 +48,11 @@ export function McpAppCard(props: McpAppCardProps) {
 }
 
 function MeasuredMcpAppCard(props: McpAppCardProps) {
-  // The cache hydrates asynchronously. Keep the normal 320/declared placeholder
-  // visible while it loads, then reuse the hydrated value on the next open.
   useSyncExternalStore(subscribeMobileHeights, getLoadedMobileHeights);
   return <InteractiveMcpAppCard {...props} />;
 }
 
-function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = true, fallbackText, plugin, customMcp, initialHeight }: McpAppCardProps) {
+function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = true, fallbackText, plugin, customMcp, initialHeight, pageSession, onPageReady, onManagePlugin }: McpAppCardProps) {
   const host = useMcpAppViews();
   const { colors, mode } = useTheme();
   const { t, i18n } = useTranslation();
@@ -60,8 +61,6 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   const declaredHeight = mcpAppInitialHeight(initialHeight) ?? MCP_APP_DEFAULT_HEIGHT;
   const [state, setState] = useState<McpAppViewState>({ loading: true, height: declaredHeight });
   const foreground = host?.foreground ?? false;
-  // Keyboard resizing can temporarily remove the row from the visible set.
-  // Its focused document must survive that transition, including unsaved input.
   const list = useContext(MessageListVisibilityContext);
   const rowVisible = useContext(MessageListItemViewableContext);
   const card = useRef<ViewInstance>(null);
@@ -86,6 +85,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   }, [view?.document]);
   const surfaceActive = (active || !!state.focus) && !quotaOffscreen;
   const width = useRef(0);
+  const viewportHeight = useRef(0);
   const frame = useRef<ViewInstance>(null);
   const reveal = useContext(MessageListRevealContext);
   const keepKeyboard = useContext(MessageListKeepKeyboardContext);
@@ -127,7 +127,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   }), [mode, colors, i18n.resolvedLanguage, i18n.language]);
   const contextRef = useRef(context);
   contextRef.current = context;
-  const isPlugin = !!plugin;
+  const isPlugin = !!plugin || pageSession === true;
   const open = host?.open;
   const hasHost = !!host;
   useEffect(() => {
@@ -135,50 +135,69 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
     setView(undefined);
     if (!surfaceActive || (hasHost && !foreground)) {
       const remembered = deviceId ? getMobileHeights().get(JSON.stringify([deviceId, sessionId, clientId]), measuredWidth) : undefined;
-      // Keep a compact waiting row while it is offscreen so it cannot manufacture
-      // a new intersection by expanding into a full error placeholder.
       setState((previous) => ({ ...previous, height: remembered ?? previous.height ?? declaredHeight, loading: false,
         error: quotaOffscreen ? 'mcpApps.viewLimit' : undefined }));
       return;
     }
     if (!mcpAppSurfaceAvailable || !open) {
-      setState((previous) => ({ ...previous, loading: false, error: 'mcpApps.mobileUpdateRequired' }));
+      setState((previous) => ({ ...previous, loading: false,
+        error: !mcpAppSurfaceAvailable && isPlugin ? 'mcpApps.openOnPluginComputer' : 'mcpApps.mobileUpdateRequired' }));
       return;
     }
     if (!deviceId) {
       setState((previous) => ({ ...previous, loading: false, error: 'mcpApps.loadFailed' }));
       return;
     }
-    const current = open(deviceId, sessionId, clientId, contextRef.current, isPlugin, () => {
+    const quotaVisible = () => {
       setWatchQuota(true);
       return checkQuota.current();
-    }, declaredHeight);
-    current.setWidth(measuredWidth);
+    };
+    const current = pageSession
+      ? open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight, true)
+      : open(deviceId, sessionId, clientId, contextRef.current, isPlugin, quotaVisible, declaredHeight);
+    if (pageSession && viewportHeight.current > 0) current.setViewport(measuredWidth, viewportHeight.current);
+    else current.setWidth(measuredWidth);
     setView(current);
     const unsubscribe = current.subscribe(setState);
     return () => {
       unsubscribe();
-      // The persistent host owns the live WebView, including after this actual
-      // card/route unmount. Its close() removes that same View only at the bound.
       void current.close();
     };
-  }, [open, hasHost, foreground, deviceId, sessionId, clientId, attempt, surfaceActive, quotaOffscreen, isPlugin, declaredHeight]);
+  }, [open, hasHost, foreground, deviceId, sessionId, clientId, attempt, surfaceActive, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
   useEffect(() => { if (!view?.closing) void view?.controller.context(context).catch(() => {}); }, [view, context]);
   const { error, loading, height, filesUnavailable } = state;
+  const ready = pageSession === true && surfaceActive && foreground && state.ready === true
+    && !!view?.nativeDocument && !view.closing;
+  useEffect(() => {
+    if (!onPageReady) return;
+    onPageReady(ready);
+    return () => onPageReady(false);
+  }, [onPageReady, ready]);
+  const pluginUnavailable = pageSession &&
+    (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
+  const showSpinner = surfaceActive && loading;
+  const showRetry = !!error && !pluginUnavailable && error !== 'mcpApps.openOnPluginComputer';
+  const containerStyle = pageSession ? styles.page : styles.card;
   return (
-    <View ref={card} collapsable={false} onLayout={() => { if (watchQuota) checkQuota.current(); }} style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-      <View style={styles.header}>
-        <McpAppIdentity title={title} plugin={plugin} customMcp={customMcp} />
-        {surfaceActive && loading && <ActivityIndicator size="small" color={colors.textSecondary} />}
-        {error && <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)} style={styles.retry}>
+    <View ref={card} collapsable={false} onLayout={() => { if (watchQuota) checkQuota.current(); }} style={[containerStyle, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+      {(!pageSession || showSpinner || showRetry) && <View style={styles.header}>
+        {!pageSession && <McpAppIdentity title={title} plugin={plugin} customMcp={customMcp} />}
+        {showSpinner && <ActivityIndicator size="small" color={colors.textSecondary} />}
+        {showRetry && <Pressable accessibilityRole="button" onPress={() => setAttempt((value) => value + 1)} style={styles.retry}>
           <Text style={[styles.action, { color: colors.textPrimary }]}>{t('mcpApps.retry')}</Text>
         </Pressable>}
-      </View>
-      {error && <Text style={[styles.error, { color: colors.textSecondary }]}>{t(error)}</Text>}
+      </View>}
+      {error && <Text accessibilityRole={pageSession ? 'alert' : undefined} style={[styles.error, { color: colors.textSecondary }]}>{t(error)}</Text>}
+      {pluginUnavailable && onManagePlugin && <Pressable accessibilityRole="button" onPress={onManagePlugin} style={styles.retry}>
+        <Text style={[styles.action, { color: colors.textPrimary }]}>{t('mcpApps.sessionPluginDetails')}</Text>
+      </Pressable>}
       {filesUnavailable && <Text style={[styles.error, { color: colors.textSecondary }]}>{t('mcpApps.filesOnExecutionComputer')}</Text>}
       {(error || filesUnavailable) && fallbackText ? <Text selectable style={[styles.historyText, { color: colors.textPrimary }]}>{fallbackText}</Text> : null}
-      {!error && !filesUnavailable && <View ref={frame} collapsable={false} style={{ height }} onLayout={(event) => {
-        width.current = event.nativeEvent.layout.width; view?.setWidth(width.current);
+      {!error && !filesUnavailable && <View ref={frame} collapsable={false} style={pageSession ? styles.page : { height }} onLayout={(event) => {
+        width.current = event.nativeEvent.layout.width;
+        viewportHeight.current = event.nativeEvent.layout.height;
+        if (pageSession) view?.setViewport(width.current, viewportHeight.current);
+        else view?.setWidth(width.current);
         revealFocus.current();
       }}>
         {surfaceActive && foreground && view && NativeMcpAppSlot ? <NativeMcpAppSlot surfaceId={view.id} style={{ flex: 1 }} /> : null}
@@ -187,6 +206,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   );
 }
 const styles = StyleSheet.create({
+  page: { flex: 1 },
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.container, overflow: 'hidden', marginVertical: spacing.sm },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   title: { ...textStyles.subtitle, fontWeight: fontWeight.medium, flex: 1 },

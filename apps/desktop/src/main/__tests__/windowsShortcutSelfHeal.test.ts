@@ -1,9 +1,3 @@
-/**
- * windowsShortcutSelfHeal 单测:内存假体全覆盖,不起 Electron。
- * 口径:只动 target 是本 exe 的旧名快捷方式;桌面/开始菜单改名、任务栏原地刷;
- * 全程 best-effort,失败不抛。
- * 路径一律用 path.join 构造 —— 与被测模块同源,保证 Linux CI 上分隔符一致。
- */
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,9 +16,7 @@ vi.mock('../logger', () => ({
 import { healWindowsShortcuts, type ShortcutSelfHealDeps } from '../windowsShortcutSelfHeal';
 import { brandAppId, brandExecutableName } from '@cindy/maker-shared/brand-identity';
 
-// 本文件专测 CN 产物的历史快捷方式修复，显式固定区域，避免继承宿主环境。
 const EXPECTED_APP_ID = brandAppId('cn');
-// 重建目标 .lnk 基名(与实现的 SHORTCUT_BASENAME 同源;cn = 'Cindy')。
 const NEW_SHORTCUT_NAME = brandExecutableName('cn');
 
 const EXE = 'C:\\Program Files\\xdt-maker\\xdt-maker.exe';
@@ -34,7 +26,6 @@ const START_MENU = path.join(APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Pro
 const TASKBAR = path.join(APPDATA, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar');
 const at = (dir: string, name: string) => path.join(dir, `${name}.lnk`);
 
-/** 内存 .lnk 文件系统:path → ShortcutDetails。 */
 function makeHarness(initial: Record<string, Electron.ShortcutDetails>) {
   const files = new Map<string, Electron.ShortcutDetails>(Object.entries(initial));
   const writes: Array<{ path: string; op: string; details: Electron.ShortcutDetails }> = [];
@@ -124,13 +115,12 @@ describe('healWindowsShortcuts', () => {
       [pinned]: lnk(EXE, { icon: 'C:\\old\\old.ico', iconIndex: 3 }),
     });
     await healWindowsShortcuts(deps);
-    expect(files.has(pinned)).toBe(true); // 不改名
+    expect(files.has(pinned)).toBe(true);
     expect(files.get(pinned)?.icon).toBe(EXE);
     expect(files.get(pinned)?.appUserModelId).toBe(EXPECTED_APP_ID);
     expect(writes).toHaveLength(1);
     expect(writes[0]!.op).toBe('update');
 
-    // 第二次运行:属性已正确,不再写盘。
     await healWindowsShortcuts(deps);
     expect(writes).toHaveLength(1);
   });

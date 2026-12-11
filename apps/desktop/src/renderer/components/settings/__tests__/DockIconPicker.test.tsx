@@ -29,12 +29,6 @@ vi.mock('../../../../main/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn() }),
 }));
 
-// Production entry/result: real DockIconPicker clicks -> appearance save bridge,
-// including the actual override store and file lock in the contention regression.
-// PR #9139: an older lock retry can overtake a newer choice; existing font and
-// wallpaper tests do not exercise Dock saves. Minimal input: cat then mark while
-// a different writer holds the lock. Standard unit, fake retry timers, no network.
-// Standalone measurement: 659 ms for four cases on the development machine.
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (error: Error) => void;
@@ -132,8 +126,6 @@ describe('Dock icon saves', () => {
       release.resolve();
       await holder;
       choose('mark');
-      // If the UI starts a concurrent save, let it acquire the now-free lock
-      // before advancing the older retry, reproducing the observed overtaking.
       if (save.mock.results.length > 1) await save.mock.results[1].value;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(40);

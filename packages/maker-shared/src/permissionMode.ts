@@ -1,4 +1,3 @@
-/** 所有客户端共同识别的权限档位；未知值必须按最安全的 ask 处理。 */
 export type SharedPermissionMode =
   | 'ask'
   | 'default'
@@ -16,17 +15,50 @@ const PERMISSION_MODES = new Set<SharedPermissionMode>([
   'bypassPermissions',
 ]);
 
-/**
- * 将持久化或远端传来的权限值收敛为已知档位。
- * 缺失、空串和未来新增但当前客户端不认识的值都 fail-closed 到 ask。
- */
-export function permissionModeOrAsk(value: unknown): SharedPermissionMode {
-  return typeof value === 'string' && PERMISSION_MODES.has(value as SharedPermissionMode)
-    ? value as SharedPermissionMode
-    : 'ask';
+export function isSharedPermissionMode(value: unknown): value is SharedPermissionMode {
+  return typeof value === 'string' && PERMISSION_MODES.has(value as SharedPermissionMode);
 }
 
-/** 从任意非 Full access 档位进入 Full access 时都必须显式确认。 */
+export function equivalentPermissionModes(mode: SharedPermissionMode): readonly SharedPermissionMode[] {
+  if (mode === 'ask') return ['ask', 'default'];
+  if (mode === 'default') return ['default', 'ask'];
+  return [mode];
+}
+
+export function matchSupportedPermissionMode<T extends string>(
+  requested: unknown,
+  supportedIds: readonly T[],
+): T | null {
+  if (!isSharedPermissionMode(requested)) return null;
+  for (const candidate of equivalentPermissionModes(requested)) {
+    const matched = supportedIds.find((id) => id === candidate);
+    if (matched !== undefined) return matched;
+  }
+  return null;
+}
+
+export function resolvePermissionModeForOptions<T extends string>(
+  requested: unknown,
+  supportedIds: readonly T[],
+  fallback?: string | null,
+): T | SharedPermissionMode {
+  const matched = matchSupportedPermissionMode(requested, supportedIds);
+  if (matched !== null) return matched;
+  const fallbackMatch =
+    fallback === 'bypassPermissions'
+      ? null
+      : matchSupportedPermissionMode(fallback, supportedIds);
+  if (fallbackMatch !== null && fallbackMatch !== 'bypassPermissions') return fallbackMatch;
+  const safeDefault = matchSupportedPermissionMode('ask', supportedIds);
+  if (safeDefault !== null) return safeDefault;
+  const firstNonBypass = supportedIds.find((id) => id !== 'bypassPermissions');
+  return firstNonBypass ?? 'ask';
+}
+
+export function permissionModeOrAsk(value: unknown): SharedPermissionMode {
+  return isSharedPermissionMode(value) ? value : 'ask';
+}
+
 export function requiresFullAccessConfirmation(
   currentMode: unknown,
   nextMode: unknown,

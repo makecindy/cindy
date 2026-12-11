@@ -1,19 +1,3 @@
-/**
- * 启动时的「继续上次中断的任务」弹窗。
- *
- * 应用意外退出(崩溃 / 强杀 / 退出时仍有任务在跑)后,重启时把所有被中断的任务列出来,
- * 默认全选,用户可以一键继续,也可以去掉不想继续的。
- *
- * 只是每个任务里「继续任务」横幅的批量入口,不引入新的状态:
- *  - 中断判定沿用 sessionActiveTurn 的 startedAt > endedAt,数据由
- *    local-db:sessions:interrupted-resume-candidates 提供(带 bootAt 守卫);
- *  - 「继续」对每个选中任务发与横幅相同的 CONTINUE_AFTER_APP_EXIT_PROMPT,中断标记由
- *    main 在续跑真正派发后确认,红点随 lastTurnEndedAt 广播熄灭;
- *  - 没勾选的任务和「暂不继续」不做任何写入,任务里的横幅与红点照常保留,之后仍可单独处理。
- *
- * 每个窗口生命周期只弹一次;更新说明弹窗打开期间先不弹,关掉后再出现。
- */
-
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -30,28 +14,23 @@ import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../shared/interruptedTurn'
 import { formatSidebarTime } from './lib/formatSidebarTime';
 import { getSessionDisplayTitle } from './lib/sessionDisplayTitle';
 import { buildSessionSourceLabelMap } from './lib/sessionSourceLabel';
+import { Checkbox } from '@/components/ui/checkbox';
 
 const log = createLogger('interrupted-tasks-resume');
 
-/** localDb 登录后才 ready,首拉沿用 usePendingAlertAttention 的线性退避。 */
 const MAX_LOAD_ATTEMPTS = 5;
 
-/**
- * 窗口级单例:布局重挂载不重复查询;弹窗关过一次后本窗口不再弹。
- * 都按数据所有者(账号)隔离:同一窗口换账号登录时,旧账号的任务列表与「已处理」标记不得带入。
- */
 let _load: { ownerId: string | null; promise: Promise<InterruptedTask[]> } | null = null;
 const _handledOwnerIds = new Set<string | null>();
+const _autoResumingOwnerIds = new Set<string | null>();
 
 interface InterruptedTask {
   session: Session;
   interruptedAt: number;
   activity: string | null;
-  /** 伙伴的任务不在普通任务列表,来源标签显示伙伴名字,而不是它的工作目录。 */
   botName: string | null;
 }
 
-/** 伙伴任务 id → 伙伴名字;读取失败时退回普通来源标签,不挡住弹窗。 */
 async function loadBotNamesBySessionId(): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const bots: unknown = await window.electronAPI.localDb.bots.list().catch(() => []);
@@ -125,28 +104,24 @@ function TaskCheckbox({
   onChange: (checked: boolean) => void;
   ariaLabel?: string;
 }) {
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (ref.current) ref.current.indeterminate = indeterminate;
-  }, [indeterminate]);
   return (
-    <input
-      ref={ref}
-      type="checkbox"
+    <Checkbox
       checked={checked}
+      indeterminate={indeterminate}
       aria-label={ariaLabel}
       onChange={(e) => onChange(e.target.checked)}
-      className="size-3.5 shrink-0 cursor-pointer accent-[var(--confirm-btn-primary-bg)]"
     />
   );
 }
 
-export function InterruptedTasksResumeDialog({ suspended = false, onPendingChange }: {
+export function InterruptedTasksResumeDialog({ suspended = false, autoContinue = false, onPendingChange }: {
   suspended?: boolean;
-  /** Includes loading: later startup notices must wait until this choice is settled. */
+  autoContinue?: boolean | null;
   onPendingChange?: (pending: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { dataOwnerId } = useAuth();
   const [tasks, setTasks] = useState<InterruptedTask[]>([]);
   const [deselected, setDeselected] = useState<ReadonlySet<string>>(() => new Set());
@@ -159,20 +134,68 @@ export function InterruptedTasksResumeDialog({ suspended = false, onPendingChang
     if (_load?.ownerId !== dataOwnerId) {
       _load = { ownerId: dataOwnerId, promise: loadInterruptedTasksWithRetry() };
     }
-    void _load.promise.then((loaded) => {
+    if (autoContinue === null) {
+      return () => {
+        active = false;
+      };
+    }
+    void _load.promise.then(async (loaded) => {
       if (!active) return;
       if (_handledOwnerIds.has(dataOwnerId) || loaded.length === 0) {
         onPendingChange?.(false);
         return;
       }
       log.info(`found ${loaded.length} interrupted task(s) to offer for resume`);
-      setTasks(loaded);
-      setOpen(true);
+      if (!autoContinue) {
+        setTasks(loaded);
+        setDeselected(new Set());
+        setOpen(true);
+        return;
+      }
+      if (_autoResumingOwnerIds.has(dataOwnerId)) return;
+      _autoResumingOwnerIds.add(dataOwnerId);
+      try {
+        const stillInterrupted = await listStillInterruptedIds().catch(() => null);
+        if (!stillInterrupted) {
+          log.warn(`failed to verify ${loaded.length} interrupted task(s) for automatic resume`);
+          toast.error(tRef.current('chat.interruptedResumeDialog.continueFailed', { count: loaded.length }));
+          if (active) {
+            setTasks(loaded);
+            setDeselected(new Set());
+            setOpen(true);
+          }
+          return;
+        }
+        const ids = loaded
+          .map((task) => task.session.id)
+          .filter((id) => stillInterrupted.has(id));
+        const results = await Promise.allSettled(
+          ids.map((id) => makerChatStore.sendUiTrigger(id, CONTINUE_AFTER_APP_EXIT_PROMPT)),
+        );
+        const failedIds = new Set<string>();
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') failedIds.add(ids[index]);
+        });
+        if (failedIds.size > 0) {
+          log.warn(`failed to automatically continue ${failedIds.size}/${ids.length} interrupted task(s)`);
+          toast.error(tRef.current('chat.interruptedResumeDialog.continueFailed', { count: failedIds.size }));
+          if (active) {
+            setTasks(loaded.filter((task) => failedIds.has(task.session.id)));
+            setDeselected(new Set());
+            setOpen(true);
+          }
+          return;
+        }
+        _handledOwnerIds.add(dataOwnerId);
+        if (active) onPendingChange?.(false);
+      } finally {
+        _autoResumingOwnerIds.delete(dataOwnerId);
+      }
     });
     return () => {
       active = false;
     };
-  }, [dataOwnerId, onPendingChange]);
+  }, [autoContinue, dataOwnerId, onPendingChange]);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -212,8 +235,6 @@ export function InterruptedTasksResumeDialog({ suspended = false, onPendingChang
   const handleContinue = () => {
     const picked = selectedIds;
     void (async () => {
-      // 弹窗可能在更新说明后才出现,期间任务可能已被其它窗口/横幅继续:提交前重新取
-      // 仍处于中断态的集合再取交集,避免对已恢复的任务重复续跑。
       const stillInterrupted = await listStillInterruptedIds().catch(() => null);
       if (!stillInterrupted) {
         toast.error(t('chat.interruptedResumeDialog.continueFailed', { count: picked.length }));

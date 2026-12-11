@@ -1,20 +1,5 @@
 import { type OutputLimitDetails } from '@cindy/maker-shared';
-/**
- * useCCAgentChat — thin subscription layer over `makerChatStore`.
- * ---------------------------------------------------------------------------
- * All CC Agent chat state now lives in `makerChatStore`, keyed by sessionId.
- * This hook is a view — it subscribes to the slice for the current sessionId
- * via `useSyncExternalStore`, ensures the initial history is fetched, and
- * forwards imperative actions (`sendMessage`, `stopSession`, etc.) to the
- * store.
- *
- * CRITICAL: this hook no longer calls `stopCCAgentSession` on cleanup /
- * session switch. That call was the root cause of the session-isolation
- * bug: switching away from an in-flight session killed its SDK query.
- *
- * F-CHAT-1, F-CHAT-2, F-CHAT-3, F-SDK-3, F-SYNC-1, F-SYNC-2 are all preserved
- * inside the store.
- */
+import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 
 import type { InputHandoffSnapshot } from '@cindy/device-link';
 import {
@@ -26,6 +11,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
 import {
   makerChatStore,
   EMPTY_LIGHT_STATE,
@@ -57,6 +43,7 @@ import {
   type SessionChatState,
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
+import { clampReorderAcrossStop } from '@/components/new-chat/pendingQueueHold';
 import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
@@ -84,46 +71,29 @@ export type {
 };
 
 interface UseCCAgentChatReturn {
-  /** 仅用于乐观展示的下一次发送切换目标。 */
   agentSwitchIntent: AgentSwitchIntentRecord | null;
   messages: ChatMessage[];
   taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
   agentStatus: AgentStatus;
   isStreaming: boolean;
-  /**
-   * F-QUEUE-1: "agent 忙"的派生判据。未暂停的队列会继续自动 drain,所以也算忙,
-   * 用来避免 done → drain 下一条 dispatch 的间隙里 Stop 按钮闪烁。Stop 暂停
-   * 队列后不能继续算忙,否则当前任务已经停止,按钮却会卡在 Stop 状态。
-   */
   isAgentBusy: boolean;
-  /** F-QUEUE-1: 当前排队未派发的消息数（含正在 streaming 的那条不计入）。 */
   pendingQueueLength: number;
-  /** F-QUEUE-DEFER: 队列里"还没进消息流"的全部消息(头→尾,head=最先派发)。 */
   pendingQueue: QueuedMessage[];
-  /** 正在尝试插话投递的队列项 clientId。 */
+  unsentInputs?: SessionChatState['unsentInputs'];
   steeringQueueClientIds: string[];
-  /** 当前引擎不能同轮插话：不提供插话入口，消息等这一轮结束再发。 */
   steerUnsupported: boolean;
-  /** Queue was paused by Stop and resumes only after the user clicks Continue. */
   queuePaused: boolean;
   queueEditLocks: string[];
   queueInteractionLocks: string[];
   queueAbortPending: boolean;
-  /** F-QUEUE-DEFER: 队列面板是否显示三条以后的尾部，仅影响展示。 */
   queueExpanded: boolean;
-  /** F-QUEUE-DEFER: 切换队列面板的展开 / 折叠态，仅影响展示。 */
   setQueueExpanded: (expanded: boolean) => void;
-  /** Resume a queue paused by Stop. */
+  setQueueHold: (clientId: string | null) => void;
   resumeQueue: () => void;
-  /** Reorder a queued row by moving it to the requested insertion index. */
   moveQueueItem: (clientId: string, targetIndex: number) => void;
-  /** Protect the whole queue from auto-drain while row order is being changed. */
   setQueueInteractionLock: (lockId: string, locked: boolean) => void;
-  /** Protect one queued row from dispatch while its text is being edited. */
   setQueueEditLock: (clientId: string, locked: boolean) => void;
-  /** F-QUEUE-DEFER: 从队列中移除一条未派发消息(行尾 ✕)。已在派发的不可移除。 */
   removeFromQueue: (clientId: string) => void;
-  /** F-QUEUE-DEFER: replace one queued message's complete composer content. */
   updateQueueItemContent: (clientId: string, update: QueueItemContentUpdate) => Promise<boolean>;
   sendMessage: (
     text: string,
@@ -143,6 +113,9 @@ interface UseCCAgentChatReturn {
       firstMessageIdentity?: { clientId: string; createdAt: string };
       beforeEnqueue?: () => Promise<boolean>;
       onInputCreated?: (clientId: string) => void;
+      onRemoteAccepted?: () => void;
+      onLocalInputRejected?: () => void;
+      onRemoteInputRejected?: () => void;
       onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
       annotationBurnFailure?: 'abort';
     },
@@ -176,70 +149,48 @@ interface UseCCAgentChatReturn {
     },
   ) => Promise<boolean>;
   steerQueuedMessage: (clientId: string) => Promise<boolean>;
-  /** User-initiated stop: aborts the current SDK query and clears streaming state */
   stopSession: () => void;
-  /** F-CLEAR-1: Clear conversation — hides old messages, resets SDK context, stays on same session */
   clearSession: () => void;
-  /** Dismiss the error banner without retrying. */
-  clearError: () => void;
-  /** 取消账号限额重置后的自动继续(错误与重试保留)。 */
+  clearError: () => Promise<boolean>;
   cancelUsageLimitWait: () => void;
-  /** Retry the main-owned typed recovery target. */
-  retryLastError: () => Promise<void>;
-  /** silent-stop 耗尽横幅「继续」:清横幅并发隐藏续跑指令(充值守卫额度)。 */
+  retryLastError: (confirmedRecoveryClientId?: string) => Promise<void>;
   continueAfterSilentStop: () => void;
-  /** F-CMD: Insert a local-only system card */
   insertSystemCard: (
     cardType: 'help' | 'cost' | 'context' | 'pwd' | 'status' | 'cmd' | 'learn',
     data?: Record<string, unknown>,
   ) => string | null;
-  /** F-CMD: Patch the latest local-only system card in place */
   updateLastSystemCardData: (patch: Record<string, unknown>) => void;
-  /** F-CMD: Patch a specific local-only system card in place */
   updateSystemCardData: (clientId: string, patch: Record<string, unknown>) => void;
   error: string | null;
-  /** 可恢复的账号用量限制；resetAtMs 识别失败时为 null。 */
   usageLimitRecovery: UsageLimitRecoveryHint | null;
-  /** 当前 terminal error 的稳定 reason key(如 'silent-stop-exhausted');ErrorBanner
-   *  据此渲染专用 action。仅 error 非空时有意义。 */
   errorReason: string | null;
-  /** Structured details for a tool-loop terminal error, when available. */
+  reconnectHandoff?: ChatMessage['reconnectHandoff'];
   toolLoop: ToolLoopErrorDetails | null;
   outputLimit: OutputLimitDetails | null;
-  /** error 是非终止 recoverableError(turn 在跑,daemon 自动重试中):ErrorBanner
-   *  网络分支据此显示「正在自动重试…」而非「可点击重试」。 */
   errorIsRecoverable: boolean;
-  /** Explicit retry target for ErrorBanner; null means retry is unsafe or unavailable. */
   errorRetryText: string | null;
+  queueHeadRetry: boolean;
+  inputNotDispatched: boolean;
+  failedLocalCodexProviderId?: string;
+  worktreeRestoreRecheckKey: string | null;
   errorCanContinue?: boolean;
-  /** live 终态错误绑定的持久化 error 行 clientId;无则没有 persist 续跑依据。 */
   errorPersistId: string | null;
-  /** 本视图已处置的 persistId;尾部横幅跳过,避免同一错误再弹。 */
   disposedErrorPersistId: string | null;
-  /** 凭证切换等待态(main 透传):挡路会话结束后自动重发,渲染等待横幅。 */
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
-  /** 账号限额等待:错误横幅附「将于 X 自动继续 · 取消」。 */
   usageLimitWait: { resumeAt: number } | null;
-  /** 已离队、正在 coordinator dispatch/turn 边界内的 Continue clientId。 */
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   continuationInFlightClientId: string | null;
-  /** 当前 vendor turn 的续跑发起项 clientId，steer 后及 Renderer 重载仍保持。 */
   continuationTurnClientId: string | null;
-  /** 续跑边界投影能力；legacy 时保留旧被控端的兼容兜底。 */
   continuationInFlightProjectionCapability: ContinuationInFlightProjectionCapability;
-  /** F-SYNC-2: Load older messages; automatic=true remembers a successful auto-fill. */
   loadOlderMessages: (automatic?: boolean) => Promise<boolean>;
   isLoadingMore: boolean;
   hasMoreMessages: boolean;
   historyWindowHasIsland: boolean;
-  /** F-PERM-2: Currently pending permission request */
   pendingPermission: PendingPermission | null;
-  /** F-PERM-2: Respond to a pending permission request */
   respondToPermission: (result: CCAgentPermissionResult) => void;
-  /** F7.2: Currently pending ask-user-question */
   pendingAskUser: PendingAskUser | null;
   pendingAskUserQueue?: PendingAskUser[];
   selectAskUserQuestion: (requestId: string) => void;
-  /** Host-owned plugin setup snapshot. */
   pendingPluginSetup: PendingPluginSetup | null;
   pluginSetupViewerState: PluginSetupViewerState;
   pluginSetupCommandInFlight: PluginSetupCommandInFlight | null;
@@ -251,25 +202,19 @@ interface UseCCAgentChatReturn {
     actionId?: string,
     values?: PluginSetupInlineFormValues,
   ) => void;
-  /** F-AUQ-MIN-1: Current AskUserQuestion viewer state (expanded / minimized). */
   askUserViewerState: AskUserViewerState;
-  /** F-AUQ-MIN-2/4: Switch the AskUserQuestion viewer between expanded and minimized. */
   setAskUserViewerState: (next: AskUserViewerState) => void;
-  /** F-AUQ-DRAFT: In-progress wizard answers (currentIndex + answers map), or null. */
   askUserDraft: AskUserDraft | null;
-  /** F-AUQ-DRAFT: Persist in-progress wizard state for the current question batch. */
   setAskUserDraft: (next: AskUserDraft | null) => void;
-  /** F7.4/F7.5: Answer a pending ask-user-question */
-  answerUserQuestion: (requestId: string, answers: Record<string, string>) => void;
-  /** FP-3: Currently pending plan review */
+  answerUserQuestion: (
+    requestId: string,
+    answers: Record<string, string>,
+    optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+  ) => void;
   pendingPlanReview: PendingPlanReview | null;
-  /** FP-3: Respond to a pending plan review */
   respondToPlanReview: (requestId: string, approved: boolean, feedback?: string) => void;
-  /** 取消本次计划审阅:关卡片、气泡标 cancelled,结束本轮计划循环(不修订、不编码,下一条消息回常规模式)。 */
   cancelPlanReview: (requestId: string) => void;
-  /** issue_confirm: Currently pending GitHub issue confirm card */
   pendingIssueConfirm: PendingIssueConfirm | null;
-  /** issue_confirm: Respond to the pending issue confirm card */
   respondToIssueConfirm: (
     result:
       | {
@@ -283,65 +228,40 @@ interface UseCCAgentChatReturn {
         }
       | { confirmed: false },
   ) => void;
-  /** rename_sessions_confirm: Currently pending batch rename confirm card */
   pendingRenameSessionsConfirm: PendingRenameSessionsConfirm | null;
-  /** rename_sessions_confirm: Respond to the pending batch rename confirm card */
   respondToRenameSessionsConfirm: (result: { confirmed: true } | { confirmed: false }) => void;
-  /** ghost_grant_confirm: Currently pending ghost file-grant confirm card */
   pendingGhostGrantConfirm: PendingGhostGrantConfirm | null;
-  /** Device Link Desktop controller: read-only host confirmation status. */
   pendingRemoteDesktopConfirmation: PendingRemoteDesktopConfirmation | null;
-  /** 代输入: current step snapshot (structure only; values stay in the card). */
   pendingInputHandoff: InputHandoffSnapshot | null;
-  /** ghost_grant_confirm: Respond to the pending ghost file-grant confirm card */
   respondToGhostGrantConfirm: (
+    requestId: string,
     result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
   ) => void;
-  /** FP-3: Current plan viewer display state */
   planViewerState: PlanViewerState;
-  /** FP-3: Change plan viewer display state */
   setPlanViewerState: (state: PlanViewerState) => void;
-  /**
-   * FP-edit: update the editable plan content. Updates the in-memory pending
-   * plan synchronously, and debounces a 500ms disk write through the main
-   * process. Returns the failure (if any) of the most recent write via the
-   * `onWriteError` callback so the UI can surface it.
-   */
   updatePlanContent: (
     requestId: string,
     planFilePath: string,
     content: string,
     onWriteError?: (message: string) => void,
   ) => void;
-  /** FP-5: Last non-minimized state — target for the "+" restore button */
   lastExpandedPlanViewerState: 'expanded' | 'half' | 'edit';
-  /** Whether the initial message history has been fetched for this session */
   historyLoaded: boolean;
-  /** True when no message has ever been sent in this session (pre-clear sessions are false) */
+  historyReadSource?: SessionChatState['historyReadSource'];
   isFirstMessage: boolean;
-  /** Fast Mode toggle state — session-level, OFF by default. */
   fastMode: boolean | 'ultrafast';
-  /** Toggle Fast Mode ON/OFF; captured device ID pins remote routing across relay reconnects. */
   setFastMode: (enabled: boolean | 'ultrafast', sourceRemoteDeviceId?: string) => Promise<void>;
-  /** Reset Fast Mode to OFF (server-first, used on model switch away from Opus 4.6). */
   resetFastMode: () => Promise<void>;
-  /** 计划模式一级开关状态(与 permissionMode 正交); 计划批准后经 plan_mode_changed 回流自动变 false。 */
   planModeEnabled: boolean;
-  /** 切换计划模式(server-first: 落库 → store → maker runtime)。 */
   setPlanMode: (enabled: boolean) => Promise<void>;
-  /** Hidden-pane-safe heavy snapshot shared by MessageStream descendants. */
   chatDisplaySnapshot: ChatDisplaySnapshot;
 }
 
 const NOOP_UNSUBSCRIBE = () => {};
 
 interface UseCCAgentChatOptions {
-  /**
-   * Whether the heavy chat snapshot (messages/taskUpdates) should update in
-   * real time. Hidden keep-alive Orca worker panes pass false so text deltas
-   * keep advancing in makerChatStore without forcing MessageStream work.
-   */
   chatRealtime?: boolean;
+  streamTextToShell?: boolean;
 }
 
 interface FrozenSnapshotRef {
@@ -349,11 +269,20 @@ interface FrozenSnapshotRef {
   snapshot: SessionChatState;
 }
 
-function useHeavyChatSnapshot(
+export function useLiveChatHeavySnapshot(
   sessionId: string | undefined,
   chatRealtime: boolean,
 ): SessionChatState {
+  return useHeavyChatSnapshot(sessionId, chatRealtime, true);
+}
+
+function useHeavyChatSnapshot(
+  sessionId: string | undefined,
+  chatRealtime: boolean,
+  streamTextToShell: boolean,
+): SessionChatState {
   const frozenRef = useRef<FrozenSnapshotRef | null>(null);
+  const shellMetadataRef = useRef<FrozenSnapshotRef | null>(null);
   const subscribeHeavy = useCallback(
     (cb: () => void) =>
       sessionId && chatRealtime ? makerChatStore.subscribe(sessionId, cb) : NOOP_UNSUBSCRIBE,
@@ -365,29 +294,52 @@ function useHeavyChatSnapshot(
       const frozen = frozenRef.current;
       if (frozen?.sessionId === sessionId) return frozen.snapshot;
     }
-    return makerChatStore.getSnapshot(sessionId);
-  }, [chatRealtime, sessionId]);
+    const live = makerChatStore.getSnapshot(sessionId);
+    if (!streamTextToShell) {
+      const prev = shellMetadataRef.current;
+      if (
+        prev?.sessionId === sessionId &&
+        prev.snapshot.historyLoaded === live.historyLoaded &&
+        prev.snapshot.hasMoreMessages === live.hasMoreMessages &&
+        prev.snapshot.historyReadSource === live.historyReadSource &&
+        prev.snapshot.taskUpdates === live.taskUpdates &&
+        isStreamingContentOnlyUpdate(prev.snapshot.messages, live.messages)
+      ) {
+        return prev.snapshot;
+      }
+      shellMetadataRef.current = { sessionId, snapshot: live };
+    }
+    return live;
+  }, [chatRealtime, sessionId, streamTextToShell]);
   const state = useSyncExternalStore(subscribeHeavy, getHeavySnapshot, getHeavySnapshot);
 
   useLayoutEffect(() => {
     if (!sessionId) {
       frozenRef.current = null;
+      shellMetadataRef.current = null;
       return;
     }
     if (chatRealtime || frozenRef.current?.sessionId !== sessionId) {
       frozenRef.current = { sessionId, snapshot: state };
     }
-  }, [chatRealtime, sessionId, state]);
+    if (streamTextToShell || shellMetadataRef.current?.sessionId !== sessionId) {
+      shellMetadataRef.current = { sessionId, snapshot: state };
+    }
+  }, [chatRealtime, sessionId, state, streamTextToShell]);
 
   return state;
 }
 
 function useLiveChatLightState(sessionId: string | undefined): SessionChatLightState {
-  return useSyncExternalStore(
-    (cb) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
-    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
+  const subscribeLight = useCallback(
+    (cb: () => void) => (sessionId ? makerChatStore.subscribeLight(sessionId, cb) : NOOP_UNSUBSCRIBE),
+    [sessionId],
   );
+  const getLightSnapshot = useCallback(
+    () => (sessionId ? makerChatStore.getLightSnapshot(sessionId) : EMPTY_LIGHT_STATE),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribeLight, getLightSnapshot, getLightSnapshot);
 }
 
 export function useCCAgentChat(
@@ -396,7 +348,8 @@ export function useCCAgentChat(
   options: UseCCAgentChatOptions = {},
 ): UseCCAgentChatReturn {
   const chatRealtime = options.chatRealtime ?? true;
-  const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime);
+  const streamTextToShell = options.streamTextToShell ?? true;
+  const heavyState = useHeavyChatSnapshot(sessionId, chatRealtime, streamTextToShell);
   const lightState = useLiveChatLightState(sessionId);
   const chatDisplaySnapshot = useMemo<ChatDisplaySnapshot>(
     () => ({
@@ -409,10 +362,6 @@ export function useCCAgentChat(
     [chatRealtime, heavyState, sessionId],
   );
 
-  // Register the onTitleUpdate callback for this session. The store invokes
-  // it on `done` events and on sendMessage auto-naming. It is re-registered
-  // whenever sessionId or the callback identity changes. No store-level
-  // stopSession on unmount — that would reintroduce the bug.
   useEffect(() => {
     if (!sessionId) return;
     makerChatStore.setTitleUpdateCallback(sessionId, onTitleUpdate);
@@ -421,7 +370,6 @@ export function useCCAgentChat(
     };
   }, [sessionId, onTitleUpdate]);
 
-  // Fetch initial history once per session slice + track active view for soft eviction.
   useEffect(() => {
     if (!sessionId) return;
     const dispose = makerChatStore.enterView(sessionId);
@@ -448,6 +396,9 @@ export function useCCAgentChat(
         firstMessageIdentity?: { clientId: string; createdAt: string };
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
+        onRemoteAccepted?: () => void;
+        onLocalInputRejected?: () => void;
+        onRemoteInputRejected?: () => void;
         onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
         annotationBurnFailure?: 'abort';
       },
@@ -537,15 +488,7 @@ export function useCCAgentChat(
 
   const stopSession = useCallback(() => {
     if (!sessionId) return;
-    // Queue Stop semantics (2026-06): if anything is queued, Stop means
-    // "abort current turn and pause the whole queue", not "remove the newest
-    // queued draft" or "shift immediately to the next one".
-    const snap = makerChatStore.getSnapshot(sessionId);
-    if (snap.pendingQueue.length > 0) {
-      makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
-      return;
-    }
-    makerChatStore.stopSession(sessionId);
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
   }, [sessionId]);
 
   const clearSession = useCallback(() => {
@@ -553,9 +496,9 @@ export function useCCAgentChat(
     makerChatStore.clearSession(sessionId);
   }, [sessionId]);
 
-  const clearError = useCallback(() => {
-    if (!sessionId) return;
-    makerChatStore.clearError(sessionId);
+  const clearError = useCallback((): Promise<boolean> => {
+    if (!sessionId) return Promise.resolve(false);
+    return makerChatStore.clearError(sessionId);
   }, [sessionId]);
 
   const cancelUsageLimitWait = useCallback(() => {
@@ -568,9 +511,13 @@ export function useCCAgentChat(
     makerChatStore.continueAfterSilentStop(sessionId);
   }, [sessionId]);
 
-  const retryLastError = useCallback(() => {
+  const retryLastError = useCallback((confirmedRecoveryClientId?: string) => {
     if (!sessionId) return Promise.resolve();
-    return makerChatStore.retryLastError(sessionId);
+    return makerChatStore.retryLastError(
+      sessionId,
+      undefined,
+      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+    );
   }, [sessionId]);
 
   const insertSystemCard = useCallback(
@@ -642,17 +589,24 @@ export function useCCAgentChat(
   );
 
   const respondToGhostGrantConfirm = useCallback(
-    (result: { confirmed: true; allowDirs?: boolean } | { confirmed: false }) => {
+    (
+      requestId: string,
+      result: { confirmed: true; allowDirs?: boolean } | { confirmed: false },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.respondToGhostGrantConfirm(sessionId, result);
+      makerChatStore.respondToGhostGrantConfirm(sessionId, requestId, result);
     },
     [sessionId],
   );
 
   const answerUserQuestion = useCallback(
-    (requestId: string, answers: Record<string, string>) => {
+    (
+      requestId: string,
+      answers: Record<string, string>,
+      optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+    ) => {
       if (!sessionId) return;
-      makerChatStore.answerUserQuestion(sessionId, requestId, answers);
+      makerChatStore.answerUserQuestion(sessionId, requestId, answers, optionsOrAttachments);
     },
     [sessionId],
   );
@@ -722,13 +676,7 @@ export function useCCAgentChat(
     [sessionId],
   );
 
-  // FP-edit: per-hook debounce timer for plan-file writes. We don't use
-  // lodash here — a single mutable ref keeps the dependency surface small
-  // and survives re-renders without being recreated.
   const planWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Cleanup on unmount: flush any pending timer (we don't try to await the
-  // write because the user may have left the screen — the latest in-memory
-  // pending.plan is still authoritative for Approve).
   useEffect(() => {
     return () => {
       if (planWriteTimerRef.current) clearTimeout(planWriteTimerRef.current);
@@ -743,23 +691,16 @@ export function useCCAgentChat(
       onWriteError?: (message: string) => void,
     ) => {
       if (!sessionId) return;
-      // 1) Sync update to the store immediately so Approve always sees the
-      //    latest text even if the debounced write hasn't fired yet.
       makerChatStore.updatePendingPlanReviewContent(sessionId, requestId, content);
 
-      // 2) Debounce the disk write — coalesce rapid keystrokes.
       if (planWriteTimerRef.current) clearTimeout(planWriteTimerRef.current);
-      // Remote paths belong to the host. Keep the draft in memory and send it
-      // back as editedPlan on approval; never autosave it on this client.
       if (isRemoteSessionSticky(sessionId)) return;
-      // Skip the IPC entirely when there's no path (defensive — shouldn't
-      // happen in practice; ExitPlanMode always carries planFilePath).
       if (!planFilePath) return;
       planWriteTimerRef.current = setTimeout(() => {
         planWriteTimerRef.current = null;
         if (isRemoteSessionSticky(sessionId)) return;
         window.electronAPI.maker
-          .writePlanFile({ requestId, planFilePath, content })
+          .writePlanFile({ sessionId, requestId, planFilePath, content })
           .then((result) => {
             if (!result.success) {
               const msg = result.error || 'Failed to save plan';
@@ -799,20 +740,14 @@ export function useCCAgentChat(
   );
 
   const pendingQueueLength = lightState.pendingQueue.length;
-  // Codex 插话会先 interrupt 当前 turn，再等待 follow-up turn 真正启动。
-  // 这个窗口里 SDK 可能已经上报 done / isRunning=false；只看运行态会把 Stop
-  // 换成不可用的 Send，用户就失去取消这次插话的入口。
   const hasPendingSteer = lightState.steeringQueueClientIds.length > 0;
   const isAgentBusy =
     lightState.isStreaming ||
     lightState.agentStatus.isRunning ||
     hasPendingSteer ||
-    // 远程会话豁免 pendingTaskWake:device-link 与 SSH 镜像事件有设计内的丢失
-    // 窗口(断连/重连),taskUpdates 不在 reconcile 对账覆盖内,终态 drop 后无自愈
-    // 路径。与 makerChatStore.hasBackgroundAgentWork 的远程豁免同口径。
     (lightState.pendingTaskWake > 0 && sessionId && !isRemoteSessionSticky(sessionId) && !makerChatStore.getSnapshot(sessionId)?.remoteHostId) ||
     (sessionId != null && makerChatStore.hasBackgroundAgentWork(sessionId)) ||
-    (pendingQueueLength > 0 && !lightState.queuePaused);
+    (pendingQueueLength > 0 && !isQueueEffectivelyPaused(lightState));
 
   const setQueueExpanded = useCallback(
     (expanded: boolean) => {
@@ -827,12 +762,24 @@ export function useCCAgentChat(
     makerChatStore.resumeQueue(sessionId);
   }, [sessionId]);
 
+  const setQueueHold = useCallback(
+    (clientId: string | null) => {
+      if (!sessionId) return;
+      makerChatStore.setQueueHold(sessionId, clientId);
+    },
+    [sessionId],
+  );
+
   const moveQueueItem = useCallback(
     (clientId: string, targetIndex: number) => {
       if (!sessionId) return;
-      makerChatStore.moveQueueItem(sessionId, clientId, targetIndex);
+      makerChatStore.moveQueueItem(
+        sessionId,
+        clientId,
+        clampReorderAcrossStop(lightState.pendingQueue, clientId, targetIndex),
+      );
     },
-    [sessionId],
+    [sessionId, lightState.pendingQueue],
   );
 
   const setQueueInteractionLock = useCallback(
@@ -876,6 +823,7 @@ export function useCCAgentChat(
     isAgentBusy,
     pendingQueueLength,
     pendingQueue: lightState.pendingQueue,
+    unsentInputs: lightState.unsentInputs,
     steeringQueueClientIds: lightState.steeringQueueClientIds,
     steerUnsupported: lightState.steerUnsupported,
     queuePaused: lightState.queuePaused,
@@ -885,6 +833,7 @@ export function useCCAgentChat(
     queueExpanded: lightState.queueExpanded,
     setQueueExpanded,
     resumeQueue,
+    setQueueHold,
     moveQueueItem,
     setQueueInteractionLock,
     setQueueEditLock,
@@ -905,27 +854,27 @@ export function useCCAgentChat(
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
     usageLimitRecovery: lightState.error ? (lightState.usageLimitRecovery ?? null) : null,
-    // 终止型沿用原语义(reason 只在 error 非空时有意义)。非终止型此前恒给 null ——
-    // 那时 store 侧非终止分支也恒清 reason, 两边一致; 现在过载重投会在非终止态带上
-    // 稳定 reason key(ErrorBanner 靠它渲染本地化重试进度), 必须透出, 否则 UI 只能
-    // 回退到文案匹配。其它非终止 error 仍不带 reason, 取值仍是 null, 行为不变。
     errorReason:
       lightState.error != null
         ? (lightState.errorReason ?? null)
         : lightState.recoverableError != null
           ? (lightState.errorReason ?? null)
           : null,
+    reconnectHandoff: lightState.error ? lightState.reconnectHandoff : undefined,
     toolLoop: lightState.error ? (lightState.toolLoop ?? null) : null,
     outputLimit: lightState.error ? (lightState.outputLimit ?? null) : null,
-    // 当前 error 是非终止 recoverableError(turn 在跑,daemon 自动重试中):
-    // ErrorBanner 网络分支据此显示「正在自动重试…」而非「可点击重试」。
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
+    queueHeadRetry: lightState.queueHeadRetry,
+    inputNotDispatched: lightState.inputNotDispatched,
+    failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
+    worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,
     errorCanContinue: lightState.errorCanContinue,
     errorPersistId: lightState.errorPersistId,
     disposedErrorPersistId: lightState.disposedErrorPersistId,
     credentialSwitchWait: lightState.credentialSwitchWait,
     usageLimitWait: lightState.error ? (lightState.usageLimitWait ?? null) : null,
+    networkRecoveryWait: lightState.error ? (lightState.networkRecoveryWait ?? null) : null,
     continuationInFlightClientId: lightState.continuationInFlightClientId,
     continuationTurnClientId: lightState.continuationTurnClientId,
     continuationInFlightProjectionCapability: lightState.continuationInFlightProjectionCapability,
@@ -965,6 +914,7 @@ export function useCCAgentChat(
     updatePlanContent,
     lastExpandedPlanViewerState: lightState.lastExpandedPlanViewerState,
     historyLoaded: lightState.historyLoaded,
+    historyReadSource: heavyState.historyReadSource,
     isFirstMessage: lightState.isFirstMessage,
     fastMode: lightState.fastMode,
     setFastMode,

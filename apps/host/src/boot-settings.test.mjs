@@ -1,4 +1,3 @@
-// The Host's boot step for settings files: unreadable user settings are kept, not deleted.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -8,15 +7,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { lifoCleanup } from './test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
 const hostDir = path.dirname(srcDir);
 
 
-// In a child process, so the process-wide default does not reach the other tests.
 const probe = (boot) => `
   ${boot ? "await import('./src/boot-settings.ts');" : ''}
   const { createOverrideSettingsFile } = await import('../desktop/src/main/maker-host/override-settings-file.js');

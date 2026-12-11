@@ -1,19 +1,23 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_LIST_CHANNEL,
+  parseRemoteResourceChangedPayload,
   type RemoteCollectionListRequest,
 } from '@cindy/device-link';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createCoalescedRefresh } from '@/lib/coalescedRefresh';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { acknowledgeRemoteBotRead, getBotReadStateSyncStatus, getRemoteBotReadAt, seedRemoteBotReadState, subscribeBotReadState } from './botReadState';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
 import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
-import { parseRemoteBots, parseTeammateInboxSnooze, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
+import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
+import { setRemoteBotsSnapshot } from './remoteBotsSnapshot';
 
 const CACHE_PREFIX = 'cindy.remoteBots.v1.';
 let owner: string | null = null;
@@ -22,19 +26,18 @@ let cindyIds = new Set<string>();
 const listeners = new Set<() => void>();
 const publish = (next: RemoteBot[]) => {
   next = next.map(bot => cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot);
-  // A projection lookup is in memory. Never scan localStorage for each delegation result.
   snapshot = next.map(bot => ({ ...bot, readAt: getRemoteBotReadAt(bot.deviceId, bot.id) }));
+  setRemoteBotsSnapshot(owner ? snapshot : empty, owner);
   const readStatus = getBotReadStateSyncStatus();
   if (owner && !isSecondaryWindow() && readStatus.phase === 'ready'
     && !readStatus.corruptSources.includes(CACHE_PREFIX + owner)) {
-    // Display cache has no read authority: omitting readAt also prevents re-importing new seeds as legacy acks.
     try { const value = JSON.stringify(snapshot.map(bot => {
       const cached = { ...bot, online: false };
       delete cached.readAt;
       return cached;
     }));
       if (value.length <= 256 * 1024) window.localStorage.setItem(CACHE_PREFIX + owner, value);
-    } catch { /* display cache may be unavailable */ }
+    } catch { }
   }
   listeners.forEach((fn) => fn());
 };
@@ -46,7 +49,6 @@ const subscribe = (fn: () => void) => {
 };
 const empty: RemoteBot[] = [];
 
-/** Non-hook read for entry routing (island / notification clicks); empty while signed out. */
 export function readRemoteBots(): readonly RemoteBot[] {
   return owner ? snapshot : empty;
 }
@@ -57,7 +59,6 @@ export function useRemoteBots(): readonly RemoteBot[] {
   return isAuthenticated && owner === dataOwnerId ? rows : empty;
 }
 
-/** Identity discovery is independent of a home computer's roster being online. */
 export function useRemoteCindyIds(): ReadonlySet<string> {
   const { dataOwnerId, isAuthenticated } = useAuth();
   const ids = useSyncExternalStore(subscribe, () => cindyIds);
@@ -65,13 +66,19 @@ export function useRemoteCindyIds(): ReadonlySet<string> {
 }
 const EMPTY_CINDY_IDS: ReadonlySet<string> = new Set();
 
-/** Each complete app window mirrors the roster; only the main window writes the display cache. */
+let retryRoster: ((deviceId: string) => void) | undefined;
+
+export function retryRemoteBotRoster(deviceId: string): void {
+  retryRoster?.(deviceId);
+}
+
 export function useRemoteBotSync(): void {
   const { dataOwnerId, isAuthenticated } = useAuth();
   const devices = useDeviceLinkDeviceList();
   const cloud = useCompanionCloud();
   const dataOwner = getDataOwnerGeneration();
   const actorsKey = cloud.actors.map(actor => `${actor.externalId}:${actor.homeDeviceId ?? ''}`).join(',');
+  useEffect(startDeviceLinkFirstConnectionWatch, []);
   useEffect(() => subscribeBotReadState(() => {
     if (owner === dataOwnerId && isDataOwnerGenerationCurrent(dataOwner)) publish(snapshot);
   }), [dataOwnerId, dataOwner]);
@@ -86,10 +93,13 @@ export function useRemoteBotSync(): void {
       cindyIds = new Set();
       unreportedReads.clear();
       inFlightReads.clear();
+      legacyDelegationHosts.clear();
+      delegationRetryAt.clear();
+      restoredAttribution.clear();
+      restoredCheckAt.clear();
       let cached: RemoteBot[] = [];
       try {
         if (!nextOwner) {
-          // Signing out clears this mirror, not other accounts' migration sources.
         } else {
           const raw = window.localStorage.getItem(CACHE_PREFIX + nextOwner);
           if (raw && raw.length <= 256 * 1024) {
@@ -99,22 +109,21 @@ export function useRemoteBotSync(): void {
               templateId: typeof bot.templateId === 'string' ? bot.templateId : undefined,
               avatar: bot.avatar, avatarColor: bot.avatarColor, description: bot.description, preview: bot.preview,
               followingSessionIds: Array.isArray(bot.followingSessionIds) ? bot.followingSessionIds.filter((id: unknown) => typeof id === 'string') : [],
-              delegatedSessionIds: Array.isArray(bot.delegatedSessionIds) ? bot.delegatedSessionIds.filter((id: unknown) => typeof id === 'string') : [],
+              delegatedSessionIds: Array.isArray(bot.delegatedSessionIds) ? bot.delegatedSessionIds.filter((id: unknown) => typeof id === 'string') : undefined,
               activityAt: bot.activityAt, sessionId: typeof bot.sessionId === 'string' ? bot.sessionId : null,
               lastReplyAt: Number.isFinite(bot.lastReplyAt) ? bot.lastReplyAt : undefined,
-              // A snoozed teammate stays snoozed while its computer is offline.
-              ...(parseTeammateInboxSnooze(bot.inboxSnooze) ? { inboxSnooze: parseTeammateInboxSnooze(bot.inboxSnooze) } : {}),
               online: false, connectionKnown: false,
             }));
           }
         }
-      } catch { /* missing/corrupt cache */ }
+      } catch { }
+      for (const bot of cached) if (bot.delegatedSessionIds !== undefined) restoredAttribution.add(`${bot.deviceId}\n${bot.id}`);
       publish(cached);
     }
     if (!nextOwner) return;
     if (!devices) { publish(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: false, generation: undefined }))); return; }
     let disposed = false;
-    let relayAvailable = false;
+    let relayAvailable: boolean | undefined;
     let statusRevision = 0;
     const hosts = devices.filter(
       (d) => !d.isSelf && d.controlEnabled && d.remoteControlEnabled && !revoked.has(d.deviceId),
@@ -126,77 +135,139 @@ export function useRemoteBotSync(): void {
         .map((bot) => ({ ...bot, online: bot.online && byId.get(bot.deviceId)!.online, connectionKnown: byId.get(bot.deviceId)!.online ? bot.connectionKnown : true, deviceName: byId.get(bot.deviceId)!.name })),
     );
     const generations = new Map<string, number>();
+    const rosterRefreshes = new Map<string, ReturnType<typeof createCoalescedRefresh<void>>>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const restoredCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const taskRefreshes = new Set<string>();
+    const delegationPushes = new Map<string, number>();
     const current = () => !disposed && owner === nextOwner && isDataOwnerGenerationCurrent(dataOwner);
-    async function refresh(deviceId: string, refreshTasks = true) {
+    const awaitingFirstRead = (deviceId: string) => {
+      const restoredDue = Date.now() >= (restoredCheckAt.get(deviceId) ?? Infinity);
+      return snapshot.some(bot => {
+        if (bot.deviceId !== deviceId || !bot.sessionId) return false;
+        const entry = delegationRetryAt.get(`${deviceId}\n${bot.id}\n${bot.sessionId}`);
+        return entry === 0 || (entry === undefined && (bot.delegatedSessionIds === undefined
+          || (restoredDue && restoredAttribution.has(`${deviceId}\n${bot.id}`))));
+      });
+    };
+    function refresh(deviceId: string, refreshTasks = false) {
       const host = byId.get(deviceId);
       if (!host?.online || !relayAvailable || !current()) return;
       if (refreshTasks) taskRefreshes.add(deviceId);
-      refreshTasks ||= taskRefreshes.has(deviceId);
-      // Reachability comes from the live device directory + relay, never from a list/API error.
-      publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
+      const existingSchedule = rosterRefreshes.get(deviceId);
+      const schedule = typeof existingSchedule === 'function' ? existingSchedule : createCoalescedRefresh<void>();
+      rosterRefreshes.set(deviceId, schedule);
       const epoch = (generations.get(deviceId) ?? 0) + 1;
       generations.set(deviceId, epoch);
-      try {
-        const request: RemoteCollectionListRequest = {
-          client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
-          collectionId: 'teammates',
-          limit: 200,
-        };
-        const result = await window.electronAPI.deviceLink.invoke(
-          deviceId,
-          REMOTE_RESOURCE_LIST_CHANNEL,
-          [request],
-        );
-        if (!current() || generations.get(deviceId) !== epoch) return;
-        const previous = new Map(snapshot.filter(bot => bot.deviceId === deviceId).map(bot => [bot.id, bot]));
-        const bots = parseRemoteBots(result, deviceId, host.name).map((bot) => ({
-          ...bot,
-          delegatedSessionIds: previous.get(bot.id)?.delegatedSessionIds,
-          templateId: previous.get(bot.id)?.templateId,
-          // Reading on the phone or the home computer counts here too; newest position wins.
-          readAt: Math.max(snapshot.find((old) => old.deviceId === deviceId && old.id === bot.id)?.readAt ?? bot.lastReplyAt ?? 0, bot.hostReadAt ?? 0),
-        }));
-        for (const bot of bots) {
-          seedRemoteBotReadState(deviceId, bot.id, bot.lastReplyAt ?? 0);
-          if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
-        }
-        publish([...snapshot.filter((bot) => bot.deviceId !== deviceId), ...bots]);
-        flushUnreportedReads(deviceId, bots);
-        // Every host answers the V1 task-card list (newer ones read-only from stored rows):
-        // the children a teammate started there keep their "opened by" mark. Read serially
-        // per host; never per task row.
-        for (const bot of bots) {
+      return schedule(async () => {
+        if (!relayAvailable || !current() || rosterRefreshes.get(deviceId) !== schedule) return;
+        publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
+        const onReadFailure = () => {
           if (!current() || generations.get(deviceId) !== epoch) return;
-          if (!bot.sessionId) continue;
-          const old = previous.get(bot.id);
-          if (!refreshTasks && old?.delegatedSessionIds !== undefined && old.sessionId === bot.sessionId) continue;
-          try {
-            const tasks = await window.electronAPI.deviceLink.invoke(
-              deviceId, 'maker:bot-delegations:list', [bot.sessionId],
-            );
-            if (!current() || generations.get(deviceId) !== epoch) return;
-            const created = remoteBotCreatedTaskIds(tasks, bot.id);
-            if (created === null) continue;
-            publish(snapshot.map(row => row.deviceId === deviceId && row.id === bot.id
-              ? { ...row, delegatedSessionIds: created } : row));
-          } catch { /* Keep this host's last known attribution on a temporary read failure. */ }
+          publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, generation: undefined } : bot));
+        };
+        try {
+          const request: RemoteCollectionListRequest = {
+            client: { protocolVersion: 1, primitives: ['status', 'session-link'] },
+            collectionId: 'teammates',
+            limit: 200,
+          };
+          const result = await window.electronAPI.deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+          void applyRoster(deviceId, host.name, epoch, result).catch(onReadFailure);
+        } catch {
+          onReadFailure();
         }
-        if (current() && generations.get(deviceId) === epoch) taskRefreshes.delete(deviceId);
-      } catch {
+      });
+    }
+
+    async function applyRoster(deviceId: string, deviceName: string, epoch: number, result: unknown) {
+      if (!current() || generations.get(deviceId) !== epoch) return;
+      const pushesSeen = delegationPushes.get(deviceId) ?? 0;
+      const refreshTasks = taskRefreshes.has(deviceId);
+      const previous = new Map(snapshot.filter(bot => bot.deviceId === deviceId).map(bot => [bot.id, bot]));
+      const bots = parseRemoteBots(result, deviceId, deviceName).map((bot) => ({
+        ...bot,
+        delegatedSessionIds: previous.get(bot.id)?.delegatedSessionIds,
+        templateId: previous.get(bot.id)?.templateId,
+        readAt: Math.max(snapshot.find((old) => old.deviceId === deviceId && old.id === bot.id)?.readAt ?? bot.lastReplyAt ?? 0, bot.hostReadAt ?? 0),
+      }));
+      for (const bot of bots) {
+        seedRemoteBotReadState(deviceId, bot.id, bot.lastReplyAt ?? 0);
+        if (bot.hostReadAt !== undefined) acknowledgeRemoteBotRead(deviceId, bot.id, bot.hostReadAt);
+      }
+      publish([...snapshot.filter((bot) => bot.deviceId !== deviceId), ...bots]);
+      flushUnreportedReads(deviceId, bots);
+      const retryKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}\n${bot.sessionId}`;
+      const restoredKeyOf = (bot: RemoteBot) => `${deviceId}\n${bot.id}`;
+      if (bots.some(bot => restoredAttribution.has(restoredKeyOf(bot)))) {
+        if (!restoredCheckAt.has(deviceId)) restoredCheckAt.set(deviceId, Date.now() + RESTORED_CHECK_DELAY_MS);
+        const wait = restoredCheckAt.get(deviceId)! - Date.now();
+        if (wait > 0 && !restoredCheckTimers.has(deviceId)) {
+          restoredCheckTimers.set(deviceId, setTimeout(() => {
+            restoredCheckTimers.delete(deviceId);
+            if ([...restoredAttribution].some(key => key.startsWith(`${deviceId}\n`))) void refresh(deviceId);
+          }, wait));
+        }
+      }
+      const restoredDue = Date.now() >= (restoredCheckAt.get(deviceId) ?? Infinity);
+      for (const bot of bots) {
+        const old = previous.get(bot.id);
+        if (bot.sessionId && old?.delegatedSessionIds !== undefined && old.sessionId !== bot.sessionId
+          && !delegationRetryAt.has(retryKeyOf(bot))) delegationRetryAt.set(retryKeyOf(bot), 0);
+      }
+      const readOrder = [...bots.filter(bot => !delegationRetryAt.has(retryKeyOf(bot))),
+        ...bots.filter(bot => delegationRetryAt.has(retryKeyOf(bot)))
+          .sort((a, b) => delegationRetryAt.get(retryKeyOf(a))! - delegationRetryAt.get(retryKeyOf(b))!)];
+      for (const bot of readOrder) {
         if (!current() || generations.get(deviceId) !== epoch) return;
-        // Keep connection evidence and cached identity. An unsupported/failed
-        // resource read does not mean the device disconnected.
-        publish(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, generation: undefined } : bot));
+        if (!bot.sessionId) continue;
+        const old = previous.get(bot.id);
+        const retryKey = retryKeyOf(bot);
+        if (!refreshTasks && old?.delegatedSessionIds !== undefined && old.sessionId === bot.sessionId && !delegationRetryAt.has(retryKey)
+          && !(restoredDue && restoredAttribution.has(restoredKeyOf(bot)))) continue;
+        if (!refreshTasks && Math.max(delegationRetryAt.get(retryKey) ?? 0, delegationRetryAt.get(deviceId) ?? 0) > Date.now()) continue;
+        try {
+          const tasks = await readLegacyDelegations(deviceId, bot.sessionId);
+          if (!current() || generations.get(deviceId) !== epoch) return;
+          const created = remoteBotCreatedTaskIds(tasks, bot.id);
+          if (created === null) { delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS); continue; }
+          delegationRetryAt.delete(retryKey);
+          restoredAttribution.delete(restoredKeyOf(bot));
+          publish(snapshot.map(row => row.deviceId === deviceId && row.id === bot.id
+            ? { ...row, delegatedSessionIds: created } : row));
+        } catch (error) {
+          if (!current() || generations.get(deviceId) !== epoch) return;
+          delegationRetryAt.set(retryKey, Date.now() + DELEGATION_RETRY_MS);
+          if (error === DELEGATION_READ_TIMEOUT) {
+            delegationRetryAt.set(deviceId, Date.now() + DELEGATION_HOST_PAUSE_MS);
+            if (refreshTasks) for (const rest of readOrder.slice(readOrder.indexOf(bot) + 1)) {
+              if (rest.sessionId && !delegationRetryAt.has(retryKeyOf(rest))) delegationRetryAt.set(retryKeyOf(rest), 0);
+            }
+            if (!restoredCheckTimers.has(deviceId)) {
+              restoredCheckTimers.set(deviceId, setTimeout(() => {
+                restoredCheckTimers.delete(deviceId);
+                if (awaitingFirstRead(deviceId)) void refresh(deviceId);
+              }, DELEGATION_HOST_PAUSE_MS));
+            }
+            break;
+          }
+        }
+      }
+      if (current() && generations.get(deviceId) === epoch && (delegationPushes.get(deviceId) ?? 0) === pushesSeen) {
+        taskRefreshes.delete(deviceId);
       }
     }
-    // Older hosts still run V1 background tasks and push `maker:bot-delegation:changed`;
-    // newer hosts never do. Either way it only refreshes this host's created-task marks.
-    // The app's existing remote-session synchronizer owns the sessions topic.
-    // Sharing its pushes avoids competing subscribe/unsubscribe owners.
-    // Subscribe before reading status: a stopped/connecting relay cannot inherit
-    // a stale device directory's online flag, and a late GET cannot undo a push.
+    const retryHost = async (deviceId: string) => {
+      if (!current() || !byId.get(deviceId)?.online) return;
+      if (relayAvailable === undefined) {
+        const revision = statusRevision;
+        const state = await window.electronAPI.deviceLink.getState().catch(() => null);
+        if (!current() || revision !== statusRevision || !state) return;
+        relayAvailable = state.linkStatus === 'online';
+      }
+      await refresh(deviceId);
+    };
+    retryRoster = retryHost;
     const offPush = window.electronAPI.deviceLink.onRemotePush((push, stamp) => {
       if (
         !current() ||
@@ -205,8 +276,15 @@ export function useRemoteBotSync(): void {
         !isDeviceLinkRemotePushCurrent(push, stamp)
       )
         return;
-      if (push.channel === 'maker:bot-delegation:changed') taskRefreshes.add(push.deviceId);
-      if (timers.has(push.deviceId)) return;
+      if (push.channel === 'maker:bot-delegation:changed') {
+        taskRefreshes.add(push.deviceId);
+        delegationPushes.set(push.deviceId, (delegationPushes.get(push.deviceId) ?? 0) + 1);
+        legacyDelegationHosts.add(push.deviceId);
+      } else {
+        const changed = parseRemoteResourceChangedPayload(push.payload);
+        if (changed && changed.collectionId !== 'teammates') return;
+      }
+      if (relayAvailable === false || timers.has(push.deviceId)) return;
       timers.set(
         push.deviceId,
         setTimeout(() => {
@@ -221,8 +299,11 @@ export function useRemoteBotSync(): void {
       statusRevision += 1;
       relayAvailable = state.status === 'online';
       if (state.status === 'online') {
-        for (const host of hosts) if (host.online) void refresh(host.deviceId);
+        for (const host of hosts) if (host.online) void refresh(host.deviceId, legacyDelegationHosts.has(host.deviceId));
       } else {
+        timers.forEach(clearTimeout);
+        timers.clear();
+        rosterRefreshes.clear();
         for (const id of byId.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
         publish(
           snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.status === 'stopped' || !byId.get(bot.deviceId)?.online, generation: undefined })),
@@ -234,18 +315,37 @@ export function useRemoteBotSync(): void {
       if (!current() || revision !== statusRevision) return;
       relayAvailable = state.linkStatus === 'online';
       if (relayAvailable) {
-        for (const host of hosts) if (host.online) void refresh(host.deviceId);
+        for (const host of hosts) if (host.online) void refresh(host.deviceId, legacyDelegationHosts.has(host.deviceId));
       } else publish(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: state.linkStatus === 'stopped' || !byId.get(bot.deviceId)?.online, generation: undefined })));
     }).catch(() => {
       if (current() && revision === statusRevision) publish(snapshot.map((bot) => ({ ...bot, online: false, connectionKnown: false, generation: undefined })));
     });
     return () => {
       disposed = true;
+      if (retryRoster === retryHost) retryRoster = undefined;
       offPush();
       offStatus();
       timers.forEach(clearTimeout);
+      restoredCheckTimers.forEach(clearTimeout);
     };
   }, [dataOwnerId, isAuthenticated, devices, revoked, dataOwner]);
+  const cloudActorsKey = cloud.enabled ? actorsKey : '';
+  const previousCloudActorsKeyRef = useRef(cloudActorsKey);
+  useEffect(() => {
+    const prev = previousCloudActorsKeyRef.current;
+    previousCloudActorsKeyRef.current = cloudActorsKey;
+    if (prev === cloudActorsKey || !isAuthenticated || !dataOwnerId || !cloud.enabled || !devices) return;
+    const hostsToRefresh = new Set<string>();
+    for (const actor of cloud.actors) {
+      const home = actor.homeDeviceId;
+      if (!home) continue;
+      if (!devices.some(d => d.deviceId === home && !d.isSelf && d.online && d.controlEnabled && d.remoteControlEnabled && !revoked.has(d.deviceId))) continue;
+      if (!snapshot.some(bot => bot.deviceId === home && bot.id === actor.externalId && bot.online)) {
+        hostsToRefresh.add(home);
+      }
+    }
+    for (const deviceId of hostsToRefresh) retryRemoteBotRoster(deviceId);
+  }, [dataOwnerId, isAuthenticated, cloud.enabled, cloud.actors, cloudActorsKey, devices, revoked]);
   useEffect(() => {
     const api = companionCloudApi();
     const requestOwner = isAuthenticated ? dataOwnerId : null;
@@ -255,18 +355,12 @@ export function useRemoteBotSync(): void {
       if (!live || owner !== requestOwner || !isDataOwnerGenerationCurrent(dataOwner)) return;
       cindyIds = new Set(copies.map(copy => copy.botId));
       publish(snapshot);
-    }).catch(() => { /* Cached template identity remains usable offline. */ });
+    }).catch(() => { });
     return () => { live = false; };
   }, [dataOwnerId, isAuthenticated, cloud.enabled, actorsKey, dataOwner]);
 
 }
 
-/**
- * Read positions this window advanced that the home computer has not acknowledged yet, by
- * `deviceId\nbotId`. Kept apart from the local `readAt`: advancing locally must not decide
- * whether the computer still needs to hear about it (offline, a failed request, a restart of
- * the link), so an unacknowledged position is re-sent on the next read and on reconnect.
- */
 const unreportedReads = new Map<string, number>();
 const inFlightReads = new Map<string, number>();
 let readReportOwner = getDataOwnerGeneration();
@@ -278,6 +372,26 @@ function settleReadReportOwner(): void {
   readReportOwner = next;
 }
 const readReportKey = (deviceId: string, botId: string) => `${deviceId}\n${botId}`;
+
+const legacyDelegationHosts = new Set<string>();
+const delegationRetryAt = new Map<string, number>();
+const DELEGATION_READ_TIMEOUT_MS = 10_000;
+const DELEGATION_RETRY_MS = 5 * 60_000;
+const DELEGATION_HOST_PAUSE_MS = 30_000;
+const restoredAttribution = new Set<string>();
+const restoredCheckAt = new Map<string, number>();
+const RESTORED_CHECK_DELAY_MS = 60_000;
+const DELEGATION_READ_TIMEOUT = new Error('legacy delegation read timed out');
+
+function readLegacyDelegations(deviceId: string, sessionId: string): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    window.electronAPI.deviceLink.invoke(deviceId, 'maker:bot-delegations:list', [sessionId]),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(DELEGATION_READ_TIMEOUT), DELEGATION_READ_TIMEOUT_MS);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 function sendRemoteBotRead(deviceId: string, botId: string, at: number): void {
   settleReadReportOwner();
@@ -300,10 +414,6 @@ function sendRemoteBotRead(deviceId: string, botId: string, at: number): void {
   });
 }
 
-/**
- * After a successful roster read: send positions the computer is still missing, and forget the
- * ones it already has (another device read further) or cannot take (older host, deleted teammate).
- */
 function flushUnreportedReads(deviceId: string, bots: readonly RemoteBot[]): void {
   settleReadReportOwner();
   const byId = new Map(bots.map(bot => [bot.id, bot]));
@@ -322,11 +432,8 @@ export function markRemoteBotRead(deviceId: string, botId: string, at: number): 
   const bot = snapshot.find((bot) => bot.deviceId === deviceId && bot.id === botId);
   if (!bot) return;
   acknowledgeRemoteBotRead(deviceId, botId, at);
-  // Hosts that publish their read position accept `read`. Every call re-checks what the computer
-  // has, so showing the same reply again after a failed or offline report sends it again.
   if (bot.hostReadAt !== undefined && bot.hostReadAt >= at) return;
   const key = readReportKey(deviceId, botId);
   unreportedReads.set(key, Math.max(unreportedReads.get(key) ?? 0, at));
-  // Without a live list (offline, restored from cache) the position waits for the next refresh.
   if (bot.hostReadAt !== undefined && bot.online) sendRemoteBotRead(deviceId, botId, at);
 }

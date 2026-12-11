@@ -1,13 +1,9 @@
-/**
- * 「Agent 在另一台电脑运行」的 Maker 路由:任务仍是本机任务(本机存储、本机 Session),
- * 只把 Agent 的启动交给 startDeviceAgentSession;那台电脑记进任务记录,恢复时回到同一台。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { Maker } from './maker.js';
 import { createAsyncQueue, type AsyncQueue } from './agents/shared/async-queue.js';
-import type { AgentSessionHandle, BaseAgent } from './agents/base-agent.js';
-import { NotSupportedError } from './types/capabilities.js';
+import { AgentStartupStoppedError, type AgentSessionHandle, type BaseAgent } from './agents/base-agent.js';
+import { NotSupportedError, type Capabilities } from './types/capabilities.js';
 import type { SessionMeta, SessionStorage } from './interfaces/session-storage.js';
 import type { AgentEvent } from './types/events.js';
 
@@ -77,6 +73,29 @@ function localAgent(): BaseAgent & { startSession: ReturnType<typeof vi.fn> } {
 }
 
 describe('Maker: agent on another computer', () => {
+  it('settles a partially delivered Worker turn once when its Lead archives it', async () => {
+    const events = createAsyncQueue<AgentEvent>();
+    const agent = localAgent();
+    const runtime = { ...handle('worker'), events: () => events, close: vi.fn(async () => events.end()) };
+    agent.startSession.mockResolvedValue(runtime);
+    const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
+    const session = await maker.createSession({ id: 'worker', agentKind: 'pi', workingDir: '/repo', model: 'm' });
+    const seen: AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    await session.send('work', { turnAttemptToken: 4 });
+    events.push({ type: 'text', source: 'pi', data: { text: 'partial output' } });
+    await vi.waitFor(() => expect(seen.map(event => event.type)).toEqual(['text']));
+    await maker.closeSessionIfCurrent(session, 'orca-archive');
+    await maker.closeSessionIfCurrent(session, 'orca-archive');
+    expect(seen.map(event => event.type)).toEqual(['text', 'error']);
+    expect(seen[1]).toMatchObject({ turnAttemptToken: 4, data: {
+      isTerminal: true, reason: 'orca_worker_archived_mid_turn',
+      message: expect.stringContaining('Orca Lead requested Worker archive'),
+    } });
+    expect(runtime.close).toHaveBeenCalledExactlyOnceWith({ reason: 'navigation' });
+    expect(maker.getSessionCloseReason(session)).toBe('requested');
+  });
+
   it('starts local and hosted tasks as standard after relaxation when the task has not re-enabled Fast', async () => {
     const agent = localAgent();
     const policy = {
@@ -120,13 +139,32 @@ describe('Maker: agent on another computer', () => {
       options: expect.objectContaining({ sessionId: 'task-1', workingDir: '/repo', model: 'spark/qwen', providerId: 'spark' }),
     });
     expect(store.rows.get('task-1')?.agentDeviceId).toBe('dev-b');
-    // 发送边界据此判断供应商目录在对端，不能拿本机目录裁决。
     expect(session.agentDeviceId).toBe('dev-b');
-    // 那台的 Cindy 不能转发对话截断时不提供回退(文件按本机保存点回退，对话在那台截断)。
     expect(session.capabilities.rewind).toMatchObject({
       supported: false,
       message: expect.stringMatching(/Update Cindy on the computer running the agent/),
     });
+    await maker.shutdown();
+  });
+
+  const isolated = { mode: 'allowlist' as const, configured: [], catalog: [] };
+  it.each([
+    { name: 'an ordinary task', extra: {}, expected: 'OWNER PERSONAL' },
+    { name: 'an isolated companion', extra: {
+      botRuntimeProfile: { botId: 'b', profileVersion: 1, skillPolicy: isolated, mcpPolicy: isolated, toolsetPolicy: isolated },
+    }, expected: undefined },
+    { name: 'a read-only review', extra: { reviewMode: true as const }, expected: undefined },
+  ])('forwards to a plugin engine on another computer the personal instructions of $name: $expected', async ({ extra, expected }) => {
+    const remote = { ...handle('remote-acp'), agentKind: 'acp' as const, negotiatedCapabilities: {} as Capabilities } as unknown as AgentSessionHandle;
+    const startDeviceAgentSession = vi.fn<(input: { agentKind: string; deviceId: string; options: { userPrompt?: string } }) => Promise<AgentSessionHandle>>(
+      async () => remote,
+    );
+    const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession });
+    await maker.createSession({
+      id: 'task-remote-prompt', agentKind: 'acp', workingDir: '/repo', model: 'm', providerId: 'acp-plugin:p:h', agentDeviceId: 'dev-b',
+      userPrompt: 'OWNER PERSONAL\n\nPROJECT CONTEXT', hostStartupPreferences: { userPrompt: 'OWNER PERSONAL' }, ...extra,
+    });
+    expect(startDeviceAgentSession.mock.lastCall?.[0].options.userPrompt).toBe(expected);
     await maker.shutdown();
   });
 
@@ -140,6 +178,143 @@ describe('Maker: agent on another computer', () => {
       id: 'task-r', agentKind: 'pi', workingDir: '/repo', model: 'spark/qwen', agentDeviceId: 'dev-b',
     });
     expect(session.capabilities.rewind.supported).toBe(true);
+    await maker.shutdown();
+  });
+
+  it('aligns remote session capabilities with live handle methods for built-in and ACP engines', async () => {
+    const baseAgent = localAgent();
+    const agent = {
+      ...baseAgent,
+      capabilities: {
+        ...baseAgent.capabilities,
+        extraDirs: { supported: true },
+        writableDirs: { supported: true },
+        manualCompact: { supported: true },
+        rewind: { supported: true },
+      },
+    } as unknown as BaseAgent;
+    const remoteBuiltIn = handle('remote-pi') as AgentSessionHandle & {
+      setWritableDirs?: (dirs: string[]) => Promise<void>;
+      setExtraDirs?: (dirs: string[]) => Promise<void>;
+      compactSession?: () => Promise<unknown>;
+      commitRewindFiles?: () => Promise<unknown>;
+    };
+    const maker = new Maker({
+      agents: { pi: agent },
+      storage: storage(),
+      logger,
+      startDeviceAgentSession: async () => remoteBuiltIn,
+    });
+    const builtInSession = await maker.createSession({
+      id: 'task-remote-caps', agentKind: 'pi', workingDir: '/repo', model: 'm', agentDeviceId: 'dev-b',
+    });
+    expect(builtInSession.capabilities.writableDirs?.supported).toBe(false);
+    expect(builtInSession.capabilities.extraDirs.supported).toBe(false);
+    expect(builtInSession.capabilities.manualCompact?.supported).toBe(false);
+    expect(builtInSession.capabilities.rewind.supported).toBe(false);
+
+    remoteBuiltIn.setWritableDirs = vi.fn(async () => undefined);
+    remoteBuiltIn.setExtraDirs = vi.fn(async () => undefined);
+    remoteBuiltIn.compactSession = vi.fn(async () => ({}));
+    remoteBuiltIn.commitRewindFiles = vi.fn(async () => ({ ok: true }));
+    expect(builtInSession.capabilities.writableDirs?.supported).toBe(true);
+    expect(builtInSession.capabilities.extraDirs.supported).toBe(true);
+    expect(builtInSession.capabilities.manualCompact?.supported).toBe(true);
+    expect(builtInSession.capabilities.rewind.supported).toBe(true);
+
+    const capListeners = new Set<(caps: Capabilities) => void>();
+    const rawAcpCaps = {
+      ...agent.capabilities,
+      writableDirs: { supported: true as const },
+      extraDirs: { supported: true as const },
+    };
+    const remoteAcp = {
+      ...handle('remote-acp'),
+      agentKind: 'acp' as const,
+      negotiatedCapabilities: rawAcpCaps,
+      onCapabilitiesChange: (listener: (caps: Capabilities) => void) => {
+        capListeners.add(listener);
+        return () => capListeners.delete(listener);
+      },
+    } as unknown as AgentSessionHandle;
+    const acpMaker = new Maker({
+      agents: {},
+      storage: storage(),
+      logger,
+      startDeviceAgentSession: async () => remoteAcp,
+    });
+    const acpSession = await acpMaker.createSession({
+      id: 'task-remote-acp-caps', agentKind: 'acp', workingDir: '/repo', model: 'gemini-4-neon', providerId: 'acp-plugin:p:h', agentDeviceId: 'dev-b',
+    });
+    expect(acpSession.capabilities.writableDirs?.supported).toBe(false);
+    expect(acpSession.capabilities.extraDirs.supported).toBe(false);
+    const observed: Array<boolean | undefined> = [];
+    acpSession.onCapabilitiesChange((next) => {
+      observed.push(next.writableDirs?.supported);
+    });
+    for (const listener of capListeners) listener(rawAcpCaps);
+    expect(observed).toEqual([false]);
+
+    const partialAcp = { ...handle('remote-partial'), agentKind: 'acp' as const, negotiatedCapabilities: {} as Capabilities } as unknown as AgentSessionHandle;
+    const partialMaker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => partialAcp });
+    const partialSession = await partialMaker.createSession({
+      id: 'task-remote-partial-caps', agentKind: 'acp', workingDir: '/repo', model: 'm', providerId: 'acp-plugin:p:h', agentDeviceId: 'dev-b',
+    });
+    expect(partialSession.capabilities).toEqual({});
+
+    await maker.shutdown();
+    await acpMaker.shutdown();
+    await partialMaker.shutdown();
+  });
+
+  it('uses the remote ACP permission modes while preserving the requested mode in snapshots', async () => {
+    const setPermissionMode = vi.fn(async () => {});
+    const capListeners = new Set<(caps: Capabilities) => void>();
+    const legacyPeerCaps = {
+      permissionModes: [
+        { id: 'default', displayName: 'Default' },
+        { id: 'plan', displayName: 'Plan' },
+        { id: 'bypassPermissions', displayName: 'Full access' },
+      ],
+      setPermissionModeMidSession: { supported: true },
+    } as unknown as Capabilities;
+    const remoteAcp = {
+      ...handle('remote-acp-legacy'),
+      agentKind: 'acp' as const,
+      negotiatedCapabilities: legacyPeerCaps,
+      setPermissionMode,
+      onCapabilitiesChange: (listener: (caps: Capabilities) => void) => {
+        capListeners.add(listener);
+        return () => capListeners.delete(listener);
+      },
+    } as unknown as AgentSessionHandle;
+    const maker = new Maker({ agents: {}, storage: storage(), logger, startDeviceAgentSession: async () => remoteAcp });
+    const session = await maker.createSession({
+      id: 'task-remote-acp-auto',
+      permissionMode: 'plan',
+      agentKind: 'acp',
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+      agentDeviceId: 'dev-b',
+    });
+
+    expect(session.capabilities.permissionModes.map((m) => m.id)).toEqual(['default', 'plan', 'bypassPermissions']);
+    const pushed: string[][] = [];
+    session.onCapabilitiesChange((caps) => pushed.push(caps.permissionModes.map((m) => m.id)));
+    for (const listener of capListeners) listener(legacyPeerCaps);
+    expect(pushed).toEqual([['default', 'plan', 'bypassPermissions']]);
+
+    await expect(session.setPermissionMode('auto')).rejects.toThrow(NotSupportedError);
+    expect(setPermissionMode).not.toHaveBeenCalled();
+    expect(session.stablePermissionModeState?.mode).toBe('plan');
+
+    await session.setPermissionMode('ask');
+    expect(session.stablePermissionModeState?.mode).toBe('ask');
+    const temporary = await session.setPermissionModeTracked('plan');
+    await expect(session.setPermissionModeIfUnchanged(temporary, 'ask')).resolves.toBe(true);
+    expect(session.stablePermissionModeState?.mode).toBe('ask');
+    expect(setPermissionMode.mock.calls).toEqual([['default'], ['plan'], ['default']]);
     await maker.shutdown();
   });
 
@@ -158,7 +333,6 @@ describe('Maker: agent on another computer', () => {
     const agent = localAgent();
     const startDeviceAgentSession = vi.fn(async () => handle('remote-sdk'));
     const maker = new Maker({ agents: { pi: agent }, storage: store, logger, startDeviceAgentSession });
-    // 宿主读取任务记录失败、按本机降级启动时不带 agentDeviceId；事后读回的记录仍写着那台电脑。
     const session = await maker.createSession({ id: 'task-d', agentKind: 'pi', workingDir: '/repo', model: 'm' });
     expect(startDeviceAgentSession).not.toHaveBeenCalled();
     expect(agent.startSession).toHaveBeenCalledTimes(1);
@@ -196,7 +370,8 @@ describe('Maker: agent on another computer', () => {
   it('only starts hosted sessions that carry the controller workspace', async () => {
     const agent = localAgent();
     const maker = new Maker({ agents: { pi: agent }, storage: storage(), logger });
-    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toThrow(/deviceHosted/);
+    await expect(maker.startHostedAgentSession('pi', { workingDir: '/shadow', model: 'm' })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+    expect(agent.startSession).not.toHaveBeenCalled();
     await maker.startHostedAgentSession('pi', {
       workingDir: '/shadow',
       model: 'm',
@@ -210,7 +385,6 @@ describe('Maker: agent on another computer', () => {
   });
 });
 
-// ── 远程 Claude Code：fork 出的新编号要等这一轮成功才写成持久编号 ──────────────────
 const SDK_A = '11111111-1111-4111-8111-111111111111';
 const SDK_B = '22222222-2222-4222-8222-222222222222';
 
@@ -230,7 +404,6 @@ function claudeAgent(): BaseAgent {
   } as unknown as BaseAgent;
 }
 
-/** 一个把事件交给测试的 Claude 句柄；`remote` 决定它走设备通道还是本机通道。 */
 async function openClaudeTask(input: { id: string; remote: boolean; persistedSdkSessionId?: string }) {
   const store = storage();
   await store.create({
@@ -278,7 +451,6 @@ async function openClaudeTask(input: { id: string; remote: boolean; persistedSdk
     ...(resumeSessionId ? { resumeSessionId } : {}),
     ...(input.remote ? { agentDeviceId: 'dev-b' } : {}),
   });
-  /** 让已推入的事件和它们排队的持久化都跑完。 */
   const settle = async () => {
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   };
@@ -304,10 +476,8 @@ describe('Maker: remote Claude keeps the last good sdkSessionId when a turn is l
     task.queues[0].push(connectionLostError);
     await task.settle();
 
-    // 修复前这里是 B：B 在对方电脑上没有对话记录，下一次 resume 会开出空会话。
     expect((await task.store.get('remote-lost'))?.sdkSessionId).toBe(SDK_A);
 
-    // 失败后重发走 lazy create-session：它读库里的编号去 resume，必须还是 A。
     task.queues[0].end();
     await task.settle();
     const persisted = (await task.maker.getSessionMeta('remote-lost'))?.sdkSessionId;
@@ -339,7 +509,6 @@ describe('Maker: remote Claude keeps the last good sdkSessionId when a turn is l
       data: { message: 'stream crashed', isTerminal: true },
       source: 'claude-code',
     });
-    // 崩溃收尾：终止错误之后还会补一条 done(reason: sdk_stream_crashed)，它不能把 B 提交掉。
     task.queues[0].push({ type: 'done', data: { reason: 'sdk_stream_crashed' }, source: 'claude-code' });
     await task.settle();
 
@@ -352,7 +521,6 @@ describe('Maker: remote Claude keeps the last good sdkSessionId when a turn is l
     await task.create(SDK_A);
 
     task.queues[0].push({ type: 'session_id', data: SDK_B, source: 'claude-code' });
-    // Stop 之后 Claude 已写下这一轮的记录，下一轮要接着 B 走。
     task.queues[0].push({ type: 'done', data: { reason: 'user_stop_unconfirmed_wake_tasks' }, source: 'claude-code' });
     await task.settle();
 

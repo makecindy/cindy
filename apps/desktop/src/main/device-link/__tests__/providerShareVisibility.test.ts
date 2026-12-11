@@ -9,8 +9,6 @@ vi.mock('../../appSessionState.js', () => ({
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 import * as locks from '../crossProcessLock';
 import { createProviderShareVisibilityStore } from '../providerShareVisibility';
-/* 测试价值：新权限文件默认关闭、独立保存、重启与账号隔离、损坏不覆盖；旧备注测试没有此schema。
- * 最小输入：两个供应商及两个账号、锁等待切号、无效JSON。unit；独立临时目录并清理。耗时见执行报告。 */
 let root: string;
 let owner: string;
 const file = () => path.join(root, owner, 'visibility.json');

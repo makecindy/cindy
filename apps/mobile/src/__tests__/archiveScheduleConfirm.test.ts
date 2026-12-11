@@ -9,6 +9,7 @@ vi.mock('react-native', () => ({ Alert: { alert: vi.fn() } }));
 vi.mock('@/session/scheduleIndex', () => ({ sessionMayHaveScheduleRuns: mocks.mayHave }));
 
 import {
+  anyMayHaveBoundSchedules,
   countSessionsWithActiveBoundSchedules,
   loadActiveBoundScheduleNames,
   loadConfirmedActiveBoundScheduleNames,
@@ -36,8 +37,6 @@ describe('archive schedule lookup deadline', () => {
     await expect(bulk).resolves.toBe(0);
   });
 
-  // Rule: the silent card auto-archive has no confirmation behind it, so a slow or failed lookup must not read as
-  // "no binding" there (Desktop's loadConfirmedActiveBoundScheduleNames).
   it('leaves the silent auto-archive unconfirmed when the lookup is slow or fails', async () => {
     mocks.list.mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce(new Error('NOT_CONNECTED'));
     const slow = loadConfirmedActiveBoundScheduleNames(args);
@@ -92,5 +91,72 @@ describe('archive schedule lookup deadline', () => {
 
     await expect(loadActiveBoundScheduleNames(args)).resolves.toEqual([]);
     expect(mocks.list).not.toHaveBeenCalled();
+  });
+
+  it('discovers Orca Workers outside the loaded list window and fails closed in strict mode', async () => {
+    const leadOnlySessions = [{ id: 'lead', status: 'active', orcaRole: 'lead', deviceLinkDeviceId: 'pc' }];
+    mocks.mayHave.mockReturnValue(false);
+    expect(anyMayHaveBoundSchedules('pc', [{ id: 'lead', orcaRole: 'lead' }], leadOnlySessions)).toBe(true);
+
+    mocks.list.mockImplementation(async (device: string, channel: string) => {
+      if (channel === 'local-db:orca-workflows:list-workers-by-lead') {
+        return [
+          { id: 'w1', sessionId: 'worker-outside-200', role: 'developer', status: 'idle' },
+          {
+            id: 'w2',
+            sessionId: 'proxy-mini',
+            role: 'reviewer',
+            status: 'idle',
+            executionDevice: { deviceId: 'mini', remoteSessionId: 'worker-remote' },
+          },
+        ];
+      }
+      return device === 'pc'
+        ? [{ id: 's1', name: 'Local Worker Job', status: 'active', targetSessionId: 'worker-outside-200' }]
+        : [{ id: 's2', name: 'Mini PR #11923', status: 'active', targetSessionId: 'worker-remote' }];
+    });
+
+    await expect(
+      loadActiveBoundScheduleNames({
+        deviceId: 'pc',
+        invoke: mocks.list as never,
+        sessionId: 'lead',
+        orcaRole: 'lead',
+        sessions: leadOnlySessions,
+      }),
+    ).resolves.toEqual(['Local Worker Job', 'Mini PR #11923']);
+    await expect(
+      countSessionsWithActiveBoundSchedules('pc', mocks.list as never, [{ id: 'lead', orcaRole: 'lead' }], leadOnlySessions),
+    ).resolves.toBe(1);
+
+    mocks.list.mockImplementation(async (_device: string, channel: string) => {
+      if (channel === 'local-db:orca-workflows:list-workers-by-lead') throw new Error('DEVICE_OFFLINE');
+      return [];
+    });
+    await expect(
+      loadConfirmedActiveBoundScheduleNames({
+        deviceId: 'pc',
+        invoke: mocks.list as never,
+        sessionId: 'lead',
+        orcaRole: 'lead',
+        sessions: leadOnlySessions,
+      }),
+    ).resolves.toBeNull();
+
+    mocks.list.mockImplementation(async (device: string, channel: string) => {
+      if (channel === 'local-db:orca-workflows:list-workers-by-lead') {
+        return [{ id: 'w2', sessionId: 'proxy-mini', role: 'reviewer', status: 'idle', executionDevice: { deviceId: 'mini', remoteSessionId: 'worker-remote' } }];
+      }
+      return device === 'pc' ? [] : Promise.reject(new Error('DEVICE_OFFLINE'));
+    });
+    await expect(
+      loadConfirmedActiveBoundScheduleNames({
+        deviceId: 'pc',
+        invoke: mocks.list as never,
+        sessionId: 'lead',
+        orcaRole: 'lead',
+        sessions: leadOnlySessions,
+      }),
+    ).resolves.toBeNull();
   });
 });

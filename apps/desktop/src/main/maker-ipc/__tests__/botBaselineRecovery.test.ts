@@ -4,6 +4,8 @@ import ts from 'typescript';
 import type { ProviderView } from '@cindy/model-providers';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { checkDeviceRoute } from '../../remote-agent/controller/deviceRouteCheck';
+import { invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity } from '../../device-link/providerMetadataContinuity';
+import type { InvokeResultPayload } from '@cindy/device-link';
 import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
 import { applyScheduledModelSelection, createScheduledModelScope, createScheduledModelSelectionResolver, resolveScheduledModelSelection, type ScheduledModelSelection } from '../scheduledModelSelection';
@@ -15,13 +17,11 @@ import { assertModelRouteUsableWith, type ModelRouteAdmissionPorts } from '../mo
 import type { ModelRouteVerdict } from '../../maker-host/model-route-guard';
 import type { AgentKind } from '@cindy/maker-core';
 
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://qa.invalid' }));
 vi.mock('../../maker-host/model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {} }),
 }));
 
-// Regression for #7177/#7428: an unavailable frozen selection used to reject
-// every input before dispatch, despite a usable saved companion configuration.
-// Exercise the real scope, reconciler and runtime applier together (unit tier).
 function fixture() {
   const saved: ScheduledModelSelection = { agentKind: 'pi', model: 'saved', providerId: 'current', effort: null, fastMode: false };
   const old = JSON.stringify({ ...saved, providerId: 'removed', scopeId: 'old' });
@@ -62,12 +62,12 @@ describe('automatic companion baseline recovery', () => {
       dispatches++;
     }
     expect(dispatches).toBe(3);
-    expect(h.stage).toHaveBeenCalledTimes(1); // Must validate/apply even a no-op route.
+    expect(h.stage).toHaveBeenCalledTimes(1);
     expect(h.state.scheduledModelBaseline).toBeNull();
     expect(h.state.current).toEqual(h.saved);
     expect(h.clear).toHaveBeenCalledWith('bot', h.old);
-    expect(h.onApplied).not.toHaveBeenCalled(); // No unconditional early cleanup.
-    expect(h.write).not.toHaveBeenCalled(); // No old route persistence after fallback.
+    expect(h.onApplied).not.toHaveBeenCalled();
+    expect(h.write).not.toHaveBeenCalled();
   });
   it('dispatches after the ordinary switch rebinds the saved provider', async () => {
     const h = fixture();
@@ -81,8 +81,6 @@ describe('automatic companion baseline recovery', () => {
     expect(h.state.scheduledModelBaseline).toBeNull();
     expect(h.clear).toHaveBeenCalledWith('bot', h.old);
   });
-  // #7471 review: group membership is committed only by the pending switch.
-  // Unit: a valid member must unblock input; unrelated/stale bindings must not.
   it.each(['local-group', 'remote-group', 'wrong-group', 'wrong-owner', 'stale-binding', 'wrong-model', 'wrong-harness'] as const)(
     'checks the committed group member before retiring a baseline: %s', async (outcome) => {
       const h = fixture();
@@ -227,13 +225,11 @@ describe('automatic companion baseline recovery', () => {
   });
 });
 
-// Run the actual register.ts validation functions: restoration must recognize
-// deterministic rejection without treating offline/payment failures as obsolete
-// preferences. Ordinary picker and cross-device IPC error codes stay unchanged.
 const register = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 function registeredFunction(name: string, deps: Record<string, unknown>) {
   let declaration: ts.FunctionDeclaration | ts.ArrowFunction | undefined;
   const visit = (node: ts.Node) => {
+    if (ts.isPropertyAssignment(node) && node.name.getText(register) === name && ts.isArrowFunction(node.initializer)) declaration = node.initializer;
     if (ts.isFunctionDeclaration(node) && node.name?.text === name) declaration = node;
     if (ts.isVariableDeclaration(node) && node.name.getText(register) === name && node.initializer && ts.isArrowFunction(node.initializer)) declaration = node.initializer;
     ts.forEachChild(node, visit);
@@ -264,18 +260,16 @@ it.each(['same-harness', 'same-harness-staged', 'cross-harness', 'back-to-task-d
   }
 });
 it.each(['claude-code', 'codex', 'pi'] as const)('restores all projected axes after recovering a legacy baseline to %s', (agentKind) => {
-  // projectScheduledPreferences moved out of register.ts (sessionRuntimeProjection.ts): call it directly.
   const { projectScheduledPreferences: project } = createSessionRuntimeProjection({ broadcastSessionPatched: () => {} });
   const baseline = { agentKind: 'codex' as const, model: 'old', providerId: 'removed', effort: null, fastMode: false };
-  // A saved baseline always has its scope id (parseScheduledModelBaseline requires one); the projection ignores it.
   const saved = { ...baseline, scopeId: 'projection-scope' };
   const legacy = project('projection-test', saved);
   expect(legacy.runtimeBaselineRecoveryPending).toBe(true);
-  expect(legacy.runtimeEffective).toEqual(baseline); // Does not assert a different/available source.
+  expect(legacy.runtimeEffective).toEqual(baseline);
   expect(project('projection-test', { ...saved, pendingBotProfileVersion: 2 }).runtimeBaselineRecoveryPending).toBe(false);
   const recovered = { ...baseline, agentKind, model: 'saved-model', providerId: 'saved' };
   const cleared = { ...legacy, ...projectSessionRuntimeControl('projection-test', recovered) };
-  expect(cleared.runtimeBaselineRecoveryPending).toBe(false); // Shallow-merged patches cannot retain the offer.
+  expect(cleared.runtimeBaselineRecoveryPending).toBe(false);
   expect(cleared.agentKind).toBe(agentKind === 'claude-code' ? 'cc' : agentKind);
   expect(cleared.runtimeEffective).toEqual(recovered);
 });
@@ -296,18 +290,17 @@ describe('SSH baseline restoration through production profile application', () =
       return views;
     });
     const local = vi.fn(async () => { throw createIpcError('MODEL_SELECTION_UNAVAILABLE', 'not in local catalog'); });
-    // Execute the new production preparation too: SSH must retain its saved route
-    // before the ordinary SSH catalog/payment/offline checks below, not skip it in a stub.
     const resolveScheduledExecutionSelection = registeredFunction('resolveScheduledExecutionSelection', {
       getSessionRowSnapshotStrict: async () => ({ providerId: 'openai', agentKind: 'codex',
         remoteHostId: 'ssh-builder', agentDeviceId: 'stale-device' }),
+      dbToMakerEngineKind: (kind: string) => kind,
     });
     const apply = registeredFunction('applyScheduledProfile', {
       resolveScheduledExecutionSelection,
       applyScheduledModelSelection, createScheduledModelSelectionResolver, resolveScheduledModelSelection,
       readSshCodexModelList, listSshCodexProviders: ssh,
       agentSwitchDeps: { getSessionRow: async () => ({ agentKind: 'codex', status: 'active', remoteHostId: 'ssh-builder', agentDeviceId: 'stale-device' }) },
-      dbToMakerAgentKind: (kind: string) => kind,
+      dbToMakerEngineKind: (kind: string) => kind,
       isSessionInTurn: () => false, maker: { getSession: () => undefined },
       readUsableAgentDeviceProviders: vi.fn(() => { throw new Error('must not query another computer'); }),
       assertModelRouteUsable: local, resolveScheduledModelSelectionLive: local,
@@ -348,9 +341,102 @@ describe('SSH baseline restoration through production profile application', () =
     expect(ssh).toHaveBeenCalledWith('ssh-builder');
     expect(local).not.toHaveBeenCalled();
   });
+
+  it.each(['switch-back-from-acp', 'same-engine-after-intermediate-switch'] as const)(
+    'restores saved permissionMode via production applyScheduledProfile (%s)',
+    async (mode) => {
+      let currentAgentKind = mode === 'switch-back-from-acp' ? 'acp' : 'cc';
+      let currentPermissionMode = 'default';
+      const setPermissionMode = vi.fn(async (next: string) => { live.stablePermissionModeState = { mode: next }; });
+      const live = {
+        isTurnRunning: () => false,
+        stablePermissionModeState: { mode: 'default' },
+        setPermissionMode,
+        setPlanMode: vi.fn(async () => {}),
+      };
+      const persistSessionFields = vi.fn(async (_id: string, patch: { permissionMode?: string }) => {
+        if (patch.permissionMode) currentPermissionMode = patch.permissionMode;
+      });
+      const performSessionAgentSwitch = vi.fn(async (_deps: unknown, params: { permissionMode?: string }) => {
+        currentAgentKind = 'cc';
+        if (params.permissionMode) {
+          currentPermissionMode = params.permissionMode;
+          live.stablePermissionModeState = { mode: params.permissionMode };
+        }
+        return { switched: true, agentKind: 'claude-code', model: 'claude-sonnet-4-6', engineReady: true };
+      });
+      const baseline: ScheduledModelSelection = {
+        agentKind: 'claude-code',
+        agentDeviceId: null,
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'acceptEdits',
+      };
+      const apply = registeredFunction('applyScheduledProfile', {
+        resolveScheduledExecutionSelection: async (_id: string, route: ScheduledModelSelection) => route,
+        applyScheduledModelSelection,
+        createScheduledModelSelectionResolver,
+        readSshCodexModelList,
+        listSshCodexProviders: vi.fn(),
+        agentSwitchDeps: {
+          getSessionRow: async () => ({
+            agentKind: currentAgentKind,
+            providerId: currentAgentKind === 'acp' ? 'acp-plugin:agy:agy' : 'anthropic',
+            permissionMode: currentPermissionMode,
+            status: 'active',
+            source: 'desktop',
+            remoteHostId: null,
+            agentDeviceId: null,
+          }),
+        },
+        dbToMakerEngineKind: (kind: string) => (kind === 'cc' ? 'claude-code' : kind),
+        isSessionInTurn: () => false,
+        maker: { getSession: () => live },
+        readUsableAgentDeviceProviders: vi.fn(),
+        assertModelRouteUsable: async () => undefined,
+        shouldApplyExclusiveProviderRerouteLive: () => false,
+        resolveScheduledModelSelectionLive: async (route: ScheduledModelSelection) => route,
+        admitPluginEngineSwitchTarget: vi.fn(),
+        listPluginEngineViews: () => [],
+        isScheduledBaselinePermissionMode: (v: unknown) => typeof v === 'string',
+        getDbClient: () => ({
+          drizzle: {
+            select: () => ({
+              from: () => ({
+                where: () => ({
+                  limit: async () => [{ planMode: false }],
+                }),
+              }),
+            }),
+          },
+        }),
+        sessions: { planModeEnabled: 'plan_mode_enabled', id: 'id' },
+        eq: () => true,
+        performSessionAgentSwitch,
+        persistSessionFields,
+        applySessionRuntimeSelection: async () => ({ deferred: false, superseded: false }),
+        runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      });
+
+      await apply('task-1', baseline);
+      expect(currentPermissionMode).toBe('acceptEdits');
+      expect(live.stablePermissionModeState.mode).toBe('acceptEdits');
+      if (mode === 'switch-back-from-acp') {
+        expect(performSessionAgentSwitch).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ targetAgentKind: 'claude-code', permissionMode: 'acceptEdits' }),
+        );
+        expect(persistSessionFields).not.toHaveBeenCalled();
+      } else {
+        expect(performSessionAgentSwitch).not.toHaveBeenCalled();
+        expect(setPermissionMode).toHaveBeenCalledWith('acceptEdits');
+        expect(persistSessionFields).toHaveBeenCalledWith('task-1', { permissionMode: 'acceptEdits' });
+      }
+    },
+  );
 });
-// #7471 review: entry existence in checkDeviceRoute does not establish payment
-// admission. Exercise the remote catalog resolver inside the real restore scope.
 it.each([
   ['requires_payment', 'source'], ['requires_payment', null], ['retired', 'source'],
 ] as const)('keeps remote payment failures distinct from obsolete models: %s / %s', async (reason, providerId) => {
@@ -391,15 +477,80 @@ it.each([
 });
 describe('production restoration rejection classification', () => {
   const throwIpcError = (code: Parameters<typeof createIpcError>[0], message: string): never => { throw createIpcError(code, message); };
-  it.each(['explicit-source-unavailable', 'explicit-source-disabled', 'model-retired', 'payment-required'])('%s retains ordinary semantics and marks only recoverable restoration failures', async (reason) => {
-    // assertModelRouteUsable moved out of register.ts (modelRouteAdmission.ts): call it with the verdict as its port.
+  it.each(['explicit-source-unavailable', 'explicit-source-disabled', 'model-retired', 'payment-required', 'upstream-application-required'])('%s retains ordinary semantics and marks only recoverable restoration failures', async (reason) => {
     const ports: ModelRouteAdmissionPorts = { listSshCodexProviders: vi.fn(),
       verdictForModelRoute: async () => ({ kind: 'reject', reason } as ModelRouteVerdict) };
     const guard = (agent: AgentKind, model: string, providerId: string | null, remoteHostId?: string | null,
       unavailableCode?: 'MODEL_SELECTION_UNAVAILABLE') => assertModelRouteUsableWith(ports, agent, model, providerId, remoteHostId, unavailableCode);
     await expect(guard('pi', 'saved', 'old')).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     await expect(guard('pi', 'saved', 'old', undefined, 'MODEL_SELECTION_UNAVAILABLE')).rejects.toMatchObject({
-      code: reason === 'payment-required' ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
+      code: reason === 'payment-required' || reason === 'upstream-application-required'
+        ? 'INVALID_PARAMS' : 'MODEL_SELECTION_UNAVAILABLE',
+    });
+  });
+  it('opens the local group task on the selected Pi route after a slow same-account catalog refresh', async () => {
+    vi.useFakeTimers();
+    const route = { harness: 'pi', providerId: 'custom', model: 'selected', agentDeviceId: 'B' };
+    const reply: InvokeResultPayload = { ok: true, result: { providerContinuity: { stale: false, remainingMs: 60000 },
+      providers: [{ id: route.providerId, name: 'Custom', agents: ['pi'], connected: true, remoteInvocationEnabled: true,
+        models: { pi: [{ id: route.model, defaultEnabled: true }] } }] } };
+    let finish!: (value: InvokeResultPayload) => void;
+    const request = vi.fn<() => Promise<InvokeResultPayload>>().mockResolvedValueOnce(reply)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const invoke: Parameters<typeof readDeviceProviderCatalog>[0] = (device, channel, args, options) =>
+      invokeProviderMetadataContinuity(device, channel, args, request, undefined, options);
+    const openSession = vi.fn(async () => ({ row: { id: 'local-task' } }));
+    const log = { warn: vi.fn() };
+    const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {
+      readDeviceProviderCatalog, checkDeviceRoute, remoteBackgroundInvoke: invoke, throwIpcError,
+      isDeviceLinkInvoke: () => false, isProviderShareAgentDeviceId: () => false, log,
+    });
+    const ensure = registeredFunction('ensureGroupAssistantSession', {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'A', getSelectedAppDefaultRoute: () => route,
+      getGroupAssistantPluginSelection: () => null, getSelectedNewMakerModelGroup: () => null,
+      readUsableAgentDeviceCatalog, openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
+      permissionModeOrAsk: () => 'ask', markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log,
+    });
+    try {
+      await readDeviceProviderCatalog(invoke, 'B');
+      const opened = ensure({ title: 'Group', projectDir: '/local/project' });
+      await vi.advanceTimersByTimeAsync(2001);
+      expect(openSession).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(2);
+      finish(reply);
+      expect(await opened).toEqual({ ok: true, sessionId: 'local-task', created: true });
+      expect(openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
+        workspaceKind: 'project', projectDir: '/local/project', workingDir: '/local/project', agentDeviceId: 'B',
+        agentKind: 'pi', providerId: 'custom', model: 'selected',
+      }) }));
+    } finally {
+      invalidateProviderMetadataContinuity();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [true, 'active', 'PRECONDITION_FAILED'], [false, 'active', 'REMOTE_AGENT_MODEL_UNAVAILABLE'],
+    [false, 'retired', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'provider-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'agent-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+    [false, 'model-disabled', 'MODEL_SELECTION_UNAVAILABLE'],
+  ] as const)('restores a disconnected subscription (device-link: %s, route state: %s)', async (deviceLink, state, code) => {
+    const providerId = 'mac-subscription';
+    const model = 'gpt-6.2-sol';
+    const readUsableAgentDeviceCatalog = registeredFunction('readUsableAgentDeviceCatalog', {
+      throwIpcError, checkDeviceRoute, readDeviceProviderCatalog,
+      isProviderShareAgentDeviceId: () => false, isDeviceLinkInvoke: () => deviceLink, log: { warn: vi.fn() },
+      remoteBackgroundInvoke: async () => ({ ok: true, result: { providers: [{
+        id: providerId, name: 'Subscription', agents: ['codex'], connected: false,
+        remoteInvocationEnabled: true, suspended: state === 'provider-disabled',
+        routing: { codex: { disabled: state === 'agent-disabled' } },
+        models: { codex: [{ id: model, disabled: state === 'model-disabled', ...(state === 'retired' && { status: 'retired' }) }] },
+      }] } }),
+    });
+    const read = registeredFunction('readUsableAgentDeviceProviders', { readUsableAgentDeviceCatalog });
+    await expect(read('device', 'codex', model, providerId, 'MODEL_SELECTION_UNAVAILABLE')).rejects.toMatchObject({
+      code, ...(state === 'active' && { message: expect.stringContaining('(mac-subscription) is disconnected') }),
     });
   });
   it.each(['not-offered', 'REMOTE_AGENT_SHARE_REMOVED', 'REMOTE_AGENT_SHARE_PAUSED', 'unreachable', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])(

@@ -11,9 +11,6 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
   createOverrideSettingsFile: () => ({ read: () => ({ activeMode: 'signed-out' }) }),
 }));
 
-// #6439: exercise the production resolver through DbClient -> Drizzle proxy ->
-// worker_threads -> SQLite. The former pure selector never queried the DB.
-// Minimal failure: one canonical link, no inbound lease; unit, one in-memory worker.
 let client: DbClient;
 const personal = { getOwnerOpenId: () => 'ou_personal' } as FeishuToolTransport;
 const companion = { getOwnerOpenId: () => 'ou_companion' } as FeishuToolTransport;
@@ -67,8 +64,6 @@ describe('Feishu transport with worker database', () => {
     await expect(resolve({ sessionId: 'canonical' })).rejects.toThrow('Companion Feishu connection unavailable');
   });
 
-  // PR #6443: pause persists profile status before closing live sessions; a
-  // failed close leaves tools callable. Unit tier, unchanged canonical link/DB.
   it('rejects a paused companion without selecting either transport, and permits resume', async () => {
     await client.exec("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-a'");
     getCompanionTransport.mockClear();
@@ -82,8 +77,6 @@ describe('Feishu transport with worker database', () => {
     expect((await resolve({ sessionId: 'canonical' })).im).toBe(companion);
   });
 
-  // PR #6443: canonical membership can disappear between recipient lookup and
-  // dispatch. Unit tier; keep the real worker DB and mutate only the link role.
   it('rejects a companion recipient after its canonical association disappears', async () => {
     const { im } = await resolve({ sessionId: 'canonical' });
     const recipient = im.getOwnerOpenId()!;
@@ -91,8 +84,6 @@ describe('Feishu transport with worker database', () => {
     try {
       await expect(resolve({ sessionId: 'canonical' }, recipient)).rejects.toThrow('Feishu recipient changed');
       expect((await resolve({ sessionId: 'desktop' }, 'ou_personal')).im).toBe(personal);
-      // Legacy personal Feishu sessions can explicitly address a non-owner DM
-      // or group without using the owner fallback; do not restrict those replies.
       for (const feishuChatId of ['ou_explicit', 'oc_group']) {
         expect((await resolve({ sessionId: 'desktop', vendorOptions: { feishuChatId } }, feishuChatId)).im)
           .toBe(personal);
@@ -108,8 +99,6 @@ describe('Feishu transport with worker database', () => {
     await expect(pending).rejects.toThrow('Feishu account changed');
   });
 
-  // PR #6443: teardown marks a boundary pending before replacing the worker DB.
-  // Existing snapshot-switch coverage misses this reachable window (unit tier).
   it('rejects notifications while teardown is pending, including an in-flight worker lookup', async () => {
     const pending = resolve({ sessionId: 'canonical' });
     const release = beginAppSessionBoundary();

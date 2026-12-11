@@ -1,9 +1,16 @@
 import type { ChatMessage } from '@/lib/makerChatStore';
-import { groupWorkRuns, isCompletedAssistantMessage, type RenderItem } from './messageWorkGroups';
+import type { HistoryReadingTail } from '@cindy/maker-shared/message-window';
+import {
+  groupWorkRuns,
+  isCompletedAssistantMessage,
+  type RenderItem,
+  type WorkGroupChildItem,
+} from './messageWorkGroups';
 
 export interface MessageRenderProjection {
   items: RenderItem[];
   singleResultMap: Map<string, string>;
+  readingTail?: HistoryReadingTail;
 }
 
 function sameFieldsExcept<T extends object>(previous: T, next: T, ignored: keyof T): boolean {
@@ -18,7 +25,6 @@ function sameFieldsExcept<T extends object>(previous: T, next: T, ignored: keyof
   );
 }
 
-/** Only a nonempty, plain streaming answer may bypass content-dependent history work. */
 export function isStreamingTextOnlyUpdate(
   previous: readonly ChatMessage[],
   next: readonly ChatMessage[],
@@ -29,7 +35,7 @@ export function isStreamingTextOnlyUpdate(
   const before = previous[last];
   const after = next[last];
   if (
-    before.role !== 'assistant' ||
+    (before.role !== 'assistant' && before.role !== 'thinking') ||
     before.systemCardType ||
     before.isStreaming !== true ||
     after.isStreaming !== true ||
@@ -38,8 +44,6 @@ export function isStreamingTextOnlyUpdate(
     !sameFieldsExcept(before, after, 'content')
   )
     return false;
-  // HistoryView normalizes live rows into fresh objects. Equal shallow fields
-  // still describe the same immutable row; any metadata/content change rebuilds.
   for (let index = 0; index < last; index++) {
     const beforeRow = previous[index];
     const afterRow = next[index];
@@ -52,7 +56,38 @@ export function isStreamingTextOnlyUpdate(
   return true;
 }
 
-/** For metadata-only consumers. Never use this snapshot to display or copy answer text. */
+export function isStreamingContentOnlyUpdate(
+  previous: readonly ChatMessage[],
+  next: readonly ChatMessage[],
+): boolean {
+  if (previous === next) return true;
+  if (previous.length === 0 || previous.length !== next.length) return false;
+  let changedIndex = -1;
+  for (let index = next.length - 1; index >= 0; index--) {
+    const beforeRow = previous[index];
+    const afterRow = next[index];
+    if (beforeRow === afterRow) continue;
+    if (beforeRow.content === afterRow.content) {
+      if (!sameFieldsExcept(beforeRow, afterRow, 'content')) return false;
+      continue;
+    }
+    if (changedIndex !== -1) return false;
+    const isStreamableText =
+      (beforeRow.role === 'assistant' && !beforeRow.systemCardType && beforeRow.content.trim().length > 0 && afterRow.content.trim().length > 0) ||
+      beforeRow.role === 'thinking';
+    if (
+      !isStreamableText ||
+      beforeRow.isStreaming !== true ||
+      afterRow.isStreaming !== true ||
+      !sameFieldsExcept(beforeRow, afterRow, 'content')
+    ) {
+      return false;
+    }
+    changedIndex = index;
+  }
+  return true;
+}
+
 export function createMessageMetadataProjection() {
   let previous: ChatMessage[] | undefined;
   return (messages: ChatMessage[]): ChatMessage[] => {
@@ -61,9 +96,25 @@ export function createMessageMetadataProjection() {
   };
 }
 
-/** Metadata-only render-item consumers (gallery membership and user navigation).
- * Never feed this snapshot to text rendering, copy, search or answer previews.
- */
+type TrailingItem = RenderItem | WorkGroupChildItem;
+
+function isTrailingTextOnlyItemUpdate(before: TrailingItem, after: TrailingItem): boolean {
+  if (before === after) return true;
+  if (before.key !== after.key) return false;
+  if (before.type === 'message' && after.type === 'message') {
+    return isStreamingTextOnlyUpdate([before.message], [after.message]);
+  }
+  if (before.type !== 'work_group' || after.type !== 'work_group') return false;
+  const last = after.children.length - 1;
+  return (
+    last >= 0 &&
+    before.children.length === after.children.length &&
+    sameFieldsExcept(before, after, 'children') &&
+    after.children.every((child, index) => index === last || child === before.children[index]) &&
+    isTrailingTextOnlyItemUpdate(before.children[last], after.children[last])
+  );
+}
+
 export function createRenderItemMetadataProjection() {
   let previous: RenderItem[] | undefined;
   return (items: RenderItem[]): RenderItem[] => {
@@ -74,11 +125,7 @@ export function createRenderItemMetadataProjection() {
         const before = previous![index];
         return (
           item === before ||
-          (index === items.length - 1 &&
-            item.type === 'message' &&
-            before.type === 'message' &&
-            item.key === before.key &&
-            isStreamingTextOnlyUpdate([before.message], [item.message]))
+          (index === items.length - 1 && isTrailingTextOnlyItemUpdate(before, item))
         );
       });
     if (!unchanged) previous = items;
@@ -86,7 +133,28 @@ export function createRenderItemMetadataProjection() {
   };
 }
 
-/** A view owns this projection; no session data survives its unmount. */
+function replaceTrailingItem<T extends TrailingItem>(
+  list: readonly T[],
+  before: TrailingItem,
+  after: TrailingItem,
+): T[] | null {
+  const last = list.at(-1);
+  if (!last) return null;
+  let replacement: TrailingItem;
+  if (last === before) {
+    replacement = after;
+  } else if (last.type === 'work_group') {
+    const children = replaceTrailingItem(last.children, before, after);
+    if (!children) return null;
+    replacement = { ...last, children };
+  } else {
+    return null;
+  }
+  const copy = list.slice();
+  copy[copy.length - 1] = replacement as T;
+  return copy;
+}
+
 export function createStreamingMessageProjection() {
   let previous:
     | {
@@ -123,17 +191,14 @@ export function createStreamingMessageProjection() {
                 item.message.isStreaming === true &&
                 !isCompletedAssistantMessage(item.message))),
         );
-        // Hidden/subagent rows and special projections must still go through the full builder.
         if (index >= 0 && (!alreadyGrouped || index === previous.result.items.length - 1)) {
           const items = previous.result.items.slice();
           const item = items[index] as Extract<RenderItem, { type: 'message' }>;
-          // A history row owns ordering metadata (notably createdAt). Live
-          // normalization may have a provisional timestamp: update only text.
           items[index] = {
             ...item,
             message: item.message === before ? after : { ...item.message, content: after.content },
           };
-          result = { items, singleResultMap: previous.result.singleResultMap };
+          result = { ...previous.result, items };
         }
       }
     }
@@ -143,7 +208,6 @@ export function createStreamingMessageProjection() {
   };
 }
 
-/** Preserve unchanged work groups between successive projections of one view. */
 export function createWorkGroupProjection() {
   let previous = new Map<string, Extract<RenderItem, { type: 'work_group' }>>();
   return (items: RenderItem[]): RenderItem[] => {
@@ -162,17 +226,11 @@ export function createWorkGroupProjection() {
       return result;
     };
     const result = items.map(reuse);
-    previous = next; // Drop removed/prepended-away groups; this is not an unbounded key cache.
+    previous = next;
     return result;
   };
 }
 
-/**
- * Plain active-tail text cannot change the activity runs before it. Reuse the
- * already grouped history instead of rebuilding timestamps and nested wrappers.
- * Only the last standalone, unsealed answer qualifies: earlier answers can cross
- * delivery-prose thresholds and change which completed groups remain visible.
- */
 export function createStreamingWorkGroupProjection(group = groupWorkRuns) {
   const reuseGroups = createWorkGroupProjection();
   let previous:
@@ -197,11 +255,14 @@ export function createStreamingWorkGroupProjection(group = groupWorkRuns) {
         !isCompletedAssistantMessage(before.message) &&
         isStreamingTextOnlyUpdate([before.message], [after.message]) &&
         previous.items.length === items.length &&
-        previous.result.at(-1) === before &&
         items.every((item, index) => index === items.length - 1 || item === previous!.items[index])
       ) {
-        result = previous.result.slice();
-        result[result.length - 1] = after;
+        if (previous.result.at(-1) === before) {
+          result = previous.result.slice();
+          result[result.length - 1] = after;
+        } else if (before.message.role === 'thinking') {
+          result = replaceTrailingItem(previous.result, before, after) ?? undefined;
+        }
       }
     }
     result ??= reuseGroups(alreadyGrouped ? items : group(items, streaming));

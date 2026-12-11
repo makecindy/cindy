@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock the vendored in-process dispatcher so we can drive controlled
-// (status, body) responses and assert WHERE the brand scrubber applies.
 const dispatchMock = vi.fn();
 vi.mock('../_generated/extension/src/browser/local-dispatch.runtime.js', () => ({
   dispatchBrowserControlRequest: (...args: unknown[]) => dispatchMock(...args),
@@ -13,8 +11,6 @@ describe('runtime sanitization scope', () => {
   beforeEach(() => dispatchMock.mockReset());
 
   it('returns SUCCESS data verbatim — does not scrub page content containing the vendored brand', async () => {
-    // A page/extract result that legitimately mentions the brand must reach the
-    // agent unchanged; scrubbing it here corrupts real data.
     dispatchMock.mockResolvedValue({ status: 200, body: { text: 'See openclaw 🦞 for details' } });
     const rt = createBrowserControlRuntime({ config: { browser: { enabled: true } } });
 
@@ -36,8 +32,6 @@ describe('runtime sanitization scope', () => {
   });
 
   it('scrubs the brand from SUCCESS bodies of runtime-owned diagnostics (profiles/status/doctor)', async () => {
-    // Unlike page content, profiles/status/doctor success bodies are the runtime's
-    // own identity text — driver labels, fix hints — which carry the vendored name.
     const rt = createBrowserControlRuntime({ config: { browser: { enabled: true } } });
 
     dispatchMock.mockResolvedValue({ status: 200, body: { profiles: [{ name: 'XDMaker', driver: 'openclaw' }] } });

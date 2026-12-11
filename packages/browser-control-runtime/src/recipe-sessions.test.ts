@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { RecipeBrowserSessions } from "./recipe-sessions.js";
 
 describe("recipe browser sessions", () => {
-  // #6826 / 4353868431: real capture API, unit tier. The old small-response
-  // tests never crossed the count/payload bounds with an older in-flight request.
   it.each(['count', 'payload'] as const)('keeps unfinished requests across the %s cap', async cap => {
     const sessions = new RecipeBrowserSessions();
     let event = (_method: string, _params: Record<string, unknown>) => {};
@@ -30,9 +28,6 @@ describe("recipe browser sessions", () => {
     } finally { sessions.dispose(); }
   });
 
-  // Review #6826: a valid large response must be distinguishable from malformed
-  // JSON. Public session capture/read entry; unit tier. Existing small-body
-  // coverage did not cross the one-million-character boundary or cover base64.
   it.each([[999_999, false], [1_000_000, false], [1_000_001, false], [1_000_001, true]] as const)(
     'reports truncation for body length %s (base64=%s)', async (length, base64Encoded) => {
       const sessions = new RecipeBrowserSessions();

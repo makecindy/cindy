@@ -44,7 +44,6 @@ final class MacUnlockWindowCollectorTests: XCTestCase {
     }
     let original = try MacUnlockWindowCollector.collect(windows: [0, 10], equal: ==, read: read, children: children)
     let originalField = original.elements[try MacUnlockProfile.selectField(original.nodes).field]
-    // Submission must abort once a second actionable surface appears.
     XCTAssertThrowsError(try MacUnlockWindowCollector.collect(windows: [20, 10], equal: ==,
       read: read, children: expandedChildren))
     let cleanup = try MacUnlockWindowCollector.collect(windows: [20, 10], cleanupWindow: original.elements[0],
@@ -77,7 +76,7 @@ final class MacUnlockWindowCollectorTests: XCTestCase {
         time += 1.1
         return self.node(id, parent)
       }, children: children))
-    XCTAssertEqual(reads, [0, 10]) // The second window's children never get a fresh budget.
+    XCTAssertEqual(reads, [0, 10])
   }
   func testFinalReadCannotOverrunDeadlineUnnoticed() {
     var time = 0.0

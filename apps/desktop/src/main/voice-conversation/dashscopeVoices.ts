@@ -1,3 +1,4 @@
+import { isQwenRealtimeModel } from '../../shared/realtimeVoice.js';
 import { alibabaSystemVoices } from '../../shared/alibabaSpeechVoices.js';
 import { isCosyVoiceHttpModel, isQwenAudioHttpModel } from '../../shared/speechProtocols.js';
 import { normalizeSpeechVoiceId, type SpeechVoiceCatalog } from '../../shared/voiceConversation.js';
@@ -6,18 +7,16 @@ type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as RecordValue) : {};
 
-/** List/query only: never creates, edits, deletes or downloads a voice. The list
- * response may omit target_model, so query details instead of guessing from IDs.
- * https://help.aliyun.com/zh/model-studio/voice-clone-design-http-api
- */
 export async function loadDashscopeVoices(
   modelId: string,
   baseUrl: string,
   request: (url: URL, body: unknown) => Promise<RecordValue>,
   assertCurrent: () => void,
+  protocol: 'dashscope-tts' | 'qwen-audio-realtime',
 ): Promise<SpeechVoiceCatalog> {
-  const system = alibabaSystemVoices(modelId, 'dashscope-tts', baseUrl);
-  if (!isCosyVoiceHttpModel(modelId) && !isQwenAudioHttpModel(modelId))
+  const realtime = protocol === 'qwen-audio-realtime';
+  const system = realtime ? [] : alibabaSystemVoices(modelId, protocol, baseUrl);
+  if (realtime ? !isQwenRealtimeModel(modelId) : !isCosyVoiceHttpModel(modelId) && !isQwenAudioHttpModel(modelId))
     return { voices: [], source: 'manual' };
   const voices = new Map(system.map((voice) => [voice.id, voice]));
   const seen = new Set<string>();
@@ -45,8 +44,6 @@ export async function loadDashscopeVoices(
         if (typeof entry.target_model === 'string' && entry.target_model !== modelId) continue;
         let metadata = entry;
         if (!entry.target_model || !entry.status) {
-          // The total 15s deadline also covers these requests. Bound the fan-out
-          // independently of list size; unverified entries remain manual-only.
           if (details >= 100) {
             truncated = true;
             continue;
@@ -70,8 +67,6 @@ export async function loadDashscopeVoices(
       }
     }
   } catch {
-    // Do not turn an ownership/credential change into a successful fallback with
-    // private results. Provider failure alone leaves known public/verified voices.
     assertCurrent();
     customVoicesUnavailable = true;
   }

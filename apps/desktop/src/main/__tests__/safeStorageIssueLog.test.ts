@@ -1,7 +1,3 @@
-/**
- * safeStorage 诊断日志载荷的不变式回归(#871 / #912 review P2):
- * 错误只记 code/name,绝不落 err.message(可能携带 userData 绝对路径)或明文。
- */
 import { describe, expect, it } from 'vitest';
 
 import { buildSafeStorageIssueMeta } from '../safeStorageIssueLog';
@@ -36,5 +32,22 @@ describe('buildSafeStorageIssueMeta', () => {
     const err = new Error('boom') as Error & { code: unknown };
     err.code = { weird: true };
     expect(buildSafeStorageIssueMeta('token', err)).toEqual({ key: 'token', error: 'Error' });
+  });
+
+  it('可选 stage/probeOk 仅透传脱敏枚举与布尔，仍不泄露 err.message', () => {
+    const err = new Error('decrypt failed for /Users/secret/path cipher=ABCD1234');
+    const meta = buildSafeStorageIssueMeta('cindy_auth_accounts_v1', err, {
+      stage: 'decrypt-mismatch',
+      probeOk: true,
+    });
+    expect(meta).toEqual({
+      key: 'cindy_auth_accounts_v1',
+      error: 'Error',
+      stage: 'decrypt-mismatch',
+      probeOk: true,
+    });
+    const serialized = JSON.stringify(meta);
+    expect(serialized).not.toContain('/Users/secret/path');
+    expect(serialized).not.toContain('ABCD1234');
   });
 });

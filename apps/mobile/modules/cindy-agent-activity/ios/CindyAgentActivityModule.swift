@@ -12,6 +12,10 @@ private struct ActivitySnapshot: Decodable {
 private final class AgentActivityController {
   static let shared = AgentActivityController()
   private let log = Logger(subsystem: "app.cindy.activity", category: "freshness")
+  private var foregroundEpoch = 0
+  private var foregroundContent: CindyAgentActivityAttributes.ContentState?
+  private var lastRecheckedConfirmation: Double?
+  var foregroundConflict: (() -> Void)?
   private var tail: Task<Void, Never>?
   private var observed: Activity<CindyAgentActivityAttributes>?
   private var dismissedAccount: String? {
@@ -24,13 +28,18 @@ private final class AgentActivityController {
   private var startToken: Data?
   private var watches: [String: [Task<Void, Never>]] = [:]
   private var observers: [Task<Void, Never>] = []
-  // The system reports .dismissed for the app's own immediate end exactly as it
-  // does for a swipe. Only an end the app did not ask for counts as a removal.
   private var endedByApp = Set<String>()
 
   private init() {
     account = UserDefaults.standard.string(forKey: ownerKey)
     dismissedAccount = UserDefaults.standard.string(forKey: dismissedOwnerKey)
+    observers.append(Task {
+      for await _ in NotificationCenter.default.notifications(named: UIApplication.willResignActiveNotification) {
+        foregroundEpoch += 1
+        foregroundContent = nil
+        lastRecheckedConfirmation = nil
+      }
+    })
     for activity in Activity<CindyAgentActivityAttributes>.activities { observe(activity) }
     observers.append(Task {
       for await activity in Activity<CindyAgentActivityAttributes>.activityUpdates { observe(activity) }
@@ -55,10 +64,14 @@ private final class AgentActivityController {
   }
 
   func configureAccount(_ next: String?) async {
-    if account != next { dismissedAccount = nil; observed = nil }
+    if account != next {
+      dismissedAccount = nil
+      observed = nil
+      foregroundContent = nil
+      lastRecheckedConfirmation = nil
+      foregroundEpoch += 1
+    }
     account = next
-    // Scope only, never a credential. A background cold launch can reject an
-    // activity for the account used before sign-out while JS restores auth.
     UserDefaults.standard.set(next, forKey: ownerKey)
     for activity in Activity<CindyAgentActivityAttributes>.activities {
       guard account == next else { return }
@@ -94,22 +107,29 @@ private final class AgentActivityController {
       Task { await end(activity) }
       return
     }
-    // A foreground request may race push-to-start. Keep one account activity.
     if let current = observed, current.id != activity.id,
        current.activityState == .active || current.activityState == .stale {
       Task { await end(activity) }
       return
     }
     guard watches[activity.id] == nil else { return }
+    if observed?.id != activity.id {
+      foregroundContent = nil
+      lastRecheckedConfirmation = nil
+    }
     observed = activity
-    // An activity that exists supersedes an earlier removal; keeping the flag
-    // would go on reporting it and block the next local activity.
     if dismissedAccount == account { dismissedAccount = nil }
     watches[activity.id] = [Task {
       for await content in activity.contentUpdates {
         log.debug("content observed; expiry: \(content.staleDate?.timeIntervalSince1970 ?? 0)")
-        // Let the phone-local diagnostic recorder observe content arrival. JS
-        // strips these dates before comparing/sending registration payloads.
+        if var expected = foregroundContent, observed?.id == activity.id,
+           UIApplication.shared.applicationState == .active, content.state == activity.content.state,
+           (content.state.confirmedAt ?? 0) >= (expected.confirmedAt ?? 0) {
+          expected.confirmedAt = content.state.confirmedAt
+          if expected != content.state {
+            recheckForeground(after: content.state.confirmedAt ?? 0)
+          }
+        }
         registrationChanged?()
       }
     }, Task {
@@ -131,7 +151,13 @@ private final class AgentActivityController {
     registrationChanged?()
   }
 
-  // Serialize end/update/request, including account switches while update is suspended.
+  private func recheckForeground(after confirmedAt: Double) {
+    if let lastRecheckedConfirmation, confirmedAt <= lastRecheckedConfirmation { return }
+    foregroundContent = nil
+    lastRecheckedConfirmation = confirmedAt
+    foregroundConflict?()
+  }
+
   func enqueue(_ json: String?) {
     let previous = tail
     let owner = account
@@ -139,6 +165,39 @@ private final class AgentActivityController {
       await previous?.value
       guard account == owner else { return }
       await apply(json)
+    }
+  }
+
+  func updateForeground(_ scope: String, _ json: String?, _ observedAtMs: Double) {
+    guard account == scope, UIApplication.shared.applicationState == .active,
+          let current = observed, current.attributes.accountId == scope else { return }
+    let epoch = foregroundEpoch
+    let observedAt = Date(timeIntervalSince1970: observedAtMs / 1000)
+    let previous = tail
+    tail = Task {
+      await previous?.value
+      guard epoch == foregroundEpoch, account == scope, observed?.id == current.id, UIApplication.shared.applicationState == .active,
+            current.activityState == .active || current.activityState == .stale else { return }
+      let currentState = current.content.state
+      let confirmedAt = currentState.confirmedAt ?? 0
+      if confirmedAt > observedAt.timeIntervalSince1970 {
+        if currentState != foregroundContent { recheckForeground(after: confirmedAt) }
+        return
+      }
+      guard let json else {
+        foregroundContent = nil
+        if #available(iOS 17.2, *) {
+          endedByApp.insert(current.id)
+          await current.end(nil, dismissalPolicy: .immediate, timestamp: observedAt)
+        } else { await end(current) }
+        return
+      }
+      guard var state = try? JSONDecoder().decode(CindyAgentActivityAttributes.ContentState.self, from: Data(json.utf8)) else { return }
+      state.confirmedAt = observedAt.timeIntervalSince1970
+      foregroundContent = state
+      let content = ActivityContent(state: state, staleDate: observedAt.addingTimeInterval(state.freshnessInterval))
+      if #available(iOS 17.2, *) { await current.update(content, timestamp: observedAt) }
+      else { await current.update(content) }
     }
   }
 
@@ -168,8 +227,6 @@ private final class AgentActivityController {
       return
     }
     guard snapshot.accountId == account else { return }
-    // Activity.activities no longer contains a dismissed activity. Retain its
-    // handle so a store update cannot immediately recreate what the user hid.
     if let observed, observed.activityState == .dismissed, !endedByApp.contains(observed.id) {
       dismissedAccount = observed.attributes.accountId
       self.observed = nil
@@ -198,7 +255,6 @@ private final class AgentActivityController {
       await current.update(content)
     } else if UIApplication.shared.applicationState == .active,
               ActivityAuthorizationInfo().areActivitiesEnabled {
-      // ActivityKit owns authorization; disabled/unsupported activities never block a task.
       observed = try? Activity.request(attributes: CindyAgentActivityAttributes(accountId: snapshot.accountId),
                                        content: content, pushType: .token)
       if let observed { observe(observed) }
@@ -209,9 +265,12 @@ private final class AgentActivityController {
 public final class CindyAgentActivityModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyAgentActivity")
-    Events("pushRegistrationChanged")
-    OnCreate {
+    Events("pushRegistrationChanged", "foregroundActivityConflict")
+    OnCreate { [weak self] in
       Task { @MainActor [weak self] in
+        AgentActivityController.shared.foregroundConflict = { [weak self] in
+          self?.sendEvent("foregroundActivityConflict", [:])
+        }
         AgentActivityController.shared.registrationChanged = { [weak self] in
           self?.sendEvent("pushRegistrationChanged", [:])
         }
@@ -225,6 +284,9 @@ public final class CindyAgentActivityModule: Module {
     }
     Function("setState") { (json: String?) in
       DispatchQueue.main.async { AgentActivityController.shared.enqueue(json) }
+    }
+    Function("updateForeground") { (scope: String, json: String?, observedAtMs: Double) in
+      DispatchQueue.main.async { AgentActivityController.shared.updateForeground(scope, json, observedAtMs) }
     }
     Function("markStale") {
       DispatchQueue.main.async { AgentActivityController.shared.markStale() }

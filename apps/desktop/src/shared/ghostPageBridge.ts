@@ -1,8 +1,8 @@
 import type { PluginModelPickerOptions, PluginModelPickerResult } from './pluginModelPicker';
+import type { GhostHostCapabilitiesResult, GhostPipeSessionStateRequest, GhostPipeSessionStateResult } from './ghost';
 import { PLUGIN_UI_STATE_BATCH_LIMIT, type PluginUiControlState, type PluginUiInterest, type PluginUiTarget } from './pluginUi';
 type HostMessageListener = (payload: unknown) => void;
-/** Transport only. The execution-side dispatcher checks every request. */
-export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any> }) {
+export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }) {
   const listeners = new Set<HostMessageListener>();
   let consumerRevision = 0;
   const uiConsumers = new Map<string, Set<string>>();
@@ -54,7 +54,40 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     } catch (error) { active.forEach(update => update.reject(error)); }
     finally { uiSending = false; if (uiUpdates.size) scheduleUiUpdates(); }
   }
+  type DownloadConfirmation = { ok: false; message: string; cancelled?: true }
+    | { ok: true; start: () => Promise<unknown> };
+  const confirmDownload = async (req: Record<string, unknown>): Promise<DownloadConfirmation> => {
+    try {
+      const { id, url, sha256, bytes, body, confirmText } = req;
+      const artifact = { id, url, sha256, bytes };
+      const reply = await ports.send({ ...artifact, body, confirmText, type: 'download-request', kind: 'confirm' });
+      if (reply?.ok !== true || typeof reply.grant !== 'string') {
+        return { ok: false, ...(reply?.cancelled === true ? { cancelled: true } : {}),
+          message: typeof reply?.message === 'string' ? reply.message : 'Download confirmation unavailable' };
+      }
+      const grant: string = reply.grant;
+      let used = false;
+      return {
+        ok: true,
+        start: async () => {
+          if (used) return { ok: false, message: 'Download confirmation has already been used' };
+          used = true;
+          try {
+            return await ports.send({ ...artifact, type: 'download-request', kind: 'confirmed-start', grant });
+          } catch {
+            return { ok: false, message: 'Download confirmation is no longer available' };
+          }
+        },
+      };
+    } catch {
+      return { ok: false, message: 'Download confirmation unavailable' };
+    }
+  };
   const api = {
+  checks: {
+    list: (): Promise<unknown> => ports.send({ type: 'change-checks-request', action: 'list' }),
+    probe: (checks: unknown[]): Promise<unknown> => ports.send({ type: 'change-checks-request', action: 'probe', checks }),
+  },
   ping: async (): Promise<{ ok: true; id: string }> => {
     const revision = consumerRevision;
     const result = await ports.ping();
@@ -81,10 +114,20 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     listeners.add(cb);
     return () => listeners.delete(cb);
   },
-  send: (payload: unknown): Promise<unknown> => ports.send(payload),
+  send: (payload: unknown): Promise<unknown> => {
+    const request = payload as { type?: unknown; kind?: unknown } | null;
+    if (request?.type === 'download-request' && (request.kind === 'confirm' || request.kind === 'confirmed-start'))
+      return Promise.resolve({ ok: false, message: 'Use cindy.downloads.confirm' });
+    return ports.send(payload);
+  },
   host: {
-    call: (server: string, tool: string, args: Record<string, unknown> = {}): Promise<unknown> =>
-      ports.send({ type: 'host-tool-request', server, tool, args }),
+    capabilities: (): Promise<GhostHostCapabilitiesResult> =>
+      ports.send({ type: 'host-request', kind: 'capabilities' }),
+    call: (server: string, tool: string, args: Record<string, unknown> = {}, options?: { callId?: string }): Promise<unknown> =>
+      ports.send({
+        type: 'host-tool-request', server, tool, args,
+        ...(typeof options?.callId === 'string' && options.callId.length > 0 ? { callId: options.callId } : {}),
+      }),
   },
   recommendations: (items: unknown[]): Promise<unknown> =>
     ports.send({ type: 'recommendations-update', items }),
@@ -96,6 +139,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'network-request', op }),
   ])),
   downloads: {
+    ...(ports.supportsDownloadConfirm ? { confirm: confirmDownload } : {}),
     start: (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'download-request', kind: 'start' }),
     cancel: (req: Record<string, unknown>): Promise<unknown> => ports.send({ ...req, type: 'download-request', kind: 'cancel' }),
   },
@@ -103,7 +147,6 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     ports.send({ ...req, type: 'fs-request' }),
   deviceSync: (req: Record<string, unknown>): Promise<unknown> =>
     ports.send({ ...req, type: 'device-sync-request' }),
-  // A live screen plugin's view of its own screens on the account's other computers.
   liveScreenView: (req: Record<string, unknown>): Promise<unknown> =>
     ports.send({ ...req, type: 'live-screen-view-request' }),
   library: (req: Record<string, unknown>): Promise<unknown> =>
@@ -115,7 +158,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
       throw Object.assign(new Error(result?.error?.message ?? 'Target request failed'), { code: result?.error?.code ?? 'HOST_NOT_READY' });
     },
   ])),
-  observe: Object.fromEntries([['projectTasks', 'project-tasks'], ['openTask', 'open-task']].map(([name, kind]) => [name,
+  observe: Object.fromEntries([['projectTasks', 'project-tasks'], ['openTask', 'open-task'], ['openSession', 'open-session'], ['sessionStatus', 'session-status']].map(([name, kind]) => [name,
     async (req: Record<string, unknown> = {}): Promise<unknown> => {
       const result = await ports.send({ ...req, type: 'observe-request', kind });
       if (result?.ok === true) return result.data;
@@ -130,7 +173,7 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     },
   ])),
   tasks: Object.fromEntries(
-    ['capabilities', 'models', 'imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject', 'setModel', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'create', 'list', 'get', 'send', 'getRun', 'listRuns', 'cancel', 'readMessages', 'setHidden', 'archive'].map(kind => [
+    ['capabilities', 'models', 'imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject', 'setModel', 'requestWriteAccess', 'startTeam', 'getTeam', 'setTeamPlan', 'releaseWorker', 'create', 'createPage', 'updatePage', 'list', 'get', 'send', 'getRun', 'listRuns', 'cancel', 'readMessages', 'setHidden', 'open', 'archive'].map(kind => [
       kind, async (req: Record<string, unknown> = {}): Promise<unknown> => {
         const result = await ports.send({ ...req, type: 'tasks-request', kind });
         if (result?.ok === true) return result.data;
@@ -141,9 +184,6 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   agent: {
     run: (req: Record<string, unknown>): Promise<unknown> =>
       ports.send({ ...req, type: 'agent-request' }),
-    // 派活取件(agent.errand 加档)的便捷口:errand = 提交(kind:'run'),
-    // queryErrand = 取件(kind:'query')。都是 send({type:'agent-errand-request'})
-    // 的语法糖,资格审与频控在主机 errandSlot。
     errand: (req: Record<string, unknown>): Promise<unknown> =>
       ports.send({ ...req, type: 'agent-errand-request', kind: 'run' }),
     queryErrand: (req: Record<string, unknown>): Promise<unknown> =>
@@ -152,11 +192,6 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
         type: 'agent-errand-request',
         kind: 'query',
       }),
-    // 请用户新建一条自动化(agent.schedule 加档):只能**打开预填好的创建面板**,
-    // 建不建由用户在面板上选好模型后亲手保存。{ ok:true } 只表示"请求已被接受并投递",
-    // 既不保证面板真开了(用户正编辑另一个表单时本次草稿会被丢弃),也不表示任务已创建
-    // ——本版没有回执通道,绑定与查改由后续版本提供(语义见 GhostPipeScheduleDraftResult)。
-    // 资格审 / 净化 / 频率钳制 / 限速都在主机 scheduleSlot。
     requestSchedule: (req: Record<string, unknown>): Promise<unknown> =>
       ports.send({ ...req, type: 'schedule-request' }),
   },
@@ -174,13 +209,16 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     ports.send({ ...req, type: 'model-picker-request' }),
   preview: (req: Record<string, unknown>): Promise<unknown> =>
     ports.send({ ...req, type: 'preview-request' }),
-  // 在任务右侧栏打开 / 聚焦本插件的任务页(taskView);缺省落台前任务,回执带回落点任务。
   taskView: (req: Record<string, unknown> = {}): Promise<unknown> =>
     ports.send({ ...req, type: 'task-view-request' }),
+  sessionStates: (req: Omit<GhostPipeSessionStateRequest, 'type'>): Promise<GhostPipeSessionStateResult> =>
+    ports.send({ ...req, type: 'session-state-request' } satisfies GhostPipeSessionStateRequest),
   workspace: (req: Record<string, unknown>): Promise<unknown> =>
     ports.send({ ...req, type: 'workspace-request' }),
   confirm: (req: Record<string, unknown>): Promise<unknown> =>
     ports.send({ ...req, type: 'confirm-request' }),
+  form: (req: Record<string, unknown>): Promise<unknown> =>
+    ports.send({ ...req, type: 'form-request' }),
 };
   return { api, deliver(payload: unknown) {
     if (payload && typeof payload === 'object' && 'type' in payload && payload.type === 'ui-consumers' && 'consumers' in payload && Array.isArray(payload.consumers))

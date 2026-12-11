@@ -27,7 +27,6 @@ export default {
     } else {
       assert.equal(strokes > 0 && strokes <= 28, true, `strokes: ${strokes}`);
       await share.waitFor();
-      // The pointer picks a moment: a mark on the chart, and that moment's speed above it.
       const box = await chart.boundingBox();
       await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
       const pick = chart.getByTestId('trace-pick');
@@ -42,7 +41,6 @@ export default {
       assert.equal(stroke, 'none', 'The speed dot has no outline');
       assert.match(await page.getByTestId('trace-readout').innerText(), /\d/);
       await ui.capture('picked-moment');
-      // Regression #11543: at both ends the portal readout must stay inside the viewport.
       for (const ratio of [0.01, 0.99]) {
         await page.mouse.move(box.x + box.width * ratio, box.y + box.height * 0.5);
         await page.waitForFunction(() => {

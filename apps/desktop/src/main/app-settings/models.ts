@@ -7,15 +7,25 @@ import { parseMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import { getMediaGuide, fetchMediaInvocationGuide, localMediaGuides, resetExecutableMediaModelCache, supportsMediaCapability } from '../model-access/mediaModels.js';
 import { providerMediaGuideScope, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
 import { mediaGuideModel } from '../cindy-brain/customMediaConnection.js';
+import { manageCustomRoutes, type CustomRouteSources } from './customRoutes.js';
+import { fullModelCatalog, projectModelCatalog } from './modelCatalogProjection.js';
 
 type Actions = ReturnType<typeof registerProviderHandlers>;
 let actions: Actions | undefined;
+type CatalogProviders = Awaited<ReturnType<Actions['list']>>['providers'];
+function visibilityKey(target: { agent: string; providerId: string; modelId: string }): string {
+  return `${target.agent}:${target.providerId}:${target.modelId}`;
+}
+
+function visibilityKeyIsUnambiguous(target: { providerId: string; modelId: string }): boolean {
+  return !target.providerId.includes(':') && !target.modelId.includes(':');
+}
+
 export function configureModelSettingsActions(value: Actions): void { actions = value; }
 
-/** These are shared domain operations. IPC still performs its sender checks separately. */
 export async function manageAppModels(input: AppModelsRequest, assertCurrent: () => Promise<void>,
-  requestSecret: RequestProviderSecret = async () => { throw new Error('SECRET_INPUT_UNAVAILABLE'); }, signal?: AbortSignal) {
-  // One budget for every input card and queued mutation, below Codex's 10-minute tool limit.
+  requestSecret: RequestProviderSecret = async () => { throw new Error('SECRET_INPUT_UNAVAILABLE'); }, signal?: AbortSignal,
+  routeSources?: CustomRouteSources) {
   const deadline = Date.now() + 9 * 60_000;
   const assertWaiting = () => {
     signal?.throwIfAborted();
@@ -36,6 +46,23 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
   };
   if (input.operation === 'connection') return { scope: 'local', ...await manageProviderConnection(input.change, api.connections, guard,
     (name, endpoints) => requestSecret(name, endpoints, { signal, deadline })) };
+  if (input.operation === 'customRoutes') {
+    try {
+      await routeSources?.refresh?.();
+    } catch {
+      if (input.change.action !== 'list' && input.change.action !== 'get') {
+        await guard();
+        return { ok: false, errorCode: 'ROUTE_CATALOG_UNAVAILABLE', message: '未能刷新路由目录，未保存任何改动。' };
+      }
+    }
+    const catalog = await api.list(false);
+    await guard();
+    return manageCustomRoutes(input.change, {
+      providers: catalog.providers,
+      pluginEngines: routeSources?.pluginEngines ? routeSources.pluginEngines() : null,
+      broadcastChanged: () => api.broadcastChanged?.(),
+    });
+  }
   if (input.operation === 'mediaGuide') {
     const { change } = input;
     if (input.target.providerId === 'xd') {
@@ -107,11 +134,23 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
       case 'visible': {
         const catalog = await api.list(false);
         await guard();
-        const model = catalog.providers.find(provider => provider.id === target.providerId)?.models[target.agent]?.find(model => model.id === target.modelId);
-        if (!model) throw new Error('MODEL_NOT_IN_CATALOG');
+        const provider = catalog.providers.find(entry => entry.id === target.providerId);
+        const model = provider?.models[target.agent]?.find(model => model.id === target.modelId);
+        const mediaEntry = !model && [...(provider?.imageModels ?? []), ...(provider?.videoModels ?? []),
+          ...(provider?.audioModels ?? []), ...(provider?.evaluationModels ?? []),
+          ...(provider?.embeddingModels ?? [])].some(entry => entry.id === target.modelId);
+        if (!model && (change.value !== null || mediaEntry)) throw new Error('MODEL_NOT_IN_CATALOG');
+        if (!model && catalog.modelVisibilityOverrides[visibilityKey(target)] === undefined) {
+          throw new Error('MODEL_NOT_IN_CATALOG');
+        }
+        if (!model && !visibilityKeyIsUnambiguous(target)) {
+          throw new Error('MODEL_NOT_IN_CATALOG');
+        }
         await guard();
-        const receipt = await manageAppPreferences('model-visibility', undefined, { target, visible: change.value, defaultEnabled: model.defaultEnabled });
-        if (!receipt.modelVisibility || (change.value !== null && receipt.modelVisibility.visible !== change.value)) throw new Error('MODEL_VISIBILITY_NOT_CONFIRMED');
+        const receipt = await manageAppPreferences('model-visibility', undefined, { target, visible: change.value, defaultEnabled: model?.defaultEnabled });
+        if (!receipt.modelVisibility || (change.value === null
+          ? receipt.modelVisibility.customized !== false
+          : receipt.modelVisibility.visible !== change.value)) throw new Error('MODEL_VISIBILITY_NOT_CONFIRMED');
         result = receipt.modelVisibility;
         break;
       }
@@ -135,7 +174,7 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
         await guard();
         return { scope: 'local', providerId: change.providerId, accounts };
       }
-      case 'rename': case 'remove': case 'restore': await api.presentation({ ...owner, ...change }); break;
+      case 'rename': case 'resetName': case 'remove': case 'restore': await api.presentation({ ...owner, ...change }); break;
       case 'order': await api.order({ ...owner, providerIds: change.providerIds }); break;
       case 'visibility': await api.visibility({ providerId: change.providerId, kind: change.modelIds ? 'model' : 'provider',
         disabled: change.disabled, ...(change.modelIds ? { modelIds: change.modelIds } : {}) }); break;
@@ -153,6 +192,6 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
   await guard();
   const providerId = input.operation === 'list' ? input.providerId
     : 'providerId' in input.change ? input.change.providerId : undefined;
-  return { scope: 'local', ...state,
-    providers: providerId ? state.providers.filter(provider => provider.id === providerId) : state.providers };
+  if (input.catalog === 'full') return { scope: 'local', ...fullModelCatalog(state, providerId) };
+  return { scope: 'local', ...projectModelCatalog(state, input.operation === 'list' ? input : { providerId }, api.readContextLimits) };
 }

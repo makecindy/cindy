@@ -1,20 +1,19 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
-import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useClaudeSubscriptionUsage } from '@/hooks/useClaudeSubscriptionUsage';
 import { useXaiSubscriptionUsage } from '@/hooks/useXaiSubscriptionUsage';
 import { useXaiRateLimit } from '@/hooks/useXaiRateLimit';
 import { useAccountUsage } from '@/hooks/useAccountUsage';
+import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { PluginEngineUsageChip } from '@/components/status/PluginEngineUsageChip';
 import { resetPluginEnginesStoreForTests, usePluginEngines } from '@/hooks/usePluginEngines';
 
 afterEach(() => { cleanup(); setDataOwnerGeneration(null); vi.unstubAllGlobals(); });
 
-// Unit, PR #11563: switching between two tasks unmounts the first chip while a remote
-// quota request is in flight. A new mount must reuse that request and the settled snapshot.
 it('shares plugin account usage across task switches without leaking it to a new account', async () => {
   setDataOwnerGeneration('quota-first');
   const snapshot = { updatedAt: 1234, windows: [{ label: 'Shared quota', remainingPercent: 42 }] };
@@ -48,8 +47,68 @@ it('shares plugin account usage across task switches without leaking it to a new
   expect(invoke).toHaveBeenCalledTimes(2);
 });
 
-// Unit, #11563: a catalogue push can arrive while the visible chip awaits its first
-// balance. Switching tasks alone does not exercise this race with model discovery.
+it('reads each remote task account when viewing a host task or borrowing its engine', async () => {
+  setDataOwnerGeneration('remote-task-quota');
+  const invoke = vi.fn(async (_device: string, _channel: string, [, task]: [string, { sessionId: string; hosted?: boolean }?]) => ({
+    updatedAt: 1234, windows: [{ label: 'Quota', remainingPercent: task?.hosted ? 98 : task?.sessionId === 'second' ? 81 : task ? 73 : 66 }],
+  }));
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: { quotaCard: { remainingPercent: '{{percent}}% left' } } } } });
+  const mount = (sessionId: string, hosted = false) => render(<I18nextProvider i18n={i18n}>
+    <PluginEngineUsageChip engineKey="demo:acp" deviceId="desk" sessionId={sessionId} hosted={hosted} running={false} />
+  </I18nextProvider>);
+  const first = mount('first');
+  expect((await first.findByRole('button')).textContent).toContain('73%');
+  first.unmount();
+  const otherTask = mount('second');
+  expect((await otherTask.findByRole('button')).textContent).toContain('81%');
+  otherTask.unmount();
+  const second = mount('second', true);
+  const button = await second.findByRole('button');
+  expect(button.textContent).toContain('98%');
+  fireEvent.click(button);
+  expect((await second.findByRole('dialog')).textContent).toContain('98%');
+  expect(invoke.mock.calls.map(call => call[2])).toEqual([
+    ['demo:acp', { sessionId: 'first' }], ['demo:acp', { sessionId: 'second' }],
+    ['demo:acp', { sessionId: 'second', hosted: true }],
+  ]);
+});
+
+it('uses the bound local engine account when viewing projects hosted for different computers', async () => {
+  setDataOwnerGeneration('local-hosted-quota');
+  const getPluginEngineUsage = vi.fn(async (_key: string, task: { hostedForDeviceId?: string }) => ({
+    updatedAt: 1, windows: [{ label: 'Quota', remainingPercent: task.hostedForDeviceId === 'a' ? 73 : 42 }],
+  }));
+  vi.stubGlobal('electronAPI', { maker: { getPluginEngineUsage } });
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: {} } } });
+  const mount = (device: string) => render(<I18nextProvider i18n={i18n}>
+    <PluginEngineUsageChip engineKey="demo:acp" deviceId={null} sessionId="s1" hosted hostedForDeviceId={device} running={false} />
+  </I18nextProvider>);
+  const first = mount('a');
+  expect((await first.findByRole('button')).textContent).toContain('73%');
+  first.unmount();
+  expect((await mount('c').findByRole('button')).textContent).toContain('42%');
+  expect(getPluginEngineUsage.mock.calls).toEqual([
+    ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'a' }],
+    ['demo:acp', { sessionId: 's1', hosted: true, hostedForDeviceId: 'c' }],
+  ]);
+});
+
+it('reads and caches each remote task quota on its host', async () => {
+  setDataOwnerGeneration('remote-task-quota');
+  const invoke = vi.fn(async (_device, _channel, [, task]) => ({
+    updatedAt: 1, windows: [{ label: 'Quota', remainingPercent: task?.sessionId === 'a' ? 98 : task?.sessionId === 'b' ? 37 : 66 }],
+  }));
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
+  const read = (id?: string) => readPluginEngineUsage(getDataOwnerGeneration(), 'host', 'demo:acp', id ? { sessionId: id } : undefined).result;
+  for (const [id, remainingPercent] of [['a', 98], ['b', 37], [undefined, 66], ['a', 98]] as const) {
+    expect(await read(id)).toMatchObject({ windows: [{ remainingPercent }] });
+  }
+  expect(invoke).toHaveBeenCalledTimes(3);
+});
+
 it('shows the pending balance after models change in the local catalogue', async () => {
   const engine = { key: 'demo:local', providerId: 'acp-plugin:demo:local', name: 'Demo', reportsUsage: true, models: [] as { id: string }[] };
   let push!: (list: typeof engine[]) => void;
@@ -98,9 +157,6 @@ for (const source of sources) {
       } } });
       return { reader, push: (value: unknown) => push?.(value) };
     }
-    // Unit r4389409976: new live-only recovery may queue behind an ordinary
-    // consumer, but clear/unmount must cancel it even while that consumer stays.
-    // The old owner/clear tests had no pending recovery request to cancel.
     it.each(['clear', 'unmount'] as const)('cancels a live recovery reread after %s', async stop => {
       let resolve!: (value: unknown) => void;
       const { reader, push } = setup(vi.fn().mockImplementation(() => new Promise(done => { resolve = done; })));
@@ -117,7 +173,6 @@ for (const source of sources) {
       expect(other.result.current).toBe(stop === 'clear' ? null : previous);
     });
 
-    // Default consumers still supersede old reads; live queuing must stay opt-in.
     it('retains latest-read priority for ordinary simultaneous consumers', async () => {
       const replies: Array<(value: unknown) => void> = [];
       setup(vi.fn().mockImplementation(() => new Promise(resolve => replies.push(resolve))));
@@ -213,9 +268,6 @@ it('xAI instantaneous limits reselect cached pushes without adding a reader', ()
   expect(hook.result.current).toBeNull();
 });
 
-// Unit r4391955043: account warm starts previously had no live observation
-// coverage. Exercise the real hook with another ordinary subscriber retained;
-// only the recovering card owns its queued reread, and identity changes fence it.
 it.each(['close', 'clear', 'owner', 'provider'] as const)('cancels a live Codex account recovery queue on %s', async stop => {
   setDataOwnerGeneration(`account-live-${stop}`);
   const value = (id: string, usedPercent: number) => ({ providerId: id, primary: { usedPercent } });
@@ -236,12 +288,12 @@ it.each(['close', 'clear', 'owner', 'provider'] as const)('cancels a live Codex 
   const live = renderHook(({ enabled, providerId }) => useAccountUsage(undefined, enabled ? 'codex' : undefined,
     'app-server', undefined, providerId, { live: true }), { initialProps: { enabled: true, providerId: id } });
   const second = renderHook(() => useAccountUsage(undefined, 'codex', 'app-server', undefined, id, { live: true }));
-  expect(reader).toHaveBeenCalledTimes(1); // Ordinary + first two live cards share.
+  expect(reader).toHaveBeenCalledTimes(1);
   live.rerender({ enabled: false, providerId: id });
-  live.rerender({ enabled: true, providerId: id }); // One queued recovery behind the first read.
+  live.rerender({ enabled: true, providerId: id });
   expect(reader).toHaveBeenCalledTimes(1);
   if (stop === 'close') {
-    ordinary.unmount(); // The remaining live card still owns the shared result.
+    ordinary.unmount();
     live.unmount();
   }
   else if (stop === 'clear') act(() => pushes.get(id)?.forEach(push => push(null)));
@@ -261,7 +313,6 @@ it.each(['close', 'clear', 'owner', 'provider'] as const)('cancels a live Codex 
   if (stop === 'owner' || stop === 'provider') expect(live.result.current?.primary?.usedPercent).toBe(96);
 });
 
-// The optional live path must not change a normal chip's cancelled warm start.
 it('keeps ordinary Codex warm-start cancellation when no live card shared it', async () => {
   setDataOwnerGeneration('ordinary-account-cancel');
   let finish!: (payload: unknown) => void;

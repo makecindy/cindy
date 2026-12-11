@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 
-/** The same draft editor is used by project creation and project settings. */
 export function ProjectDirectoriesEditor({
   mainDirectory,
   automatic = false,
@@ -73,7 +72,7 @@ export function ProjectDirectoriesEditor({
                   disabled={disabled}
                   onClick={onChooseMainDirectory}
                 >
-                  {label('changeMainDirectory')}
+                  {label(automatic ? 'chooseExistingFolder' : 'changeMainDirectory')}
                 </Button>
               )}
               {!automatic && (

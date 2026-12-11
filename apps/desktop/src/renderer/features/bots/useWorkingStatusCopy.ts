@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import type { SupportedLocale } from '../../../shared/locale';
 import { hasPublicWorkingSubject, type PlainAgentPhase } from '../../../shared/workingStatus';
 
-/** Optional enhancement: default copy never waits for IPC or the model. */
 export function useWorkingStatusCopy(
   sessionId: string | undefined,
   startedAt: number | null,
@@ -30,7 +29,7 @@ export function useWorkingStatusCopy(
     if (!request) return;
     void request({ sessionId, phase, locale: language as SupportedLocale }).then(({ text }) => {
       if (current) setResult({ key, text });
-    }).catch(() => { /* keep the immediate default */ });
+    }).catch(() => { });
     return () => { current = false; };
   }, [key, active, sessionId, phase, language]);
   return active && result?.key === key ? result.text : null;

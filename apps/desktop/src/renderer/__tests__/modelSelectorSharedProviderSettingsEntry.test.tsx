@@ -1,14 +1,9 @@
 // @vitest-environment jsdom
-/**
- * 模型面板底部「配置模型」：本机目录与分享来的供应商显示，点分享来的供应商时带上分享 id，
- * 设置页直接选中那一条(provider-sharing.md §5.2)。自己其他电脑与被控电脑上的目录要到那台电脑上改，不显示。
- */
 import type { ModelSelectorContentBaseProps } from '../components/new-chat/ModelSelector';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The shared-quota rail observes auth; this component fixture has no auth host.
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -23,8 +18,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
 
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
 
-vi.mock('@/hooks/useAgentCapabilities', () => ({
-  evictDeviceCapabilities: vi.fn(),
+vi.mock('@/hooks/useAgentCapabilities', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useAgentCapabilities')>()),
   prefetchDeviceCapabilities: vi.fn(async () => {}),
   useAgentCapabilities: () => ({
     capabilities: { hasFastMode: false, effortLevels: [], availableModels: [] },
@@ -69,28 +64,44 @@ const catalogs = vi.hoisted(() => {
   };
 });
 
+function modelSource(key?: string): string | undefined {
+  return key ? parseModelCatalogKey(key)?.agentDeviceId ?? key : undefined;
+}
+
+const shareState = vi.hoisted(() => ({ received: [] as Array<Record<string, unknown>> }));
+vi.mock('@/features/provider-share/providerShareStore', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/provider-share/providerShareStore')>()),
+  ensureProviderShareReceivedStarted: vi.fn(),
+  useProviderShareReceived: () => ({ received: shareState.received, loaded: true }),
+}));
+
 vi.mock('@/hooks/useProviders', () => ({
   useProviders: () => ({ providers: catalogs.local, providerOrder: [] }),
 }));
-vi.mock('@/hooks/useDeviceProviders', () => ({
-  evictDeviceProviders: vi.fn(),
+vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useDeviceProviders')>()),
   prefetchDeviceProviders: vi.fn(async () => {}),
-  useDeviceProviders: (deviceId?: string) => ({
-    providers: deviceId === 'share:abc' && (catalogs.shareError || catalogs.shareLoading) ? [] : deviceId ? (catalogs.byDevice[deviceId] ?? []) : [],
-    loading: deviceId === 'share:abc' && catalogs.shareLoading,
-    error: deviceId === 'share:abc' ? catalogs.shareError : null,
-    unsupported: false,
-  }),
+  useDeviceProviders: (key?: string) => {
+    const deviceId = modelSource(key);
+    return {
+      providers: deviceId === 'share:abc' && (catalogs.shareError || catalogs.shareLoading) ? [] : deviceId ? (catalogs.byDevice[deviceId] ?? []) : [],
+      loading: deviceId === 'share:abc' && catalogs.shareLoading,
+      error: deviceId === 'share:abc' ? catalogs.shareError : null,
+      unsupported: false,
+    };
+  },
 }));
 vi.mock('@/hooks/useDevicesProviders', () => ({
   useDevicesProviders: (deviceIds: readonly string[]) =>
     new Map(
-      deviceIds.map((deviceId) => [
-        deviceId,
-        { providers: deviceId === 'share:abc' && (catalogs.shareError || catalogs.shareLoading) ? [] : catalogs.byDevice[deviceId] ?? [],
+      deviceIds.map((key) => {
+        const deviceId = modelSource(key)!;
+        return [key, {
+          providers: deviceId === 'share:abc' && (catalogs.shareError || catalogs.shareLoading) ? [] : catalogs.byDevice[deviceId] ?? [],
           loading: deviceId === 'share:abc' && catalogs.shareLoading,
-          error: deviceId === 'share:abc' ? catalogs.shareError : null },
-      ]),
+          error: deviceId === 'share:abc' ? catalogs.shareError : null,
+        }];
+      }),
     ),
 }));
 vi.mock('@/state/modelVisibilityPrefs', () => ({
@@ -109,6 +120,7 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 }));
 
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
+import { CONTROLLED_MODEL_CATALOG_CHANNEL, CONTROLLED_MODEL_CATALOG_RETRY_SHARE, modelCatalogKey, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 import { prefetchDeviceProviders } from '@/hooks/useDeviceProviders';
 import { __resetForTest as resetEnginePrefs } from '@/state/modelEnginePrefs';
 import { __resetForTest as resetFavorites } from '@/state/modelFavorites';
@@ -126,7 +138,7 @@ function renderPanel(
 ) {
   const onNavigateToProviders = vi.fn();
   const onUnifiedSelect = vi.fn(async () => true);
-  const panel = () => React.createElement(ModelSelectorContent, {
+  const panel = () => React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'a-model',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -152,6 +164,8 @@ async function browse(name: string) {
 beforeEach(() => {
   catalogs.shareError = null;
   catalogs.shareLoading = false;
+  catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: true, hidden: false }];
+  shareState.received = [];
   vi.clearAllMocks();
   resetEnginePrefs();
   resetFavorites();
@@ -159,18 +173,31 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe('模型面板底部「配置模型」', () => {
-  // Unit / #10826: a known share with no cached catalog must expose retry and
-  // recover selection. Existing fixtures only exercised already-loaded shares.
-  it('keeps a first-load failed share browsable and selects its model after retry', async () => {
+  it.each([undefined, 'device-b'])('keeps a first-load failed share browsable and retries on its catalog host (%s)', async (catalogHostDeviceId) => {
     catalogs.shareError = 'share catalog unavailable';
-    const panel = renderPanel();
+    const membership = Promise.withResolvers<{ ok: true }>();
+    const command = vi.fn(() => membership.promise);
+    const invoke = vi.fn(() => membership.promise);
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, providerShare: { command }, deviceLink: { invoke } });
+    const panel = renderPanel({ catalogHostDeviceId });
     await browse(share.name);
     expect(screen.getByRole('alert').textContent).toContain('newChat.modelSelector.remoteLoadFailed');
     await browse('newChat.modelSelector.retryRemoteModels');
-    expect(prefetchDeviceProviders).toHaveBeenCalledWith('share:abc');
+    if (catalogHostDeviceId) {
+      expect(invoke).toHaveBeenCalledExactlyOnceWith(catalogHostDeviceId, CONTROLLED_MODEL_CATALOG_CHANNEL, [{
+        op: CONTROLLED_MODEL_CATALOG_RETRY_SHARE, agentDeviceId: share.deviceId,
+      }]);
+      expect(command).not.toHaveBeenCalled();
+    } else {
+      expect(command).toHaveBeenCalledExactlyOnceWith({ action: 'retry-model-catalog', agentDeviceId: share.deviceId });
+    }
+    expect(prefetchDeviceProviders).not.toHaveBeenCalled();
+    await act(async () => { membership.resolve({ ok: true }); });
+    expect(prefetchDeviceProviders).toHaveBeenCalledWith(modelCatalogKey(share.deviceId, catalogHostDeviceId));
     catalogs.shareError = null;
     catalogs.shareLoading = true;
     panel.refresh();
@@ -183,6 +210,26 @@ describe('模型面板底部「配置模型」', () => {
       providerId: 's-shared', modelId: 's-model', agentDevice: share,
     }));
   });
+  it('keeps a share whose owner computer is offline in the rail and explains it instead of an empty list', async () => {
+    catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: false }];
+    shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',
+      hostDeviceId: 'host', deviceName: 'Cindy', owner: { displayName: 'Magi', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: false, hostCapable: false }];
+    renderPanel();
+    await browse(SHARE_CELL);
+    expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('providerShare.received.offlineNote'))).toBe(true);
+    expect(screen.queryByText('newChat.modelSelector.search.noResults')).toBeNull();
+  });
+
+  it('does not bring a hidden share back into the rail while its owner computer is offline', () => {
+    catalogs.byDevice['share:abc'] = [{ ...(catalogs.byDevice['share:abc'][0] as object), connected: false, hidden: true }];
+    shareState.received = [{ shareId: 'abc', memberId: 'm', providerId: 's-shared', providerLabel: 'S Shared',
+      hostDeviceId: 'host', deviceName: 'Cindy', owner: { displayName: 'Magi', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: false, hostCapable: false }];
+    renderPanel();
+    expect(screen.queryByRole('button', { name: SHARE_CELL })).toBeNull();
+  });
+
   it('本机目录照旧显示，打开供应商页不带目标', () => {
     const { onNavigateToProviders } = renderPanel();
     fireEvent.click(screen.getByRole('button', { name: ENTRY }));

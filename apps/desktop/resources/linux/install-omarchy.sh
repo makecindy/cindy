@@ -44,9 +44,9 @@ cindy_bootstrap() (
     aarch64) arch=arm64 ;;
     *) fail 'No official Linux package is available for this architecture.' ;;
   esac
-  packages='curl jq libarchive coreutils util-linux findutils procps-ng desktop-file-utils xdg-utils gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa libsecret'
+  packages='curl jq libarchive coreutils util-linux findutils procps-ng desktop-file-utils xdg-utils shared-mime-info gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa libsecret'
   missing=()
-  for tool in curl jq bsdtar sha256sum stat dd mktemp realpath flock find readlink mv ln sort date id pgrep pacman desktop-file-validate update-desktop-database xdg-mime; do
+  for tool in curl jq bsdtar sha256sum stat dd mktemp realpath flock find readlink mv ln sort date id pgrep pacman desktop-file-validate update-desktop-database update-mime-database xdg-mime; do
     command -v "$tool" >/dev/null || missing+=("$tool")
   done
   if (( ${#missing[@]} )); then

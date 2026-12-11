@@ -17,7 +17,6 @@ import { parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 const PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const managed = `cindy-media://blobs/${'a'.repeat(64)}.png`;
-// Logical remote paths and xdt-file URLs are platform-independent protocol values.
 const localFile = 'xdt-file://local/?path=%2Ffixture%2Fpreview.png';
 const nativeCopy = vi.fn();
 const originalDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
@@ -60,8 +59,6 @@ beforeEach(() => {
   });
   vi.spyOn(toast, 'success').mockImplementation(() => 'ok');
   vi.spyOn(toast, 'error').mockImplementation(() => 'error');
-  // JSDOM lacks image/canvas decoding. Keep production source loading, menu,
-  // encoding orchestration and clipboard bridge; isolate only the bitmap platform.
   Object.defineProperty(HTMLImageElement.prototype, 'decode', {
     configurable: true,
     value: vi.fn().mockResolvedValue(undefined),
@@ -126,8 +123,6 @@ describe('shared production image interactions', () => {
       expect(toast.success).toHaveBeenCalledWith(label('chat.media.imageCopied'));
       await downloadFromMenu(img);
       expect(save).toHaveBeenCalledWith({ url: img.getAttribute('src') });
-      // Both task and companion message toolbars expose Copy directly. It copies
-      // Markdown text, never the image or its path; the image menu stays separate.
       fireEvent.click(screen.getByRole('button', { name: label('chat.messageActionBar.copy') }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith('![preview](/fixture/preview.png)'));
       expect(nativeCopy).not.toHaveBeenCalled();
@@ -263,6 +258,32 @@ describe('shared production image interactions', () => {
       expect(toast.success).not.toHaveBeenCalled();
     },
   );
+  it.each([true, false])(
+    'offers system open after a Markdown image error only for confirmed local sessions (%s)',
+    (localConfirmed) => {
+      render(
+        <Tooltip.Provider>
+          <ChatSessionFileProvider
+            value={{ sessionId: 's1', workingDir: '/fixture', origin: { kind: 'local' }, localConfirmed }}
+          >
+            <MarkdownRenderer workingDir="/fixture" currentSessionId="s1" content={`![preview](${localFile})`} />
+          </ChatSessionFileProvider>
+        </Tooltip.Provider>,
+      );
+      fireEvent.error(screen.getByAltText('preview'));
+      expect(screen.getByText(label('chat.imageMissing.unavailable'))).toBeTruthy();
+      const action = screen.queryByRole('button', { name: `${label('chat.media.openWithApp')}: preview` });
+      if (localConfirmed) {
+        expect(action).not.toBeNull();
+        fireEvent.click(action!);
+        expect(open).toHaveBeenCalledExactlyOnceWith({ url: localFile });
+      } else {
+        expect(action).toBeNull();
+        expect(open).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('keeps remote Markdown ownership in the inline menu', async () => {
     render(
       <ChatSessionFileProvider

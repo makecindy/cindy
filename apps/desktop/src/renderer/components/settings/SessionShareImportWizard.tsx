@@ -1,17 +1,4 @@
 import { Button } from '@/components/ui/button';
-/**
- * SessionShareImportWizard — .cshare(含旧 .xdtshare)会话导入向导。
- *
- * 三段式驱动 main 的 draft 流程(业务全在 main 的 session-share/sessionShareImport.ts):
- *   inspect(选文件或拖入路径)→ [unlock 密码] → 预览 + [project 会话选 workdir]
- *   → commit → 结果页(按实际保真度诚实分级 + 「打开会话」)。
- * commit 撞上 SHARE_CONFLICT(同 resume id 的存活会话已存在)时转 conflict 确认步:
- * 用户确认「覆盖导入」则带 overwrite 重新 commit(main 软删旧会话后替换导入),
- * 取消回 preview。
- * workdir 步为最简方案(用户拍板):只展示原目录提示,用户自选,唯一硬校验在
- * main(目录存在可读);不做 git 指纹/一致性比对。
- * 视觉复用 ConfirmDialog 的 --confirm-* token 组。
- */
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Eye, EyeOff, FolderOpen, ShieldAlert } from 'lucide-react';
@@ -27,6 +14,7 @@ import { emitRefresh } from '@/lib/sessionsBus';
 import { extractIpcError } from '@/utils/ipcError';
 import { getDraft, getFastModeForModel } from '@/state/newMakerDraft';
 import appI18n from 'i18next';
+import { Checkbox } from '@/components/ui/checkbox';
 
 const log = createLogger('SessionShareImportWizard');
 
@@ -34,7 +22,6 @@ type WizardStep = 'picking' | 'password' | 'preview' | 'conflict' | 'committing'
 
 export interface SessionShareImportWizardProps {
   open: boolean;
-  /** 拖入窗口时的文件路径;缺省则 inspect 弹系统打开对话框。 */
   initialFilePath?: string | null;
   onOpenChange: (open: boolean) => void;
 }
@@ -54,9 +41,6 @@ export function SessionShareImportWizard({
   const [passwordError, setPasswordError] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const [workingDir, setWorkingDir] = useState('');
-  // 在 worktree 中创建(仅 project 会话):默认不勾;勾选后 main 在 commit 编排里
-  // 以所选目录的仓库根建 worktree,导入会话 workingDir 指向 worktree——与 New Maker
-  // 草稿开 worktree 创建同语义。
   const [useWorktree, setUseWorktree] = useState(false);
   const [result, setResult] = useState<{
     sessionId: string;
@@ -115,7 +99,6 @@ export function SessionShareImportWizard({
     [t],
   );
 
-  // 打开即发起 inspect(拖入路径直接传;按钮路径由 main 弹文件对话框)。
   useEffect(() => {
     if (!open || startedRef.current) return;
     startedRef.current = true;
@@ -189,24 +172,26 @@ export function SessionShareImportWizard({
       if (!draftId) return;
       setStep('committing');
       try {
-        // 导入语义 = 用本地草稿默认值新建会话(只有 agent 跟随分享包):把 New Maker
-        // 草稿里该 vendor 的偏好随 commit 传给 main,替代分享包 snapshot 的会话配置
-        // (导出方的模型/供应商在导入端不一定存在)。
+        const isAcp = preview?.agentKind === 'acp';
         const vendor = preview?.agentKind === 'codex' || preview?.agentKind === 'pi'
           ? preview.agentKind
           : 'cc';
-        const prefs = getDraft().lastByVendor[vendor];
+        const prefs = isAcp ? null : getDraft().lastByVendor[vendor];
         const res = await window.electronAPI.localDb.sessionShare.commit({
           draftId,
           ...(preview?.workspaceKind === 'project' ? { workingDir } : {}),
-          draftPrefs: {
-            model: prefs.model,
-            effort: prefs.effort,
-            permissionMode: prefs.permissionMode,
-            planMode: prefs.planMode,
-            fastMode: getFastModeForModel(prefs.model),
-            providerId: prefs.providerId ?? null,
-          },
+          ...(prefs
+            ? {
+                draftPrefs: {
+                  model: prefs.model,
+                  effort: prefs.effort,
+                  permissionMode: prefs.permissionMode,
+                  planMode: prefs.planMode,
+                  fastMode: getFastModeForModel(prefs.model),
+                  providerId: prefs.providerId ?? null,
+                },
+              }
+            : {}),
           ...(preview?.workspaceKind === 'project' && useWorktree ? { useWorktree: true } : {}),
           ...(overwrite ? { overwrite: true } : {}),
         });
@@ -216,7 +201,6 @@ export function SessionShareImportWizard({
       } catch (err) {
         const ipcError = extractIpcError(err);
         if (ipcError?.code === 'SHARE_CONFLICT' && !overwrite) {
-          // 同 resume id 的存活会话已存在:转冲突确认步,由用户决定覆盖或放弃。
           setStep('conflict');
           return;
         }
@@ -237,7 +221,6 @@ export function SessionShareImportWizard({
   const canCommit = step === 'preview' && (!needWorkdir || workingDir.trim().length > 0);
   const busy = step === 'committing' || unlocking;
 
-  // picking 阶段(main 正在弹文件对话框)不渲染弹窗本体,避免双层遮罩。
   if (!open || step === 'picking') return null;
 
   return (
@@ -275,6 +258,7 @@ export function SessionShareImportWizard({
               </AlertDialog.Description>
               <div className="relative">
                 <input
+                  data-settings-search-action="Enters the password that unlocks an imported task package"
                   type={showPass ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => {
@@ -287,7 +271,7 @@ export function SessionShareImportWizard({
                   placeholder={t('sessionShare.import.passwordPlaceholder')}
                   autoFocus
                   disabled={unlocking}
-                  className="h-8 w-full rounded-md border bg-transparent px-2 pr-8 text-sm outline-none"
+                  className="h-8 w-full rounded-full border bg-transparent px-2 pr-8 text-sm outline-none"
                   style={{
                     borderColor: passwordError ? 'var(--error-border)' : 'var(--border-default)',
                     color: 'var(--confirm-title)',
@@ -323,7 +307,9 @@ export function SessionShareImportWizard({
                       ? 'Claude Code'
                       : preview.agentKind === 'pi'
                         ? 'Pi'
-                        : 'Codex',
+                        : preview.agentKind === 'acp'
+                          ? t('newChat.pluginEngines.genericName')
+                          : 'Codex',
                     count: preview.messageCount,
                     exportedAt: new Date(preview.exportedAt).toLocaleString(appI18n.language),
                   })}
@@ -338,9 +324,7 @@ export function SessionShareImportWizard({
                 </p>
               </div>
 
-              {/* 风险提示:分享包来自他人,历史内容可能影响 AI 后续行为,续聊时
-                  agent 具备本机文件读写与命令执行能力——确认导入前必须让用户知情。 */}
-              <div className="flex items-start gap-2 rounded-md bg-[var(--warning-bg-soft)] px-3 py-2">
+              <div className="flex items-start gap-2 rounded-lg bg-[var(--warning-bg-soft)] px-3 py-2">
                 <ShieldAlert
                   size={14}
                   className="mt-0.5 shrink-0 text-[var(--confirm-desc)]"
@@ -353,7 +337,6 @@ export function SessionShareImportWizard({
 
               {needWorkdir && (
                 <div className="flex flex-col gap-1.5">
-                  {/* originalDir 是他机路径,可能是无空格长串:break-words 防止顶破弹窗宽度 */}
                   <p className="break-words text-sm text-[var(--confirm-desc)]">
                     {t('sessionShare.import.workdirHint', {
                       originalDir: preview.originalWorkingDir ?? '-',
@@ -362,7 +345,7 @@ export function SessionShareImportWizard({
                   <div className="flex items-center gap-2">
                     <div
                       title={workingDir || undefined}
-                      className="h-8 min-w-0 flex-1 truncate rounded-md border px-2 text-sm leading-8"
+                      className="h-8 min-w-0 flex-1 truncate rounded-full border px-2 text-sm leading-8"
                       style={{
                         borderColor: 'var(--border-default)',
                         color: workingDir ? 'var(--confirm-title)' : 'var(--text-tertiary)',
@@ -383,15 +366,13 @@ export function SessionShareImportWizard({
                       {t('sessionShare.import.pickWorkdir')}
                     </Button>
                   </div>
-                  {/* 与 confirm-dialog 的 checkbox 约定一致:原生 input + size-3.5 +
-                      accent 主题 token(项目没有统一 Checkbox 组件,这是现行范式)。 */}
                   <label className="mt-1 flex cursor-pointer select-none items-start gap-2">
-                    <input
-                      type="checkbox"
+                    <Checkbox
+                      data-settings-search-action="Chooses whether an imported task runs in its own worktree"
                       checked={useWorktree}
                       onChange={(e) => setUseWorktree(e.target.checked)}
                       disabled={busy}
-                      className="mt-[3px] size-3.5 cursor-pointer accent-[var(--confirm-btn-primary-bg)]"
+                      className="mt-0.5"
                     />
                     <span className="flex flex-col gap-0.5">
                       <span className="text-sm text-[var(--confirm-title)]">

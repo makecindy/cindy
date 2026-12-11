@@ -16,8 +16,27 @@ const operation = {
 const protocol = { schemaVersion: 1, guideId: 'opaque-server-id', revision: 'server-revision' };
 
 describe('媒体协议说明与本地执行绑定', () => {
-  // Unit: the real persisted JSON decoder must retain the chosen runtime/source
-  // across restart and must reject incomplete or credential-bearing bindings.
+  it('roundtrips a shared image generation binding through the persisted decoder', () => {
+    const providerId = 'share:6ddff7c1-bda2-4bb7-a350-c090c5f63747';
+    const snapshot = {
+      ...protocol, ...operation, modelId: 'openai/gpt-image-2',
+      capability: 'image.generate', officialDocs: 'https://example.com/images',
+      request: { ...operation.request, path: '/images/generations' },
+      response: { mode: 'sync', media: [{ path: ['data', '0', 'b64_json'], encoding: 'base64', kind: 'image' }] },
+      binding: { providerId, executor: 'provider-image' },
+    };
+    expect(parsePreparedMediaInvocationGuide(JSON.parse(JSON.stringify(snapshot)))).toEqual({ ok: true, value: snapshot });
+
+    for (const invalidProviderId of ['share:', 'share:bad/id', 'share:bad:id', `share:${'a'.repeat(123)}`]) {
+      expect(parsePreparedMediaInvocationGuide({ ...snapshot, binding: { ...snapshot.binding, providerId: invalidProviderId } }))
+        .toMatchObject({ ok: false });
+    }
+    expect(parsePreparedMediaInvocationGuide({ ...snapshot, binding: { providerId, executor: 'gateway' } }))
+      .toMatchObject({ ok: false });
+    expect(parsePreparedMediaInvocationGuide({ ...snapshot, capability: 'image.edit' }))
+      .toMatchObject({ ok: false });
+  });
+
   it('roundtrips a custom HTTP binding independently of the Guide revision', () => {
     const snapshot = { ...protocol, ...operation, modelId: 'private/model',
       binding: { providerId: 'relay', executor: 'provider-http', connectionRevision: 'connection-1', sourceAgent: 'pi', guideSource: 'custom' } };
@@ -27,8 +46,6 @@ describe('媒体协议说明与本地执行绑定', () => {
       { ...snapshot.binding, connectionRevision: undefined }, { ...snapshot.binding, host: 'https://other.example' },
     ]) expect(parsePreparedMediaInvocationGuide({ ...snapshot, binding })).toMatchObject({ ok: false });
   });
-  // Unit, #4577490768: the real persisted decoder must preserve a selected video
-  // runtime after restart while accepting existing snapshots without that field.
   it('roundtrips an optional selected runtime in the official video binding', () => {
     const snapshot = { ...protocol, ...operation, modelId: 'private-video',
       binding: { providerId: 'relay', executor: 'provider-video', connectionRevision: 'video-1', videoProtocol: 'openai-videos' } };
@@ -40,8 +57,6 @@ describe('媒体协议说明与本地执行绑定', () => {
       .toMatchObject({ ok: false });
   });
 
-  // 自带 provider 接入契约：用户资料不一定有官方链接，型号也可能只存在于 URL。
-  // 原解析器强制 bodyModelPath/officialDocs；unit，复用生产 parser 并核对持久快照。
   it.each(['/render', '/v1beta/models/{model}:generateContent'])(
     'accepts a user Guide without body model injection or official docs: %s', (requestPath) => {
       const { officialDocs: _docs, ...definition } = operation;
@@ -66,7 +81,6 @@ describe('媒体协议说明与本地执行绑定', () => {
     },
   );
 
-  // /v1/videos 成片仅从原任务下载的协议回归；unit：Server Guide 与持久快照必须保留下载路径。
   it('roundtrips an optional task content path and rejects absolute or unbound paths', () => {
     const asyncOperation = { ...operation, response: { mode: 'async', taskIdPath: ['id'], poll: {
       method: 'GET', path: '/videos/{taskId}', contentPath: '/videos/{taskId}/content', statusPath: ['status'],

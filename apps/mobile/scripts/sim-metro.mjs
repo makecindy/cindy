@@ -1,15 +1,10 @@
-// 模拟器 / Metro 端口归属与 git env 的共享判断,供 sim-start.mjs / sim-rebuild.mjs 复用,
-// 避免两边各自重复一套(以及"一个脚本加了校验、另一个忘了"的不一致)。
-
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path, { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-// 连接探测:连得上 = 有进程在监听。比 listen(127.0.0.1) 可靠 —— Metro 监听 *:port(可能带
-// SO_REUSEADDR),用 listen 探测会误判成空闲。
 export function portInUse(port) {
   return new Promise((res) => {
     const sock = net.connect({ port, host: '127.0.0.1' });
@@ -20,7 +15,6 @@ export function portInUse(port) {
   });
 }
 
-// 监听该端口的第一个进程 pid(LISTEN)。
 export function parseWindowsNetstatListener(output, port) {
   for (const line of String(output).split(/\r?\n/)) {
     const columns = line.trim().split(/\s+/);
@@ -39,8 +33,6 @@ export function parseWindowsNetstatListener(output, port) {
 export function inspectMetroListeners(ports, { platform = process.platform, run = execFileSync } = {}) {
   const pids = {};
   try {
-    // Socket names do not need filesystem stat/readlink. -b avoids blocked mounts;
-    // -w suppresses the expected filesystem warnings from that mode.
     const output = String(run(platform === 'win32' ? 'netstat' : 'lsof',
       platform === 'win32' ? ['-ano', '-p', 'tcp']
         : ['-b', '-w', '-nP', `-iTCP:${ports.join(',')}`, '-sTCP:LISTEN', '-Fpn'],
@@ -61,7 +53,6 @@ export function inspectMetroListeners(ports, { platform = process.platform, run 
     }
     return { healthy: true, code: 'ready', pids };
   } catch (error) {
-    // lsof exits 1 when the requested ports have no listeners.
     if (platform !== 'win32' && error.status === 1 && !error.signal && !error.code
       && !String(error.stderr ?? '').trim() && !String(error.stdout ?? '').trim()) {
       return { healthy: true, code: 'ready', pids };
@@ -77,11 +68,6 @@ export function listenerPid(port) {
 
 const metroOwnerDir = join(tmpdir(), 'cindy-metro-owners');
 
-/**
- * Hash the public bundle environment and local config inputs without persisting
- * their values in the owner file. The owner only needs to answer whether the
- * running Metro was started with the same inputs as the next invocation.
- */
 export function metroEnvironmentFingerprint({ env = {}, files = {} } = {}) {
   const ordered = (value) => Object.fromEntries(
     Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
@@ -108,7 +94,6 @@ export function clearMetroOwner(port, pid) {
     if (owner.pid !== pid) return;
     unlinkSync(path);
   } catch {
-    // A missing or malformed owner file is already fail-closed to callers.
   }
 }
 
@@ -118,6 +103,62 @@ export function readMetroOwner(port) {
     return { ...JSON.parse(readFileSync(file, 'utf8')), recordedAtMs: statSync(file).mtimeMs };
   } catch {
     return null;
+  }
+}
+
+function checkoutWasRemoved(root, stat) {
+  try {
+    stat(root);
+    return false;
+  } catch (error) {
+    return error.code === 'ENOENT';
+  }
+}
+
+export async function reapOrphanMetros({
+  platform = process.platform,
+  readDirectory = (directory) => readdirSync(directory),
+  stat = (root) => { statSync(root); },
+  readOwner = readMetroOwner,
+  probe = probeMetroOwnership,
+  findListener = listenerPid,
+  readParentPid = (pid) => Number(execFileSync('ps', ['-p', String(pid), '-o', 'ppid='], { timeout: 5000 })),
+  terminate = terminateMetro,
+} = {}) {
+  let files;
+  try {
+    files = readDirectory(metroOwnerDir);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const file of files) {
+    const match = /^port-(\d{1,5})\.json$/.exec(file);
+    if (!match) continue;
+    const port = Number(match[1]);
+    if (port < 1 || port > 65535) continue;
+    const record = readOwner(port);
+    if (!record?.source || typeof record.worktreeRoot !== 'string' || !path.isAbsolute(record.worktreeRoot)) continue;
+    if (!checkoutWasRemoved(record.worktreeRoot, stat)) continue;
+    const owner = probe(port);
+    if (!owner?.cwd || owner.source !== record.source
+      || path.resolve(owner.cwd) !== path.join(record.worktreeRoot, 'apps/mobile')) continue;
+    if (platform !== 'win32' && Number(owner.pid) !== record.pid) {
+      let parent;
+      try {
+        parent = readParentPid(owner.pid);
+      } catch {
+        continue;
+      }
+      if (parent !== record.pid) continue;
+    }
+    if (!checkoutWasRemoved(record.worktreeRoot, stat)
+      || readOwner(port)?.recordedAtMs !== record.recordedAtMs
+      || String(findListener(port)) !== String(owner.pid)) continue;
+    const stopped = await terminate(owner.launcherPid ?? owner.pid, { worktreeRoot: record.worktreeRoot });
+    if (!stopped && String(findListener(port)) === String(owner.pid)) {
+      console.warn(`Could not stop orphan Metro on port ${port}`);
+    }
   }
 }
 
@@ -133,8 +174,6 @@ function processAlive(pid) {
 /** @typedef {{ stage: string, code: string, pid?: number, timeoutMs?: number }} MetroProbeError */
 /** @typedef {{ execFile?: (file: string, args: string[], options: import('node:child_process').ExecFileSyncOptionsWithStringEncoding) => string, onProbeError?: (error: MetroProbeError) => void }} MetroProcessProbeOptions */
 
-// Preserve the old fail-closed return values while exposing bounded diagnostics
-// to whoami. Never include command output or process environment in the receipt.
 function reportProcessProbeError(error, stage, pid, options) {
   const timedOut = error?.code === 'ETIMEDOUT';
   options.onProbeError?.({ stage, code: timedOut ? 'METRO_PROCESS_TIMEOUT' : 'METRO_PROCESS_UNAVAILABLE',
@@ -171,8 +210,6 @@ function windowsOwnerOwnsListener(owner, listener, processes) {
 
   const byPid = new Map(processes.map((entry) => [entry.pid, entry]));
   const launcher = byPid.get(launcherPid);
-  // A process created after the owner file was written cannot be its launcher,
-  // even if Windows has reused that PID. File time also covers existing owners.
   if (!launcher || !Number.isFinite(launcher.startedAtMs)
     || launcher.startedAtMs > owner.recordedAtMs) return false;
 
@@ -183,8 +220,6 @@ function windowsOwnerOwnsListener(owner, listener, processes) {
     if (current.pid === launcherPid) return true;
     seen.add(current.pid);
     const parent = byPid.get(current.parentPid);
-    // Windows retains ParentProcessId after a parent exits. A newer process with
-    // that PID is not the parent, so do not follow that link during takeover.
     if (!parent || !Number.isFinite(parent.startedAtMs)
       || parent.startedAtMs > current.startedAtMs) return false;
     current = parent;
@@ -192,7 +227,6 @@ function windowsOwnerOwnsListener(owner, listener, processes) {
   return false;
 }
 
-/** Probe a Metro listener with a worktree/source identity on every host OS. */
 /** @typedef {{ pid: string|number, launcherPid?: string|number, cwd: string|null, source: string|null, region?: string|null, loginScenario?: string, envFingerprint?: string|null }} MetroOwnership */
 /** @returns {MetroOwnership|null} */
 export function probeMetroOwnership(port, options = {}) {
@@ -236,8 +270,6 @@ export function probeMetroOwnership(port, options = {}) {
   };
 }
 
-// 进程工作目录(用 cwd 判 worktree,而非解析命令行 —— 命令行常是 `pnpm exec expo`、取不到
-// worktree,且各 checkout 目录名不同)。macOS:lsof -a -p <pid> -d cwd -Fn。
 /** @param {string | number} pid @param {MetroProcessProbeOptions} [options] */
 export function cwdOfPid(pid, options = {}) {
   try {
@@ -309,11 +341,6 @@ export function isDedicatedMetroProcessGroup(entries, expectedWorktree) {
   });
 }
 
-/**
- * Stop one confirmed Metro process group for an explicit simulator handoff.
- * The caller must have already checked that the PID is a Cindy Metro listener.
- * Tests can inject process inspection and waiting to avoid touching real processes.
- */
 export async function terminateMetro(pid, options = {}) {
   const run = options.execFile ?? execFileSync;
   const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -371,7 +398,6 @@ export async function terminateMetro(pid, options = {}) {
   return !isAlive();
 }
 
-/** Read the exact source token injected by sim:start from a running Metro. */
 /** @param {string | number} pid @param {MetroProcessProbeOptions} [options] */
 export function gitSourceOfPid(pid, options = {}) {
   try {
@@ -384,10 +410,6 @@ export function gitSourceOfPid(pid, options = {}) {
   }
 }
 
-/**
- * Build a source identity that changes for commits and dirty worktree content.
- * This prevents a Metro started before an amend/reset/edit from posing as fresh.
- */
 export function gitSourceIdentity(worktreeRoot, options = {}) {
   const run = options.execFile ?? execFileSync;
   const git = (args, extra = {}) => String(run('git', args, {
@@ -425,7 +447,6 @@ export function gitSourceIdentity(worktreeRoot, options = {}) {
   return `${branch}@${commit}+${hash.digest('hex').slice(0, 10)}`;
 }
 
-// 真正的路径边界判断:避免 /workspace/XDMaker 与 /workspace/XDMaker-old 这种字符串前缀误判。
 export function isInside(root, child, paths = path) {
   const rel = paths.relative(root, child);
   return !paths.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${paths.sep}`);

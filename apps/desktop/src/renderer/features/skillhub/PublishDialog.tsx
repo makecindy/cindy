@@ -1,26 +1,10 @@
 import { Button } from '@/components/ui/button';
-/**
- * PublishDialog — 发布到市场的统一入口,合并了 Empty/Working/Failure 三种 state。
- *
- * State machine (useReducer):
- *
- *   Empty   → [submit]    → Working (inputs lock, footer = 取消 + 正在发布中)
- *   Working → [failed event]       → Failure (err-banner inline,footer = 取消 + 重试)
- *   Working → [scan done]          → Closed + onScanResult callback (父组件弹独立结果窗)
- *   Failure → [retry / retry-upload] → Working
- *   Failure → [republish]            → Empty
- *   Failure → [close/cancel]         → Closed
- *
- * Working 阶段涵盖: reviewing → packing → init → uploading → commit → scanning,
- * 统一 spinner + "正在发布中"文案,不分步展示。
- */
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
-import { SelectParts as Select } from '@/components/ui/select';
-import { X, CloudUpload, Globe, Users, Lock, RefreshCw, CircleAlert, Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { X, CloudUpload, Globe, Users, Lock, RefreshCw, CircleAlert } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -45,16 +29,14 @@ import {
 import type { MarketCategory } from '../../../shared/skillhubCategory';
 import { PlatformTagSelector } from './components/PlatformTagSelector';
 
-// ── State machine types ───────────────────────────────────────────────────────
-
 type PublishPhase =
-  | 'empty'          // form shown, inputs editable
-  | 'packing'        // zip packing
-  | 'init'           // POST /init
-  | 'uploading'      // OSS PUT
-  | 'commit'         // POST /commit
-  | 'scanning'       // hub-side security scan in progress
-  | 'failure';       // err-banner inline + retry button
+  | 'empty'
+  | 'packing'
+  | 'init'
+  | 'uploading'
+  | 'commit'
+  | 'scanning'
+  | 'failure';
 
 interface FailurePayload {
   errorCode: SkillhubPublishErrorCode;
@@ -75,9 +57,7 @@ interface ScanGateProgress {
 interface PublishState {
   phase: PublishPhase;
   failurePayload: FailurePayload | null;
-  /** slug+version needed by scanning poller */
   publishedMeta: { slug: string; version: string } | null;
-  /** intermediate gate statuses during scanning */
   scanGates: ScanGateProgress[];
 }
 
@@ -117,7 +97,6 @@ function publishReducer(state: PublishState, action: PublishAction): PublishStat
           failurePayload: { errorCode: ev.errorCode as SkillhubPublishErrorCode, message: ev.message },
         };
       }
-      // 'done' / 'scan-result' 是 side effects, 不影响 state shape
       return state;
     }
 
@@ -154,7 +133,6 @@ const INITIAL_STATE: PublishState = {
 const DESCRIPTION_LIMIT = 2_000;
 const CHANGELOG_LIMIT = 280;
 
-/** working = 5 种 active phase 的合并语义,UI 上统一处理 */
 function isWorkingPhase(phase: PublishPhase): boolean {
   return (
     phase === 'packing' ||
@@ -164,8 +142,6 @@ function isWorkingPhase(phase: PublishPhase): boolean {
     phase === 'scanning'
   );
 }
-
-// ── Form field state (separate from publish state machine) ────────────────────
 
 interface CategoryState {
   loading: boolean;
@@ -177,9 +153,6 @@ function isValidVersion(v: string): boolean {
   return /^\d+\.\d+\.\d+$/.test(v);
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/** Clean a skill name to [a-z0-9-]+ (preserve trailing '-' while typing) */
 function cleanName(raw: string): string {
   return raw
     .toLowerCase()
@@ -187,12 +160,9 @@ function cleanName(raw: string): string {
     .replace(/-{2,}/g, '-');
 }
 
-/** Validate name per skill registry rules. */
 function isValidName(name: string): boolean {
   return /^[a-z0-9-]+$/.test(name);
 }
-
-// ── Button helpers (shared style with the project dialogs) ───────────────────
 
 function WhitePillButton({
   children,
@@ -236,8 +206,6 @@ function BlackPillButton({
     </Button>
   );
 }
-
-// ── Field components ──────────────────────────────────────────────────────────
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return (
@@ -316,88 +284,6 @@ function TextareaInput({
   );
 }
 
-export function SelectInput({
-  value,
-  onChange,
-  disabled,
-  options,
-  placeholder,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  disabled?: boolean;
-  options: Array<{ value: string; label: string; disabled?: boolean }>;
-  placeholder?: string;
-}) {
-  // Radix Select:表单内下拉的业界标准实现。相比手搓 Popover,它 portal 到 body
-  // 逃出弹窗 transform(-translate)造成的裁剪,且自带在 modal 弹窗里可用的滚动视口
-  // (滚轮 + 上下滚动按钮 + 键盘导航),不受 Dialog 滚动锁影响。
-  return (
-    <Select.Root value={value} onValueChange={onChange} disabled={disabled}>
-      <Select.Trigger
-        className={cn(
-          'flex h-10 w-full items-center justify-between gap-2 rounded-full border px-3 text-sm',
-          'bg-[var(--settings-input-bg)] text-[var(--settings-input-text)]',
-          'border-[var(--settings-input-border)]',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
-          'transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-60',
-          'data-[placeholder]:text-[var(--settings-input-placeholder)]',
-        )}
-      >
-        <span className="min-w-0 truncate text-left">
-          <Select.Value placeholder={placeholder} />
-        </span>
-        <Select.Icon asChild>
-          <ChevronDown size={14} className="shrink-0 text-[var(--settings-section-desc)]" />
-        </Select.Icon>
-      </Select.Trigger>
-      <Select.Portal>
-        <Select.Content
-          position="popper"
-          side="bottom"
-          align="start"
-          sideOffset={4}
-          className={cn(
-            'w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border p-1.5',
-            'max-h-[min(15rem,var(--radix-select-content-available-height))]',
-            'border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
-          )}
-        >
-          <Select.ScrollUpButton className="flex h-5 items-center justify-center text-[var(--settings-section-desc)]">
-            <ChevronUp size={14} />
-          </Select.ScrollUpButton>
-          <Select.Viewport>
-            {options.map((option) => (
-              <Select.Item
-                key={option.value}
-                value={option.value}
-                disabled={option.disabled}
-                className={cn(
-                  'flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm outline-none',
-                  'text-[var(--msg-assistant-text)] transition-colors',
-                  'data-[disabled]:cursor-not-allowed data-[disabled]:opacity-60',
-                )}
-              >
-                <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                  <Select.ItemIndicator>
-                    <Check size={14} strokeWidth={2.25} />
-                  </Select.ItemIndicator>
-                </span>
-                <Select.ItemText>{option.label}</Select.ItemText>
-              </Select.Item>
-            ))}
-          </Select.Viewport>
-          <Select.ScrollDownButton className="flex h-5 items-center justify-center text-[var(--settings-section-desc)]">
-            <ChevronDown size={14} />
-          </Select.ScrollDownButton>
-        </Select.Content>
-      </Select.Portal>
-    </Select.Root>
-  );
-}
-
-// ── Visibility radio card ─────────────────────────────────────────────────────
-
 export function VisibilityCard({
   value,
   label,
@@ -462,29 +348,16 @@ export function VisibilityCard({
   );
 }
 
-// ── PublishDialog (main component) ────────────────────────────────────────────
-
 export interface PublishDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   skill: SkillhubSkill;
   isFirstPublish: boolean;
-  /** When true, pre-clean the name field on mount (Name Taken flow). */
   autoCleanName?: boolean;
-  /** Latest published version (for non-first publish). */
   latestVersion?: string;
-  /** Review status attached to latestVersion when Hub has no separate pendingVersion field. */
   latestVersionStatus?: string | null;
-  /** Latest version submitted to Hub and its review status. Rejected versions can be reused. */
   pendingVersion?: { version?: string | null; status?: string | null } | null;
-  /**
-   * 仅 autoCleanName 改名流程触发:本地 skill 已被改名(目录 + frontmatter)。
-   * DetailView 拿到新 absolutePath/name 后,刷新 scanner 并导航到新 URL,
-   * 避免用户停留在已死的旧 URL。会在 publish-done 之后调用,确保 publish
-   * 进度 UI 不被中途打断。
-   */
   onLocalRenamed?: (newAbsolutePath: string, newName: string) => void;
-  /** hub 安全扫描完成后回调,传递结果给父组件弹独立结果窗。 */
   onScanResult?: (result: ScanResultPayload) => void;
 }
 
@@ -500,27 +373,20 @@ export function PublishDialog({
   onLocalRenamed,
   onScanResult,
 }: PublishDialogProps) {
-  // ── Publish state machine ─────────────────────────────────────────────────
   const [pubState, dispatch] = useReducer(publishReducer, INITIAL_STATE);
   const { confirm } = useConfirmDialog();
   const navigate = useNavigate();
   const { user } = useAuth();
   const identityPolicy = useSkillhubIdentityPolicy(user);
-  // A same-membership auth realm change preserves this route, but must not
-  // preserve a dialog opened for the previous identity or its continuations.
   const dialogOwner = useMemo(() => getDataOwnerGeneration(), [open]);
   const isDialogOwnerCurrent = isDataOwnerGenerationCurrent(dialogOwner);
 
-  // A name conflict can turn an update into a new publication under another name.
   const [renameAfterFailure, setRenameAfterFailure] = useState(false);
   const effectiveFirstPublish = isFirstPublish || renameAfterFailure;
   const canRename = autoCleanName || renameAfterFailure;
   useEffect(() => { if (!open) setRenameAfterFailure(false); }, [open]);
   const { t } = useTranslation();
 
-  // 本地改名后保存新 absolutePath / name。Publish 链路里所有引用 skill.absolutePath
-  // / skill.name 的地方都要切换到这里,否则 publish 会拿失效的旧路径。
-  // 用 ref 不用 state——publish 期间 dialog 是 locked 的,不需要触发 rerender。
   const renamedToRef = useRef<{ absolutePath: string; name: string } | null>(null);
   const activePublishNameRef = useRef<string | null>(null);
   const failedProgressNameRef = useRef<string | null>(null);
@@ -529,7 +395,6 @@ export function PublishDialog({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
-  /** 拿当前应使用的 (absolutePath, name) — rename 之后是新值,否则用 prop。 */
   const effectiveSkill = useCallback(
     (): { absolutePath: string; name: string } => ({
       absolutePath: renamedToRef.current?.absolutePath ?? skill.absolutePath,
@@ -538,12 +403,6 @@ export function PublishDialog({
     [skill.absolutePath, skill.name],
   );
 
-  /**
-   * 关闭 dialog 前的清理:如果本地已改过名(renamedToRef),通知 DetailView
-   * 跳到新 URL — 否则用户会停在已死的旧 URL 上(目录已不存在)。
-   * publish-done 路径会在自己的 handler 里调 onLocalRenamed,这里只服务于
-   * cancel / failure-close 等非 done 的关闭场景。
-   */
   const notifyRenameAndReset = useCallback(() => {
     if (renamedToRef.current) {
       onLocalRenamed?.(renamedToRef.current.absolutePath, renamedToRef.current.name);
@@ -552,8 +411,6 @@ export function PublishDialog({
   }, [onLocalRenamed]);
 
   const reconcileCommittedRename = useCallback(() => {
-    // A committed filesystem rename remains real across auth realms sharing
-    // this local owner. Repair its mounted route without resuming publication.
     if (mountedRef.current && isDataOwnerIdCurrent(dialogOwner)) notifyRenameAndReset();
     else renamedToRef.current = null;
   }, [dialogOwner, notifyRenameAndReset]);
@@ -567,7 +424,6 @@ export function PublishDialog({
     onOpenChange(false);
   }, [open, isDialogOwnerCurrent, onOpenChange, reconcileCommittedRename]);
 
-  // ── Hub categories (required for first publish only) ─────────────────────
   const [categoryState, setCategoryState] = useState<CategoryState>({
     loading: false,
     categories: [],
@@ -608,7 +464,6 @@ export function PublishDialog({
     void loadCategories();
   }, [open, effectiveFirstPublish, loadCategories]);
 
-  // ── Form state (separate from pub machine) ────────────────────────────────
   const frontmatterDisplayName = (skill.frontmatter?.['displayName'] as string | undefined) ?? (skill.frontmatter?.['name'] as string | undefined) ?? skill.name;
   const frontmatterSummary =
     (skill.frontmatter?.['summary'] as string | undefined) ??
@@ -617,7 +472,6 @@ export function PublishDialog({
   const frontmatterVersion = (skill.frontmatter?.['version'] as string | undefined) ?? '';
 
   const defaultVersion = pickDefaultVersion(frontmatterVersion || undefined, latestVersion, pendingVersion, latestVersionStatus);
-  // 新服务以当前 membership 固定归属，客户端不再允许跨归属发布。
   const [form, setForm] = useState<PublishFormValues>(() => ({
     name: autoCleanName ? '' : skill.name,
     version: defaultVersion,
@@ -633,7 +487,6 @@ export function PublishDialog({
     categorySlugs: [],
   }));
 
-  // Reset form when dialog opens or latestVersion loads (info API async)
   useEffect(() => {
     if (open && pubState.phase === 'empty') {
       setForm({
@@ -653,7 +506,6 @@ export function PublishDialog({
     }
   }, [open, latestVersion, latestVersionStatus, pendingVersion, identityPolicy.ownerType]);
 
-  // ── Progress event subscription ───────────────────────────────────────────
   useEffect(() => {
     if (!open) return;
     const unsubscribe = window.electronAPI.skillhub.onPublishProgress((event) => {
@@ -701,7 +553,6 @@ export function PublishDialog({
     return unsubscribe;
   }, [open, onOpenChange, onLocalRenamed, onScanResult, effectiveSkill, dialogOwner]);
 
-  // ── Form validation ───────────────────────────────────────────────────────
   const nameMissing = effectiveFirstPublish && form.name.length === 0;
   const nameError = form.name.length > 0 && !isValidName(form.name);
   const displayNameError = form.displayName.length > 64;
@@ -777,7 +628,6 @@ export function PublishDialog({
       });
   }, [dialogOwner]);
 
-  // ── Submit ────────────────────────────────────────────────────────────────
   const handleSubmit = useCallback(async () => {
     if (!canSubmit || !isDataOwnerGenerationCurrent(dialogOwner)) return;
 
@@ -798,15 +648,9 @@ export function PublishDialog({
     });
     if (!ok || !isDataOwnerGenerationCurrent(dialogOwner)) return;
 
-    // Rename the local folder and manifest together before publishing the new name.
-    // 一旦本地改名成功,renamedToRef 就被填上新的 path/name,后续整个 publish
-    // 链路(失败重试、cancel 关闭、done 回调)都从 effectiveSkill() 读,
-    // 永远不会再回到旧路径。
     let publishAbsolutePath = eff.absolutePath;
     if (canRename && submitName !== eff.name) {
       const renameRes = await window.electronAPI.skillhub.renameLocal({
-        // Keep the lexical discovery path for lstat: canonical absolutePath may
-        // point at a symlink target and would bypass the rename safety gate.
         absolutePath: renamedToRef.current ? eff.absolutePath : skill.discoveredPath ?? eff.absolutePath,
         newName: submitName,
       });
@@ -817,7 +661,6 @@ export function PublishDialog({
       }
       renamedToRef.current = { absolutePath: renameRes.newAbsolutePath, name: submitName };
       publishAbsolutePath = renameRes.newAbsolutePath;
-      // 旧路径的 hash 缓存清掉(它指向已不存在的目录)
       invalidateHash(eff.absolutePath);
       if (!isDataOwnerGenerationCurrent(dialogOwner)) {
         reconcileCommittedRename();
@@ -827,10 +670,6 @@ export function PublishDialog({
 
     dispatch({ type: 'SUBMIT' });
 
-    // displayName / summary 每次都传:它们来自 SKILL.md frontmatter/表单,作者
-    // 改了之后理应同步到服务端,否则市场卡片永远显示首发那版的简介。
-    // visibility/visibleDeptIds 仍只在首发传 —— 发布范围是独立决策,后续要改
-    // 应该走专门的入口,不应混在"发新版本"里默默动。
     const params = buildCurrentPublishParams(publishAbsolutePath, submitName);
     runPublish(params);
   }, [
@@ -848,7 +687,6 @@ export function PublishDialog({
     reconcileCommittedRename,
   ]);
 
-  // ── Cancel publish in progress (working / failure 都可调) ────────────────
   const handleCancelWorking = useCallback(async () => {
     if (!isDataOwnerGenerationCurrent(dialogOwner)) return;
     if (pubState.phase === 'scanning') {
@@ -874,13 +712,11 @@ export function PublishDialog({
     onOpenChange(false);
   }, [pubState.phase, onOpenChange, confirm, notifyRenameAndReset, t, dialogOwner]);
 
-  // ── 关闭整个 dialog (X / Esc / backdrop) ────────────────────────────────
   const handleClose = useCallback(() => {
     if (isWorkingPhase(pubState.phase)) {
       void handleCancelWorking();
       return;
     }
-    // empty / failure 时直接关
     activePublishNameRef.current = null;
     failedProgressNameRef.current = null;
     dispatch({ type: 'CLOSE' });
@@ -888,7 +724,6 @@ export function PublishDialog({
     onOpenChange(false);
   }, [pubState.phase, handleCancelWorking, onOpenChange, notifyRenameAndReset]);
 
-  // ── Failure action handler ────────────────────────────────────────────────
   const handleFailureAction = useCallback(
     async (action: PublishActionType) => {
       switch (action) {
@@ -897,7 +732,6 @@ export function PublishDialog({
           void handleSubmit();
           break;
         case 'retry-upload': {
-          // 改名后重试要拿改完的新 path/name,不能回退到 prop
           const eff = effectiveSkill();
           dispatch({ type: 'RETRY_UPLOAD' });
           const submitName = effectiveFirstPublish ? form.name.replace(/^-+|-+$/g, '') : eff.name;
@@ -913,8 +747,6 @@ export function PublishDialog({
         case 'go-settings':
           activePublishNameRef.current = null;
           failedProgressNameRef.current = null;
-          // API_KEY_MISSING = XD 网关 key 未配置;「工具密钥」页已下架
-          // (2026-07-13),网关 key 的入口在模型供应商页。
           navigate('/settings?tab=providers');
           dispatch({ type: 'CLOSE' });
           notifyRenameAndReset();
@@ -939,7 +771,6 @@ export function PublishDialog({
     [handleSubmit, effectiveSkill, form.name, effectiveFirstPublish, buildCurrentPublishParams, runPublish, onOpenChange, notifyRenameAndReset, navigate, confirm, t],
   );
 
-  // ── Derived UI flags ──────────────────────────────────────────────────────
   const isLocked = isWorkingPhase(pubState.phase) || pubState.phase === 'failure';
   const isWorking = isWorkingPhase(pubState.phase);
   const isFailure = pubState.phase === 'failure';
@@ -958,25 +789,21 @@ export function PublishDialog({
     }
   })();
 
-  // Failure 文案
   const errorCopy =
     isFailure && pubState.failurePayload
       ? getPublishErrorCopy(pubState.failurePayload.errorCode, pubState.failurePayload.message)
       : null;
 
-  // dlg-head subtitle — 优先 frontmatter displayName，fallback 到目录名
   const skillDisplayTitle = frontmatterDisplayName !== skill.name ? frontmatterDisplayName : skill.name;
   const baseSubtitle = effectiveFirstPublish
     ? t('skillhub.publishDialog.subtitleFirst', { name: skillDisplayTitle })
     : t('skillhub.publishDialog.subtitleVersion', { name: skillDisplayTitle, version: form.version });
-  // 用户决定:不细分 reviewing/packing/uploading/commit,统一一个文案
   const subtitle = isWorkingPhase(pubState.phase)
     ? t('skillhub.publishDialog.subtitleWorking', { base: baseSubtitle })
     : baseSubtitle;
 
   return (
     <>
-      {/* ── Main PublishDialog (Empty / Working / Failure 共用) ───────────── */}
       <Dialog.Root
         open={open && isDialogOwnerCurrent}
         onOpenChange={(v) => {
@@ -1001,7 +828,6 @@ export function PublishDialog({
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
             aria-describedby={undefined}
           >
-            {/* ── Header ────────────────────────────────────────────────── */}
             <div className="flex items-start justify-between px-5 pt-5">
               <div className="flex flex-col gap-1.5 pl-0.5">
                 <Dialog.Title className="text-lg font-medium text-[var(--msg-assistant-text)]">
@@ -1025,11 +851,9 @@ export function PublishDialog({
               </button>
             </div>
 
-            {/* ── Form fields ── */}
             <div
               className={cn('flex flex-col gap-4 px-5 pt-5 pb-1', isWorking && 'pointer-events-none opacity-50')}
             >
-              {/* SkillName — available after a name conflict, including a deleted Skill. */}
               {canRename && (
                 <div className="flex flex-col gap-1.5">
                   <FieldLabel>{t('skillhub.publishDialog.skillNameLabel')}</FieldLabel>
@@ -1049,7 +873,6 @@ export function PublishDialog({
                 </div>
               )}
 
-              {/* DisplayName (first publish only) */}
               {effectiveFirstPublish && (
                 <div className="flex flex-col gap-1.5">
                   <FieldLabel>{t('skillhub.publishDialog.displayNameLabel')}</FieldLabel>
@@ -1066,7 +889,6 @@ export function PublishDialog({
                 </div>
               )}
 
-              {/* Version */}
               <div className="flex flex-col gap-1.5">
                 <FieldLabel>{t('skillhub.publishDialog.versionLabel')}</FieldLabel>
                 <TextInput
@@ -1080,7 +902,6 @@ export function PublishDialog({
                 )}
               </div>
 
-              {/* Summary (first publish only) — 计数放标签行右侧,不占输入框下方空间 */}
               {effectiveFirstPublish && (
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
@@ -1102,7 +923,6 @@ export function PublishDialog({
                 </div>
               )}
 
-              {/* Platform tags — first publish only, sourced from Skill Hub */}
               {effectiveFirstPublish && (
                 <div className="flex flex-col gap-1.5">
                   <FieldLabel>{t('skillhub.publishDialog.categoryLabel')}</FieldLabel>
@@ -1142,11 +962,9 @@ export function PublishDialog({
                 </div>
               )}
 
-              {/* Visibility + Publisher + Audience (first publish only) */}
               {effectiveFirstPublish && (
                 <div className="flex flex-col gap-2">
                   <FieldLabel>{t('skillhub.publishDialog.visibilityLabel')}</FieldLabel>
-                  {/* 归属由当前 membership 固定：个人=公开/私有，组织=公开/组织。 */}
                   <div className="grid grid-cols-2 gap-2">
                     <div data-visibility-card>
                       <VisibilityCard
@@ -1191,7 +1009,6 @@ export function PublishDialog({
               )}
 
 
-              {/* Changelog — only for non-first publish */}
               {!effectiveFirstPublish && (
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
@@ -1217,7 +1034,6 @@ export function PublishDialog({
               )}
             </div>
 
-            {/* ── err-banner (只在 failure 时显示) ───────────────────────── */}
             {isFailure && errorCopy && (
               <div className="px-5 pt-3 pb-0">
                 <div
@@ -1249,7 +1065,6 @@ export function PublishDialog({
               </div>
             )}
 
-            {/* ── Footer buttons ──────────────────────────────────────── */}
             <div className="flex items-center justify-end gap-2 p-4">
               {isWorking ? (
                 <>
@@ -1279,7 +1094,6 @@ export function PublishDialog({
                   </BlackPillButton>
                 </>
               ) : (
-                // empty
                 <>
                   <WhitePillButton onClick={() => onOpenChange(false)}>{t('skillhub.publishDialog.cancel')}</WhitePillButton>
                   <BlackPillButton onClick={() => void handleSubmit()} disabled={!canSubmit}>

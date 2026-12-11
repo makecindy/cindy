@@ -19,9 +19,6 @@ vi.mock('../remotePluginManagementClient', async (original) => ({
   ...(await original<typeof import('../remotePluginManagementClient')>()),
   invokePluginManagement: invoke,
 }));
-vi.mock('../GhostPluginDetailView', () => ({
-  DetailSectionHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
-}));
 vi.mock('@/cindy-brain/PluginTaskPrefs', () => ({
   PluginTaskPrefs: ({
     remote,
@@ -124,8 +121,6 @@ beforeEach(() => {
   invoke.mockResolvedValue({ revision: 'a'.repeat(64) });
 });
 describe('remote original settings and target Host controls', () => {
-  // Mixed-version protocol: only a Host advertising remoteRoutes understands an explicit
-  // null location. Older Hosts must receive the unchanged model payload. tier: unit.
   it.each([false, true])('persists the target model with remoteRoutes=%s without local preferences', async (remoteRoutes) => {
     const installed = ghost({ image: ['generate'], text: ['oneshot'] });
     let saved = preferences();

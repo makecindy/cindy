@@ -110,13 +110,11 @@ describe('GhostSettingsWebview layout ownership', () => {
     manifest: { id: 'example-plugin', name: 'Example', githubRelease: 'example/plugin', version: '0.2.14', settingsHtml: 'settings.html' },
   } as InstalledGhost;
 
-  // Unit / plugin settings: opening the real release row should offer an update
-  // without a click. The previous coverage checked only the manual path.
   it('checks once on open and installs the selected GitHub release only on click', async () => {
     const githubRelease = vi.fn()
       .mockResolvedValueOnce({ status: 'available', release: { version: '0.2.15', assetId: 42 } })
       .mockResolvedValueOnce({ status: 'updated', version: '0.2.15' });
-    vi.stubGlobal('electronAPI', { ghosts: { githubRelease } });
+    vi.stubGlobal('electronAPI', { ghosts: { githubRelease }, pluginMarket: { onInstallProgress: () => () => {} } });
     render(<StrictMode><GhostSettingsWebview ghost={releaseGhost} appearance="plugin" /></StrictMode>);
     const install = await screen.findByRole('button', { name: 'settings.ghosts.detail.githubRelease.update' });
     expect(githubRelease).toHaveBeenCalledExactlyOnceWith('check', expect.any(String), undefined);
@@ -126,8 +124,25 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.githubRelease.update' })).toBeNull();
   });
 
-  // Unit / request budget: a hidden detail must not start I/O, and a rapid reopen
-  // while the first check is pending should use its result and still allow retry.
+  it('keeps a running GitHub update visible across a settings remount', async () => {
+    let finish!: () => void;
+    const available = { status: 'available', release: { version: '0.2.15', assetId: 42 } };
+    const githubRelease = vi.fn().mockResolvedValueOnce(available)
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve({ status: 'updated', version: '0.2.15' });
+      })).mockResolvedValue({ status: 'current', release: available.release });
+    vi.stubGlobal('electronAPI', { ghosts: { githubRelease }, pluginMarket: { onInstallProgress: () => () => {} } });
+    const first = render(<GhostSettingsWebview ghost={releaseGhost} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.detail.githubRelease.update' }));
+    first.unmount();
+    render(<GhostSettingsWebview ghost={releaseGhost} />);
+    expect(screen.getByText('settings.ghosts.detail.githubRelease.updating')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'settings.ghosts.detail.githubRelease.check' }).hasAttribute('disabled')).toBe(true);
+    expect(githubRelease).toHaveBeenCalledTimes(2);
+    await act(async () => finish());
+    await screen.findByText('settings.ghosts.detail.githubRelease.current');
+  });
+
   it('defers a hidden check and shares the pending result on reopen', async () => {
     let finish!: (value: { status: 'sign-in' }) => void;
     const pending = new Promise<{ status: 'sign-in' }>(resolve => { finish = resolve; });
@@ -152,8 +167,6 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect(githubRelease).toHaveBeenCalledTimes(2);
   });
 
-  // Unit / UX-05: the theme/layout readiness barrier may exceed 300ms. Existing
-  // opacity/height cases did not verify a readable wait inside that same space.
   it.each([true, false])('shows delayed loading only while a settings guest is still preparing: slow=%s', async slow => {
     vi.useFakeTimers();
     const { host, webview, executeJavaScript } = renderSettings(undefined, 80);
@@ -174,6 +187,115 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect((webview as HTMLElement).style.opacity).toBe('1');
   });
 
+  it('reopens an unavailable remote page a bounded number of times, pauses while hidden, resets after 60s healthy, and keeps unconfirmed saves manual and crashes separate', async () => {
+    vi.useFakeTimers();
+    let receive!: (value: { viewId: string; status: 'unavailable' | 'write-unconfirmed' }) => void;
+    let notifyWindowHidden!: (hidden: boolean) => void;
+    const opened = {
+      id: 'view-b',
+      partition: 'remote-plugin-settings:view-b',
+      src: 'cindy-ghost://example-settings-layout/settings.html',
+    };
+    const open = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('TIMEOUT'))
+      .mockResolvedValueOnce(opened)
+      .mockResolvedValueOnce(opened)
+      .mockRejectedValueOnce(new Error('TIMEOUT'))
+      .mockRejectedValueOnce(new Error('TIMEOUT'))
+      .mockRejectedValueOnce(new Error('TIMEOUT'))
+      .mockResolvedValue(opened);
+    vi.stubGlobal('electronAPI', {
+      onWindowHiddenChange: (listener: typeof notifyWindowHidden) => {
+        notifyWindowHidden = listener;
+        return () => {};
+      },
+      ghosts: {
+        openRemoteSettings: open,
+        closeRemoteSettings: vi.fn(async () => {}),
+        onRemoteSettingsDirectory: () => () => {},
+        onRemoteSettingsStatus: (listener: typeof receive) => {
+          receive = listener;
+          return () => {};
+        },
+      },
+    });
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const revealRemoteWebview = async () => {
+      const wv = view.container.querySelector('webview') as HTMLElement | null;
+      expect(wv).not.toBeNull();
+      act(() => { wv!.dispatchEvent(new Event('dom-ready')); });
+      await advance(0);
+      expect(wv!.style.opacity).toBe('1');
+    };
+    const { ghost, view } = renderSettings();
+    view.rerender(<GhostSettingsWebview ghost={ghost} remoteDeviceId="B" />);
+    await advance(0);
+    expect(screen.getByText('settings.ghosts.remote.configurationLoading')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.panelError.crashed')).toBeNull();
+    expect(view.container.querySelector('webview')).toBeNull();
+    act(() => notifyWindowHidden(true));
+    await advance(30_000);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
+    act(() => notifyWindowHidden(false));
+    await advance(999);
+    expect(open).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(open).toHaveBeenCalledTimes(2);
+    await revealRemoteWebview();
+
+    act(() => receive({ viewId: 'unrelated', status: 'unavailable' }));
+    expect(view.container.querySelector('webview')).not.toBeNull();
+    await advance(59_999);
+    act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
+    expect(view.container.querySelector('webview')).toBeNull();
+    await advance(2_999);
+    expect(open).toHaveBeenCalledTimes(2);
+    await advance(1);
+    expect(open).toHaveBeenCalledTimes(3);
+    await revealRemoteWebview();
+
+    await advance(60_000);
+    act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
+    expect(view.container.querySelector('webview')).toBeNull();
+    await advance(999);
+    expect(open).toHaveBeenCalledTimes(3);
+    await advance(1);
+    expect(open).toHaveBeenCalledTimes(4);
+    expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
+    await advance(3_000);
+    expect(open).toHaveBeenCalledTimes(5);
+    expect(screen.queryByText('settings.ghosts.remote.configurationReadFailed')).toBeNull();
+    await advance(10_000);
+    expect(open).toHaveBeenCalledTimes(6);
+    expect(screen.getByText('settings.ghosts.remote.configurationReadFailed')).toBeTruthy();
+    await advance(60_000);
+    expect(open).toHaveBeenCalledTimes(6);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.remote.refreshConfiguration' }));
+    await advance(0);
+    expect(open).toHaveBeenCalledTimes(7);
+    expect(view.container.querySelector('webview')).not.toBeNull();
+    act(() => receive({ viewId: 'view-b', status: 'write-unconfirmed' }));
+    expect(screen.getByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeTruthy();
+    act(() => receive({ viewId: 'view-b', status: 'unavailable' }));
+    await advance(30_000);
+    expect(open).toHaveBeenCalledTimes(7);
+    expect(screen.getByText('settings.ghosts.remote.configurationReadFailed')).toBeTruthy();
+    expect(screen.getByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeTruthy();
+    expect(view.container.querySelector('webview')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.remote.refreshConfiguration' }));
+    await advance(0);
+    expect(open).toHaveBeenCalledTimes(8);
+    expect(screen.queryByText('settings.ghosts.remote.settingsWriteUnconfirmed')).toBeNull();
+    fireEvent(view.container.querySelector('webview')!, new Event('render-process-gone'));
+    expect(screen.getByText('settings.ghosts.panelError.crashed')).toBeTruthy();
+    await advance(30_000);
+    expect(open).toHaveBeenCalledTimes(8);
+  });
+
   it('keeps the target page and directory picker bound to B, and closes the lease on unmount', async () => {
     let receive!: (value: { viewId: string; request: { id: string; expiresAt: number } }) => void;
     const unsubscribe = vi.fn(),
@@ -189,6 +311,7 @@ describe('GhostSettingsWebview layout ownership', () => {
         openRemoteSettings: open,
         closeRemoteSettings: close,
         answerRemoteSettingsDirectory: answer,
+        onRemoteSettingsStatus: () => () => {},
         onRemoteSettingsDirectory: (listener: typeof receive) => {
           receive = listener;
           return unsubscribe;
@@ -382,7 +505,6 @@ describe('GhostSettingsWebview layout ownership', () => {
 
     expect(webview.isConnected).toBe(false);
     expect(view.container.querySelector('webview')).not.toBe(webview);
-    // 新 guest 尚未 dom-ready，首帧也不能复用旧组件的高度。
     expect(view.container.querySelector<HTMLElement>('[data-ghost-webview]')?.style.height).toBe(
       cached ? '240px' : '160px',
     );
@@ -443,5 +565,47 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect(
       loadGhostSettingsHeight('owner-a', ghost.manifest.id, ghost.manifest.version),
     ).toBeNull();
+  });
+
+  it('reveals the settings guest without throwing when executeJavaScript throws synchronously', async () => {
+    vi.useFakeTimers();
+    const executeJavaScript = vi.fn(() => {
+      throw new Error(
+        'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.',
+      );
+    });
+    const originalCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation(((
+      tagName: string,
+      options?: ElementCreationOptions,
+    ) => {
+      const element = originalCreateElement(tagName, options);
+      if (tagName.toLowerCase() === 'webview') {
+        Object.assign(element, {
+          executeJavaScript,
+          insertCSS: vi.fn().mockResolvedValue('theme-css'),
+          removeInsertedCSS: vi.fn().mockResolvedValue(undefined),
+        });
+      }
+      return element;
+    }) as typeof document.createElement);
+    const ghost = {
+      enabled: true,
+      dir: '/tmp/example',
+      manifest: {
+        id: 'example-settings-sync-throw',
+        name: 'Example',
+        version: '1.0.0',
+        settingsHtml: 'settings.html',
+      },
+    } as InstalledGhost;
+
+    const view = render(<GhostSettingsWebview ghost={ghost} />);
+    const webview = view.container.querySelector<HTMLElement>('webview')!;
+    expect(() => webview.dispatchEvent(new Event('dom-ready'))).not.toThrow();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_100);
+    });
+    expect(webview.style.opacity).toBe('1');
   });
 });

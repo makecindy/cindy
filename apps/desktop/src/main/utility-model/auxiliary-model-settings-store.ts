@@ -1,21 +1,17 @@
-/**
- * Main-process source of truth for the shared auxiliary-model chain.
- *
- * Only an explicit `models` override is persisted. An empty list (or a missing
- * file) means “automatic”, so restoring the default deletes the file rather
- * than writing a snapshot of the current built-in chain.
- */
-
-// The store itself lives in auxiliaryModelSettingsStoreCore.ts (shared with the Node Host).
-// This module builds the single Desktop instance; its ports resolve the Desktop modules when
-// called, never when this module loads.
 import { createAuxiliaryModelSettingsStore } from './auxiliaryModelSettingsStoreCore.js';
 import { app } from 'electron';
-import { hasExclusiveSharedLegacyUserDataAccess, hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
+import { isHostClientMode } from '../host-client-mode.js';
+import { hasExclusiveSharedLegacyUserDataAccess, hasLegacyOwnerNamespaceClaim, isLegacyOwnerNamespaceClaimedByOtherOwner } from '../ownerNamespaceMigration.js';
+
+let modelsRead: ((models: readonly string[]) => void) | undefined;
+
+export function onAuxiliaryModelSettingsRead(observer: (models: readonly string[]) => void): void {
+  modelsRead = observer;
+}
 
 const desktopStore = createAuxiliaryModelSettingsStore({
   app: { getPath: (name) => app.getPath(name) },
-  hasExclusiveSharedLegacyUserDataAccess: (...args) => hasExclusiveSharedLegacyUserDataAccess(...args),
+  hasExclusiveSharedLegacyUserDataAccess: (...args) => !isHostClientMode() && hasExclusiveSharedLegacyUserDataAccess(...args),
   hasLegacyOwnerNamespaceClaim: (...args) => hasLegacyOwnerNamespaceClaim(...args),
 });
 type Instance = typeof desktopStore;
@@ -29,15 +25,17 @@ export function migrateLegacyAuxiliaryModelSettings(...args: Parameters<Instance
 }
 
 export function readAuxiliaryModelSettings(...args: Parameters<Instance['readAuxiliaryModelSettings']>): ReturnType<Instance['readAuxiliaryModelSettings']> {
-  return desktopStore.readAuxiliaryModelSettings(...args);
+  return readAuxiliaryModelSettingsState(...args).value;
 }
 
 export function readAuxiliaryModelSettingsState(...args: Parameters<Instance['readAuxiliaryModelSettingsState']>): ReturnType<Instance['readAuxiliaryModelSettingsState']> {
-  return desktopStore.readAuxiliaryModelSettingsState(...args);
+  const state = desktopStore.readAuxiliaryModelSettingsState(...args);
+  modelsRead?.(state.value.models);
+  return state;
 }
 
 export function isAuxiliaryModelCustomized(...args: Parameters<Instance['isAuxiliaryModelCustomized']>): ReturnType<Instance['isAuxiliaryModelCustomized']> {
-  return desktopStore.isAuxiliaryModelCustomized(...args);
+  return readAuxiliaryModelSettings(...args).models.length > 0;
 }
 
 export function writeAuxiliaryModelSettingsPatch(...args: Parameters<Instance['writeAuxiliaryModelSettingsPatch']>): ReturnType<Instance['writeAuxiliaryModelSettingsPatch']> {
@@ -47,3 +45,9 @@ export function writeAuxiliaryModelSettingsPatch(...args: Parameters<Instance['w
 export function resetAuxiliaryModelSettings(...args: Parameters<Instance['resetAuxiliaryModelSettings']>): ReturnType<Instance['resetAuxiliaryModelSettings']> {
   return desktopStore.resetAuxiliaryModelSettings(...args);
 }
+
+export function inspectAuxiliaryModelSettings(options: { ownerRoot: string; userDataPath: string; ownerId: string }): ReturnType<Instance['inspectAuxiliaryModelSettings']> {
+  return desktopStore.inspectAuxiliaryModelSettings({ ...options, isLegacyOwnerNamespaceClaimedByOtherOwner: (...args) => isLegacyOwnerNamespaceClaimedByOtherOwner(...args) });
+}
+
+export function getAuxiliaryModelSettingsStore() { return desktopStore.getAuxiliaryModelSettingsStore(); }

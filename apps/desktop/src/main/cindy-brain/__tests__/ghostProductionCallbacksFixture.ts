@@ -1,6 +1,14 @@
+import { inspectMarketCommit, sourceArchiveOptions } from '../pluginSourceReplacementCore.js';
+import { inspectLocalPluginInstall, inspectLocalPluginUpdate } from '../localPluginPackageCore.js';
+import { stopRuntimeForUpdate, trackUpdateRelease } from '../pluginUpdateRecoveryCore.js';
+import { getGhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
+import { assertConfirmedGhostUninstallOwner } from '../confirmedGhostUninstall.js';
+import { ghostUninstallPackageOptions, runGhostUninstall, runGhostUninstallInApprovalLock } from '../ghostUninstallCore.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
+import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetirement.js';
 import fs from 'node:fs';
 import ts from 'typescript';
-import { confirmedAutoTools, confirmedCindyModelActions, confirmedHarnesses } from '../ghostInstallConsent.js';
+import { assertGhostEngineInterruptionConsent, verifyGhostPackageApproval } from '../ghostInstallConsent.js';
 import { setPluginEnabled } from '../pluginEnableService.js';
 import { createGhostExecutionPipe } from '../executionPipe.js';
 import { setTaskChangeListener } from '../../localDb/taskEvents.js';
@@ -8,9 +16,12 @@ import { ghostInstallTargetContext, resolveForgeInstallTarget } from '../ghostIn
 import { ghostInstallApprovalToken } from '../../../shared/ghost.js';
 import { isReusableSavedSecret } from '../../../shared/pluginAccountReuse.js';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
+import { clearStalePluginPageActivityOnKeyChange } from '../pluginSessionInstallationKey.js';
 import {
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
@@ -22,50 +33,94 @@ import {
 import {
   availableGhostsIn,
   findGhostForInstanceIdIn,
+  findGhostTargetForInstanceIdIn,
   isGhostAvailableForSessionIn,
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
 } from '../ghostAvailability.js';
+import { createTrustedBundledIdMatcher } from '../builtinGhostProvisioner.js';
 
 const productionIdentityDeps = {
+  inspectLocalPluginInstall, inspectLocalPluginUpdate, inspectMarketCommit, sourceArchiveOptions,
+  stopRuntimeForUpdate,
+  trackUpdateRelease,
+  assertConfirmedGhostUninstallOwner,
+  ghostUninstallPackageOptions,
+  runGhostUninstall,
+  runGhostUninstallInApprovalLock,
+  throwIpcError,
+  isHostClientMode: () => false,
+  notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
   isReusableSavedSecret,
   withPluginSchedulerApproval,
+  desktopPluginHostToolReaders: {},
   requestPluginHostToolCall: async () => ({ isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"HOST_NOT_READY"}' }] }),
   createGhostExecutionPipe,
   setTaskChangeListener,
   setPluginEnabled,
   parsePluginStoragePart,
   parsePluginInstallRelId,
+  isValidPluginInstallRelId,
+  pluginInstallStoragePart,
   findInstalledGhostForDeliveryTarget,
   LOCAL_PLUGIN_NAMESPACE,
   isOrganizationPluginNamespace,
-  confirmedAutoTools,
-  confirmedCindyModelActions,
-  confirmedHarnesses,
+  assertGhostEngineInterruptionConsent,
+  verifyGhostPackageApproval,
   ghostInstallTargetContext,
   resolveForgeInstallTarget,
   installedGhostPhysicalRelId,
   installedGhostStoragePart,
   isPluginInstanceKey,
   resolvePluginInstanceQuery,
-  // The lookups index.ts delegates to (ghostAvailability.ts).
   availableGhostsIn,
   findGhostForInstanceIdIn,
+  findGhostTargetForInstanceIdIn,
   isGhostAvailableForSessionIn,
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
+  createTrustedBundledIdMatcher,
   libraryRestartRequiredReason: (): string | null => null,
+  clearStalePluginPageActivityOnKeyChange,
+  getPluginSessionCleanupKey: (): string | undefined => undefined,
+  getPluginSessionInstallationKey: (): string | undefined => undefined,
+  pluginPageActivityCleaner: null as ((pluginId: string, sourceKey: string) => Promise<void>) | null,
+  setRuntimePluginDefaultsFrom: (): void => {},
+  invalidatePluginUsageEnabledSample: (): void => {},
+  captureManagedPluginOperation: () => undefined,
+  inFlightHostToolCalls: new Map<string, number>(),
+  hostToolPollGuardSingleton: null as { clearPlugin: (id: string) => void; clear: () => void } | null,
+  getHostToolPollGuard: () => ({
+    pace: async () => ({ paced: false, delayMs: 0, suppressInfoLog: false, isIdlePoll: false }),
+    clearPlugin: () => {},
+    clear: () => {},
+  }),
+  getGhostIdleReaper: () => ({
+    onRuntimeStateChanged: () => {},
+    reset: () => {},
+    dispose: () => {},
+  }),
+  noteGhostRuntimeActivity: (): void => {},
+  noteGhostAutonomousActivity: (): void => {},
+  noteGhostInteractiveActivity: (): void => {},
+  getGhostConfirmDialogBridge: () => null,
+  getGhostGrantConfirmBridge,
+  mobilePluginPages: null,
 };
 
-/**
- * findGhostForInstanceId reads an exact instance key straight from the
- * manager. Tests that inject availableGhosts get the same answer from it.
- */
 function instanceLookupDeps(deps: Record<string, unknown>): Record<string, unknown> {
+  const owner = deps.getActiveDataOwnerPushStamp as (() => unknown) | undefined;
+  const gate = new PluginRetirement({ identity: () => ({ owner: JSON.stringify(owner?.() ?? 'fixture'), revision: 'fixture' }),
+    invalidate() {}, revoke: async () => {} });
+  const result: Record<string, unknown> = { pluginRetirement: gate, retirement: gate, PluginLifecycleInvalidated };
+  if (deps.findGhostForInstanceId && !deps.findGhostHostToolTargetForInstanceId) {
+    result.findGhostHostToolTargetForInstanceId = deps.findGhostForInstanceId;
+  }
   const availableGhosts = deps.availableGhosts as (() => Array<Parameters<typeof installedGhostStoragePart>[0]>) | undefined;
-  if (!availableGhosts) return {};
+  if (!availableGhosts) return result;
   return {
+    ...result,
     isAppSessionBoundaryPending: () => false,
     isGhostAvailableForActiveSession: () => true,
     getGhostManager: () => ({

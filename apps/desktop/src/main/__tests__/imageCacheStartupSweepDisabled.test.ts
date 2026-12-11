@@ -62,11 +62,9 @@ describe('fixed cache directory settings', () => {
     );
 
     expect(confirmBlock).toContain('BrowserWindow.fromWebContents(event.sender)');
-    expect(confirmBlock).toContain('dialog.showMessageBox(ownerWindow');
+    expect(confirmBlock).toContain('confirmInWindow(ownerWindow');
     expect(confirmBlock).toContain("t('settings.about.storage.cancelButton')");
-    expect(confirmBlock).toContain('defaultId: 1');
-    expect(confirmBlock).toContain('cancelId: 1');
-    expect(confirmBlock).toContain('noLink: true');
+    expect(confirmBlock).toContain("confirmVariant: 'destructive'");
 
     for (const channel of [
       'cindy-media:legacy-images-clear',
@@ -84,10 +82,13 @@ describe('fixed cache directory settings', () => {
       new URL('../bootstrap-electron.ts', import.meta.url),
       'utf8',
     );
-    const storageBlock = bootstrap.slice(
-      bootstrap.indexOf('// ── 存储空间卡片(关于页)IPC:媒体总仓回收器 + 对账'),
-      bootstrap.indexOf('// F5: SDK send-time temporary base64 read'),
+    const storageStart = bootstrap.indexOf(
+      "const fixedDirectoryIpcLog = createLogger('fixed-directory-ipc');",
     );
+    const storageEnd = bootstrap.indexOf("'image-cache:read-base64'", storageStart);
+    expect(storageStart).toBeGreaterThan(-1);
+    expect(storageEnd).toBeGreaterThan(storageStart);
+    const storageBlock = bootstrap.slice(storageStart, storageEnd);
 
     expect(storageBlock).toContain('const runFixedDirectoryIpcAction');
     expect(storageBlock).toContain('if (isIpcError(error)) throw error;');
@@ -110,10 +111,13 @@ describe('fixed cache directory settings', () => {
       new URL('../bootstrap-electron.ts', import.meta.url),
       'utf8',
     );
-    const storageBlock = bootstrap.slice(
-      bootstrap.indexOf('// ── 存储空间卡片'),
-      bootstrap.indexOf('// F5: SDK send-time temporary base64 read'),
+    const storageStart = bootstrap.indexOf(
+      "const fixedDirectoryIpcLog = createLogger('fixed-directory-ipc');",
     );
+    const storageEnd = bootstrap.indexOf("'image-cache:read-base64'", storageStart);
+    expect(storageStart).toBeGreaterThan(-1);
+    expect(storageEnd).toBeGreaterThan(storageStart);
+    const storageBlock = bootstrap.slice(storageStart, storageEnd);
 
     expect(storageBlock).toContain('const ownerId = getActiveAppSession().dataOwnerId;');
     expect(storageBlock).toContain('getChatAttachmentOwnerCacheRoot(ownerId)');

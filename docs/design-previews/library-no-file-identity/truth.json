@@ -1,0 +1,1627 @@
+{
+  "before": {
+    "noFileIdentity": {
+      "provenance": {
+        "hash": "6f996c2b578b1f18b1a97c7cbc0468b553570f6f2aeccb1b5835e5a3efb3bb37",
+        "locator": "libraryBinding.ts 写死的中文换盘报错（改前界面直接显示它）",
+        "locatorPattern": "message: '(该磁盘不提供文件身份信息[^']*)'",
+        "source": "../../../apps/desktop/src/main/cindy-brain/libraryBinding.ts"
+      },
+      "value": "该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）"
+    }
+  },
+  "color": {
+    "border-default": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"border-default\"].dark",
+          "locatorPattern": "\\n  \"border-default\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#3c3c3a"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"border-default\"].light",
+          "locatorPattern": "\\n  \"border-default\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#d7d7d4"
+      }
+    },
+    "card-status-error": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"card-status-error\"].dark",
+          "locatorPattern": "\\n  \"card-status-error\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#D91F37"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"card-status-error\"].light",
+          "locatorPattern": "\\n  \"card-status-error\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#D91F37"
+      }
+    },
+    "error-fg": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"error-fg\"].dark",
+          "locatorPattern": "\\n  \"error-fg\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#f87171"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"error-fg\"].light",
+          "locatorPattern": "\\n  \"error-fg\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#dc2626"
+      }
+    },
+    "surface": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"surface\"].dark",
+          "locatorPattern": "\\n  \"surface\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#1f1f1e"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"surface\"].light",
+          "locatorPattern": "\\n  \"surface\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#f8f8f6"
+      }
+    },
+    "surface-elevated": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"surface-elevated\"].dark",
+          "locatorPattern": "\\n  \"surface-elevated\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#2c2c2a"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"surface-elevated\"].light",
+          "locatorPattern": "\\n  \"surface-elevated\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#ffffff"
+      }
+    },
+    "surface-hover-soft": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"surface-hover-soft\"].dark",
+          "locatorPattern": "\\n  \"surface-hover-soft\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#3c3c3a"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"surface-hover-soft\"].light",
+          "locatorPattern": "\\n  \"surface-hover-soft\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#f8f8f6"
+      }
+    },
+    "text-primary": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"text-primary\"].dark",
+          "locatorPattern": "\\n  \"text-primary\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#d4d4d4"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"text-primary\"].light",
+          "locatorPattern": "\\n  \"text-primary\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#262626"
+      }
+    },
+    "text-secondary": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"text-secondary\"].dark",
+          "locatorPattern": "\\n  \"text-secondary\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#a3a3a3"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"text-secondary\"].light",
+          "locatorPattern": "\\n  \"text-secondary\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#737373"
+      }
+    },
+    "text-tertiary": {
+      "dark": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"text-tertiary\"].dark",
+          "locatorPattern": "\\n  \"text-tertiary\": \\{\\s*\"light\": \"#[0-9a-fA-F]+\",\\s*\"dark\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#737373"
+      },
+      "light": {
+        "provenance": {
+          "hash": "04277c6e9d1eb209f41b271e377c5f2234085279df0ebe09774eaf1b4a025709",
+          "locator": "colors.ts GENERATED_DEFAULTS[\"text-tertiary\"].light",
+          "locatorPattern": "\\n  \"text-tertiary\": \\{\\s*\"light\": \"(#[0-9a-fA-F]+)\"",
+          "source": "../../../apps/desktop/src/renderer/themes/colors.ts"
+        },
+        "value": "#a3a3a3"
+      }
+    }
+  },
+  "copy": {
+    "de": {
+      "backToList": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Zurück zu Plugins"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Speicherort ändern…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Gespeicherte Daten löschen…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Freier Speicherplatz"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Dateien"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Cindy-Standardspeicherort"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Speicherort"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Dieser Datenträger stellt keine Datei-IDs bereit, daher kann die Bibliothek hier nicht zuverlässig gelesen und geschrieben werden. Wähle einen Speicherort auf einem lokalen Laufwerk (NTFS / APFS)."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Aktualisieren"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Standardspeicherort wiederherstellen"
+      },
+      "title": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Plugin-Speicher"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "b7d5fa02a336680426682dfbdd0b601770342d05927db01ac7e6c6ea3ef81a0b",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/de/common.json"
+        },
+        "value": "Nutzung"
+      }
+    },
+    "en": {
+      "backToList": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Back to plugins"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Change location…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Delete stored data…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Disk free"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "files"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Cindy default location"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Storage location"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "This disk does not provide file IDs, so the library cannot be read or written reliably here. Choose a location on a local drive (NTFS / APFS)."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Refresh"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Restore default location"
+      },
+      "title": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Plugin storage"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "a6179110922e388778e758ef086b7a6386b07deba16830c6ae04643c2ca6387d",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/en/common.json"
+        },
+        "value": "Usage"
+      }
+    },
+    "es": {
+      "backToList": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Volver a complementos"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Cambiar ubicación…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Eliminar datos almacenados…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Espacio libre en disco"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "archivos"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Ubicación predeterminada de Cindy"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Ubicación de almacenamiento"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Este disco no proporciona identificadores de archivo, así que la biblioteca no puede leerse ni escribirse aquí de forma fiable. Elige una ubicación en una unidad local (NTFS / APFS)."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Actualizar"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Restaurar ubicación predeterminada"
+      },
+      "title": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Almacenamiento del complemento"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "edceae87e8044047c25b3eb56138122a3ddb75b0f3db35c4d11f2dacfd08d7c0",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/es/common.json"
+        },
+        "value": "Uso"
+      }
+    },
+    "fr": {
+      "backToList": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Retour aux plugins"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Changer d'emplacement…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Supprimer les données stockées…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Espace disque libre"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "fichiers"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Emplacement par défaut de Cindy"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Emplacement de stockage"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Ce disque ne fournit pas d'identifiants de fichier : la bibliothèque ne peut pas y être lue ou écrite de façon fiable. Choisissez un emplacement sur un disque local (NTFS / APFS)."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Actualiser"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Rétablir l'emplacement par défaut"
+      },
+      "title": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Stockage du module"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "cc0eafc49216eb8bea1516e657dd5e5fb6e2875f6685c3faee1fa86d7f0eb5b0",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/fr/common.json"
+        },
+        "value": "Espace utilisé"
+      }
+    },
+    "id": {
+      "backToList": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Kembali ke daftar Plugin"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Ubah lokasi…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Hapus data karya…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Ruang disk tersisa"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "berkas"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Lokasi yang dikelola Cindy (folder data sistem)"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Lokasi penyimpanan"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Disk ini tidak menyediakan ID file, jadi pustaka tidak dapat dibaca atau ditulis dengan andal di sini. Pilih lokasi di drive lokal (NTFS / APFS)."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Muat ulang"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Pulihkan lokasi bawaan"
+      },
+      "title": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Pustaka karya persisten"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "1c722e74e61fae1ac0b85cb28e18a47514701baf885878022bb3040135ba9bf1",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/id/common.json"
+        },
+        "value": "Pemakaian"
+      }
+    },
+    "ja": {
+      "backToList": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "プラグイン一覧に戻る"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "場所を変更…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "保存データを削除…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "ディスク空き容量"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "ファイル"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "Cindy のデフォルトの保存先"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "保存場所"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "このディスクはファイル ID を提供していないため、ここではライブラリを確実に読み書きできません。ローカルドライブ上の場所（NTFS / APFS）を選んでください。"
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "更新"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "既定の場所に戻す"
+      },
+      "title": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "プラグインストレージ"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "2424367a7563cc5e872f92597694621c1eb09f29bd46be571275d5db4dc730e4",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ja/common.json"
+        },
+        "value": "使用量"
+      }
+    },
+    "ko": {
+      "backToList": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "플러그인 목록으로 돌아가기"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "위치 변경…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "저장된 데이터 삭제…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "디스크 여유 공간"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "개 파일"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "Cindy 기본 저장 위치"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "저장 위치"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "이 디스크는 파일 ID를 제공하지 않아 이곳에서는 라이브러리를 안정적으로 읽고 쓸 수 없습니다. 로컬 드라이브의 위치(NTFS / APFS)를 선택해 주세요."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "새로고침"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "기본 위치로 되돌리기"
+      },
+      "title": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "플러그인 저장 공간"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "a891557c9919bc3f3169d71ea67b97357b35a071efc018afb4160cb8b3337f21",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/ko/common.json"
+        },
+        "value": "사용량"
+      }
+    },
+    "pt-BR": {
+      "backToList": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Voltar aos plugins"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Alterar local…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Excluir dados armazenados…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Espaço livre em disco"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "arquivos"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Local padrão do Cindy"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Local de armazenamento"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Este disco não fornece identificadores de arquivo, então a biblioteca não pode ser lida nem gravada aqui de forma confiável. Selecione um local em uma unidade local (NTFS / APFS)."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Atualizar"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Restaurar local padrão"
+      },
+      "title": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Armazenamento do plugin"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "830de020051831e9c3dc899be4b17feac98b8279dc911050610b82432f206f68",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-BR/common.json"
+        },
+        "value": "Uso"
+      }
+    },
+    "pt-PT": {
+      "backToList": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Voltar aos plugins"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Alterar local…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Eliminar dados armazenados…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Espaço livre no disco"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "ficheiros"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Local predefinido do Cindy"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Local de armazenamento"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Este disco não fornece identificadores de ficheiro, pelo que a biblioteca não pode ser lida nem escrita aqui de forma fiável. Selecione um local numa unidade local (NTFS / APFS)."
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Atualizar"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Repor local predefinido"
+      },
+      "title": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Armazenamento do plugin"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "65ed22465cf7cdb2258520aa58b18afd2b2aaa0d636e93a993682eb39a46d71f",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/pt-PT/common.json"
+        },
+        "value": "Utilização"
+      }
+    },
+    "zh-CN": {
+      "backToList": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "返回插件列表"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "更改位置…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "删除存储数据…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "磁盘剩余"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "个文件"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "Cindy 默认位置"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "存储位置"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）"
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "刷新"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "恢复默认位置"
+      },
+      "title": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "插件存储"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "345912b4aea3f6b4a03a106ca52f6cdec89993318948bc517bc4ed05428a7186",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-CN/common.json"
+        },
+        "value": "占用"
+      }
+    },
+    "zh-Hans-x-lzh": {
+      "backToList": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "归法器录"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "易其处…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "删所储之数据…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "磁盘余量"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "卷"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "Cindy 默置之处"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "存放之处"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "此磁盘不供文件身份之识，作品库于此不能稳妥读写；请择本机硬盘上之目录（NTFS / APFS）"
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "重整"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "复预设之处"
+      },
+      "title": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "法器储藏"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "419851c62465b4e57e4c306b0e025676fc591977e68bd51cc712a82f2a37a350",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hans-x-lzh/common.json"
+        },
+        "value": "所占"
+      }
+    },
+    "zh-Hant-x-lzh": {
+      "backToList": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "歸法器錄"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "易其處…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "刪所儲之資料…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "磁碟餘量"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "卷"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "Cindy 默置之處"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "存放之處"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "此磁碟不供檔案身分之識，作品庫於此不能穩妥讀寫；請擇本機硬碟上之目錄（NTFS / APFS）"
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "重整"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "復預設之處"
+      },
+      "title": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "法器儲藏"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "d26db8e2011c2914def80a1b280618dfa05ab8e29a1a94bd400e3e75b88f37f8",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-Hant-x-lzh/common.json"
+        },
+        "value": "所佔"
+      }
+    },
+    "zh-TW": {
+      "backToList": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.detail.backToList",
+          "locatorKeyPath": "settings.ghosts.detail.backToList",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "返回插件列表"
+      },
+      "changeLocation": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.changeLocation",
+          "locatorKeyPath": "settings.ghosts.library.changeLocation",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "更改位置…"
+      },
+      "deleteData": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.deleteData",
+          "locatorKeyPath": "settings.ghosts.library.deleteData",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "刪除儲存資料…"
+      },
+      "diskFreeLabel": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.diskFreeLabel",
+          "locatorKeyPath": "settings.ghosts.library.diskFreeLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "磁碟剩餘"
+      },
+      "filesUnit": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.filesUnit",
+          "locatorKeyPath": "settings.ghosts.library.filesUnit",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "個檔案"
+      },
+      "locationDefault": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.locationDefault",
+          "locatorKeyPath": "settings.ghosts.library.locationDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "Cindy 預設位置"
+      },
+      "locationLabel": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.locationLabel",
+          "locatorKeyPath": "settings.ghosts.library.locationLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "儲存位置"
+      },
+      "noFileIdentity": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.noFileIdentity",
+          "locatorKeyPath": "settings.ghosts.library.noFileIdentity",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "此磁碟不提供檔案身分資訊，作品庫無法在這裡可靠讀寫；請選擇本機硬碟上的目錄（NTFS / APFS）"
+      },
+      "refresh": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.refresh",
+          "locatorKeyPath": "settings.ghosts.library.refresh",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "重新整理"
+      },
+      "revertDefault": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.revertDefault",
+          "locatorKeyPath": "settings.ghosts.library.revertDefault",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "恢復預設位置"
+      },
+      "title": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.title",
+          "locatorKeyPath": "settings.ghosts.library.title",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "插件儲存空間"
+      },
+      "usageLabel": {
+        "provenance": {
+          "hash": "cff684f5d50336fd6bc2bafcfb28d3178b68d1b17bd7f79f283f8d9e075ea0ca",
+          "locator": "settings.ghosts.library.usageLabel",
+          "locatorKeyPath": "settings.ghosts.library.usageLabel",
+          "source": "../../../apps/desktop/src/renderer/i18n/locales/zh-TW/common.json"
+        },
+        "value": "佔用"
+      }
+    }
+  }
+}

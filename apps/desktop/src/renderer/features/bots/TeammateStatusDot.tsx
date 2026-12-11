@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
-import { Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { cn } from '@/lib/utils';
-import { NavigationCountBadge } from '@/components/sidebar/NavigationCountBadge';
+import { CountBadge } from '@/components/ui/badge';
 import { TEAMMATE_AVATAR, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
 
 const COLOR: Record<Exclude<TeammateStatus, 'idle'>, string> = {
@@ -21,38 +21,57 @@ export function TeammateStatusDot({ status, mentioned = false, inline = false, g
   const label = [t(`bots.avatarStatus.${status}`), ...(mentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
   const size = inline ? 16 : TEAMMATE_AVATAR.dot + 2 * TEAMMATE_AVATAR.border;
   const coreSize = inline ? 8 : TEAMMATE_AVATAR.dot;
-  const groupUnread = group && (status === 'unread' || (status === 'done' && mentioned));
+  const mentionHighlight = group && mentioned && status !== 'awaiting' && status !== 'error';
+  const neutralGroupUnread = group && !mentioned && status === 'unread';
+  const backgroundColor = mentionHighlight
+    ? 'var(--bot-unread-bg)'
+    : neutralGroupUnread
+      ? 'var(--text-secondary)'
+      : COLOR[status];
   return <span role="img" aria-label={label} title={label} data-teammate-status={status} data-teammate-mention={mentioned || undefined}
     className={cn('inline-flex shrink-0 items-center justify-center rounded-full',
       !inline && 'absolute -bottom-px -right-px bg-sidebar')}
     style={{ width: size, height: size }}>
-    <span aria-hidden className={cn('rounded-full', status === 'running' && 'session-status-breathing')}
-      style={{ width: coreSize, height: coreSize, backgroundColor: groupUnread ? 'var(--bot-unread-bg)' : COLOR[status] }} />
+    <span aria-hidden className={cn('rounded-full', status === 'running' && !mentionHighlight && 'session-status-breathing')}
+      style={{ width: coreSize, height: coreSize, backgroundColor }} />
   </span>;
 }
 
-/** Place in the subtitle flex row (or its grid cell) to align with text without changing row geometry. */
 export function TeammateRowStatus({ status, groupUnread, mentioned = false, inline = false }: {
   status: TeammateStatus; groupUnread?: number; mentioned?: boolean; inline?: boolean;
 }) {
   const { t } = useTranslation();
-  // Running is shown in the subtitle; group unread counts remain independent.
   if (status === 'idle' || (status === 'running' && !groupUnread)) return null;
-  const messageState = status === 'done' || status === 'unread';
-  const blueCount = messageState && mentioned;
+  if (groupUnread !== undefined) {
+    if (status === 'awaiting') {
+      return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
+        <TeammateStatusDot status="awaiting" group mentioned={mentioned} inline />
+      </span>;
+    }
+    const blueCount = groupUnread > 0 && mentioned;
+    if (blueCount || (status !== 'done' && groupUnread > 0)) {
+      return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
+        <span data-teammate-unread-count data-teammate-mention={blueCount || undefined}>
+          <CountBadge count={groupUnread} label={[t('sidebar.teammateUnreadCount', { count: groupUnread }), ...(blueCount ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ')}
+            tone={blueCount ? 'unread' : 'neutral'} />
+        </span>
+      </span>;
+    }
+    if (status === 'done') {
+      return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
+        <TeammateStatusDot status="done" group inline />
+      </span>;
+    }
+    return null;
+  }
   return <span data-teammate-row-status className={cn('pointer-events-none flex h-4 items-center justify-end', !inline && 'absolute right-2.5')}>
-    {groupUnread !== undefined && (status === 'running' || status === 'unread' || blueCount) ? (
-      <span data-teammate-unread-count data-teammate-mention={blueCount || undefined}>
-        <NavigationCountBadge count={groupUnread} label={[t('sidebar.teammateUnreadCount', { count: groupUnread }), ...(blueCount ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ')}
-          className={blueCount ? 'bg-[var(--bot-unread-bg)] text-[var(--bot-unread-fg)]' : undefined} />
-      </span>
-    ) : <TeammateStatusDot status={status} group={groupUnread !== undefined} mentioned={mentioned} inline />}
+    <TeammateStatusDot status={status} mentioned={mentioned} inline />
   </span>;
 }
 
 export function TeammateRunningPreview({ children }: { children: ReactNode }) {
   return <span data-teammate-running-preview className="flex min-w-0 flex-1 items-center gap-1 text-12 leading-4 text-[var(--status-bar-accent)]">
-    <span aria-hidden className="session-status-breathing inline-flex shrink-0"><Sparkles size={11} /></span>
+    <span aria-hidden className="session-status-breathing inline-flex shrink-0"><RunningSparkle size={11} /></span>
     <span className="min-w-0 flex-1 truncate">{children}</span>
   </span>;
 }

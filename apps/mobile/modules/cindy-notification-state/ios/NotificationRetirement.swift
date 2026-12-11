@@ -2,8 +2,6 @@ import Foundation
 import Security
 import UserNotifications
 
-/// One keychain item per identity: parallel extension processes cannot overwrite each
-/// other's tombstones. Only recipient IDs, alert IDs and expiry times are stored.
 enum NotificationRetirement {
   private static let service = "cindy.notification-retired"
   private static func query(_ recipient: String, _ id: String) -> [String: Any]? {
@@ -29,7 +27,6 @@ enum NotificationRetirement {
   static func retire(_ data: [AnyHashable: Any], completion: @escaping () -> Void) {
     guard let recipient = data["recipientId"] as? String, let ids = data["dismissIds"] as? [String],
       !ids.isEmpty, ids.count <= 50 else { completion(); return }
-    // Reclaim expired entries without ever querying another keychain service.
     if var all = query(recipient, ids[0]) {
       all.removeValue(forKey: kSecAttrAccount as String)
       all[kSecReturnAttributes as String] = true

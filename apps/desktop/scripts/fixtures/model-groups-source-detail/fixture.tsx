@@ -1,0 +1,333 @@
+import { useEffect, useState } from 'react';
+import { mountPage } from '../../ui-page/harness';
+import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
+import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
+import type { ProviderView } from '@cindy/model-providers';
+import type { Session } from '../../../src/renderer/lib/ccAgent.types';
+import { providerTaskKey, type ProviderTaskRouteIndex } from '../../../src/renderer/components/settings/providerTaskRows';
+import { modelGroupCandidateKey, type ModelGroupResolveResult, type ModelGroupsConfig, type ModelGroupSourceRoute } from '../../../src/shared/modelGroups';
+import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../../../src/main/model-groups/pick';
+import { evaluateModelGroupBeforeSend } from '../../../src/main/model-groups/turnRouting';
+import type { SubscriptionPoolView } from '../../../src/shared/subscriptionAccounts';
+
+const provider = (id: string, name: string, models: [string, string][], extra: Record<string, unknown> = {}) => ({
+  id, name, source: 'builtin', agents: ['codex'], auth: { method: 'oauth' }, connected: true, routing: { codex: {} },
+  models: { codex: models.map(([modelId, modelName], sortOrder) => ({ id: modelId, name: modelName, group: 'gpt', sortOrder, contextWindow: 400000 })) },
+  ...extra,
+}) as unknown as ProviderView;
+
+const GPT: [string, string][] = [
+  ['gpt-6.2-sol', 'GPT-6.2-Sol'],
+  ['gpt-6.2-astra', 'GPT-6.2-Astra'],
+  ['gpt-6.1-terra', 'GPT-6.1 Terra'],
+];
+
+const localProviders = [
+  provider('openai', 'OpenAI', GPT, { subscriptionAccountPool: 'openai', subscriptionAccountKeys: ['acct-a', 'acct-b'] }),
+  provider('byok-1', 'OpenAI-Codex', GPT, { source: 'organization', logoKind: 'openai-spectrum', auth: { method: 'api-key' } }),
+  provider('mixed-kimi', 'Kimi', [], {
+    source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+    agents: ['claude-code', 'pi'],
+    routing: {
+      'claude-code': { upstream: 'https://api.kimi.com/coding/v1' },
+      pi: { upstream: 'https://api.kimi.com/v1' },
+    },
+  }),
+];
+
+const shareProviders = [
+  provider('openai', 'OpenAI', GPT, { remoteInvocationEnabled: true }),
+];
+
+const catalog = (providers: ProviderView[]) => ({
+  providers,
+  providerOrder: providers.map((item) => item.id),
+  loading: false,
+  error: null,
+  unsupported: false,
+  refetch: async () => {},
+  ownerGeneration: 1,
+});
+
+Object.assign(window, {
+  sourceDetailFixture: {
+    local: catalog(localProviders),
+    remote: new Map([['share:alex', catalog(shareProviders)]]),
+    selectable: { devices: [] },
+    shareName: {
+      devices: [{ deviceId: 'share:alex', name: 'OpenAI · Alex' }],
+      pluginEngineDevices: [],
+      loaded: true,
+      nameFor: (id: string) => (id === 'share:alex' ? 'Alex' : null),
+      isKnown: (id: string) => id === 'share:alex',
+      isReceived: (id: string) => id === 'share:alex',
+    },
+    modelRouteDevices: {
+      devices: [{ deviceId: 'share:alex', name: 'OpenAI · Alex' }],
+      leadAgentDeviceId: null,
+    },
+    pluginEngines: [],
+    devicesPluginEngines: { catalogues: new Map(), read: async () => {} },
+    localGroups: {},
+  },
+});
+
+const taskRouteIndex: ProviderTaskRouteIndex = {
+  selfDeviceId: null,
+  local: localProviders,
+  remote: new Map([['share:alex', catalog(shareProviders)]]),
+  shares: [{ shareId: 'alex', providerId: 'openai' }],
+  engines: [],
+  visible: new Set([providerTaskKey(null, 'byok-1'), providerTaskKey('share:alex', 'openai')]),
+  foldedInto: new Map(),
+  groupMembers: new Map(),
+};
+
+const fixtureSessions = [
+  ['routed-session', '检查接口超时', 'byok-1', undefined],
+  ['shared-session', '整理发布记录', 'openai', 'share:alex'],
+  ['direct-session', '直接使用 OpenAI-Codex', 'byok-1', undefined],
+].map(([id, title, providerId, agentDeviceId]) => ({
+  id, title, providerId, agentDeviceId, agentKind: 'codex', model: 'gpt-6.2-sol', status: 'active', workspaceKind: 'dialogue',
+  updatedAt: '2026-12-09T10:00:00Z',
+  ...(id !== 'direct-session' ? { modelGroupBinding: {
+    selection: { type: 'route', id: 'src:gpt-6.2-sol' }, routeName: 'OpenAI',
+    parentId: 'auto:openai', parentName: 'OpenAI', isSourceRoute: true, autoSwitch: true,
+  } } : {}),
+}) as Session);
+
+const creditsWindow = () => ({ usedPercent: 100, resetAtMs: Date.now() + 86_400_000, windowMs: 604_800_000 });
+
+let creditsRoute: ModelGroupsConfig['routes'][number] | undefined;
+let firstAccountHasQuota = false;
+type CreditsPersistenceFixture = {
+  read(): Promise<ModelGroupsConfig>;
+  write(config: ModelGroupsConfig): Promise<ModelGroupsConfig>;
+};
+
+const creditsPersistence = (window as Window & { creditsPersistenceFixture?: CreditsPersistenceFixture }).creditsPersistenceFixture;
+
+
+function demoCandidateFacts(candidate: ModelGroupsConfig['routes'][number]['candidates'][number]): ModelGroupCandidateFacts {
+  return {
+    available: true,
+    modelName: 'GPT-6.2-Sol',
+    sourceName: candidate.accountId === 'default' ? 'OpenAI · account-a@example.com'
+      : candidate.accountId === 'second' ? 'OpenAI · account-b@example.com' : candidate.providerId,
+    windows: candidate.accountId ? [{ ...creditsWindow(), usedPercent: candidate.accountId === 'default' && firstAccountHasQuota ? 20 : 100 }] : null,
+    ...(candidate.accountId ? { credits: true } : {}),
+  };
+}
+
+function inspectCreditsRouting() {
+  if (!creditsRoute) return null;
+  const [first, second, current] = creditsRoute.candidates;
+  const now = Date.now();
+  const retryRoute = {
+    ...creditsRoute,
+    candidates: [
+      first, second,
+      { ...current, off: false },
+      { ...current, providerId: 'fixture-later', off: false },
+    ],
+  };
+  const retryFacts = retryRoute.candidates.map((candidate, index) => ({
+    ...demoCandidateFacts(candidate),
+    windows: [{ ...creditsWindow(), resetAtMs: now + (index + 1) * 3_600_000 }],
+  }));
+  const pick = pickModelGroupCandidate(retryRoute, retryFacts, { now });
+  return { selected: pick.index === null ? null : pick.trace[pick.index] };
+}
+
+async function inspectTurnRouting(cause: 'disabled' | 'unavailable' | 'ready') {
+  if (!creditsRoute) return null;
+  const route = {
+    ...creditsRoute,
+    candidates: creditsRoute.candidates.map((candidate) => candidate.providerId === 'byok-1'
+      ? { ...candidate, off: cause === 'disabled' } : candidate),
+  };
+  const current = route.candidates.find(candidate => candidate.providerId === 'byok-1')!;
+  return evaluateModelGroupBeforeSend({
+    now: Date.now,
+    config: () => ({ routes: [route] }),
+    readBinding: () => ({ selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(current), at: Date.now() }),
+    candidateFacts: async () => route.candidates.map(candidate => ({
+      ...demoCandidateFacts(candidate),
+      ...(cause === 'ready' && candidate.accountId === 'second'
+        ? { windows: [{ ...creditsWindow(), usedPercent: 20 }] } : {}),
+    })),
+  }, 'fixture-credits-task', { ...current, source: 'user' }, { forceCurrentUnavailable: cause !== 'disabled' });
+}
+
+function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: boolean): ModelGroupsConfig {
+  const strategy = weighted ? 'weighted' : 'expiring';
+  const route: ModelGroupSourceRoute = {
+    id: 'auto:openai',
+    name: 'OpenAI',
+    strategy,
+    auto: true,
+    sources: [
+      { providerId: 'openai', accountId: 'default', ...(weighted ? { weight: 3 } : {}) },
+      { providerId: 'openai', accountId: 'second', ...(weighted ? { off: true } : {}), ...(creditsDemo ? { allowCredits: true } : {}) },
+      { providerId: 'byok-1', ...(weighted ? { weight: 2 } : {}), ...(creditsDemo ? { off: true } : {}) },
+      { providerId: 'openai', agentDeviceId: 'share:alex', ...(creditsDemo ? { off: true } : {}) },
+      ...(mixedTier ? [{ providerId: 'mixed-kimi' }] : []),
+    ],
+  };
+  return {
+    sourceRoutes: [route],
+    routes: GPT.map(([model, name]) => ({
+      id: `src:${model}`,
+      name,
+      strategy,
+      parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: route.sources.filter((source) => source.providerId !== 'mixed-kimi').map((source) => ({
+        agentKind: 'codex' as const,
+        providerId: source.providerId,
+        ...(source.accountId ? { accountId: source.accountId } : {}),
+        ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}),
+        ...(source.off ? { off: true } : {}),
+        ...(source.allowCredits === true ? { allowCredits: true } : {}),
+        ...(source.weight ? { weight: source.weight } : {}),
+        model,
+      })),
+    })),
+  };
+}
+
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo }: {
+  weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean;
+}) {
+  const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo));
+  const { options, localProvidersLoaded } = useSourceOptions();
+  const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier, creditsDemo).sourceRoutes![0];
+  const [persisted, setPersisted] = useState<ModelGroupsConfig | null>(null);
+  useEffect(() => {
+    if (creditsDemo && creditsPersistence) void creditsPersistence.read().then(setPersisted);
+  }, [creditsDemo]);
+  const persistedSources = persisted?.autoSources?.[route.id];
+  const visibleRoute = persistedSources ? { ...route, sources: persistedSources } : route;
+  if (creditsDemo) {
+    creditsRoute = {
+      ...config.routes[0],
+      candidates: config.routes[0].candidates.map((candidate, index) => ({
+        ...candidate, allowCredits: (persistedSources ?? config.autoSources?.[route.id] ?? route.sources)[index]?.allowCredits,
+      })),
+    };
+  }
+  return (
+    <ConfirmDialogProvider>
+      <main data-credits-loaded={persisted ? true : undefined} className="mx-auto w-full max-w-[780px] p-6">
+        <SourceRouteDetail
+          route={visibleRoute}
+          config={config}
+          options={options}
+          localProvidersLoaded={localProvidersLoaded}
+          taskRouteIndex={showTasks ? taskRouteIndex : undefined}
+          save={async (change) => {
+            if (creditsDemo && creditsPersistence) {
+              const current = { ...config, sourceRoutes: [visibleRoute], autoSources: persisted?.autoSources };
+              const saved = await creditsPersistence.write(change(current));
+              setPersisted(saved);
+              return true;
+            }
+            setConfig((current) => {
+              const next = change(current);
+              if (!creditsDemo) return next;
+              return { ...next, sourceRoutes: next.sourceRoutes?.map(item => ({
+                ...item, sources: next.autoSources?.[item.id] ?? item.sources,
+              })) };
+            });
+            return true;
+          }}
+          onBack={() => undefined}
+        />
+      </main>
+    </ConfirmDialogProvider>
+  );
+}
+
+void mountPage({
+  route: '/settings?tab=model-groups',
+  host: (ctx) => {
+    const weighted = ctx.data.mode === 'weighted';
+    const now = Date.parse('2026-11-28T10:00:00Z');
+    const creditsDemo = ctx.data.mode === 'credits';
+    firstAccountHasQuota = ctx.data.firstAccountHasQuota === true;
+    if (creditsDemo) Object.assign(window, { inspectCreditsRouting, inspectTurnRouting });
+    const usage = (balance: string, usedPercent = 100) => ({
+      codex: {
+        buckets: { codex: {
+          limitId: 'codex', limitName: null, updatedAt: Date.now(), secondary: null,
+          primary: { usedPercent, windowMinutes: 10080, resetsAt: Math.floor(creditsWindow().resetAtMs / 1000) },
+        } },
+        credits: { hasCredits: true, unlimited: false, balance },
+      },
+    });
+    const pool: SubscriptionPoolView = {
+      provider: 'openai',
+      providerId: 'openai',
+      strategy: 'expiring',
+      accounts: [
+        { id: 'default', identity: 'account-a@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('32400', firstAccountHasQuota ? 20 : 100) } : {}), running: 0, weight: 1, limit: 4, paused: false },
+        { id: 'second', identity: 'account-b@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('12600') } : {}), running: 0, weight: 1, limit: 4, paused: false },
+      ],
+    };
+    const resolveResult = (): ModelGroupResolveResult => ({
+      outcome: 'routed',
+      groupName: 'OpenAI',
+      route: { agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'gpt-6.2-sol' },
+      modelName: 'GPT-6.2-Sol',
+      sourceName: 'OpenAI · account-a@example.com',
+      why: weighted ? 'weighted' : 'expiring',
+      quota: { usedPercent: 18, resetAtMs: now + 2 * 3_600_000, windowMs: 5 * 3_600_000 },
+      trace: [
+        {
+          agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'gpt-6.2-sol',
+          modelName: 'GPT-6.2-Sol', sourceName: 'OpenAI · account-a@example.com',
+          state: 'picked', why: weighted ? 'weighted' : 'expiring',
+          quota: { usedPercent: 18, resetAtMs: now + 2 * 3_600_000, windowMs: 5 * 3_600_000 },
+        },
+        {
+          agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2-sol',
+          modelName: 'GPT-6.2-Sol', sourceName: 'OpenAI · account-b@example.com',
+          state: weighted ? 'skipped' : 'standby', why: weighted ? 'off' : 'standby',
+          quota: { usedPercent: 52, resetAtMs: now + 4 * 3_600_000, windowMs: 5 * 3_600_000 },
+        },
+        {
+          agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2-sol',
+          modelName: 'GPT-6.2-Sol', sourceName: 'OpenAI-Codex',
+          state: 'standby', why: 'standby', quota: null,
+        },
+        {
+          agentKind: 'codex', providerId: 'openai', agentDeviceId: 'share:alex', model: 'gpt-6.2-sol',
+          modelName: 'GPT-6.2-Sol', sourceName: 'OpenAI',
+          state: 'standby', why: 'standby',
+          quota: { usedPercent: 10, resetAtMs: now + 4 * 3_600_000, windowMs: 5 * 3_600_000 },
+        },
+      ],
+    });
+    return {
+      ...(ctx.data.mode === 'source-tasks' ? { localDb: { sessions: { list: async () => fixtureSessions } } } : {}),
+      subscriptionAccounts: {
+        command: async () => pool,
+        onChanged: () => () => undefined,
+      },
+      modelGroups: {
+        resolve: async () => {
+          if (!creditsDemo || !creditsRoute) return resolveResult();
+          const facts = creditsRoute.candidates.map(demoCandidateFacts);
+          const pick = pickModelGroupCandidate(creditsRoute, facts, { now: Date.now() });
+          if (pick.index === null) return { outcome: 'unavailable', groupName: creditsRoute.name, trace: pick.trace };
+          const selected = pick.trace[pick.index];
+          return {
+            ...resolveResult(), route: creditsRoute.candidates[pick.index],
+            why: selected.why, sourceName: selected.sourceName, quota: selected.quota, trace: pick.trace,
+          };
+        },
+      },
+    };
+  },
+  render: (ctx) => <SourceDetailDemo weighted={ctx.data.mode === 'weighted'} mixedTier={ctx.data.mode === 'mixed-tier'}
+    showTasks={ctx.data.mode === 'source-tasks'} creditsDemo={ctx.data.mode === 'credits'} />,
+});

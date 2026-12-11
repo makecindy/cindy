@@ -5,6 +5,8 @@ import {
   MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES,
   projectLargeSettledToolInputs,
 } from '@/session/messageToolPayloadProjection';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type { RemoteMessage } from '@/session/types';
 
 function message(
@@ -39,6 +41,34 @@ function toolPair(
 }
 
 describe('projectLargeSettledToolInputs', () => {
+  it.each(['path', 'absent', 'cleared'])('keeps the ACP edit descriptor after settlement (locations=%s)', state => {
+    const path = '/repo/example.js';
+    const content = { toolName: 'Change file', acpKind: 'edit',
+      ...(state === 'absent' ? {} : { acpLocations: state === 'path' ? [{ path }] : [] }),
+      input: { TargetFile: state === 'path' ? '/repo/ignored.js' : path, replacement: 'x'.repeat(40000) } };
+    const use = message('use', 'tool_use', content, 'edit');
+    const [settled] = projectLargeSettledToolInputs([use, message('result', 'tool_result', 'ok', 'edit')]);
+    expect(settled.mobileToolInputProjection).toBeDefined();
+    expect(JSON.stringify(settled.content)).not.toContain('replacement');
+    for (const row of [use, settled]) {
+      const tool = parseMessageToolUse(row);
+      if (state === 'cleared') expect(tool.acp?.path).toBeNull();
+      expect(describeToolUse(tool.toolName, tool.input, tool)).toMatchObject({
+        kind: 'file', action: 'edit', filePath: path, fileName: 'example.js',
+      });
+    }
+  });
+
+  it('keeps the mounted MCP identity and ghost card fields alongside an opaque title', () => {
+    const mcpToolName = 'mcp:cindy:ghost_call';
+    const rows = [message('use', 'tool_use', { toolName: 'Open plugin', mcpToolName, acpKind: 'edit',
+      input: { ghost_id: 'design', tool: 'open', padding: 'x'.repeat(40000) } }, 'mcp'),
+      message('result', 'tool_result', 'ok', 'mcp')];
+    const [settled] = projectLargeSettledToolInputs(rows);
+    expect(settled.content).toMatchObject({ toolName: 'Open plugin', mcpToolName, input: { ghost_id: 'design', tool: 'open' } });
+    expect(parseMessageToolUse(settled).acp).toBeUndefined();
+  });
+
   it('projects a persisted ordinary tool only after its exact result arrives', () => {
     const input = { payload: 'x'.repeat(MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES + 1) };
     const projected = projectLargeSettledToolInputs(toolPair('WebFetch', input));

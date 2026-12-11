@@ -7,7 +7,6 @@ import type { router as appRouter } from '@/router';
 
 type PromptRouter = Pick<typeof appRouter, 'state' | 'subscribe'>;
 
-/** Keep route/draft eligibility shared by the desktop host and its development preview. */
 export function createGithubStarPromptEnvironment(router: PromptRouter): PromptEnvironment & {
   subscribe(listener: (navigated?: boolean) => void): () => void;
 } {

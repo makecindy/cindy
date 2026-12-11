@@ -10,9 +10,10 @@ import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { makerApiFor } from '@/lib/makerTransport';
 import { makerChatStore } from '@/lib/makerChatStore';
-import { plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearComposerVoiceDictation, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { Spinner } from '@/components/ui/spinner';
+import { Checkbox } from '@/components/ui/checkbox';
 
 interface Props {
   open: boolean;
@@ -111,6 +112,7 @@ export function SessionBranchTreeDialog({
       setTree(result.tree);
       makerChatStore.reloadMessages(session.id);
       if (result.draftText) {
+        clearComposerVoiceDictation(session.id);
         saveDraft(session.id, {
           text: plainTextToTiptapDoc(result.draftText),
           attachments: [],
@@ -147,8 +149,6 @@ export function SessionBranchTreeDialog({
     const active = tree?.activePathIds.includes(node.id) === true;
     const leaf = tree?.leafId === node.id;
     const branching = node.children.length > 1;
-    // Pi groups the first continuation after a fork once; later single-child
-    // continuations stay aligned. A nested fork adds one level, not both.
     const childBranchDepth = branching
       ? branchDepth + 1
       : justBranched && branchDepth > 0
@@ -254,7 +254,7 @@ export function SessionBranchTreeDialog({
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
-              <button type="button" className="rounded-md p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-elevated)]" aria-label={t('ccAgent.sidebar.sessionBranches.close')}>
+              <button type="button" className="rounded-lg p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-elevated)]" aria-label={t('ccAgent.sidebar.sessionBranches.close')}>
                 <X size={16} />
               </button>
             </Dialog.Close>
@@ -267,12 +267,10 @@ export function SessionBranchTreeDialog({
           {session.agentKind === 'pi' && (
             <div className="border-t px-4 py-3" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--surface-elevated-soft)' }}>
               <label className="flex items-center gap-2 text-12 text-[var(--text-primary)]">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={summarize}
                   onChange={(event) => setSummarize(event.target.checked)}
                   disabled={switchingId !== null}
-                  className="accent-[var(--accent-cta-bg-pure)]"
                 />
                 {t('ccAgent.sidebar.sessionBranches.summarize')}
               </label>

@@ -3,7 +3,7 @@
   "version": 1,
   "agentBackend": "pi",
   "agentBinaryPath": "/opt/cindy-headless/bin/pi/pi",
-  "agentBinaryVersion": "1.5.2",
+  "agentBinaryVersion": "1.9.0",
   "supportedModelIds": ["claude-sonnet-4-6"],
   "model": {
     "provider": "cindy",
@@ -15,7 +15,7 @@
   },
   "permissionMode": "bypassPermissions",
   "systemPromptFile": "prompt.md",
-  "expectedSystemPromptDigest": "aee51802ca84a81eab8ffb1b90291d5d74f1156a53c089637b1f4cd2a8769c76",
+  "expectedSystemPromptDigest": "38690078768efca83b18587291904acc8dadb0a614ed04b6ec38bd0c688d4afa",
   "makerMemory": true,
   "nativeMemory": false,
   "projectContext": true,

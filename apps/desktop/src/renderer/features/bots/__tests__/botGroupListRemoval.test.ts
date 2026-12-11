@@ -16,6 +16,8 @@ it('removes an acknowledged personal entry immediately and filters an older in-f
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { listBotGroups: list,
     onBotGroupChanged: (fn: typeof changed) => { changed = fn; return () => {}; } } } });
   const store = await import('../botGroupStore');
+  const removed = vi.fn();
+  const unsubscribeRemoval = store.subscribeBotGroupRemoval(removed);
   stop = store.startBotGroupSync(); await Promise.resolve(); await Promise.resolve();
   expect(store.getBotGroupListSnapshot().groups).toEqual([group]);
   store.refreshBotGroups();
@@ -26,4 +28,8 @@ it('removes an acknowledged personal entry immediately and filters an older in-f
   changed({ groupId: 'room', change: 'list', listState: { hidden: false, revision: 1 } });
   expect(store.getBotGroupListSnapshot().groups).toEqual([]);
   expect(h.seed).toHaveBeenLastCalledWith([]);
+  expect(removed).not.toHaveBeenCalled();
+  changed({ groupId: 'room', change: 'deleted' });
+  expect(removed).toHaveBeenCalledExactlyOnceWith('room');
+  unsubscribeRemoval();
 });

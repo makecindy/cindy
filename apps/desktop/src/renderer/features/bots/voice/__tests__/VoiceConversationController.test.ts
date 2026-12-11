@@ -7,6 +7,7 @@ import type {
 import type { SpeechPlayer } from '../PcmSpeechPlayer';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { VoiceConversationController } from '../VoiceConversationController';
+import { toast } from '@/lib/toast';
 import { VoiceCallContext } from '../../../../../../../../packages/maker-core/src/voice-call';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 
@@ -19,7 +20,7 @@ const user = (id = 'user-1'): ChatMessage =>
   ({ clientId: id, role: 'user', content: 'hello' }) as ChatMessage;
 const reply = (id = 'reply-1'): ChatMessage =>
   ({ clientId: id, role: 'assistant', content: 'Hello back', turnCompleted: true }) as ChatMessage;
-function fixture() {
+function fixture(remoteDeviceId?: string) {
   let listener: (event: VoiceConversationEvent) => void = () => {};
   let inputs = 0;
   let calls = 0;
@@ -67,6 +68,7 @@ function fixture() {
     onPcm16k: vi.fn(),
   };
   const player = {
+    playedMilliseconds: vi.fn(() => 275),
     play: vi.fn<SpeechPlayer['play']>(async (_read, _rate, onStarted) => {
       onStarted?.();
     }),
@@ -92,12 +94,17 @@ function fixture() {
   const onAutoEnd = vi.fn();
   const questionPending = vi.fn(() => false);
   const questionTarget = vi.fn<() => VoiceQuestionTarget | null>(() => null);
+  const playCue = vi.fn();
   const controller = new VoiceConversationController({
     api,
     botId: 'bot',
     sessionId: 'task',
+    remoteDeviceId,
     microphone: createMicrophone,
     player: () => player,
+    playCue,
+    micRecoveryDelayMs: 0,
+    entryCueEchoGuardMs: 0,
     send,
     isTaskBusy: taskBusy,
     isQuestionPending: questionPending,
@@ -116,6 +123,7 @@ function fixture() {
     microphone,
     createMicrophone,
     player,
+    playCue,
     send,
     emit,
     utterance,
@@ -126,12 +134,94 @@ function fixture() {
   };
 }
 
+describe('native realtime calls', () => {
+  const realtime = { mode: 'realtime' as const, providerId: 'byok', agent: 'codex' as const,
+    modelId: 'gpt-realtime-2', voice: 'marin', protocol: 'openai-realtime' as const };
+
+  it('does not reopen capture after End while the initial question state is being installed', async () => {
+    const f = fixture();
+    let finish!: () => void;
+    const pending = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    Object.assign(f.api, { setRealtimeQuestion: pending });
+    const opening = f.controller.start(realtime);
+    await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce());
+    f.controller.end();
+    finish();
+    await opening;
+    expect(f.microphone.start).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot().phase).toBe('idle');
+  });
+
+  it('plays native audio directly, reports the heard duration, and does not synthesize call transcripts', async () => {
+    const f = fixture();
+    f.player.play.mockImplementation(async (read, _rate, onStarted) => { await read(); onStarted?.(); await new Promise(() => {}); });
+    await f.controller.start(realtime);
+    f.emit({ type: 'call-record', record: { version: 1, callId: 'call-1', startedAt: Date.now(), handoffs: [],
+      turns: [{ id: 'answer', role: 'assistant', text: 'Already spoken by realtime', complete: true, createdAt: Date.now() }] } });
+    f.emit({ type: 'realtime-audio', itemId: 'answer' });
+    await Promise.resolve(); await Promise.resolve();
+    expect(f.api.readSpeech).toHaveBeenCalledWith('call-1', 'answer');
+    expect(f.api.speak).not.toHaveBeenCalled();
+    f.emit({ type: 'realtime-interrupt', throughResponse: 1 });
+    expect(f.api.interrupt).toHaveBeenLastCalledWith('call-1', { itemId: 'answer', playedMs: 275 }, 1);
+    f.controller.end();
+  });
+
+  it('does not send realtime transcripts through the old text conversation pipeline', async () => {
+    const f = fixture(); await f.controller.start(realtime);
+    f.emit({ type: 'realtime-input-start', itemId: 'user-a' });
+    f.emit({ type: 'realtime-utterance', itemId: 'user-a', text: '你好', question: false });
+    await Promise.resolve();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.api.speak).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+
+  it('keeps a late realtime answer bound to its original visible question', async () => {
+    const f = fixture();
+    const a = { receive: vi.fn() } as unknown as VoiceQuestionTarget;
+    const b = { receive: vi.fn() } as unknown as VoiceQuestionTarget;
+    f.questionPending.mockReturnValue(true); f.questionTarget.mockReturnValue(a);
+    await f.controller.start(realtime);
+    f.emit({ type: 'realtime-input-start', itemId: 'question-a' });
+    f.questionTarget.mockReturnValue(b);
+    f.emit({ type: 'realtime-input-start', itemId: 'question-b' });
+    f.emit({ type: 'realtime-utterance', itemId: 'question-a', text: 'first', question: true });
+    expect(a.receive).not.toHaveBeenCalled(); expect(b.receive).not.toHaveBeenCalled();
+    f.emit({ type: 'realtime-utterance', itemId: 'question-b', text: 'second', question: true });
+    expect(b.receive).toHaveBeenCalledWith('second');
+    expect(f.send).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+
+  it('transitions through thinking/speaking even when input transcription is absent or empty, and skips empty question answers', async () => {
+    const f = fixture();
+    f.player.play.mockImplementation(async (read, _rate, onStarted) => { await read(); onStarted?.(); });
+    await f.controller.start(realtime);
+    f.emit({ type: 'realtime-input-start', itemId: 'no-sub' });
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    f.emit({ type: 'realtime-thinking' });
+    expect(f.controller.getSnapshot().phase).toBe('thinking');
+    f.emit({ type: 'realtime-audio', itemId: 'reply-1' });
+    await vi.waitFor(() => expect(f.api.readSpeech).toHaveBeenCalledWith('call-1', 'reply-1'));
+    f.emit({ type: 'realtime-utterance', itemId: 'no-sub', text: '', question: false });
+    await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('listening'));
+
+    const q = { receive: vi.fn() } as unknown as VoiceQuestionTarget;
+    f.questionPending.mockReturnValue(true);
+    f.questionTarget.mockReturnValue(q);
+    f.controller.refreshQuestion();
+    f.emit({ type: 'realtime-input-start', itemId: 'empty-q' });
+    f.emit({ type: 'realtime-utterance', itemId: 'empty-q', text: '', question: true });
+    expect(q.receive).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+});
+
 describe('independent call transcript and task acceptance', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  // #9049: exercise the real producer and consumer, not an injected failed record.
-  // Unit tier: model output, ASR, TTS and IPC ports are synthetic.
   it.each(['malformed', 'provider-error', 'valid'] as const)(
     'keeps the call listening after a %s reply and accepts the next utterance',
     async (kind) => {
@@ -148,7 +238,7 @@ describe('independent call transcript and task acceptance', () => {
       Object.assign(f.api, {
         submitTurn: vi.fn(async (_callId: string, id: string, text: string) => {
           completion = call.submit(id, text);
-          return true; // Main accepts ordinary input before generation finishes.
+          return true;
         }),
       });
       try {
@@ -223,7 +313,7 @@ describe('independent call transcript and task acceptance', () => {
     expect(f.controller.getSnapshot().unsent).toBe('Remember this original sentence.');
     expect(f.send).not.toHaveBeenCalled();
     expect(f.controller.getSnapshot().phase).toBe('error');
-    expect(f.api.end).toHaveBeenCalledWith('call-1'); // Reuse ordinary failure cleanup.
+    expect(f.api.end).toHaveBeenCalledWith('call-1');
     f.controller.end();
   });
 
@@ -448,19 +538,105 @@ describe('ordinary question routing in a live voice call', () => {
   });
 });
 
-// Production entry: controller + ASR events. Contract: companion-voice-mode.md
-// automatic exits; prior coverage checked manual teardown, not idle/intent exits.
-// Minimal regression: an unused open call stays open after 60s + 10s. Unit tier,
-// fake time and in-memory audio/API; no live microphone, tasks or provider requests.
-// Standalone vitest run: 2.58s wall time, including the existing playback/mute cases.
 describe('automatic voice exit', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  // Acceptance regression: semantic HTTP latency previously blocked dispatch.
-  // Real controller + final ASR event, deferred verdict/acceptance and fake time
-  // exercise independent sending, TTS and cancellation without external calls.
-  // Unit tier; this file runs in about 3 seconds locally.
+  it.each(['hang up', 'end call', '挂断'])(
+    'ends a host-managed speech call on the shared exit command %s',
+    async (phrase) => {
+      const f = fixture('mac-studio');
+      f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
+      await f.controller.startRemote();
+      f.emit({ type: 'utterance', id: 'exit-command', text: phrase }, 'call-1');
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+      expect(f.microphone.stop).toHaveBeenCalledOnce();
+      expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+      expect(f.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])('retains remote draft across permission pause and retries only with host capability %s', async (supported) => {
+    const f = fixture('mac-studio');
+    const submitTurn = vi.fn(async () => true);
+    Object.assign(f.api, { submitTurn });
+    const start = { callId: 'call-1', mode: 'speech' as const, ...(supported ? { submitRetainedText: true as const } : {}) };
+    f.api.start.mockResolvedValueOnce(start).mockResolvedValueOnce({ ...start, callId: 'call-2' });
+    await f.controller.startRemote();
+    f.emit({ type: 'draft', text: '保留这句话' }, 'call-1');
+    f.controller.setBlocked(true);
+    expect(f.controller.getSnapshot().unsent).toBe('保留这句话');
+    f.controller.setBlocked(false);
+    await f.controller.startRemote();
+    f.controller.retryUnsent();
+    await vi.advanceTimersByTimeAsync(0);
+    if (supported) {
+      expect(submitTurn).toHaveBeenCalledExactlyOnceWith('call-2', expect.any(String), '保留这句话', false);
+      expect(f.controller.getSnapshot().unsent).toBe('');
+    } else {
+      expect(submitTurn).not.toHaveBeenCalled();
+      expect(f.controller.getSnapshot()).toMatchObject({ unsent: '保留这句话', error: 'unsupportedHost' });
+    }
+    expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.send).not.toHaveBeenCalled();
+    f.controller.end();
+  });
+
+  it.each(['speech', 'realtime'] as const)(
+    'returns to idle after retained remote %s playback even when the submission reply arrives late',
+    async (mode) => {
+      const f = fixture('mac-studio');
+      let accept!: (accepted: boolean) => void;
+      const submitTurn = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+      Object.assign(f.api, { submitTurn });
+      f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode, submitRetainedText: true })
+        .mockResolvedValueOnce({ callId: 'call-2', mode, submitRetainedText: true });
+      await f.controller.startRemote();
+      f.emit({ type: 'draft', text: '保留文字' }, 'call-1');
+      f.controller.setBlocked(true);
+      f.controller.setBlocked(false);
+      await f.controller.startRemote();
+      f.controller.retryUnsent();
+      expect(submitTurn).toHaveBeenCalledExactlyOnceWith('call-2', expect.any(String), '保留文字', false);
+      f.emit({ type: 'realtime-thinking' }, 'call-2');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      f.emit({ type: 'realtime-audio', itemId: 'remote-reply', sampleRate: 24_000 }, 'call-2');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.player.play).toHaveBeenCalledTimes(1);
+      expect(f.controller.getSnapshot().phase).toBe('listening');
+      accept(true);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.controller.getSnapshot().exitCountdown).toEqual({ reason: 'idle', secondsRemaining: 10 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.api.end.mock.calls).toEqual([['call-1'], ['call-2']]);
+      expect(f.api.speak).not.toHaveBeenCalled();
+      expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('uses the shared remote farewell matcher and allows cancelling the countdown', async () => {
+    const f = fixture('mac-studio');
+    f.api.start.mockResolvedValueOnce({ callId: 'call-1', mode: 'speech' });
+    await f.controller.startRemote();
+    f.emit({ type: 'utterance', id: 'farewell', text: '先这样吧' }, 'call-1');
+    expect(f.controller.getSnapshot().exitCountdown).toEqual({ reason: 'farewell', secondsRemaining: 3 });
+    f.controller.cancelExit();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.emit({ type: 'utterance', id: 'continue', text: '不要挂断' }, 'call-1');
+    expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+    expect(f.api.end).not.toHaveBeenCalled();
+    f.emit({ type: 'utterance', id: 'farewell', text: '先这样吧' }, 'call-1');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
   it('dispatches immediately and keeps subsequent sends and TTS independent of a pending classifier', async () => {
     const f = fixture();
     let resolve!: (value: boolean) => void;
@@ -583,9 +759,6 @@ describe('automatic voice exit', () => {
     f.controller.end();
   });
 
-  // Regression entry is the real controller + finalized ASR event. Deferred
-  // send() models auth/enqueue latency; fake time proves no early teardown or
-  // duplicate send, without microphone, account, network or background jobs.
   it('keeps a misclassified message accepted and never duplicates it on cancel or retry', async () => {
     const f = fixture();
     const text = '帮我整理资料，然后退出语音模式';
@@ -875,7 +1048,6 @@ describe('automatic voice exit', () => {
     await f.controller.start(selection);
     f.utterance('Talk later');
     f.controller.end();
-    // Opening another call must not await the old classifier either.
     await f.controller.start(selection);
     resolve(true);
     await vi.advanceTimersByTimeAsync(3_000);
@@ -936,9 +1108,6 @@ describe('automatic voice exit', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Rule: companion-voice-mode「本机声纹过滤」. Someone else's muted speech is
-  // explained on the call bar but is not activity: it must not postpone idle
-  // exit, and ending the call drops the notice with its timer.
   it('shows the voiceprint notice briefly without postponing idle exit', async () => {
     const f = fixture();
     await f.controller.start(selection);
@@ -998,7 +1167,6 @@ describe('automatic voice exit', () => {
     f.taskBusy.mockReturnValue(false);
     f.controller.refreshActivity();
     await vi.advanceTimersByTimeAsync(69_999);
-    // Simulate a new background task before React's next activity notification.
     f.taskBusy.mockReturnValue(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(f.api.end).not.toHaveBeenCalled();
@@ -1011,16 +1179,12 @@ describe('automatic voice exit', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // #5718 review: ordinary reply waiting is covered, but accepted input with
-  // no reply after a terminal failure was stuck forever. Unit/fake time:
-  // correlated terminal input resumes listening without resending or ending work.
-  // Standalone file validation including both review fixes: 2.72s wall time.
   it.each(['error', 'cancelled'] as const)('releases reply ownership on task %s and restores idle exit', async (reason) => {
     const f = fixture();
     await f.controller.start(selection);
     f.utterance();
     await vi.advanceTimersByTimeAsync(0);
-    f.taskBusy.mockReturnValue(true); // Independent background work stays busy.
+    f.taskBusy.mockReturnValue(true);
     f.controller.updateMessages([user()], { clientId: 'user-1', reason });
     expect(f.controller.getSnapshot().phase).toBe('listening');
     await vi.advanceTimersByTimeAsync(70_000);
@@ -1371,8 +1535,6 @@ describe('sentence playback', () => {
     f.controller.end();
   });
 
-  // Unit: encoded results must retain the same prefetch/interruption contract;
-  // the old PCM-only fixtures could not detect a dropped MP3 format at playback.
   it.each(['pcm', 'mp3'] as const)('prefetches only one %s segment and drops pending audio on a committed interruption', async format => {
     const f = fixture();
     if (format === 'mp3') f.api.speak.mockResolvedValue({ format: 'mp3', data: new Uint8Array([1]).buffer });
@@ -1620,9 +1782,6 @@ describe('companion voice loop', () => {
     f.controller.end();
   });
 
-  // #5718 review: queued finals were covered, but a newer partial was lost on
-  // send rejection. Unit: real controller, deferred send + ASR events; preserve
-  // chronological input once, including deliberate repetition, through retry.
   it.each(['second draft', 'first'])('retains a newer partial after send failure (%s)', async (draft) => {
     const f = fixture();
     let reject!: (value: boolean) => void;
@@ -1652,7 +1811,6 @@ describe('companion voice loop', () => {
     await f.controller.start(selection);
     const text = 'a'.repeat(16_001);
     f.emit({ type: 'draft', text });
-    // Queue rejection runs synchronously, before the ASR's next empty draft.
     f.utterance(text);
     expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', unsent: text, transcript: '' });
     expect(f.send).not.toHaveBeenCalled();
@@ -1680,10 +1838,6 @@ describe('companion voice loop', () => {
     f.controller.end();
   });
 
-  // Startup regression: Main releases its failed call and emits ended before
-  // start's IPC rejection arrives. Earlier mocks only rejected the promise.
-  // Real controller, unit tier: show the retryable error and release playback;
-  // a later retry must still acquire the microphone exactly once.
   it('keeps a startup failure visible when ended arrives before the start rejection', async () => {
     const f = fixture();
     f.api.start.mockImplementationOnce(async ({ callId }) => {
@@ -1767,7 +1921,6 @@ describe('companion voice loop', () => {
     f.controller.updateMessages([user(), reply(), user('user-2'), reply('reply-2')]);
     await vi.waitFor(() => expect(f.player.play).toHaveBeenCalledTimes(2));
     expect(f.controller.getSnapshot().error).toBeNull();
-    // Existing logger receives identifiers and counts, never voice/reply text.
     expect(JSON.stringify(log.info.mock.calls)).not.toContain('next question');
     expect(JSON.stringify(log.info.mock.calls)).not.toContain('Hello back');
     f.controller.end();
@@ -1890,8 +2043,6 @@ describe('companion voice loop', () => {
   });
 });
 
-// Oct 21 TTS stall: the existing failure case did not distinguish preparation
-// and audio-read timeouts. Unit: real controller/queue, serialized IPC failures.
 it.each([
   { stage: 'prepare', code: 'PRECONDITION_FAILED', error: 'speech' },
   { stage: 'prepare', code: 'VOICE_SPEECH_TIMEOUT', error: 'speechTimeout' },
@@ -2281,5 +2432,677 @@ describe('microphone-only mute', () => {
     for (const secret of ['private mic', 'secret-device', 'secret-group'])
       expect(JSON.stringify(log.info.mock.calls)).not.toContain(secret);
     f.controller.end();
+  });
+
+  it('keeps listening seamlessly on first reconnect attempt, escalates on subsequent retries, notifies on lost audio, and falls back to error when exhausted', async () => {
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '' as never);
+    try {
+      const f = fixture();
+      await f.controller.start({
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime',
+        protocol: 'openai-realtime',
+        voice: 'marin',
+      });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
+
+      f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenCalledTimes(1);
+      expect(f.playCue).toHaveBeenNthCalledWith(1, 'connected');
+      expect(f.api.end).not.toHaveBeenCalled();
+
+      f.emit({ type: 'realtime-reconnected' });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenCalledTimes(1);
+
+      f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+      f.emit({ type: 'realtime-reconnecting', attempt: 2, maxAttempts: 3 });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: { attempt: 2, maxAttempts: 3 },
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenNthCalledWith(2, 'disconnect');
+
+      f.emit({ type: 'realtime-reconnecting', attempt: 3, maxAttempts: 3 });
+      expect(f.controller.getSnapshot().reconnecting).toEqual({ attempt: 3, maxAttempts: 3 });
+      expect(f.playCue).toHaveBeenCalledTimes(2);
+
+      f.emit({ type: 'realtime-reconnected' });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+        error: null,
+      });
+      expect(f.playCue).toHaveBeenNthCalledWith(3, 'reconnected');
+
+      f.emit({ type: 'realtime-reconnect-audio-lost' });
+      expect(infoSpy).toHaveBeenCalledWith('Connection restored. Repeat what you just said.');
+
+      f.emit({ type: 'error', text: '' });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'error',
+        error: 'connection',
+        reconnecting: null,
+      });
+      expect(f.playCue).toHaveBeenNthCalledWith(4, 'disconnect');
+    } finally {
+      infoSpy.mockRestore();
+    }
+  });
+
+  it('does not start idle exit countdown while seamlessly reconnecting in listening phase', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      await f.controller.start({
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime',
+        protocol: 'openai-realtime',
+        voice: 'marin',
+      });
+      f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'listening',
+        reconnecting: null,
+      });
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(f.controller.getSnapshot().exitCountdown).toBeNull();
+      expect(f.api.end).not.toHaveBeenCalled();
+
+      f.emit({ type: 'realtime-reconnected' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.controller.getSnapshot().exitCountdown?.reason).toBe('idle');
+      f.controller.end();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers a stalled microphone in place without dropping the live call, and fails cleanly if recovery exhausts', async () => {
+    const f = fixture();
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+    expect(f.createMicrophone).toHaveBeenCalledTimes(1);
+
+    f.createMicrophone.mock.calls[0][0]();
+    await vi.waitFor(() => expect(f.createMicrophone).toHaveBeenCalledTimes(2));
+    expect(f.api.end).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot()).toMatchObject({
+      phase: 'listening',
+      error: null,
+    });
+    expect(f.playCue).toHaveBeenCalledTimes(1);
+    expect(f.playCue).toHaveBeenCalledWith('connected');
+
+    f.microphone.start.mockRejectedValue(new Error('device gone'));
+    f.createMicrophone.mock.calls[1][0]();
+    await vi.waitFor(() =>
+      expect(f.controller.getSnapshot()).toMatchObject({
+        phase: 'error',
+        error: 'microphone',
+      }),
+    );
+    expect(f.playCue).toHaveBeenCalledWith('disconnect');
+  });
+
+  it('keeps speaking phase intact when a follow-up response starts generating before current playback finishes', async () => {
+    const f = fixture();
+    let finishFirstPlayback!: () => void;
+    let playCall = 0;
+    f.player.play.mockImplementation((_read, _rate, onStart) => {
+      playCall += 1;
+      onStart?.();
+      if (playCall === 1) {
+        return new Promise<void>((resolve) => {
+          finishFirstPlayback = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+
+    f.emit({ type: 'realtime-audio', itemId: 'reply-1' });
+    await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('speaking'));
+
+    f.emit({ type: 'realtime-thinking' });
+    expect(f.controller.getSnapshot().phase).toBe('speaking');
+
+    finishFirstPlayback();
+    await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('thinking'));
+
+    f.emit({ type: 'realtime-audio', itemId: 'reply-2' });
+    await vi.waitFor(() => expect(f.controller.getSnapshot().phase).toBe('listening'));
+    f.controller.end();
+  });
+
+  it('pauses mic and playback while suspended for dictation and restores prior mute state on resume', async () => {
+    const f = fixture();
+    await f.controller.start({
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'marin',
+    });
+    expect(f.createMicrophone).toHaveBeenCalledTimes(1);
+
+    f.emit({ type: 'dictation-suspended', suspended: true });
+    await vi.waitFor(() => expect(f.microphone.stop).toHaveBeenCalledTimes(1));
+    expect(f.player.pause).toHaveBeenCalledTimes(1);
+    expect(f.api.end).not.toHaveBeenCalled();
+
+    f.emit({ type: 'realtime-interrupt', throughResponse: 1 });
+    expect(f.api.interrupt).toHaveBeenLastCalledWith('call-1', undefined, 1);
+    f.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 2 });
+    f.emit({ type: 'realtime-reconnected' });
+    expect(f.player.resume).not.toHaveBeenCalled();
+
+    f.emit({ type: 'dictation-suspended', suspended: false });
+    await vi.waitFor(() => expect(f.createMicrophone).toHaveBeenCalledTimes(2));
+    expect(f.player.resume).toHaveBeenCalledTimes(1);
+
+    f.controller.toggleMute();
+    await vi.waitFor(() => expect(f.controller.getSnapshot().muted).toBe(true));
+    f.emit({ type: 'dictation-suspended', suspended: true });
+    f.emit({ type: 'dictation-suspended', suspended: false });
+    await Promise.resolve();
+    expect(f.createMicrophone).toHaveBeenCalledTimes(2);
+    expect(f.player.resume).toHaveBeenCalledTimes(2);
+    f.controller.end();
+  });
+
+  it('plays entry cue without restarting mic, gates uplink PCM during echo tail, and triggers opening greeting strictly after chime', async () => {
+    vi.useFakeTimers();
+    try {
+      const order: string[] = [];
+      let finishCue!: () => void;
+      const base = fixture();
+      base.microphone.start.mockImplementation(async () => {
+        order.push('mic:start');
+      });
+      const playOpeningGreeting = vi.fn(async () => {
+        order.push('greeting:trigger');
+        return { played: true, text: 'Dash，我在，可以开始了。' };
+      });
+      const playCue = vi.fn((cue: 'connected' | 'disconnect' | 'reconnected') => {
+        order.push(`cue:${cue}`);
+        if (cue === 'connected') {
+          return new Promise<boolean>((resolve) => {
+            finishCue = () => {
+              order.push('cue:done');
+              resolve(true);
+            };
+          });
+        }
+        return true;
+      });
+      const controller = new VoiceConversationController({
+        api: { ...base.api, playOpeningGreeting },
+        botId: 'bot',
+        sessionId: 'task',
+        microphone: base.createMicrophone,
+        player: () => base.player,
+        playCue,
+        entryCueEchoGuardMs: 120,
+        micRecoveryDelayMs: 0,
+        send: base.send,
+        isTaskBusy: base.taskBusy,
+        isQuestionPending: base.questionPending,
+        getQuestionTarget: base.questionTarget,
+        onAutoEnd: base.onAutoEnd,
+      });
+
+      await controller.start({
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: 'cindy/realtime',
+        protocol: 'openai-realtime',
+        voice: 'marin',
+      });
+      expect(base.microphone.start).toHaveBeenCalledTimes(1);
+      expect(base.microphone.stop).not.toHaveBeenCalled();
+      expect(order).toEqual(['mic:start', 'cue:connected']);
+      expect(playOpeningGreeting).not.toHaveBeenCalled();
+
+      const pushPcm = base.microphone.onPcm16k.mock.calls[0][0];
+      pushPcm({ pcm16k: new ArrayBuffer(4) });
+      expect(base.api.audio).not.toHaveBeenCalled();
+
+      finishCue();
+      await Promise.resolve();
+      await Promise.resolve();
+      pushPcm({ pcm16k: new ArrayBuffer(4) });
+      expect(base.api.audio).not.toHaveBeenCalled();
+      expect(playOpeningGreeting).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(120);
+      expect(order).toEqual(['mic:start', 'cue:connected', 'cue:done', 'greeting:trigger']);
+      expect(playOpeningGreeting).toHaveBeenCalledExactlyOnceWith('call-1');
+      pushPcm({ pcm16k: new ArrayBuffer(4) });
+      expect(base.api.audio).toHaveBeenCalledTimes(1);
+      expect(base.microphone.stop).not.toHaveBeenCalled();
+      controller.end();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('plays speech-mode opening greeting with best-effort error resilience and respects disabled cue/greeting toggles', async () => {
+    const base = fixture();
+    const playOpeningGreeting = vi.fn(async () => ({
+      played: true,
+      text: 'Dash，我在，可以开始了。',
+    }));
+    const playCue = vi.fn(() => false);
+    const controller = new VoiceConversationController({
+      api: { ...base.api, playOpeningGreeting },
+      botId: 'bot',
+      sessionId: 'task',
+      microphone: base.createMicrophone,
+      player: () => base.player,
+      playCue,
+      entryCueEchoGuardMs: 120,
+      micRecoveryDelayMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      isQuestionPending: base.questionPending,
+      getQuestionTarget: base.questionTarget,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.start(selection, true, true);
+    await vi.waitFor(() => expect(base.api.speak).toHaveBeenCalledOnce());
+    expect(base.api.speak).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: 'call-1',
+        text: 'Dash，我在，可以开始了。',
+      }),
+    );
+    base.microphone.onPcm16k.mock.calls[0][0]({ pcm16k: new ArrayBuffer(4) });
+    expect(base.api.audio).toHaveBeenCalledTimes(1);
+    controller.end();
+
+    base.api.speak.mockRejectedValueOnce(new Error('tts_hiccup'));
+    await controller.start(selection, true, true);
+    await vi.waitFor(() => expect(playOpeningGreeting).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
+    controller.end();
+
+    playOpeningGreeting.mockClear();
+    await controller.start(selection, true, false);
+    await Promise.resolve();
+    expect(playOpeningGreeting).not.toHaveBeenCalled();
+    controller.end();
+  });
+
+  it('surfaces VOICE_QUOTA_EXCEEDED on start and quota realtime error events as quota error state', async () => {
+    const f = fixture();
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'marin',
+    };
+    f.api.start.mockRejectedValueOnce(
+      new Error('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.'),
+    );
+    await f.controller.start(realtimeSelection);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+
+    await f.controller.start(realtimeSelection);
+    f.emit({ type: 'error', text: 'quota' });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+  });
+
+  it('handles realtime-request-rejected with an info toast without ending and ends cleanly on realtime-idle-ended', async () => {
+    const f = fixture();
+    const toastInfo = vi.spyOn(toast, 'info').mockReturnValue('toast-id');
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'Cherry',
+    };
+    await f.controller.start(realtimeSelection);
+    f.emit({ type: 'realtime-request-rejected' });
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    expect(f.api.end).not.toHaveBeenCalled();
+
+    f.emit({ type: 'realtime-idle-ended' });
+    expect(toastInfo).toHaveBeenCalledTimes(2);
+    expect(f.controller.getSnapshot().phase).toBe('idle');
+    expect(f.api.end).toHaveBeenCalledWith('call-1');
+    toastInfo.mockRestore();
+  });
+
+  it('keeps a fatal realtime error on screen when the host ends the call afterwards', async () => {
+    const f = fixture();
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'Cherry',
+    };
+    await f.controller.start(realtimeSelection);
+    f.emit({ type: 'error', text: 'quota' });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+    f.emit({ type: 'ended' });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'quota' });
+  });
+
+  it('stops sending mic audio synchronously before microphone.stop and api.end on hangup', async () => {
+    const f = fixture();
+    const order: string[] = [];
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime' as const,
+      voice: 'Cherry',
+    };
+    f.microphone.stop.mockImplementation(async () => {
+      order.push('mic-stop');
+      f.microphone.onPcm16k.mock.calls[0]?.[0]({ pcm16k: new ArrayBuffer(640) });
+    });
+    f.api.end.mockImplementation(async () => {
+      order.push('api-end');
+    });
+
+    await f.controller.start(realtimeSelection);
+    f.microphone.onPcm16k.mock.calls[0][0]({ pcm16k: new ArrayBuffer(640) });
+    expect(f.api.audio).toHaveBeenCalledTimes(1);
+
+    f.controller.end();
+    f.microphone.onPcm16k.mock.calls[0][0]({ pcm16k: new ArrayBuffer(640) });
+    expect(f.api.audio).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['mic-stop', 'api-end']);
+  });
+
+  it('runs remote speech calls as host-managed streams with exact sampleRate and non-echoing interrupts', async () => {
+    const base = fixture();
+    const playOpeningGreeting = vi.fn(async () => ({ played: true, text: '你好！' }));
+    base.api.start.mockResolvedValueOnce({
+      callId: 'remote-call-1',
+      inputGeneration: 2,
+      mode: 'speech',
+      openingGreeting: true,
+    });
+    const controller = new VoiceConversationController({
+      api: { ...base.api, playOpeningGreeting },
+      sessionId: 'remote-task',
+      remoteDeviceId: 'mac-studio',
+      locale: 'zh-CN',
+      microphone: base.createMicrophone,
+      player: () => base.player,
+      micRecoveryDelayMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      isQuestionPending: base.questionPending,
+      getQuestionTarget: base.questionTarget,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.startRemote();
+    expect(base.api.start).toHaveBeenCalledWith({
+      remote: true,
+      deviceId: 'mac-studio',
+      callId: expect.any(String),
+      sessionId: 'remote-task',
+      locale: 'zh-CN',
+    });
+    await vi.waitFor(() => expect(playOpeningGreeting).toHaveBeenCalledWith('remote-call-1'));
+    expect(base.api.speak).not.toHaveBeenCalled();
+
+    base.microphone.onPcm16k.mock.calls[0]![0]({ pcm16k: new ArrayBuffer(640) });
+    expect(base.api.audio).toHaveBeenCalledWith({
+      callId: 'remote-call-1',
+      pcm: expect.any(ArrayBuffer),
+      inputGeneration: 2,
+    });
+
+    base.emit({ type: 'utterance', id: 'u1', text: '看一下测试' }, 'remote-call-1', 2);
+    expect(base.send).not.toHaveBeenCalled();
+
+    let finishAudio!: () => void;
+    base.player.play.mockImplementationOnce(
+      async (_read, _sampleRate, onStarted) => {
+        onStarted?.();
+        await new Promise<void>((resolve) => {
+          finishAudio = resolve;
+        });
+      },
+    );
+    base.emit({ type: 'realtime-audio', itemId: 'sp-1', sampleRate: 22_050 }, 'remote-call-1', 2);
+    await vi.waitFor(() => expect(base.player.play).toHaveBeenCalledWith(expect.any(Function), 22_050, expect.any(Function)));
+
+    base.emit({ type: 'realtime-interrupt', throughResponse: 0 }, 'remote-call-1', 2);
+    expect(base.player.cancel).toHaveBeenCalled();
+    expect(base.api.interrupt).not.toHaveBeenCalled();
+
+    controller.interrupt('user_stop');
+    expect(base.api.interrupt).toHaveBeenCalledWith('remote-call-1');
+
+    finishAudio();
+    controller.end();
+  });
+
+  it.each([
+    ['VOICE_MODEL_UNAVAILABLE', 'modelUnavailable'],
+    ['VOICE_UNSUPPORTED_HOST', 'unsupportedHost'],
+    ['VOICE_HOST_OFFLINE', 'hostOffline'],
+  ] as const)('maps remote start error %s to %s', async (ipcCode, expectedError) => {
+    const base = fixture();
+    base.api.start.mockRejectedValueOnce(new Error(`[${ipcCode}] remote failure`));
+    const controller = new VoiceConversationController({
+      api: base.api,
+      sessionId: 'remote-task',
+      remoteDeviceId: 'mac-studio',
+      microphone: base.createMicrophone,
+      player: () => base.player,
+      micRecoveryDelayMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.startRemote();
+    expect(controller.getSnapshot()).toMatchObject({ phase: 'error', error: expectedError });
+  });
+
+  it('restarts idle exit countdown after a first-attempt realtime reconnect whose snapshot stays unchanged', async () => {
+    vi.useFakeTimers();
+    const base = fixture();
+    const realtimeSelection = {
+      mode: 'realtime' as const,
+      providerId: 'openai',
+      agent: 'codex' as const,
+      modelId: 'gpt-realtime-2',
+      protocol: 'openai-realtime' as const,
+      voice: 'marin',
+    };
+    await base.controller.start(realtimeSelection);
+    expect(base.controller.getSnapshot()).toMatchObject({ phase: 'listening', reconnecting: null });
+
+    const snapshotBefore = base.controller.getSnapshot();
+    const snapshotListener = vi.fn();
+    base.controller.subscribe(snapshotListener);
+
+    base.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 });
+    base.emit({ type: 'realtime-reconnected' });
+    expect(base.controller.getSnapshot()).toBe(snapshotBefore);
+    expect(snapshotListener).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(base.controller.getSnapshot().exitCountdown).toEqual({
+      reason: 'idle',
+      secondsRemaining: 10,
+    });
+    base.controller.end();
+    vi.useRealTimers();
+  });
+
+  it('coalesces high-frequency audio levels off snapshot listeners and invalidates pending levels across lifecycle resets', async () => {
+    vi.useFakeTimers();
+    const base = fixture();
+    let emitPlayerLevel: (level: number) => void = () => {};
+    let triggerMicInterrupted: () => void = () => {};
+    const controller = new VoiceConversationController({
+      api: base.api,
+      botId: 'bot',
+      sessionId: 'task',
+      microphone: (onInterrupted, onStateChange) => {
+        triggerMicInterrupted = onInterrupted;
+        return base.createMicrophone(onInterrupted, onStateChange);
+      },
+      player: (onLevel) => {
+        emitPlayerLevel = onLevel;
+        return base.player;
+      },
+      playCue: base.playCue,
+      micRecoveryDelayMs: 0,
+      entryCueEchoGuardMs: 0,
+      send: base.send,
+      isTaskBusy: base.taskBusy,
+      isQuestionPending: base.questionPending,
+      getQuestionTarget: base.questionTarget,
+      onAutoEnd: base.onAutoEnd,
+    });
+
+    await controller.start(selection);
+    const snapshotListener = vi.fn();
+    const levelListener = vi.fn();
+    controller.subscribe(snapshotListener);
+    controller.subscribeLevel(levelListener);
+
+    const makePcm = (amplitude: number) => {
+      const samples = new Int16Array(640);
+      samples.fill(amplitude);
+      return { pcm16k: samples.buffer, trace: { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 40 } };
+    };
+    const pushPcm = () => base.microphone.onPcm16k.mock.calls.at(-1)![0] as (chunk: ReturnType<typeof makePcm>) => void;
+
+    pushPcm()(makePcm(0));
+    pushPcm()(makePcm(20));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(snapshotListener).not.toHaveBeenCalled();
+    expect(levelListener).not.toHaveBeenCalled();
+    expect(controller.getLevel()).toBe(0);
+
+    for (let i = 1; i <= 10; i += 1) {
+      pushPcm()(makePcm(500 + i * 200));
+    }
+    expect(controller.getLevel()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(snapshotListener).not.toHaveBeenCalled();
+    expect(levelListener).toHaveBeenCalledTimes(1);
+    expect(controller.getLevel()).toBeCloseTo(2500 / 5000, 4);
+
+    pushPcm()(makePcm(2550));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(levelListener).toHaveBeenCalledTimes(1);
+
+    pushPcm()(makePcm(0));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(controller.getLevel()).toBe(0);
+    expect(levelListener).toHaveBeenCalledTimes(2);
+
+    pushPcm()(makePcm(3000));
+    await controller.toggleMute();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    await controller.toggleMute();
+
+    pushPcm()(makePcm(3000));
+    base.emit({ type: 'dictation-suspended', suspended: true }, 'call-1', 2);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    base.emit({ type: 'dictation-suspended', suspended: false }, 'call-1', 3);
+    await vi.advanceTimersByTimeAsync(0);
+
+    pushPcm()(makePcm(3000));
+    triggerMicInterrupted();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+
+    pushPcm()(makePcm(3000));
+    base.emit({ type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 }, 'call-1', 3);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    base.emit({ type: 'realtime-reconnected' }, 'call-1', 3);
+
+    pushPcm()(makePcm(3000));
+    controller.interrupt('user_stop');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+
+    emitPlayerLevel(0.8);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+
+    pushPcm()(makePcm(3000));
+    controller.end();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getLevel()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('resets meter level immediately and invalidates pending level flushes on semantic exit pause', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.api.classifyExit.mockResolvedValue(true);
+    await f.controller.start(selection);
+    const makePcm = (amplitude: number) => {
+      const samples = new Int16Array(640);
+      samples.fill(amplitude);
+      return { pcm16k: samples.buffer, trace: { capturedAt: 0, convertedAt: 0, chunkIndex: 0, sampleRate: 16_000, durationMs: 40 } };
+    };
+    const pushPcm = f.microphone.onPcm16k.mock.calls.at(-1)![0] as (chunk: ReturnType<typeof makePcm>) => void;
+
+    pushPcm(makePcm(2500));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.controller.getLevel()).toBeCloseTo(0.5, 4);
+
+    pushPcm(makePcm(4000));
+    f.utterance('今天先聊到这里吧');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.controller.getSnapshot().exitCountdown?.reason).toBe('semantic');
+    expect(f.controller.getLevel()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.controller.getLevel()).toBe(0);
+    f.controller.end();
+    vi.useRealTimers();
   });
 });

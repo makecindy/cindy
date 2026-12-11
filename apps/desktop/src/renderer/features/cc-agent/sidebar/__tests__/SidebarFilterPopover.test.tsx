@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import React, { useState } from 'react';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SidebarFilterPopover } from '../SidebarFilterPopover';
 import type { UseSidebarFilterReturn } from '../../hooks/useSidebarFilter';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import type { ProjectNode } from '../../lib/projectGrouping';
 import translations from '@/i18n/locales/zh-CN/common.json';
 
 vi.mock('react-i18next', () => ({
@@ -21,14 +24,27 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
+const mainView = vi.hoisted(() => ({ setMode: (() => {}) as (mode: string) => void }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({
-  useSidebarMainViewMode: () => ({ mode: 'list', setMode: vi.fn() }),
+  useSidebarMainViewMode: () => ({ mode: 'list', setMode: (mode: string) => mainView.setMode(mode) }),
 }));
 vi.mock('../../hooks/useTaskInfoFields', () => ({
   useTaskInfoFields: () => ({ fields: ['pr'], toggleField: vi.fn() }),
 }));
+const identityCalls = vi.hoisted(() => ({ calls: [] as Array<[string | null, string | undefined, boolean | undefined]> }));
+vi.mock('@/hooks/usePluginEngines', () => ({
+  usePluginEngineIdentity: (providerId: string | null, deviceId?: string, options?: { readRemote?: boolean }) => {
+    identityCalls.calls.push([providerId, deviceId, options?.readRemote]);
+    return { name: `Engine ${providerId?.split(':').pop()}` };
+  },
+}));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthDeviceId: () => 'self' }));
+vi.mock('@/features/provider-share/providerShareStore', () => ({
+  useProviderShareReceived: () => ({ received: [], loaded: true }),
+}));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({
   useEffectiveSelectedMachineId: () => 'all',
+  useMachineSwitcher: () => ({ devices: [], select: vi.fn() }),
 }));
 vi.mock('../../hooks/useRemoteHostProjectOrders', () => ({
   useLocalHostProjectOrder: () => ({ snapshot: undefined }),
@@ -44,6 +60,10 @@ vi.mock('@cindy/maker-shared/project-order-sync', () => ({
 function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebarFilterReturn {
   return {
     creators: 'all',
+    hideAutomations: false,
+    setHideAutomations: vi.fn(),
+    hideTaskCreated: false,
+    setHideTaskCreated: vi.fn(),
     creatorOptions: [],
     toggleCreator: vi.fn(),
     setCreatorsAll: vi.fn(),
@@ -55,24 +75,30 @@ function makeFilter(overrides: Partial<UseSidebarFilterReturn> = {}): UseSidebar
     lastActivity: 'all',
     groupBy: 'project',
     groupDialogue: true,
+    groupPlugin: false,
     groupDevice: true,
     sortBy: 'priority',
     projectOrder: 'activity',
     manualProjectOrder: [],
     isFilterActive: true,
     setVendor: vi.fn(),
+    toggleVendor: vi.fn(),
     setStatus: vi.fn(),
     setSortBy: vi.fn(),
+    setProjectOrder: vi.fn(),
+    setLastActivity: vi.fn(),
     resetContentFilters: vi.fn(),
     ...overrides,
   } as UseSidebarFilterReturn;
 }
+const PLUGIN_HARNESS = { key: 'acp-plugin:demo:alpha', providerId: 'acp-plugin:demo:alpha' };
 function Preview({ filter, remote = true }: { filter: UseSidebarFilterReturn; remote?: boolean }) {
   const [open, setOpen] = useState(true);
   return (
     <SidebarFilterPopover
       filter={filter}
       allKnownProjects={[]}
+      pluginHarnesses={[PLUGIN_HARNESS]}
       hasRemoteDevices={remote}
       open={open}
       onOpenChange={setOpen}
@@ -84,12 +110,19 @@ async function openSubmenu(name: RegExp) {
   fireEvent.keyDown(trigger, { key: 'ArrowRight' });
   return await screen.findByRole('menu', { name });
 }
+const rowLabels = (rows: HTMLElement[]) =>
+  rows.map((row) => row.getAttribute('aria-label')?.split(' ')[0] ?? row.querySelector('span')?.textContent);
 beforeEach(() => {
+  identityCalls.calls.length = 0;
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: { platform: 'darwin' },
   });
   HTMLElement.prototype.scrollIntoView = vi.fn();
+  localStorage.setItem('featureIntro.taskInbox.seen', '1');
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  mode.unmount();
 });
 afterEach(cleanup);
 
@@ -109,97 +142,203 @@ describe('sidebar display settings menu', () => {
     expect(enumerate).not.toHaveBeenCalled();
     rerender(<SidebarFilterPopover filter={filter} allKnownProjects={projects} open />);
     expect(enumerate).toHaveBeenCalled();
-    const submenu = await openSubmenu(/^任务排序/);
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: '创建时间' }));
+    const submenu = await openSubmenu(/^排序/);
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
   });
 
-  it('presents seven summarized parent rows with icons, and three direct task sorting choices', async () => {
-    const filter = makeFilter();
+  it('keeps an empty project on cancel and hides only the confirmed directory', async () => {
+    const setProjectHidden = vi.fn().mockResolvedValue(true);
+    Object.assign(window.electronAPI, { sidebarSettings: { setProjectHidden } });
+    const paths = ['/work/demo', '/archive/demo'];
+    const projects: ProjectNode[] = paths.map((workingDir) => ({
+      workingDir, projectKey: `local:${workingDir}`, displayName: 'demo', scope: 'local',
+      sessions: [], segments: 1, latestActivityAt: '2026-10-01', remoteHostId: null,
+      deviceLinkDeviceId: null, deviceLinkDeviceName: null, deviceLinkConnectionStatus: null,
+    }));
+    const toggleProject = vi.fn();
+    const filter = makeFilter({ toggleProject });
+    const openConfirmation = async () => {
+      await openSubmenu(/^筛选/);
+      const menu = await openSubmenu(/^项目/);
+      const rows = within(menu).getAllByRole('menuitem', { name: /隐藏.*demo/ });
+      fireEvent.click(rows[1]);
+      return screen.findByRole('alertdialog');
+    };
+    function ProjectMenu() {
+      const [open, setOpen] = useState(true);
+      return <SidebarFilterPopover filter={filter} allKnownProjects={projects} open={open} onOpenChange={setOpen} />;
+    }
+    const mount = () => render(<ConfirmDialogProvider><ProjectMenu /></ConfirmDialogProvider>);
+    const first = mount();
+    const dialog = await openConfirmation();
+    expect(dialog.textContent).toContain('/archive/demo');
+    expect(dialog.textContent).toContain('已归档');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(setProjectHidden).not.toHaveBeenCalled();
+    first.unmount();
+    mount();
+    fireEvent.click(within(await openConfirmation()).getByRole('button', { name: '隐藏项目' }));
+    await act(async () => {});
+    expect(setProjectHidden).toHaveBeenCalledTimes(1);
+    expect(setProjectHidden).toHaveBeenCalledWith('local:/archive/demo', true, expect.objectContaining({
+      ownerGeneration: expect.any(Number),
+    }));
+    expect(toggleProject).not.toHaveBeenCalled();
+  });
+
+  it('changes status and row style from submenus, and keeps task and project sorting in one submenu', async () => {
+    const setMainViewMode = vi.fn();
+    mainView.setMode = setMainViewMode;
+    const filter = makeFilter({ groupAutomation: true });
     render(<Preview filter={filter} />);
     const root = screen.getByRole('menu');
     const rows = within(root).getAllByRole('menuitem');
-    expect(rows.map((row) => row.querySelector('span')?.textContent)).toEqual([
-      '分组',
-      '任务排序',
-      '项目排序',
-      '任务状态',
-      '筛选',
-      '显示',
-      '任务信息',
-    ]);
-    for (const row of rows) expect(row.querySelector('svg')).not.toBeNull();
-    expect(rows[3].querySelector('.lucide-list-checks')).not.toBeNull();
-    expect(rows[0].textContent).toContain('项目、对话、设备');
-    expect(rows[2].textContent).toContain('跟随任务');
-    const submenu = await openSubmenu(/^任务排序/);
-    // PR #6196: preserve the historical glass-menu clipping regression through
-    // real unit DOM containment; content/click assertions alone miss a lost portal.
+    expect(rowLabels(rows)).toEqual(['任务模式', '分组', '排序', '任务状态', '筛选', '隐藏', '显示', '任务信息']);
+    expect(within(rows[1]).getByLabelText('设备、项目、对话、自动化').querySelectorAll('svg')).toHaveLength(4);
+
+    expect(within(root).queryAllByRole('radio').map((radio) => radio.textContent)).toEqual(['任务列表', '收件箱']);
+    expect(rows[3].textContent).toContain('活跃');
+    const status = await openSubmenu(/^任务状态/);
+    expect(rowLabels(within(status).getAllByRole('menuitem'))).toEqual(['活跃', '已归档', '全部']);
+    fireEvent.click(within(status).getByRole('menuitem', { name: '已归档' }));
+    expect(filter.setStatus).toHaveBeenCalledWith('archived');
+    const display = await openSubmenu(/^显示/);
+    fireEvent.click(within(display).getByRole('menuitem', { name: '文字' }));
+    expect(setMainViewMode).toHaveBeenCalledWith('text');
+
+    const submenu = await openSubmenu(/^排序/);
     expect(root.contains(submenu)).toBe(false);
     expect(document.body.contains(submenu)).toBe(true);
-    expect(
-      within(submenu)
-        .getAllByRole('menuitem')
-        .map((row) => row.textContent),
-    ).toEqual(['优先级', '最近活动', '创建时间']);
-    fireEvent.click(within(submenu).getByRole('menuitem', { name: '创建时间' }));
+    expect(rowLabels(within(submenu).getAllByRole('menuitem'))).toEqual([
+      '优先级', '最近活动', '创建时间', '跟随任务', '手动',
+    ]);
+    expect(within(submenu).getByRole('menuitem', { name: /^优先级/ }).textContent).toContain('等你处理的在前');
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^创建时间/ }));
     expect(filter.setSortBy).toHaveBeenCalledWith('created');
+    fireEvent.click(within(submenu).getByRole('menuitem', { name: /^手动/ }));
+    expect(filter.setProjectOrder).toHaveBeenCalledWith('custom');
     expect(screen.getAllByRole('menu')).toHaveLength(2);
-    expect(within(submenu).getByRole('menuitem', { name: '创建时间' })).not.toBeNull();
-    const statusMenu = await openSubmenu(/^任务状态/);
-    expect(
-      within(statusMenu)
-        .getByRole('menuitem', { name: '活跃' })
-        .querySelector('.lucide-circle-dot'),
-    ).not.toBeNull();
   });
 
-  it('keeps status independent from content filters and exposes a selectable Pi harness', async () => {
-    const filter = makeFilter({ status: 'archived' });
+  it('toggles the plugin-page grouping in the group submenu while leaving the other checks in place', async () => {
+    const setGroupPlugin = vi.fn();
+    const filter = makeFilter({ groupAutomation: true, groupPlugin: true, setGroupPlugin });
+    const { rerender } = render(<Preview filter={filter} remote={false} />);
+    const submenu = await openSubmenu(/^分组/);
+    const plugin = within(submenu).getByRole('menuitemcheckbox', { name: '插件' });
+    expect(plugin.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(plugin);
+    expect(setGroupPlugin).toHaveBeenCalledWith(false);
+    rerender(<Preview filter={{ ...filter, groupPlugin: false }} remote={false} />);
+    expect(within(submenu).getAllByRole('menuitemcheckbox').map(row => [
+      row.querySelector('span.truncate')?.textContent, row.getAttribute('aria-checked'),
+    ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
+  });
+
+  it('lists plugin harnesses beside the built-in ones and keeps hiding apart from filtering', async () => {
+    const filter = makeFilter({ status: 'archived', vendor: ['pi'], hideAutomations: true });
     render(<Preview filter={filter} />);
+    expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('1 项生效');
     const submenu = await openSubmenu(/^筛选/);
     expect(within(submenu).queryByText('任务状态')).toBeNull();
-    expect(
-      within(submenu).getByRole('menuitem', { name: '重置筛选' }).getAttribute('data-disabled'),
-    ).not.toBeNull();
     const harness = await openSubmenu(/^Harness/);
+    const checked = (name: string) =>
+      within(harness).getByRole('menuitemcheckbox', { name }).getAttribute('aria-checked');
+    expect(within(harness).getAllByRole('menuitemcheckbox')).toHaveLength(4);
+    expect(['Claude Code', 'Codex', 'Pi', 'Engine alpha'].map(checked)).toEqual(['false', 'false', 'true', 'false']);
+    fireEvent.click(within(harness).getByRole('menuitemcheckbox', { name: 'Engine alpha' }));
+    expect(filter.toggleVendor).toHaveBeenCalledWith(PLUGIN_HARNESS.key);
+    fireEvent.click(within(harness).getByRole('menuitem', { name: '全部' }));
+    expect(filter.setVendor).toHaveBeenCalledWith('all');
+    fireEvent.click(within(submenu).getByRole('radio', { name: '7 天' }));
+    expect(filter.setLastActivity).toHaveBeenCalledWith('7d');
+
+    const hidden = await openSubmenu(/^隐藏/);
     expect(
-      within(harness)
-        .getAllByRole('menuitem')
-        .map((row) => row.textContent),
-    ).toEqual(['全部', 'Claude Code', 'Codex', 'Pi']);
-    fireEvent.click(within(harness).getByRole('menuitem', { name: 'Pi' }));
-    expect(filter.setVendor).toHaveBeenCalledWith('pi');
-    expect(screen.getAllByRole('menu').length).toBeGreaterThan(1);
+      within(hidden).getAllByRole('menuitemcheckbox').map((row) => [row.textContent, row.getAttribute('aria-checked')]),
+    ).toEqual([['自动化任务', 'true'], ['由其他任务创建的任务', 'false'], ['伙伴的任务', 'false']]);
+    fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '由其他任务创建的任务' }));
+    expect(filter.setHideTaskCreated).toHaveBeenCalledWith(true);
+    fireEvent.click(within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' }));
+    expect(filter.setCreatorsNone).toHaveBeenCalledOnce();
   });
 
-  it('marks the trigger with a dot only while the list shows archived tasks', () => {
-    // Dash 反馈:切到「已归档」后列表和平常几乎一样,误以为内容没更新。
-    // 「全部」不提醒,所以不能用 status !== 'active' 代替。
-    const dot = (status: 'active' | 'archived' | 'all') => {
-      const { unmount } = render(
-        <SidebarFilterPopover filter={makeFilter({ status })} allKnownProjects={[]} open={false} />,
-      );
-      const trigger = screen.getByRole('button', { name: /^侧边栏显示设置/ });
-      const found = trigger.querySelector('span[aria-hidden]') !== null;
+  it('reads plugin names from the Agent computer, including a share routed through the task computer', async () => {
+    render(
+      <SidebarFilterPopover
+        filter={makeFilter()}
+        allKnownProjects={[]}
+        open
+        pluginHarnesses={[
+          { key: 'acp-plugin:remote', providerId: 'acp-plugin:remote', agentDeviceId: 'agent-computer' },
+          { key: 'acp-plugin:local', providerId: 'acp-plugin:local', agentDeviceId: 'self' },
+          { key: 'acp-plugin:share', providerId: 'acp-plugin:share', deviceId: 'task-computer', agentDeviceId: 'share:source' },
+        ]}
+      />,
+    );
+    await openSubmenu(/^筛选/);
+    await openSubmenu(/^Harness/);
+    expect(identityCalls.calls).toContainEqual(['acp-plugin:remote', 'agent-computer', true]);
+    expect(identityCalls.calls).toContainEqual(['acp-plugin:local', undefined, true]);
+    expect(identityCalls.calls).toContainEqual([
+      'acp-plugin:share', 'model-catalog:["task-computer","share:source"]', true,
+    ]);
+  });
+
+  it('switches between the task list and the inbox from the menu and shows each mode its own rows', async () => {
+    render(<Preview filter={makeFilter()} />);
+    const root = screen.getByRole('menu');
+    fireEvent.click(within(root).getByRole('radio', { name: '收件箱' }));
+    expect(rowLabels(within(root).getAllByRole('menuitem'))).toEqual([
+      '任务模式', '筛选', '隐藏', '显示', '任务信息', '收件箱使用技巧',
+    ]);
+    fireEvent.click(within(root).getByRole('radio', { name: '任务列表' }));
+    expect(within(root).getByRole('menuitem', { name: /^分组/ })).not.toBeNull();
+    expect(within(root).queryByRole('menuitem', { name: '收件箱使用技巧' })).toBeNull();
+    fireEvent.click(within(root).getByRole('radio', { name: '收件箱' }));
+    fireEvent.click(within(root).getByRole('menuitem', { name: '收件箱使用技巧' }));
+    expect(await screen.findByRole('dialog', { name: '认识收件箱' })).not.toBeNull();
+  });
+
+  it('shows the segmented focus ring for keyboard focus even while the pointer rests on the row', () => {
+    render(<Preview filter={makeFilter()} />);
+    const row = screen.getByRole('menuitem', { name: /^任务模式/ });
+    const ringShown = () => row.hasAttribute('data-keyboard-focus');
+    fireEvent.pointerMove(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(false);
+    fireEvent.keyDown(row, { key: 'ArrowRight' });
+    expect(ringShown()).toBe(true);
+    fireEvent.blur(row);
+    fireEvent.focus(row);
+    expect(ringShown()).toBe(true);
+    fireEvent.pointerMove(row);
+    expect(ringShown()).toBe(false);
+  });
+  it('does not mark display settings for archived tasks, inbox filters or hidden kinds', () => {
+    const dot = (filter: UseSidebarFilterReturn) => {
+      const { unmount } = render(<SidebarFilterPopover filter={filter} allKnownProjects={[]} open={false} />);
+      const found = screen.getByRole('button', { name: /^侧边栏显示设置/ }).querySelector('[data-filter-reminder]') !== null;
       unmount();
       return found;
     };
-    expect([dot('active'), dot('archived'), dot('all')]).toEqual([false, true, false]);
+    expect(dot(makeFilter({ status: 'archived' }))).toBe(false);
+    const mode = renderHook(useTaskListMode);
+    act(() => mode.result.current.setMode('inbox'));
+    for (const overrides of [{}, { hideAutomations: true }, { hideTaskCreated: true }, { creators: 'none' }, { vendor: ['codex'] }] satisfies Partial<UseSidebarFilterReturn>[]) {
+      expect(dot(makeFilter(overrides))).toBe(false);
+    }
   });
-
   it('hides unavailable grouping choices and their summary without clearing saved device preference', async () => {
     const filter = makeFilter({ groupBy: 'flat' });
     render(<Preview filter={filter} remote={false} />);
-    expect(screen.queryByRole('menuitem', { name: /^项目排序/ })).toBeNull();
-    expect(screen.getByRole('menuitem', { name: /^分组/ }).textContent).toBe('分组对话');
+    expect(within(screen.getByRole('menuitem', { name: /^分组/ })).getByLabelText('对话')).not.toBeNull();
     const group = await openSubmenu(/^分组/);
-    expect(
-      within(group)
-        .getAllByRole('menuitemcheckbox')
-        .map((row) => row.textContent),
-    ).toEqual(['项目', '对话', '自动化']);
+    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
+    const sort = await openSubmenu(/^排序/);
+    expect(within(sort).queryByRole('menuitem', { name: /^跟随任务/ })).toBeNull();
   });
 });
 
@@ -217,6 +356,17 @@ it('keeps the creator submenu open for multiple selections and exposes an all re
   expect(screen.getAllByRole('menu')).toHaveLength(3);
   fireEvent.click(within(submenu).getByRole('menuitem', { name: '全部' }));
   expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
-  fireEvent.click(within(submenu).getByRole('menuitem', { name: '都不显示' }));
-  expect(filter.setCreatorsNone).toHaveBeenCalledOnce();
+  expect(within(submenu).queryByRole('menuitem', { name: '都不显示' })).toBeNull();
+});
+
+it('shows teammate tasks by default without marking filters active, and unhides them from Hide when hidden', async () => {
+  const filter = makeFilter({ creators: 'none' });
+  render(<Preview filter={filter} />);
+  expect(screen.getByRole('menuitem', { name: /^筛选/ }).textContent).toContain('无');
+  expect(screen.getByRole('menuitem', { name: /^隐藏/ }).querySelector('[aria-label="伙伴的任务"]')).toBeTruthy();
+  const hidden = await openSubmenu(/^隐藏/);
+  const hideTeammates = within(hidden).getByRole('menuitemcheckbox', { name: '伙伴的任务' });
+  expect(hideTeammates.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(hideTeammates);
+  expect(filter.setCreatorsAll).toHaveBeenCalledOnce();
 });

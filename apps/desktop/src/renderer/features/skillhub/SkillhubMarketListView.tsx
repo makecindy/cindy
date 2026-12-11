@@ -2,7 +2,7 @@ import { buildMarketSkillRoute } from './lib/detailRoutes';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Search, ChevronDown, ArrowLeft } from 'lucide-react';
+import { ChevronDown, ArrowLeft } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -12,6 +12,7 @@ import {
 import { toast } from '@/lib/toast';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { SearchInput } from '@/components/ui/search-input';
 import {
   useCategoryList,
   useMarketList,
@@ -33,7 +34,6 @@ import { useSkillhubIdentityPolicy } from './hooks/useSkillhubIdentityPolicy';
 import { useMarketSkillUpdate } from './hooks/useMarketSkillUpdate';
 import { useSkillhubTarget } from './SkillhubTargetContext';
 
-// Must match the global native scrollbar width in styles/globals.css.
 const MARKET_SCROLLBAR_GUTTER_PX = 12;
 
 const SORT_OPTIONS: Array<{ value: SortBy; labelKey: string }> = [
@@ -86,7 +86,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
   });
   const { categories } = useCategoryList();
 
-  // 「我的发布」按归属(个人 / 各团队)分组渲染;空组不显示(groupMineByOwner 只对有 item 的 owner 建组)。
   const isMineView = visibility === 'mine';
   const mineGroups = isMineView ? groupMineByOwner(items) : [];
 
@@ -100,7 +99,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
     if (!isInitializing && !user && visibility === 'mine') setVisibility('all');
   }, [isInitializing, setVisibility, user, visibility]);
 
-  // Infinite scroll sentinel
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = sentinelRef.current;
@@ -142,18 +140,15 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
     };
   }, [error, hasMore, items.length, loading, loadingMore, visibility]);
 
-  // Picker 状态 — Clone 按钮触发
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerSkill, setPickerSkill] = useState<MarketSkill | null>(null);
 
-  // 订阅 install progress 事件：done 时 refresh 本地 scan + toast
   useEffect(() => {
     if (target) return;
     const unsubscribe = window.electronAPI.skillhub.onInstallProgress((event) => {
       if (event.phase === 'done') {
         void refreshSkillhub();
       } else if (event.phase === 'failed') {
-        // Direct updates report their own result; avoid a second toast from the broadcast.
         if (event.errorCode !== 'CANCELLED' && !isUpdating(event.name)) {
           toast.error(t('skillhub.market.installFailedToast', {
             name: event.name,
@@ -207,9 +202,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
 
   return (
     <div className="app-wallpaper-surface relative flex h-full w-full flex-col overflow-hidden bg-[hsl(var(--content-area))]">
-      {/* market-toolbar — h56, padding 0 24
-          mac 上本页不渲染通用 ContentHeader,工具栏行承担窗口拖拽,行内交互
-          元素各自 no-drag(windowDrag.tsx 约定) */}
       <div
         className="app-wallpaper-surface flex items-center justify-between bg-[hsl(var(--content-area))]"
         style={{
@@ -219,8 +211,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
           ...WINDOW_DRAG_STYLE,
         }}
       >
-        {/* back-to-home — 技能首页(/skillhub/local)。原"返回本地"在已移除的侧栏里,
-            这里在工具栏补一个返回入口。 */}
         <button
           type="button"
           onClick={() => target ? target.back() : navigate('/skillhub/local')}
@@ -232,25 +222,16 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
           <ArrowLeft size={18} />
         </button>
 
-        {/* search-input — 200x36 */}
-        <div
-          className="flex shrink-0 items-center rounded-full border border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]"
-          style={{ width: '200px', height: '36px', padding: '0 var(--space-3)', gap: 'var(--space-2)', ...WINDOW_NO_DRAG_STYLE }}
-        >
-          <Search size={14} className="shrink-0 text-[var(--chat-input-placeholder)]" />
-          <input
-            type="text"
-            placeholder={t('skillhub.market.searchPlaceholder')}
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="min-w-0 flex-1 border-0 bg-transparent text-[var(--settings-input-text)] outline-none placeholder:text-[var(--settings-input-placeholder)]"
-            style={{ fontSize: '13px' }}
-          />
-        </div>
+        <SearchInput
+          className="w-[200px] shrink-0"
+          style={WINDOW_NO_DRAG_STYLE}
+          placeholder={t('skillhub.market.searchPlaceholder')}
+          aria-label={t('skillhub.market.searchPlaceholder')}
+          value={searchQuery}
+          onChange={setSearchQuery}
+        />
 
-        {/* toolbar-right — gap 8 */}
         <div className="flex items-center" style={{ gap: 'var(--space-2)', ...WINDOW_NO_DRAG_STYLE }}>
-          {/* sort-dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -280,7 +261,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* category-dropdown — 单选,默认「全部」;broker /categories 未接通时(空列表)自动隐藏 */}
           {categories.length > 0 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -322,8 +302,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
           <SegmentedControl
             role="radiogroup"
             aria-label={t('skillhub.market.chipAll')}
-            height={32}
-            optionHeight={28}
             optionClassName="px-3 text-12"
             value={visibility}
             onValueChange={setVisibility}
@@ -337,7 +315,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
         </div>
       </div>
 
-      {/* market-grid */}
       <div className="relative flex-1 overflow-hidden">
         <div
           ref={marketScrollRef}
@@ -374,7 +351,7 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
                         </span>
                         <span
                           className="inline-flex items-center justify-center rounded-full bg-[var(--chat-input-chip-bg)] text-[var(--settings-section-desc)]"
-                          style={{ height: '18px', padding: '0 7px', fontSize: '11px' }}
+                          style={{ height: '18px', padding: '0 var(--space-1_5)', fontSize: '11px' }}
                         >
                           {group.skills.length}
                         </span>
@@ -418,7 +395,6 @@ function SkillhubMarketListViewInner({ active }: { active: boolean }) {
         </div>
       </div>
 
-      {/* InstallTargetPicker */}
       <InstallTargetPicker
         open={pickerOpen}
         skill={pickerSkill}

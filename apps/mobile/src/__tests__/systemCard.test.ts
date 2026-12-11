@@ -45,6 +45,16 @@ const projection: InputProjection = {
 };
 
 describe('systemCard', () => {
+  it('displays the saved credits switch reason as the body of the routing card', () => {
+    const reason = '你在智能路由里关掉了 OpenAI-Codex，已自动换来源，这次用的是 credits';
+    expect(formatMobileSystemCard('plugin-model-route', {
+      pluginName: 'OpenAI Auto',
+      outcome: 'routed',
+      modelName: 'GPT',
+      reason,
+    }).body).toBe(reason);
+  });
+
   it('detects only mobile-local system slash commands', () => {
     expect(parseMobileLocalSystemCommand('/help')).toBe('help');
     expect(parseMobileLocalSystemCommand('/context ')).toBe('context');
@@ -98,6 +108,21 @@ describe('systemCard', () => {
     ]);
   });
 
+  it('formats goal-resumed cards separately for usage, capacity, and network recovery', () => {
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'usage-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalResumed'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'capacity-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalCapacityRetry'),
+      rows: [],
+    });
+    expect(formatMobileSystemCard('goal-resumed', { kind: 'network-resumed' })).toEqual({
+      title: i18n.t('message.systemCard.goalNetworkResumed'),
+      rows: [],
+    });
+  });
+
   it('formats desktop compact and command result cards without adding local commands', () => {
     expect(parseMobileLocalSystemCommand('/cmd')).toBeNull();
     expect(parseMobileLocalSystemCommand('/compact')).toBeNull();
@@ -122,8 +147,6 @@ describe('systemCard', () => {
 
 describe('formatMobileSystemCard — goal 续跑卡按原因分说法', () => {
   it('过载续跑说「正在重试目标」, 不说「用量已恢复」', () => {
-    // 上游过载那条只是干等了 60s、没有任何容量探测; 报「用量已恢复」是假信息, 而
-    // 桌面端已经区分开了, 手机端不跟上就会两端说法矛盾(review #844 codex P1)。
     const capacity = formatMobileSystemCard('goal-resumed', { kind: 'capacity-resumed' });
     expect(capacity.title).toBe(i18n.t('message.systemCard.goalCapacityRetry'));
     expect(capacity.title).not.toBe(i18n.t('message.systemCard.goalResumed'));
@@ -133,7 +156,6 @@ describe('formatMobileSystemCard — goal 续跑卡按原因分说法', () => {
     expect(formatMobileSystemCard('goal-resumed', { kind: 'usage-resumed' }).title).toBe(
       i18n.t('message.systemCard.goalResumed'),
     );
-    // data 缺失 / 旧记录没有 kind → 沿用原文案。
     expect(formatMobileSystemCard('goal-resumed', undefined).title).toBe(
       i18n.t('message.systemCard.goalResumed'),
     );
@@ -141,8 +163,8 @@ describe('formatMobileSystemCard — goal 续跑卡按原因分说法', () => {
 });
 
 describe('compact and context-rebuild notices', () => {
-  it('only reports savings when both token counts are known', () => {
-    for (const postTokens of [undefined, NaN, Infinity, -1, '1000']) {
+  it('shows the context before and after only when both token counts are known', () => {
+    for (const postTokens of [undefined, NaN, Infinity, -1, 0, '1000']) {
       expect(formatMobileSystemCard('compact', { preTokens: 25000, postTokens }).title)
         .toBe(i18n.t('message.systemCard.compact.auto'));
     }
@@ -150,9 +172,14 @@ describe('compact and context-rebuild notices', () => {
       trigger: 'manual', preTokens: 25000, postTokens: 1000, durationMs: 2400,
     }).title).toBe([
       i18n.t('message.systemCard.compact.manual'),
-      i18n.t('message.systemCard.compact.savedTokens', { tokens: '24.0k' }),
+      i18n.t('message.systemCard.compact.tokensBeforeAfter', { before: '25.0k', after: '1.0k' }),
       '2.4s',
     ].join(' · '));
+    expect(formatMobileSystemCard('compact', { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 }).title)
+      .toBe([
+        i18n.t('message.systemCard.compact.auto'),
+        i18n.t('message.systemCard.compact.tokensBeforeAfter', { before: '486.7k', after: '45.2k' }),
+      ].join(' · '));
   });
 
   it.each([
@@ -181,6 +208,24 @@ describe('compact and context-rebuild notices', () => {
   });
 });
 
+describe('formatMobileSystemCard — task moved between computers', () => {
+  it('names both computers, falling back to a neutral name, and notes a model change', () => {
+    expect(formatMobileSystemCard('task-move', { direction: 'in', from: 'Laptop', to: 'Studio' })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: 'Laptop', to: 'Studio' }),
+      rows: [],
+    });
+    const other = i18n.t('message.systemCard.taskMove.anotherComputer');
+    expect(formatMobileSystemCard('task-move', {
+      from: ' ', to: 'Studio', model: { from: 'opus', to: 'sonnet' },
+    })).toEqual({
+      title: i18n.t('message.systemCard.taskMove.moved', { from: other, to: 'Studio' }),
+      rows: [],
+      handoffNotice: i18n.t('message.systemCard.taskMove.modelChanged', { from: 'opus', to: 'sonnet' }),
+    });
+    expect(formatMobileSystemCard('task-move', { model: { from: 'opus' } }).handoffNotice).toBeUndefined();
+  });
+});
+
 describe('formatMobileSystemCard — 中断自动重连状态', () => {
   const info = { error: 'socket hang up', attempt: 2, maxAttempts: 5, sessionTotal: 3 };
   it('shows live progress, reason, current attempt, and session total', () => {
@@ -193,13 +238,11 @@ describe('formatMobileSystemCard — 中断自动重连状态', () => {
   it('uses persisted outcome while keeping silent-stop records on their original copy', () => {
     expect(['succeeded', 'failed', undefined].map((outcome) =>
       formatMobileSystemCard('auto-resume', outcome ? { ...info, outcome } : {}).title,
-    )).toEqual(['Reconnected', 'Reconnect failed', 'Connection interrupted — resumed automatically']);
+    )).toEqual(['Reconnected', 'Reconnect failed', 'Empty response — resumed automatically']);
   });
 });
 
 describe('formatMobileSystemCard — Agent 切换', () => {
-  // Unit, 2026-11-18 decision. A newer host can report coverage alongside
-  // nativeHistory=fallback. A location-only fixture cannot catch stale copy.
   it.each([
     ['complete', 'Full chat history carried over'],
     ['condensed', 'Earlier messages were condensed. The full chat history is still available.'],
@@ -219,7 +262,6 @@ describe('formatMobileSystemCard — Agent 切换', () => {
 
   it('describes the new location when the Agent changed computers', () => {
     const base = { fromAgentKind: 'cc', toAgentKind: 'cc', toModel: 'claude-sonnet-4-6' };
-    // 只有 content 带 toAgentDeviceId 键才算换电脑;没带仍是「已从 X 切换到 Y」。
     expect(formatMobileSystemCard('agent-switch', base).title).toBe(
       i18n.t('message.systemCard.agentSwitch', { from: 'Claude Code', to: 'Claude Code' }),
     );
@@ -243,7 +285,6 @@ describe('formatMobileSystemCard — Agent 切换', () => {
       toAgentDeviceId: 'device-office-pc',
       toAgentDeviceName: null,
     }).title).toBe(i18n.t('message.systemCard.agentSwitchLocationOtherComputer'));
-    // 换电脑的同时换了引擎:位置后带上目标引擎。
     expect(formatMobileSystemCard('agent-switch', {
       ...base,
       toAgentKind: 'codex',
@@ -252,7 +293,6 @@ describe('formatMobileSystemCard — Agent 切换', () => {
     }).title).toBe(
       `${i18n.t('message.systemCard.agentSwitchLocation', { device: 'Studio Mac' })} · Codex`,
     );
-    // 用户确认为了先用那台的配额换过去(provider-groups.md §6.2)：与桌面一样写明原因。
     expect(formatMobileSystemCard('agent-switch', {
       ...base,
       toAgentDeviceId: 'device-office-pc',
@@ -265,10 +305,6 @@ describe('formatMobileSystemCard — Agent 切换', () => {
 });
 
 describe('commandNeedsRemoteSession', () => {
-  // 新建会话的几秒窗口里 composer 全程可用(本 PR 的目的),于是用户可以在会话还没
-  // 在被控端建成时发出 slash 命令。要远端的必须挡住(执行只会消费草稿再糊错误卡,
-  // 而排队不成立——outbox 的派发动作是 enqueue 一条消息,命令原样入队 agent 会当
-  // 普通文本忽略);纯本地卡不该挡,挡了反而破坏「一切正常」的观感。review P1。
   it('只有真正要打被控端的本地命令算(/context)', () => {
     expect(commandNeedsRemoteSession('context', null)).toBe(true);
     for (const name of ['help', 'cost', 'pwd', 'status'] as const) {
@@ -278,13 +314,10 @@ describe('commandNeedsRemoteSession', () => {
 
   it('desktop 命令一律算(手机端白名单只有 /learn,它就是打被控端的)', () => {
     expect(commandNeedsRemoteSession(null, { name: 'learn' })).toBe(true);
-    // 同名 agent-skill 让行时 parse 会返回 null,那条路是普通消息,走 outbox。
     expect(commandNeedsRemoteSession(null, null)).toBe(false);
   });
 
   it('本地命令清单新增项必须显式归类(防止漏挡)', () => {
-    // 这条是清单守卫:以后往 DEFAULT_LOCAL_SYSTEM_COMMANDS 里加命令时,如果它要打
-    // 被控端却忘了进 MOBILE_REMOTE_BACKED_LOCAL_COMMANDS,至少这里会提醒有新成员。
     expect(MOBILE_LOCAL_SYSTEM_COMMANDS.map((command) => command.name).sort())
       .toEqual(['context', 'cost', 'help', 'pwd', 'status']);
   });

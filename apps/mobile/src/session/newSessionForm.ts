@@ -6,9 +6,16 @@ import {
 import type { RemoteSerializedAttachment } from "@/session/types";
 import {
   DEFAULT_NEW_SESSION_DRAFT,
+  sanitizeCustomModelGroupId,
   type NewSessionDraft,
   type NewSessionRemoteAgentPick,
 } from "./newSession";
+import {
+  isPluginEngineEffort,
+  isPluginEngineProviderId,
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  type MobilePluginEngineSelection,
+} from "./pluginEngines";
 import { isRemoteTaskSuggestionId } from "./remoteTaskSuggestionsModel";
 import { appendComposerPluginTrigger } from "./composerPlugins";
 import {
@@ -55,6 +62,20 @@ export type NewSessionRemoteAgentChoice = {
   pick: NewSessionRemoteAgentPick;
   restored?: true;
 } | null;
+export type NewSessionPluginEngineChoice = {
+  controlledDeviceId: string;
+  selection: MobilePluginEngineSelection;
+  permissionMode: string | null;
+  restored?: true;
+  recoveryPending?: true;
+} | null;
+export type NewSessionModelGroupChoice = {
+  controlledDeviceId: string;
+  id: string;
+  name?: string;
+  effort?: string;
+  restored?: true;
+} | null;
 
 export interface NewSessionDraftRestoreTarget {
   userTouchedWorkspaceRef: RefObject<boolean>;
@@ -66,13 +87,16 @@ export interface NewSessionDraftRestoreTarget {
   attachmentsRef: RefObject<RemoteSerializedAttachment[]>;
   prePlanPermissionModeRef: RefObject<string | null>;
   setRemoteAgentChoice: (choice: NewSessionRemoteAgentChoice) => void;
+  setPluginEngineChoice: (choice: NewSessionPluginEngineChoice) => void;
+  setModelGroupChoice?: (choice: NewSessionModelGroupChoice) => void;
+  setAttachedSourceRouteChoice?: (choice: null) => void;
+  setPinnedSourceDeviceId?: (deviceId: string | null) => void;
   setFirstMessageSelection: (selection: NewSessionSelection) => void;
   setAttachments: (files: RemoteSerializedAttachment[]) => void;
   setPlanModeDraftOn: (enabled: boolean) => void;
   setDraft: (draft: NewSessionDraft) => void;
 }
 
-/** Restore refs and visible state together, before composer actions can read the draft. */
 export function restoreNewSessionDraft(
   target: NewSessionDraftRestoreTarget,
   saved: NewSessionDraft,
@@ -80,9 +104,70 @@ export function restoreNewSessionDraft(
   plan?: { enabled: boolean; restorePermissionMode: string | null },
   controlledDeviceId?: string,
 ): void {
-  const { agentDeviceId, ...recovered } = saved;
+  const { agentDeviceId, pluginEngine, modelGroup, ...recovered } = saved;
+  const restoredModelGroupId = sanitizeCustomModelGroupId(modelGroup?.id);
+  const restoredModelGroupName =
+    typeof modelGroup?.name === "string" && modelGroup.name.trim()
+      ? modelGroup.name.trim().slice(0, 40)
+      : undefined;
+  const restoredModelGroupEffort =
+    typeof modelGroup?.effort === "string" && modelGroup.effort.trim()
+      ? modelGroup.effort.trim().slice(0, 32)
+      : undefined;
+  const restoredModelGroupChoice: NewSessionModelGroupChoice =
+    restoredModelGroupId && controlledDeviceId
+      ? {
+          controlledDeviceId,
+          id: restoredModelGroupId,
+          ...(restoredModelGroupName ? { name: restoredModelGroupName } : {}),
+          ...(restoredModelGroupEffort ? { effort: restoredModelGroupEffort } : {}),
+        }
+      : null;
+  const pluginProviderId =
+    pluginEngine && isPluginEngineProviderId(pluginEngine.providerId)
+      ? pluginEngine.providerId
+      : null;
+  const rawPluginDeviceId =
+    pluginEngine?.agentDeviceId === null
+      ? null
+      : (
+          (typeof pluginEngine?.agentDeviceId === "string"
+            ? pluginEngine.agentDeviceId.trim()
+            : "") ||
+          (typeof agentDeviceId === "string" ? agentDeviceId.trim() : "") ||
+          null
+        );
+  const pluginDeviceId =
+    rawPluginDeviceId && rawPluginDeviceId !== controlledDeviceId
+      ? rawPluginDeviceId
+      : null;
+  const pluginModelId =
+    typeof pluginEngine?.model === "string"
+      ? pluginEngine.model.trim() || PLUGIN_ENGINE_DEFAULT_MODEL
+      : PLUGIN_ENGINE_DEFAULT_MODEL;
+  const pluginPermissionMode =
+    typeof pluginEngine?.permissionMode === "string"
+      ? pluginEngine.permissionMode.trim() || null
+      : null;
+  target.setPluginEngineChoice(
+    !restoredModelGroupChoice && pluginEngine && pluginProviderId && controlledDeviceId
+      ? {
+          controlledDeviceId,
+          selection: {
+            providerId: pluginProviderId,
+            modelId: pluginModelId,
+            ...(isPluginEngineEffort(pluginEngine.effort)
+              ? { effort: pluginEngine.effort }
+              : {}),
+            ...(pluginDeviceId ? { deviceId: pluginDeviceId } : {}),
+          },
+          permissionMode: pluginPermissionMode,
+          recoveryPending: true,
+        }
+      : null,
+  );
   target.setRemoteAgentChoice(
-    agentDeviceId && controlledDeviceId
+    !restoredModelGroupChoice && !pluginEngine && agentDeviceId && controlledDeviceId
       ? {
           controlledDeviceId,
           pick: {
@@ -96,6 +181,9 @@ export function restoreNewSessionDraft(
         }
       : null,
   );
+  target.setModelGroupChoice?.(restoredModelGroupChoice);
+  target.setAttachedSourceRouteChoice?.(null);
+  target.setPinnedSourceDeviceId?.(null);
   target.userTouchedWorkspaceRef.current = true;
   target.userTouchedRuntimeRef.current = true;
   target.appliedPermissionMemoryRef.current = true;
@@ -116,7 +204,6 @@ export function restoreNewSessionDraft(
   target.setDraft(recovered);
 }
 
-/** A share claimed by another screen must not suppress this form's draft recovery. */
 export function markNewSessionIncomingShare(
   batch: { destination?: string } | null | undefined,
   received: RefObject<boolean>,
@@ -124,7 +211,6 @@ export function markNewSessionIncomingShare(
   if (batch?.destination === "new") received.current = true;
 }
 
-/** Both normal and goal creation keep the same account-generation boundary. */
 export function captureNewSessionOwner(
   owner: MobileAuthOwnerGeneration,
   accountId: string,
@@ -146,7 +232,6 @@ export interface NewSessionDraftEditTarget {
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
 }
 
-/** Text input, system shares and plugin insertion all keep durable edits and refs in sync. */
 export function patchNewSessionDraft(
   target: NewSessionDraftEditTarget,
   patch: Partial<NewSessionDraft>,
@@ -172,7 +257,6 @@ export function setNewSessionFirstMessage(
 ): void {
   const value =
     typeof next === "function" ? next(target.firstMessageRef.current) : next;
-  // Keep the ordering of the text-input path: publish the draft before dictionary inspection.
   target.firstMessageRef.current = value;
   if (!target.creatingRef.current)
     target.editRecoveredDraft({ firstMessage: value });

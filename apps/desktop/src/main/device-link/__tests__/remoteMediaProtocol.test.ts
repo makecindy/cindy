@@ -1,13 +1,3 @@
-/**
- * remoteMediaProtocol.test.ts — 控制端 cindy-remote-media:// handler 编排:
- *   - 畸形 URL → 400
- *   - cindy-media:// 且本机字节仓命中 → 本地直接服务,不触发远程取件
- *   - 缓存命中 local → 内存切片 200 / range 206
- *   - 未命中 + 图片 → media:fetch → 整下 → 删 OSS(用后删)→ recordLocal → 200
- *   - 未命中 + 视频 → media:fetch → recordStream → OSS range 206 透传(不整下、不删 OSS)
- *   - media:fetch 失败 → 502
- *   - 同 key 并发首取去重 → media:fetch 只一次
- */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
 
@@ -63,8 +53,6 @@ vi.mock('../../logger', () => ({
 const serveSshRemoteMedia = vi.hoisted(() => vi.fn());
 vi.mock('../../file-browser/ssh-media', () => ({ serveSshRemoteMedia }));
 
-// cindy-media 本地优先短路的依赖:blobStore 解析、ledger LRU 刷新、fs 读盘。
-// 默认(beforeEach)设为「本机无此 blob」,既有远程管线用例语义不变。
 const blobResolveSafe = vi.hoisted(() => vi.fn());
 const openBlobFile = vi.hoisted(() => vi.fn());
 vi.mock('../../cindy-media/blobStore.desktop', () => ({ resolveSafe: blobResolveSafe, openBlobFile }));
@@ -76,8 +64,6 @@ vi.mock('node:fs/promises', () => ({
   readFile: fsReadFile,
 }));
 
-// fetchRemoteMediaImageBytes 的限流读取:保留真实 collectStreamWithLimit,
-// 只把上限缩小到 16 字节,避免测试造 100MB 数据。
 vi.mock('../../lightboxMediaActions', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../lightboxMediaActions')>();
   return { ...orig, REMOTE_IMAGE_MAX_BYTES: 16 };
@@ -98,8 +84,7 @@ beforeEach(() => {
   persistentGet.mockResolvedValue(null);
   tryPeerFile.mockResolvedValue(null);
   lookup.mockReturnValue(undefined);
-  evictEntry.mockReturnValue(true); // 默认无 in-flight 消费者,可逐出
-  // 默认:本机字节仓不命中(readFile ENOENT)→ cindy-media 用例照走远程管线
+  evictEntry.mockReturnValue(true);
   blobResolveSafe.mockImplementation((url: string) => ({
     absPath: `/tmp/blobs/${url.slice(-8)}`,
     mimeType: 'image/png',
@@ -109,8 +94,6 @@ beforeEach(() => {
 });
 
 describe('handleRemoteMedia', () => {
-  // #10128: the save consumer must retain a streaming body and cancellation,
-  // whereas annotation/copy keep the tested image collector cap below.
   it('opens a remote save stream beyond the image cap and releases it on cancellation', async () => {
     const cancel = vi.fn();
     lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 1024 });
@@ -124,7 +107,84 @@ describe('handleRemoteMedia', () => {
     await reader.cancel();
     expect(cancel).toHaveBeenCalledOnce();
     expect(releaseStream).toHaveBeenCalledOnce();
-    expect(openMediaStream).toHaveBeenCalledWith('video', undefined, signal);
+    const upstreamSignal = openMediaStream.mock.calls[0][2] as AbortSignal;
+    expect(upstreamSignal).not.toBe(signal);
+    expect(upstreamSignal.aborted).toBe(true);
+    expect(signal.aborted).toBe(false);
+  });
+
+  it.each(['eof', 'error'] as const)('aborts the upstream request when its body reaches %s', async (ending) => {
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32 });
+    openMediaStream.mockResolvedValue(new Response(new ReadableStream({
+      start(controller) {
+        if (ending === 'error') controller.error(new Error('upstream failed'));
+        else { controller.enqueue(new Uint8Array([1])); controller.close(); }
+      },
+    })));
+
+    const response = await handleRemoteMedia(URL_VID, null);
+    if (ending === 'error') await expect(response.arrayBuffer()).rejects.toThrow('upstream failed');
+    else expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([1]));
+    expect((openMediaStream.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
+    expect(releaseStream).toHaveBeenCalledOnce();
+  });
+
+  it('cancels one upstream without interrupting another range request for the same video', async () => {
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32 });
+    openMediaStream.mockImplementation(async () => new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array([1])); },
+    })));
+    const [first, second] = await Promise.all([
+      handleRemoteMedia(URL_VID, 'bytes=0-1'),
+      handleRemoteMedia(URL_VID, 'bytes=2-3'),
+    ]);
+    await first.body!.cancel();
+    expect((openMediaStream.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
+    expect((openMediaStream.mock.calls[1][2] as AbortSignal).aborted).toBe(false);
+    const reader = second.body!.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    await reader.cancel();
+    expect(releaseStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases an idle response immediately when the caller aborts without reading it', async () => {
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32 });
+    openMediaStream.mockResolvedValue(new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array([1])); },
+    })));
+    const caller = new AbortController();
+    const response = await handleRemoteMedia(URL_VID, null, caller.signal);
+    caller.abort();
+    expect((openMediaStream.mock.calls[0][2] as AbortSignal).aborted).toBe(true);
+    expect(releaseStream).toHaveBeenCalledOnce();
+    await response.body!.cancel();
+    expect(releaseStream).toHaveBeenCalledOnce();
+  });
+
+  it('does not open an upstream request for an already aborted caller', async () => {
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32 });
+    const caller = new AbortController();
+    caller.abort();
+    expect((await handleRemoteMedia(URL_VID, null, caller.signal)).status).toBe(502);
+    expect(openMediaStream).not.toHaveBeenCalled();
+    expect(releaseStream).toHaveBeenCalledOnce();
+  });
+
+  it('discards a response that arrives after its caller has already aborted', async () => {
+    lookup.mockReturnValue({ kind: 'stream', ossKey: 'video', mimeType: 'video/mp4', size: 32 });
+    let opened!: (response: Response) => void;
+    let started!: () => void;
+    const opening = new Promise<void>((resolve) => { started = resolve; });
+    openMediaStream.mockImplementation(() => new Promise<Response>((resolve) => { opened = resolve; started(); }));
+    const caller = new AbortController();
+    const pending = handleRemoteMedia(URL_VID, null, caller.signal);
+    await opening;
+    caller.abort();
+    const cancel = vi.fn();
+    opened(new Response(new ReadableStream({ cancel })));
+    expect((await pending).status).toBe(502);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(releaseStream).toHaveBeenCalledOnce();
   });
 
   it('streams a locally owned blob through its verified handle instead of reading the whole file', async () => {
@@ -295,7 +355,7 @@ describe('handleRemoteMedia', () => {
       expect(r.headers.get('cache-control')).toContain('immutable');
       expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([1, 2, 3, 4]);
       expect(blobResolveSafe).toHaveBeenCalledWith(BLOB_URL);
-      expect(touchBlob).toHaveBeenCalledWith('h'.repeat(64)); // 刷 LRU,防回收器误清
+      expect(touchBlob).toHaveBeenCalledWith('h'.repeat(64));
       expect(remoteInvoke).not.toHaveBeenCalled();
       expect(lookup).not.toHaveBeenCalled();
     });
@@ -393,7 +453,7 @@ describe('handleRemoteMedia', () => {
       { url: 'xdt-image://s/a.png', prepareOnly: true, metadataOnly: true },
     ]);
     expect(downloadToBuffer).toHaveBeenCalledWith('oss/k.png');
-    expect(removeRemote).toHaveBeenCalledWith('oss/k.png'); // 用后删
+    expect(removeRemote).toHaveBeenCalledWith('oss/k.png');
     expect(recordLocal).toHaveBeenCalledWith(
       'dev-1',
       'xdt-image://s/a.png',
@@ -429,9 +489,9 @@ describe('handleRemoteMedia', () => {
       'video/mp4',
       1000,
     );
-    expect(openMediaStream).toHaveBeenCalledWith('oss/v.mp4', 'bytes=0-1', undefined);
+    expect(openMediaStream).toHaveBeenCalledWith('oss/v.mp4', 'bytes=0-1', expect.any(AbortSignal));
     expect(downloadToBuffer).not.toHaveBeenCalled();
-    expect(removeRemote).not.toHaveBeenCalled(); // 流式保活
+    expect(removeRemote).not.toHaveBeenCalled();
     expect(r.status).toBe(206);
     expect(r.headers.get('content-range')).toBe('bytes 0-1/1000');
     expect(r.headers.get('content-type')).toBe('video/mp4');
@@ -459,8 +519,8 @@ describe('handleRemoteMedia', () => {
       null,
     );
     expect(recordStream).toHaveBeenCalled();
-    expect(downloadToBuffer).not.toHaveBeenCalled(); // 不整下进内存
-    expect(removeRemote).not.toHaveBeenCalled(); // OSS 保活
+    expect(downloadToBuffer).not.toHaveBeenCalled();
+    expect(removeRemote).not.toHaveBeenCalled();
   });
 
   it('media:fetch 失败 → 502', async () => {
@@ -499,7 +559,6 @@ describe('handleRemoteMedia', () => {
       { url: 'xdt-image://s/a.png', skipCache: true },
     ]);
     expect(downloadToBuffer).toHaveBeenNthCalledWith(2, 'oss/fresh.png');
-    // 两把 key 都被清理(悬空 key 删除幂等,新 key 用后删)
     expect(removeRemote).toHaveBeenCalledWith('oss/stale.png');
     expect(removeRemote).toHaveBeenCalledWith('oss/fresh.png');
     expect(r.status).toBe(200);
@@ -534,8 +593,8 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_IMG, null, ctl.signal);
     expect(r.status).toBe(502);
-    expect(evictEntry).not.toHaveBeenCalled(); // 健康对象不被误删
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不触发 skipCache 白重传
+    expect(evictEntry).not.toHaveBeenCalled();
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
   });
 
   it('大图流式条目首开失败(悬空 key)→ 逐出坏条目 + skipCache 重取并成功', async () => {
@@ -572,8 +631,8 @@ describe('handleRemoteMedia', () => {
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
       { url: 'xdt-image://s/a.png', skipCache: true },
     ]);
-    expect(evictEntry).toHaveBeenCalledWith('dev-1', 'xdt-image://s/a.png', 'oss/stale.png'); // 只逐出失败的那把 key
-    expect(openMediaStream).toHaveBeenNthCalledWith(2, 'oss/fresh.png', undefined, undefined);
+    expect(evictEntry).toHaveBeenCalledWith('dev-1', 'xdt-image://s/a.png', 'oss/stale.png');
+    expect(openMediaStream).toHaveBeenNthCalledWith(2, 'oss/fresh.png', undefined, expect.any(AbortSignal));
     expect(r.status).toBe(200);
   });
 
@@ -636,11 +695,11 @@ describe('handleRemoteMedia', () => {
       size: BIG,
     });
     openMediaStream.mockRejectedValue(new Error('aborted'));
-    evictEntry.mockReturnValue(false); // 别的响应正在从该 key 出流
+    evictEntry.mockReturnValue(false);
 
     const r = await handleRemoteMedia(URL_IMG, null);
     expect(r.status).toBe(502);
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不做 skipCache 重取
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
   });
 
   it('并发失败请求:条目已被并发自愈换成新对象 → 改服新条目,不误删不重传', async () => {
@@ -660,10 +719,9 @@ describe('handleRemoteMedia', () => {
       .mockResolvedValueOnce(
         new Response(new Uint8Array([2]).buffer, { status: 200, headers: {} }),
       );
-    // 后到的失败请求执行 evict 时,条目已被先到者换成 fresh:evictEntry 拒绝
     evictEntry.mockReturnValueOnce(false);
     lookup
-      .mockReturnValueOnce(undefined) // ensureEntry 首查未命中 → 走取件
+      .mockReturnValueOnce(undefined)
       .mockReturnValueOnce({
         kind: 'stream',
         ossKey: 'oss/fresh.png',
@@ -674,8 +732,8 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_IMG, null);
     expect(evictEntry).toHaveBeenCalledWith('dev-1', 'xdt-image://s/a.png', 'oss/stale.png');
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不再触发第二次上传
-    expect(openMediaStream).toHaveBeenNthCalledWith(2, 'oss/fresh.png', undefined, undefined);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    expect(openMediaStream).toHaveBeenNthCalledWith(2, 'oss/fresh.png', undefined, expect.any(AbortSignal));
     expect(r.status).toBe(200);
   });
 
@@ -708,8 +766,6 @@ describe('handleRemoteMedia', () => {
       });
     openMediaStream
       .mockRejectedValueOnce(new Error('OSS GET 失败 (404)'))
-      // 每次调用返回新 Response:body 流只能被消费一次,复用同一对象会让第二个
-      // 请求拿到已锁定的流、误入二次自愈
       .mockImplementation(
         async () => new Response(new Uint8Array([1]).buffer, { status: 200, headers: {} }),
       );
@@ -717,8 +773,8 @@ describe('handleRemoteMedia', () => {
     const p1 = handleRemoteMedia(URL_IMG, null);
     await new Promise((r) => {
       setTimeout(r, 0);
-    }); // p1 走到 skipCache 重取挂起
-    const p2 = handleRemoteMedia(URL_IMG, null); // 窗口期并发请求:必须并入 inflight
+    });
+    const p2 = handleRemoteMedia(URL_IMG, null);
     await new Promise((r) => {
       setTimeout(r, 0);
     });
@@ -727,7 +783,7 @@ describe('handleRemoteMedia', () => {
       result: { ossKey: 'oss/fresh.png', mimeType: 'image/png', size: BIG },
     });
     const [r1, r2] = await Promise.all([p1, p2]);
-    expect(remoteInvoke).toHaveBeenCalledTimes(2); // 初始 + skipCache,没有第三次普通取件
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
       { url: 'xdt-image://s/a.png', skipCache: true },
     ]);
@@ -769,12 +825,10 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_VID, 'bytes=0-1');
     expect(r.status).toBe(502);
-    // retain 发生在 openMediaStream 之前(开流窗口内 inFlight > 0,自愈 evict 会被拒)
     expect(retainStream).toHaveBeenCalledTimes(1);
     expect(retainStream.mock.invocationCallOrder[0]).toBeLessThan(
       openMediaStream.mock.invocationCallOrder[0],
     );
-    // 失败后成对 release,不泄漏 in-flight 计数
     expect(releaseStream).toHaveBeenCalledTimes(1);
   });
 
@@ -799,7 +853,7 @@ describe('handleRemoteMedia', () => {
       null,
     );
     expect(r.status).toBe(502);
-    expect(remoteInvoke).toHaveBeenCalledTimes(1); // 不触发 skipCache 重传
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
     expect(evictEntry).not.toHaveBeenCalled();
   });
 
@@ -852,8 +906,6 @@ describe('fetchRemoteMediaImageBytes', () => {
       mimeType: 'image/png',
       size: BIG,
     });
-    // body 32 字节 > mock 的 16 字节上限:collectStreamWithLimit 必须中途抛,
-    // 而不是 arrayBuffer() 整读成功。
     openMediaStream.mockResolvedValue(
       new Response(new Uint8Array(32).buffer, {
         status: 200,

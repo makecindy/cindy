@@ -1,22 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Clock } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { ChevronRight, Clock, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { INDEFINITE_SNOOZE_UNTIL, taskSnoozeUntil, type TaskInboxState } from '@cindy/maker-shared/live-task-priority';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import * as sessionService from '@/lib/sessionService';
 import type { Session } from '@/lib/ccAgent.types';
+import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
+import { queueOfflineInboxSnooze } from '@/features/device-link/offlineInboxIntentsStore';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { MENU_ITEM_CLASS, MENU_ROW_CLASS } from './menuStyles';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
@@ -28,17 +36,41 @@ import {
   toLocalDateTimeValue,
 } from './taskSnoozeOptions';
 
-export function useSessionSnooze(session: Session) {
+export function useSessionSnooze(
+  session: Session,
+  opts?: { onSuccess?: (until: string | null) => void },
+) {
   const { t } = useTranslation();
   const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const onSuccessRef = useRef(opts?.onSuccess);
+  onSuccessRef.current = opts?.onSuccess;
   const snooze = async (until: string | null) => {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
+    const onSuccess = onSuccessRef.current;
     try {
-      const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until });
+      const remoteDeviceId = session.deviceLinkDeviceId;
+      if (
+        remoteDeviceId &&
+        !isSharedTaskPeer(remoteDeviceId) &&
+        isRemoteSessionWriteBlocked(session)
+      ) {
+        const rawHostSession =
+          remoteProjectsStore
+            .getDeviceSessions(remoteDeviceId)
+            .find((row) => row.id === session.id) ?? session;
+        await queueOfflineInboxSnooze(remoteDeviceId, session.id, rawHostSession, until);
+        onSuccess?.(until);
+        return;
+      }
+      const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
+        ? { kind: 'device-link', deviceId: remoteDeviceId }
+        : { kind: 'local' };
+      const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
+      onSuccess?.(until);
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
@@ -46,7 +78,7 @@ export function useSessionSnooze(session: Session) {
       setSaving(false);
     }
   };
-  return session.pinnedAt == null ? { snooze, saving } : undefined;
+  return { snooze, saving };
 }
 
 export type SnoozeAction = NonNullable<ReturnType<typeof useSessionSnooze>>;
@@ -56,7 +88,6 @@ function SnoozeOptions({
   snooze,
   onCustom,
 }: {
-  /** The snooze fields only: a task, or a teammate's main conversation. */
   session: TaskInboxState;
   snooze: (until: string | null) => Promise<void>;
   onCustom: () => void;
@@ -75,7 +106,6 @@ function SnoozeOptions({
           key={option.id}
           className={cn(MENU_ITEM_CLASS, 'justify-between gap-4')}
           onSelect={() => {
-            // Save exactly the time shown when the menu opened.
             if (option.until.getTime() <= Date.now()) {
               setMenuNow(new Date());
               toast.error(t('ccAgent.sidebar.inbox.invalidTime'));
@@ -184,16 +214,19 @@ export function SessionSnoozeSubmenu({
   session,
   action: { snooze, saving },
   onCustom,
+  shortcut,
 }: {
   session: TaskInboxState;
   action: SnoozeAction;
   onCustom: () => void;
+  shortcut?: string;
 }) {
   const { t } = useTranslation();
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger className={MENU_ROW_CLASS} disabled={saving}>
         <span className="flex-1">{t('ccAgent.sidebar.inbox.snooze')}</span>
+        {shortcut && <DropdownMenuShortcut aria-hidden>{shortcut}</DropdownMenuShortcut>}
         <ChevronRight size={14} aria-hidden />
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent
@@ -207,25 +240,228 @@ export function SessionSnoozeSubmenu({
   );
 }
 
-/** Inbox action in the existing row action slot; callers apply the row's write permissions. */
+export function SessionSnoozePickerDialog({
+  session,
+  action: { snooze, saving },
+  onCustom,
+  onDismiss,
+}: {
+  session: TaskInboxState;
+  action: SnoozeAction;
+  onCustom: () => void;
+  onDismiss: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [menuNow] = useState(() => new Date());
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const firstOptionRef = useRef<HTMLButtonElement>(null);
+  const openingCustomRef = useRef(false);
+
+  const items = useMemo(() => {
+    const list: Array<{
+      id: string;
+      label: string;
+      time?: string;
+      run: () => void;
+    }> = [];
+    if (taskSnoozeUntil(session) > Date.now()) {
+      list.push({
+        id: 'wake',
+        label: t('ccAgent.sidebar.inbox.wake'),
+        run: () => {
+          onDismiss();
+          void snooze(null);
+        },
+      });
+    }
+    for (const option of taskSnoozeOptions(menuNow)) {
+      list.push({
+        id: option.id,
+        label: option.hours
+          ? t('ccAgent.sidebar.inbox.hours', { count: option.hours })
+          : t(`ccAgent.sidebar.inbox.${option.id}`),
+        time: formatTaskSnoozeTime(option, menuNow, i18n.language),
+        run: () => {
+          if (option.until.getTime() <= Date.now()) {
+            toast.error(t('ccAgent.sidebar.inbox.invalidTime'));
+            return;
+          }
+          onDismiss();
+          void snooze(option.until.toISOString());
+        },
+      });
+    }
+    list.push({
+      id: 'indefinite',
+      label: t('ccAgent.sidebar.inbox.indefinite'),
+      run: () => {
+        onDismiss();
+        void snooze(INDEFINITE_SNOOZE_UNTIL);
+      },
+    });
+    list.push({
+      id: 'custom',
+      label: t('ccAgent.sidebar.inbox.custom'),
+      run: () => {
+        openingCustomRef.current = true;
+        onDismiss();
+        onCustom();
+      },
+    });
+    return list;
+  }, [i18n.language, menuNow, onCustom, onDismiss, session, snooze, t]);
+
+  return (
+    <Dialog.Root
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onDismiss();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          style={WINDOW_NO_DRAG_STYLE}
+          className="modal-panel fixed inset-x-4 top-[16vh] z-modal mx-auto flex max-h-[80vh] max-w-[340px] flex-col overflow-hidden"
+          onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing) {
+              event.preventDefault();
+              return;
+            }
+            event.stopPropagation();
+          }}
+          onOpenAutoFocus={(event) => {
+            previousFocusRef.current =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            if (!saving && firstOptionRef.current) {
+              event.preventDefault();
+              firstOptionRef.current.focus();
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (!openingCustomRef.current && document.activeElement === document.body) {
+              previousFocusRef.current?.focus();
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.stopPropagation();
+            if (event.nativeEvent.isComposing || saving) return;
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            const options = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('button[data-snooze-option]'),
+            );
+            const currentIndex = options.findIndex((option) => option === event.target);
+            const direction = event.key === 'ArrowDown' ? 1 : -1;
+            const nextIndex = currentIndex < 0
+              ? (direction === 1 ? 0 : options.length - 1)
+              : (currentIndex + direction + options.length) % options.length;
+            event.preventDefault();
+            options[nextIndex]?.focus();
+          }}
+        >
+          <div className="flex items-center justify-between border-b border-[var(--cmd-palette-border)] px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-13 font-medium text-[var(--cmd-palette-item-text)]">
+              <Clock size={14} className="text-[var(--cmd-palette-item-meta)]" aria-hidden />
+              <Dialog.Title className="text-[var(--confirm-title)]">{t('ccAgent.sidebar.inbox.snooze')}</Dialog.Title>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              tone="quiet"
+              size="sm"
+              className="w-7 px-0"
+              aria-label={t('common.dismiss')}
+              onClick={onDismiss}
+            >
+              <X size={14} aria-hidden />
+            </Button>
+          </div>
+          <div className="flex min-h-0 flex-col overflow-y-auto p-1.5">
+            {items.map((entry, index) => (
+              <button
+                key={entry.id}
+                type="button"
+                ref={index === 0 ? firstOptionRef : undefined}
+                data-snooze-option
+                disabled={saving}
+                onClick={entry.run}
+                className={cn(
+                  'flex w-full items-center justify-between gap-4 rounded-lg px-2.5 py-2 text-left text-13 transition-colors',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                  entry.id === 'custom' && 'mt-1 border-t border-[var(--cmd-palette-border)] pt-2.5',
+                  'text-[var(--cmd-palette-item-text)] hover:bg-[var(--cmd-palette-item-hover)] focus-visible:bg-[var(--cmd-palette-item-hover)]',
+                )}
+              >
+                <span>{entry.label}</span>
+                {entry.time && (
+                  <span className="shrink-0 text-12 tabular-nums text-[var(--cmd-palette-item-meta)]">
+                    {entry.time}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 export function SessionSnoozeAction({
   session,
   action,
   isActive,
   onOpenChange,
+  variant = 'icon',
+  buttonTestId,
+  buttonClassName,
+  labelClassName,
 }: {
   session: TaskInboxState;
   action: SnoozeAction;
   isActive: boolean;
   onOpenChange: (open: boolean) => void;
+  variant?: 'icon' | 'button';
+  buttonTestId?: string;
+  buttonClassName?: string;
+  labelClassName?: string;
 }) {
   const { t } = useTranslation();
   const { snooze, saving } = action;
   const [menuOpen, setMenuOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  // Keep the existing row action slot visible while either overlay owns focus.
   useEffect(() => onOpenChange(menuOpen || customOpen), [menuOpen, customOpen, onOpenChange]);
+  const triggerButton = (
+    <button
+      ref={triggerRef}
+      type="button"
+      data-testid={buttonTestId}
+      aria-label={t('ccAgent.sidebar.inbox.snooze')}
+      disabled={saving}
+      onClick={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      className={cn(
+        variant === 'button'
+          ? 'inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
+          : 'shrink-0 size-5 flex items-center justify-center rounded-full focus:outline-none disabled:opacity-40',
+        variant === 'icon' &&
+          (isActive
+            ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
+            : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground'),
+        buttonClassName,
+      )}
+    >
+      <Clock size={variant === 'button' ? 13 : 14} strokeWidth={2} aria-hidden />
+      {variant === 'button' ? (
+        <span className={cn('whitespace-nowrap', labelClassName)}>{t('ccAgent.sidebar.inbox.snooze')}</span>
+      ) : null}
+    </button>
+  );
   return (
     <span
       className="contents"
@@ -235,23 +471,7 @@ export function SessionSnoozeAction({
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <Tip text={t('ccAgent.sidebar.inbox.snooze')}>
-            <button
-              ref={triggerRef}
-              type="button"
-              aria-label={t('ccAgent.sidebar.inbox.snooze')}
-              disabled={saving}
-              onClick={(event) => event.stopPropagation()}
-              onPointerDown={(event) => event.stopPropagation()}
-              onDoubleClick={(event) => event.stopPropagation()}
-              className={cn(
-                'shrink-0 size-5 flex items-center justify-center rounded-full focus:outline-none disabled:opacity-40',
-                isActive
-                  ? 'text-sidebar-item-active-foreground hover:text-sidebar-item-active-foreground hover:bg-[color-mix(in_srgb,var(--sidebar-item-active-foreground)_14%,transparent)]'
-                  : 'text-sidebar-action-icon hover:bg-sidebar-item-hover hover:text-foreground',
-              )}
-            >
-              <Clock size={14} strokeWidth={2} />
-            </button>
+            {triggerButton}
           </Tip>
         </DropdownMenuTrigger>
         <DropdownMenuContent

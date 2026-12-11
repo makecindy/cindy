@@ -3,6 +3,7 @@ import { InvokeScheduler } from "../invokeScheduler.js";
 import { DeviceLinkError } from "../protocol.js";
 import { isBackgroundInvoke, bypassInvokeScheduling, isInteractiveInvoke, resolveInvokePriority } from "../invokePolicy.js";
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from "../sharedTaskPeer.js";
+import { providerShareGuestPeer, providerShareHostPeer } from '../providerSharePeer.js';
 import { StallDiagnostics } from '../stallDiagnostics.js';
 
 function deferred() {
@@ -17,9 +18,32 @@ const flush = async () => {
 };
 afterEach(() => vi.useRealTimers());
 
+it('removes only the cancelled guarded retry while waiting for admission', async () => {
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const active = Array.from({ length: 12 }, () => scheduler.run('peer', 'foreground', 30_000, () => gate.promise));
+  const cancelled = new AbortController();
+  const retry = vi.fn(async () => 'stale');
+  const other = vi.fn(async () => 'healthy');
+  const queued = scheduler.run('peer', 'foreground', 30_000, retry, undefined, cancelled.signal);
+  const sibling = scheduler.run('peer', 'foreground', 30_000, other);
+  const result = expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+  try {
+    expect(scheduler.snapshot('peer')).toMatchObject({ active: 12, queued: 2 });
+    cancelled.abort();
+    await result;
+    expect(scheduler.snapshot('peer')).toMatchObject({ active: 12, queued: 1 });
+    expect(retry).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+  } finally {
+    gate.resolve();
+    await Promise.all(active);
+    await expect(sibling).resolves.toBe('healthy');
+  }
+  expect(retry).not.toHaveBeenCalled();
+});
+
 describe("invoke admission", () => {
-  // Unit: a full ordinary waiting queue used to reject Stop before checking
-  // its idle interactive slot. Existing coverage saturated active slots only.
   it('uses existing interactive capacity even when ordinary waiting positions are full', async () => {
     const scheduler = new InvokeScheduler();
     const bulk = deferred();
@@ -41,8 +65,6 @@ describe("invoke admission", () => {
     expect(scheduler.snapshot('host')).toMatchObject({ active: 0, queued: 0 });
   });
 
-  // Incident: queue-full was visible but its 12 occupants and 128 waiters were
-  // not. Unit, real admission boundary; no payload is retained by diagnostics.
   it('reports who occupies a full physical-host queue before rejecting new work', async () => {
     let now = 0;
     const emit = vi.fn();
@@ -56,7 +78,6 @@ describe("invoke admission", () => {
     now = 2_000;
     for (let n = 0; n < 20; n++) await expect(scheduler.run('host', false, 30_000, async () => 1))
       .rejects.toMatchObject({ code: 'BACKPRESSURE' });
-    // A request flood cannot suppress the independent transport-failure sample.
     diagnostics.record('path', { reason: 'ack-timeout' });
     diagnostics.flush();
     const rows = emit.mock.calls.map(([message]) => JSON.parse(message.slice('device-link diagnostic '.length)));
@@ -71,8 +92,6 @@ describe("invoke admission", () => {
     active.resolve(); await Promise.all(pending);
   });
 
-  // A pressured peer previously refilled all four background slots. Exercise
-  // production admission with deferred reads: foreground/other peers still run.
   it("reduces pressured background concurrency and recovers after delivery", async () => {
     let pressured = true;
     const scheduler = new InvokeScheduler(peer => peer === "slow" && pressured);
@@ -96,7 +115,8 @@ describe("invoke admission", () => {
     await Promise.all(results);
   });
 
-  const sameHost = ["host", sharedTaskHostPeer("task-a", "host"), sharedTaskGuestPeer("task-b", "member", "host")];
+  const sameHost = ["host", sharedTaskHostPeer("task-a", "host"), sharedTaskGuestPeer("task-b", "member", "host"),
+    providerShareHostPeer('share-a', 'host'), providerShareGuestPeer('share-b', 'member', 'host')];
 
   it.each([false, true])("shares physical-host active and waiting limits across scoped peers (background=%s)", async (background) => {
     const scheduler = new InvokeScheduler();
@@ -136,8 +156,6 @@ describe("invoke admission", () => {
     expect(started).toEqual([...sameHost.filter(peer => peer !== cancelledPeer), "fresh"]);
   });
 
-  // Unit: a relay outage cancels unsent relay work, while bounded, healthy
-  // direct peers retain their queue and the existing concurrency limit.
   it("keeps direct-peer admissions without replaying cancelled relay writes", async () => {
     const scheduler = new InvokeScheduler();
     const active = deferred();
@@ -297,8 +315,6 @@ describe("invoke admission", () => {
     await Promise.all(pending);
   });
 
-  // A task view keeps up to twelve history/list reads in flight; before the allowance
-  // a send queued behind them until one settled (one relay round trip ≈ 0.5 s each).
   it("admits interactive writes beyond the twelve-slot limit and ahead of queued reads", async () => {
     const scheduler = new InvokeScheduler();
     const reads = Array.from({ length: 12 }, deferred);
@@ -310,7 +326,6 @@ describe("invoke admission", () => {
       started.push(`send-${index}`);
       return job.promise;
     }));
-    // Two extra slots: the third send waits, but still ahead of the queued read.
     expect(started).toEqual(["send-0", "send-1"]);
     sends[0].resolve();
     await flush();
@@ -318,7 +333,6 @@ describe("invoke admission", () => {
     sends[1].resolve();
     sends[2].resolve();
     await flush();
-    // Sends never borrow from the read limit: twelve reads are still running.
     expect(started).toEqual(["send-0", "send-1", "send-2"]);
     reads[0].resolve();
     await flush();
@@ -328,15 +342,15 @@ describe("invoke admission", () => {
   });
 
   it("classifies sends and interaction answers as interactive, never demoted by a background hint", () => {
-    for (const channel of ["maker:input:enqueue", "maker:input:steer", "maker:input:stop", "maker:send", "maker:resolve-interaction", "maker:agent-task:stop"]) {
+    for (const channel of ["maker:create-session", "maker:input:enqueue", "maker:input:steer", "maker:input:stop", "maker:send", "maker:resolve-interaction", "maker:agent-task:stop"]) {
       expect(isInteractiveInvoke(channel)).toBe(true);
       expect(resolveInvokePriority(channel, true)).toBe("interactive");
     }
-    // Queue-management edits and reads stay where they were.
     expect(resolveInvokePriority("maker:input:move")).toBe("foreground");
     expect(resolveInvokePriority("local-db:messages:view")).toBe("foreground");
     expect(resolveInvokePriority("local-db:messages:view", true)).toBe("background");
     expect(resolveInvokePriority("git-context:pr-status")).toBe("background");
+    expect(resolveInvokePriority("maker:usage:zhipu-coding-plan")).toBe("background");
     expect(resolveInvokePriority("maker:predict-prompt")).toBe("background");
     const remote = 'maker:remote-agent:v1';
     for (const request of [
@@ -352,8 +366,8 @@ describe("invoke admission", () => {
 
   it("classifies PR reads as background and keeps control/lease maintenance outside the queue", () => {
     expect(isBackgroundInvoke("git-context:pr-refs:list")).toBe(true);
+    expect(isBackgroundInvoke("git-context:pr-refs:list-all")).toBe(true);
     expect(isBackgroundInvoke("git-context:pr-status")).toBe(true);
-    // 远程后台任务状态的定时复查让位于前台操作(停止通道仍是前台)。
     expect(isBackgroundInvoke("maker:session-background-activity")).toBe(true);
     expect(isBackgroundInvoke("maker:session-background-tasks:list")).toBe(true);
     expect(isBackgroundInvoke("maker:agent-task:stop")).toBe(false);
@@ -370,5 +384,25 @@ describe("invoke admission", () => {
     expect(bypassInvokeScheduling({ channel: "maker:send", args: [] })).toBe(
       false,
     );
+  });
+
+  it("reports hasQueued per scoped peer across shared physical host capacity", async () => {
+    const scheduler = new InvokeScheduler();
+    const shareA = providerShareHostPeer("share-a", "host-1");
+    const shareB = providerShareHostPeer("share-b", "host-1");
+    const slots = Array.from({ length: 12 }, deferred);
+    const runningA = slots.map((d) => scheduler.run(shareA, "foreground", 30_000, () => d.promise));
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+
+    const queuedB = scheduler.run(shareB, "foreground", 30_000, async () => "ok");
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(true);
+
+    slots[0].resolve();
+    await expect(queuedB).resolves.toBe("ok");
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+    slots.slice(1).forEach((d) => d.resolve());
+    await Promise.all(runningA);
   });
 });

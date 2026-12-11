@@ -79,7 +79,6 @@ export function CheckoutSessions({
   );
 }
 
-/** The same conflict detail appears in feedback, the dialog and the branch menu. */
 export function CheckoutError({
   code,
   status,
@@ -93,7 +92,6 @@ export function CheckoutError({
   return <span className="break-words">{formatCheckoutError(t, code, status, branch)}</span>;
 }
 
-/** Persistent recovery lives in the popover, never in the controls row. */
 export function CheckoutStashes({ checkout }: { checkout: ReturnType<typeof useCheckout> }) {
   const { t } = useTranslation();
   return checkout.status?.stashes.length ? (

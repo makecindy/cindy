@@ -12,8 +12,6 @@ import {
 } from '../ensure-deps.mjs';
 
 test('runs a native pnpm binary directly instead of feeding it to node', () => {
-  // pnpm 的原生二进制发行版把 npm_execpath 指向可执行文件本身；交给 node 会抛
-  // SyntaxError: Invalid or unexpected token，自动修复依赖那一步直接失败。
   const nativePath = '/Users/dev/Library/pnpm/pnpm';
   assert.deepEqual(
     resolvePnpmInstallInvocation(['install'], { npm_execpath: nativePath }, () => true, { platform: 'darwin' }),
@@ -44,7 +42,6 @@ test('falls back to PATH when npm_execpath is missing or stale', () => {
     resolvePnpmInstallInvocation(['install'], {}, () => true, { platform: 'darwin' }),
     { command: 'pnpm', args: ['install'], shell: false, displayCommand: 'pnpm install' },
   );
-  // Windows 的 restart 管线新开 cmd.exe：残留路径不可用时必须让 cmd 走 PATH/PATHEXT。
   assert.deepEqual(
     resolvePnpmInstallInvocation(
       ['install'],
@@ -140,7 +137,6 @@ test('electron-binary CLI leaves an incomplete install untouched when download i
     fs.mkdirSync(electronDir, { recursive: true });
     fs.writeFileSync(path.join(electronDir, 'package.json'), JSON.stringify({ name: 'electron', version: '1.0.0' }));
     const result = spawnSync(process.execPath, [path.join(root, 'scripts/ensure-deps.mjs'), '--electron-binary'], {
-      // CI 本身设置了 ELECTRON_OVERRIDE_DIST_PATH，这里显式去掉，只验证跳过下载这一路。
       encoding: 'utf8', env: { ...process.env, ELECTRON_OVERRIDE_DIST_PATH: '', ELECTRON_SKIP_BINARY_DOWNLOAD: '1' },
     });
     assert.equal(result.status, 0);

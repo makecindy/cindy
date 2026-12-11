@@ -6,8 +6,6 @@ export interface ProviderSetupLink {
   kind: 'apiKey' | 'account' | 'setup';
 }
 
-// Official account destinations, checked 2026-09-13. Never derive an account URL
-// from an inference endpoint. Region and subscription products have distinct keys.
 const key = (url: string): ProviderSetupLink => ({ url, kind: 'apiKey' });
 const account = (url: string): ProviderSetupLink => ({ url, kind: 'account' });
 const links: Record<string, ProviderSetupLink> = {
@@ -15,14 +13,17 @@ const links: Record<string, ProviderSetupLink> = {
   openai: key('https://platform.openai.com/api-keys'),
   xai: key('https://console.x.ai/team/default/api-keys'),
   openrouter: key('https://openrouter.ai/settings/keys'),
+  tokenrhythm: key('https://tokenrhythm.studio/account/keys'),
+  'command-code': key('https://commandcode.ai/settings/keys'),
   openhubs: key('https://openhubs.zhidemai.com/console/api-keys'),
   hinoki: account('https://app.hinoki.security'),
   'iflytek-maas': key('https://maas.xfyun.cn/apikey'),
   'open-design': account('https://open-design.ai/'),
   'ollama-cloud': key('https://ollama.com/settings/keys'),
-  // Official Claude CLI guide directs users here to sign in and create a key.
   agnes: account('https://platform.agnes-ai.com/'),
   deepseek: key('https://platform.deepseek.com/api_keys'),
+  stepfun: key('https://platform.stepfun.com/interface-key'),
+  'stepfun-plan-cn': key('https://platform.stepfun.com/interface-key'),
   'zhipu-glm-cn': key('https://bigmodel.cn/usercenter/proj-mgmt/apikeys'),
   'zhipu-glm-global': key('https://z.ai/manage-apikey/apikey-list'),
   'zai-coding-cn': key('https://bigmodel.cn/usercenter/proj-mgmt/apikeys'),
@@ -70,11 +71,9 @@ const links: Record<string, ProviderSetupLink> = {
   nous: account('https://portal.nousresearch.com/'),
 };
 
-/** Shared by local and remote settings; old catalogs inherit the maintained links. */
 export function providerSetupLink(preset: Pick<ProviderPreset, 'id' | 'docsUrl' | 'authMethod'>): ProviderSetupLink | undefined {
   const link = links[sourceProviderForPreset(preset.id)];
   if (link) return link;
-  // Local servers have no provider account. Keep their setup help without asking for a cloud key.
   if (['litellm', 'lmstudio', 'llamacpp', 'vllm', 'sub2api', 'magpie'].includes(preset.id) && preset.docsUrl) {
     return { url: preset.docsUrl, kind: 'setup' };
   }

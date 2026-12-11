@@ -26,12 +26,11 @@ describe('Pi session-tree lazy resume provider route', () => {
     );
     const listCustomizations = sourceBetween(
       'MAKER_INVOKE.LIST_CUSTOMIZATIONS',
-      '// ── Session 生命周期',
+      'type CreateOpts = MakerSessionCreateOpts;',
     );
 
-    expect(listSkills).toContain('const kind = requireAgentKind(agentKind);');
+    expect(listSkills).toContain("const kind = agentKind === 'acp' ? 'acp' : requireAgentKind(agentKind);");
     expect(listSkills).toContain('await desktopClaudeAuthAdapter.ensureSharedGlobalSkills();');
-    // Guard discovery order independently of optional host verification arguments.
     const skillsDiscoveryIdx = listSkills.indexOf('maker.listAgentSkills(');
     expect(skillsDiscoveryIdx).toBeGreaterThanOrEqual(0);
     expect(
@@ -47,8 +46,6 @@ describe('Pi session-tree lazy resume provider route', () => {
     ).toBeLessThan(listCustomizations.indexOf('maker.listCustomizations(opts)'));
   });
 
-  // Cross-file routing guard: the factory controls eligibility, while register
-  // must carry persisted provider/host authority into the native bootstrap.
   it('preserves route identity and requires native history for cold actions', () => {
     const lazyResume = sourceBetween(
       'const getOrResumeSessionForHistory = createSessionActionRuntime',

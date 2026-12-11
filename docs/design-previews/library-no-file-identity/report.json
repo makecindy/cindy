@@ -1,0 +1,312 @@
+{
+  "ok": true,
+  "partial": false,
+  "toolVersion": "qa-hifi-demo@2026-07-30-component-mode-r14",
+  "demo": "library-no-file-identity",
+  "inputHashes": {
+    "spec.json": "2dc72d3fa723dbca8deb8030c338bfd844def6b68b3df227d45d7eca901ee7c5",
+    "truth.json": "dbbeaa7a55912855a572ad884608802dcc4570df353cc4f30827de1b032ba922",
+    "index.html": "4ffa5dfbd0688d434939d85e61233b938b91a0a429517be9de0ed8e77e33039c",
+    "baselines": {
+      "declared": [],
+      "files": []
+    }
+  },
+  "statesResult": {
+    "total": 4,
+    "viaReachable": 4,
+    "tabOnly": 0
+  },
+  "truthStats": {
+    "fixtureLeaves": 0
+  },
+  "artifactRoot": "/var/folders/v9/vclyhlmn7c9cv6jb74z_7lyw0000gn/T/qa-hifi-out-7l1er7",
+  "coverage": {
+    "cases": [
+      {
+        "id": "zh-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "zh-CN"
+        },
+        "source": "verify.cases"
+      },
+      {
+        "id": "en-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "en"
+        },
+        "source": "verify.cases"
+      },
+      {
+        "id": "ja-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "ja"
+        },
+        "source": "verify.cases"
+      },
+      {
+        "id": "de-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "de"
+        },
+        "source": "verify.cases"
+      }
+    ]
+  },
+  "gateA": {
+    "name": "真值一致",
+    "pass": true,
+    "detail": "",
+    "provenance": "required",
+    "extractorDrift": "none",
+    "refsOutsideSnapshot": "none",
+    "observeBinding": "bound",
+    "extractorSha256": "aadba85b8ed507bc3be131879655d406d5dc217fec680e4da91bc809a08f21de",
+    "requestsOutsideSnapshot": "none",
+    "snapshotDrift": "none",
+    "snapshotManifest": {
+      "added": 0,
+      "removed": 0,
+      "changed": 0
+    },
+    "postRunHashRecheck": "ok"
+  },
+  "gateB": {
+    "name": "状态覆盖",
+    "pass": true,
+    "total": 16,
+    "passed": 16,
+    "failures": [],
+    "cases": [
+      {
+        "id": "zh-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "zh-CN"
+        },
+        "passed": 4,
+        "total": 4,
+        "failures": []
+      },
+      {
+        "id": "en-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "en"
+        },
+        "passed": 4,
+        "total": 4,
+        "failures": []
+      },
+      {
+        "id": "ja-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "ja"
+        },
+        "passed": 4,
+        "total": 4,
+        "failures": []
+      },
+      {
+        "id": "de-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "de"
+        },
+        "passed": 4,
+        "total": 4,
+        "failures": []
+      }
+    ],
+    "entryRenderProof": "n/a"
+  },
+  "gateC": {
+    "name": "交互鲁棒",
+    "pass": true,
+    "checks": [
+      {
+        "id": "no-clip",
+        "pass": true,
+        "failures": []
+      },
+      {
+        "id": "persistence",
+        "pass": true,
+        "failures": []
+      }
+    ],
+    "cases": [
+      {
+        "id": "zh-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "zh-CN"
+        }
+      },
+      {
+        "id": "en-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "en"
+        }
+      },
+      {
+        "id": "ja-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "ja"
+        }
+      },
+      {
+        "id": "de-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "de"
+        }
+      }
+    ]
+  },
+  "gateD": {
+    "name": "渲染绑定",
+    "pass": true,
+    "total": 12,
+    "passed": 12,
+    "failures": [],
+    "cases": [
+      {
+        "id": "zh-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "zh-CN"
+        }
+      },
+      {
+        "id": "en-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "en"
+        }
+      },
+      {
+        "id": "ja-light",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "light",
+          "lang": "ja"
+        }
+      },
+      {
+        "id": "de-dark",
+        "prefs": {
+          "plat": "desktop",
+          "region": "cn",
+          "os": "mac",
+          "mode": "dark",
+          "lang": "de"
+        }
+      }
+    ]
+  },
+  "gateF": {
+    "name": "适配还原",
+    "pass": true,
+    "total": 0,
+    "passed": 0,
+    "failures": [],
+    "cases": [],
+    "detail": "spec.adaptive 未配置——窗口拉伸行为未验证"
+  },
+  "gateG": {
+    "name": "流程走通",
+    "pass": true,
+    "total": 12,
+    "passed": 12,
+    "failures": [],
+    "cases": [],
+    "tier": "interaction",
+    "flows": [
+      {
+        "id": "before-fixed-chinese",
+        "from": [
+          "diff:apps/desktop/src/main/cindy-brain/libraryBinding.ts"
+        ],
+        "change": "改前：界面切到英文，在作品库里换到不提供文件 ID 的磁盘，报错仍是固定中文"
+      },
+      {
+        "id": "after-follows-language",
+        "from": [
+          "diff:apps/desktop/src/renderer/i18n/locales/*/common.json"
+        ],
+        "change": "改后：界面切到英文，同样的操作，报错按英文显示（13 种界面语言都跟随）"
+      }
+    ],
+    "forms": [
+      "作品库行：收起",
+      "作品库行：展开",
+      "换盘报错提示：改前（固定中文）",
+      "换盘报错提示：改后（跟随界面语言）"
+    ],
+    "formGaps": [],
+    "caseCount": 4,
+    "formCount": 4
+  },
+  "gateX": {
+    "name": "自定义门",
+    "pass": true,
+    "total": 0,
+    "passed": 0,
+    "failures": [],
+    "gates": [],
+    "detail": "未声明 customGates"
+  },
+  "generatedAt": "2026-12-03T15:17:46.614Z"
+}

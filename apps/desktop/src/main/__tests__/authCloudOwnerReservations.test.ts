@@ -23,10 +23,6 @@ import * as profile from '../localProfileDataMigration.js';
 import * as native from '../maker-host/nativeProviderAuthBinding.js';
 import { __testing, withGhostSkillProjectionOwnerCommit } from '../authBoundaryQuarantine.js';
 
-// Unit: run the production cloud-commit transaction with real temporary ownership
-// records and credential/adoption guards. Prior tests tested each namespace alone;
-// the historical A/B split failed only when authManager combined them at login.
-// No real credentials, login requests, Electron runtime or user profile is used.
 const source = fs.readFileSync(new URL('../authManager.ts', import.meta.url), 'utf8');
 const parsed = createSourceFile('authManager.ts', source, ScriptTarget.ES2022, true);
 const functions = [
@@ -45,6 +41,8 @@ const compiled = transpileModule(`${functions.join('\n')}\nreturn { withCloudOwn
 function setup(overrides: Record<string, unknown> = {}) {
   const deps = {
     ...profile, ...native,
+    assertNotClientModeLocalAuthWrite: () => {},
+    LOCAL_DATA_OWNER_ID: 'local-v1',
     app: { getPath: () => context.root },
     BRAND_IDENTITY: { dbFilePrefix: 'cindy' },
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -56,7 +54,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   return new Function(...Object.keys(deps), compiled)(...Object.values(deps)) as {
-    withCloudOwnerCommit(options: { previousOwnerId: string | null; nextOwnerId: string; prepareTransition(): Promise<void>; commit(): void }): Promise<void>;
+    withCloudOwnerCommit(options: { explicitLogin?: boolean; previousOwnerId: string | null; nextOwnerId: string; prepareTransition(): Promise<void>; commit(): void }): Promise<void>;
     repairStableCloudOwnerDataReservationsWhileLocked(owner: string): boolean;
   };
 }
@@ -75,6 +73,23 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(context.root, { recursive: true, force: true }));
 
 describe('cloud login with independent legacy asset owners', () => {
+  it.each([
+    { previous: 'local-v1', login: true, existing: 'none', expected: true },
+    { previous: null, login: true, existing: 'none', expected: true },
+    { previous: null, login: false, existing: 'none', expected: false },
+    { previous: 'owner-b', login: true, existing: 'none', expected: false },
+    { previous: null, login: true, existing: 'profile', expected: false },
+    { previous: null, login: true, existing: 'native', expected: false },
+  ])('limits the provider key grant ($previous, login=$login, claim=$existing)', async ({ previous, login, existing, expected }) => {
+    if (existing === 'native') fs.writeFileSync(nativeFile(), JSON.stringify({ legacyClaimOwner: 'owner-a' }));
+    if (existing === 'profile') fs.writeFileSync(profileFile(), JSON.stringify({ ownerId: 'owner-a' }));
+    await setup().withCloudOwnerCommit({
+      explicitLogin: login, previousOwnerId: previous, nextOwnerId: 'owner-a',
+      prepareTransition: async () => {}, commit: () => { context.owner = 'owner-a'; },
+    });
+    expect(typeof JSON.parse(fs.readFileSync(profileFile(), 'utf8')).adoptProviderKeys === 'string').toBe(expected);
+  });
+
   it.each(['owner-a', 'owner-b', 'owner-c'])('commits %s without moving either legacy namespace', async (owner) => {
     seed('owner-a', 'owner-b');
     const before = [fs.readFileSync(profileFile(), 'utf8'), fs.readFileSync(nativeFile(), 'utf8')];
@@ -86,7 +101,6 @@ describe('cloud login with independent legacy asset owners', () => {
     expect(context.owner).toBe(owner);
     expect([fs.readFileSync(profileFile(), 'utf8'), fs.readFileSync(nativeFile(), 'utf8')]).toEqual(before);
     expect(native.isNativeProviderAuthBound('openai')).toBe(owner === 'owner-b');
-    // A repair must not make another namespace available to the current owner.
     expect(auth.repairStableCloudOwnerDataReservationsWhileLocked(owner)).toBe(owner === 'owner-b');
     native.migrateLocalNativeProviderAuthBindings(owner);
     expect([fs.readFileSync(profileFile(), 'utf8'), fs.readFileSync(nativeFile(), 'utf8')]).toEqual(before);
@@ -129,8 +143,6 @@ describe('cloud login with independent legacy asset owners', () => {
     })).rejects.toThrow('test-only commit rejected');
     expect(context.owner).toBeNull();
     expect(read(profileFile())).toBe(before[0]);
-    // An absent binding may become an empty object after provisional rollback;
-    // it must not retain authority or a reservation token.
     if (before[1] !== null) expect(read(nativeFile())).toBe(before[1]);
     else expect(native.readLegacyNativeProviderAuthOwner()).toEqual({ status: 'none' });
   });

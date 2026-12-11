@@ -11,7 +11,7 @@ Two Settings tabs decide which tools the agents get: **Tools** (built-in tools a
   - **Collab Mode** — lets a session start a team of worker agents (see the collaboration topic). Turning it off only affects new sessions and doesn't stop workers that are already running.
   - **SSH commands** — run commands on remote computers through the SSH hosts you've configured (see the remote topic).
   - **Document Toolkit** — create and read back PDF, Word, Excel, and PowerPoint files.
-  - **Slack** — search, read, and send messages with your connected Slack account.
+  - **Slack** — legacy built-in Slack tools tied to your bound Slack IM bot account (superseded automatically in new sessions when the standalone **Slack** plugin is enabled).
   - **Feishu Bot** — send files and notifications to Feishu users through your bound bot.
   - **Personal WeChat** — send messages to known WeChat contacts.
   - **Browser** — browse and act on web pages. It's listed here only when the scope is **New session defaults**; per-project control is under **Settings > Automation**.
@@ -35,7 +35,7 @@ Two Settings tabs decide which tools the agents get: **Tools** (built-in tools a
   - This switch applies to the project of the session you came from (or to new-session defaults if there isn't one).
 - **Computer automation** (off by default) — lets agents see windows, read the UI, click, and type in local apps. It's powered by the open-source **CUA Driver**, which Cindy installs the first time you turn it on.
   - On macOS it needs **Accessibility** and **Screen Recording** for CuaDriver; Cindy walks you through granting them (**Grant**, **Recheck**). macOS may still ask for extra confirmation for a specific app or action later — approve those only when you've just started a computer-use task.
-    On macOS 27.3 and later, review **CuaDriver** in **System & App Protection Override** and grant Screen Recording separately. Review the access macOS describes before deciding.
+    On macOS 27.3 and later, review **CuaDriver** in **System & App Protection Override** and grant Screen Recording separately. Review the access macOS describes before deciding. If you choose specific apps, the Agent can operate only those; for any other app it stops and tells you which one to allow. Apps set to **Ask First** show a macOS prompt the first time the Agent reaches them.
   - Windows needs no extra permission; keep the target app visible on the active desktop. On Linux, the desktop session must allow window inspection and input automation.
   - **Check for updates** / **Update** keeps the driver current (you may need to re-grant permissions after an update).
 - **Android automation** (off by default) — lets agents inspect and operate a connected Android phone over ADB. Cindy prepares ADB for you. To connect: use a data-capable USB cable, enable **Developer options** and **USB debugging** on the phone, keep it unlocked, allow the debugging prompt, then click **Recheck**. Pick a default **Device** (or **Auto**) and, if needed, a custom ADB path.

@@ -8,6 +8,8 @@ export default {
   notCovered:
     'Microphone/ASR, live companion tasks, real media IO and speech synthesis; host services, delayed image cache, model catalog and dictation hook use scenario data. Windows runtime is not exercised.',
   stubs: {
+    'src/renderer/components/chat/GhostToolCard': 'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
+    'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/hooks/useProviders': `const providers = [{ id: 'openai', name: 'OpenAI', source: 'builtin', connected: true, agents: ['codex'], auth: { method: 'oauth' }, routing: { codex: { upstream: 'https://example.test', authStrategy: 'oauth-passthrough' } }, models: { codex: [{ id: 'fixture-chat', name: 'Fixture', contextWindow: 200000, efforts: [], defaultEffort: null }] } }]; export const useProviders = () => ({ providers, loading: false });`,
     'src/renderer/hooks/useDeviceProviders': {
       partial: `export const useDeviceProviders = () => ({ providers: [], loading: false, unsupported: false });`,
@@ -95,7 +97,6 @@ export default {
       await toggle.click();
       const editor = page.locator('.ProseMirror');
       await editor.waitFor();
-      // One renderer turn pins the cache completion inside the real debounce window.
       const savedBefore = await page.evaluate(() => {
         document.querySelector('.ProseMirror').editor.commands.insertContent('Keep unsaved text');
         const saved = window.__composerImageCache.getDraft()?.text;
@@ -119,7 +120,6 @@ export default {
       const targetBox = await target.boundingBox();
       await page.mouse.move(micBox.x + micBox.width / 2, micBox.y + micBox.height / 2);
       await page.mouse.down();
-      // Past the 450ms long-press threshold the release target is armed.
       await page.getByText(await ui.t('newChat.chatInput.voiceInput.releaseToStop')).first().waitFor();
       await page.waitForTimeout(600);
       await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { steps: 8 });
@@ -141,14 +141,10 @@ export default {
       const draft = async (text) => { await editor.click(); await page.keyboard.type(text); };
       const openTip = async () => { await (await sendButton(mode)).hover(); await tip.waitFor(); };
 
-      // Typing while the task runs adds nothing to the composer.
       await draft('Add a regression test too');
       assert.equal(await tip.count(), 0, 'nothing appears while typing');
       await ui.capture('typing');
 
-      // Regression: both press and release during the 500ms hover delay must be reflected
-      // when the tip opens (DESIGN.md §14.6 modifier preview). Existing checks only press
-      // after opening, missing the stale-state window reported in review.
       if (!modifierIsSendKey) {
         for (const heldAtEntry of [false, true]) {
           if (heldAtEntry) await page.keyboard.down('Control');
@@ -162,7 +158,6 @@ export default {
         }
       }
 
-      // Resting on Send opens the tip: the lit row next to the button is the default.
       await openTip();
       assert.equal(await tip.locator('[data-row="default"]').getAttribute('data-mode'), mode);
       assert.equal(await tip.locator('[data-row="default"][data-active]').count(), 1);
@@ -172,7 +167,6 @@ export default {
         'the other mode names a key only when Enter is the send key');
       await ui.capture('tip');
       if (!modifierIsSendKey) {
-        // Holding the modifier slides the highlight to the other mode; nothing is sent.
         await page.keyboard.down('Control');
         await tip.locator('[data-row="alternate"][data-active]').waitFor();
         await ui.capture('tip-modifier-held');
@@ -183,7 +177,6 @@ export default {
       await sent(mode + ':Add a regression test too');
       assert.equal(await tip.count(), 0, 'sending closes the tip');
 
-      // Keys: the send key delivers the default; with Enter as the send key, modifier+Enter sends the other way.
       await draft('Second note');
       await page.keyboard.press(modifierIsSendKey ? 'ControlOrMeta+Enter' : 'Enter');
       await sent(mode + ':Second note');
@@ -193,7 +186,6 @@ export default {
         await sent(other + ':Third note');
       }
 
-      // The other row sends this one message the other way and leaves the default alone.
       await draft('Fourth note');
       await openTip();
       await tip.locator('[data-row="alternate"]').hover();
@@ -203,7 +195,6 @@ export default {
       await sent(other + ':Fourth note');
       assert.equal(await page.evaluate(() => localStorage.getItem('chat.followUpBehavior')), mode === 'steer' ? 'steer' : null);
 
-      // The swap makes the other mode the default in place: the rows trade places, nothing is sent.
       await draft('Fifth note');
       await openTip();
       const swap = tip.getByRole('menuitem', {
@@ -224,7 +215,6 @@ export default {
       await (await sendButton(other)).click();
       await sent(other + ':Fifth note');
 
-      // Swapping again restores the original default; the run ends on the resting tip.
       await draft('Sixth note');
       await (await sendButton(other)).hover();
       await tip.waitFor();
@@ -267,9 +257,6 @@ export default {
       return;
     }
     if (ui.case === 'quote-comment') {
-      // User report (2026-11-17 video): composing a Chinese comment under a
-      // `> ` quote made the quote jump left on every IME composition. jsdom has
-      // no layout, so measure the real glyph position while Chromium composes.
       const editor = page.locator('.ProseMirror');
       await editor.click();
       await editor.pressSequentially('> ');
@@ -295,12 +282,9 @@ export default {
       await page.waitForFunction(() => !document.querySelector('.ProseMirror').editor.view.composing);
       await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
       assert.ok(Math.abs((await firstGlyphLeft(0)) - quoteLeft) < 0.5, 'quote moved after composing');
-      // `>` starts at the same left edge as the comment typed under it.
       assert.ok(Math.abs((await firstGlyphLeft(1)) - quoteLeft) < 1, 'quote and comment are misaligned');
       await ui.capture('quote-comment');
 
-      // #11117 review: a long letter run moves the quote row onto another
-      // layout branch; its `>` must stay on the same left edge.
       await editor.press('Shift+Enter');
       await editor.pressSequentially('> abcdefghijklmn');
       const longRunQuoteLeft = await editor.evaluate((root) => {
@@ -344,15 +328,15 @@ export default {
     }
     if (ui.case === 'voice-hold') {
       const editor = page.locator('.ProseMirror');
+      const caretColor = () => editor.evaluate((node) => getComputedStyle(node).caretColor);
+      const hiddenCaret = 'rgba(0, 0, 0, 0)';
+      const typingCaret = await caretColor();
+      assert.notEqual(typingCaret, hiddenCaret);
       const hint = page.getByTestId('composer-voice-hint');
       const hintText = async (key) => {
         await hint.waitFor();
         assert.equal(await hint.textContent(), await ui.t(`newChat.chatInput.voiceInput.${key}`));
       };
-      // Playwright fill mutates the DOM selection outside ProseMirror's input
-      // flow. After a hold/drag, that selection can be restored before deletion.
-      // Use the real next keyboard interaction and verify the entire document
-      // is selected before deleting, so a partial clear cannot hide a hint path.
       const clearWithKeyboard = async () => {
         await editor.press('ControlOrMeta+A');
         await page.waitForFunction(() => {
@@ -367,19 +351,19 @@ export default {
       };
       const card = page.locator('[data-split-group-composer-drop-target]');
       const cardBox = await card.boundingBox();
-      // Start in the card's padding, outside the single text line.
       await page.mouse.move(cardBox.x + 4, cardBox.y + 4);
       await hintText('holdComposer');
       await ui.capture('hover');
       await page.mouse.down();
       await page.waitForFunction(() => document.querySelector('[data-voice-holding="true"]'));
       await hintText('speakRelease');
+      assert.equal(await caretColor(), hiddenCaret, 'No text caret over the empty recording hint');
       await ui.capture('hold-empty');
       await page.mouse.up();
       await page.waitForFunction(() => document.querySelector('.ProseMirror')?.textContent === 'Dictated message');
       assert.equal(await hint.count(), 0);
+      assert.equal(await caretColor(), typingCaret, 'Stopping restores the typing caret');
 
-      // The gap above the toolbar is also part of the input surface.
       const editorBox = await editor.boundingBox();
       await page.mouse.move(cardBox.x + cardBox.width / 2, editorBox.y + editorBox.height + 5);
       await page.mouse.down();
@@ -403,9 +387,6 @@ export default {
       assert.equal(await page.evaluate(() => window.getSelection()?.toString()), '');
       await page.mouse.move(rect.x + 2, middle.y, { steps: 12 });
       assert.equal(await page.evaluate(() => window.getSelection()?.toString()), '');
-      // Exercise selection changes that escape move/selectstart cancellation
-      // (an already-running native selection gesture). The editor must retain
-      // the insertion point, not adopt the expanded DOM selection.
       const insertionPoint = await editor.evaluate((node) => node.editor.state.selection.from);
       await editor.evaluate((node) => {
         const text = node.querySelector('p').firstChild;
@@ -414,18 +395,16 @@ export default {
       await page.waitForFunction(() => document.getSelection()?.isCollapsed);
       assert.equal(await editor.evaluate((node) => node.editor.state.selection.from), insertionPoint);
       assert.equal(await hint.count(), 0);
+      assert.equal(await caretColor(), hiddenCaret, 'No native caret inside existing text during dictation');
       await page.mouse.up();
       await page.locator('.ProseMirror[contenteditable="true"]').waitFor();
       assert.equal(await page.evaluate(() => window.getSelection()?.toString()), '');
-      // A queued native selection change can arrive after pointerup/mouseup.
-      // It must still be rejected until a new user interaction begins.
       await editor.evaluate((node) => {
         const text = node.querySelector('p').firstChild;
         document.getSelection().setBaseAndExtent(text, 2, text, 5);
       });
       await page.waitForFunction(() => document.getSelection()?.isCollapsed);
       assert.equal(await editor.evaluate((node) => node.editor.state.selection.empty), true);
-      // Releasing restores ordinary text selection.
       const releasedText = await editor.locator('p').boundingBox();
       await page.mouse.move(releasedText.x + 5, releasedText.y + releasedText.height / 2);
       await page.mouse.down();
@@ -449,7 +428,6 @@ export default {
       await page.locator('.ProseMirror[contenteditable="true"]').waitFor();
       return;
     }
-    // Screenshot harness defaults to reduced motion; opt in to verify real transitions.
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     const editor = page.locator('[contenteditable]');
     const callName = await ui.t('bots.voiceMode.startConversation');
@@ -469,7 +447,6 @@ export default {
     assert.equal(await call.evaluate((node) => node === document.activeElement), true);
     await editor.fill('   ');
     assert.equal(await call.count(), 1);
-    // Sample the real transition rather than asserting Tailwind class strings.
     await editor.fill('Hello Cindy');
     assert.equal(await call.count(), 0);
     assert.equal(await send.isEnabled(), true);
@@ -503,7 +480,6 @@ export default {
     await send.focus();
     await page.keyboard.down('Enter');
     await call.waitFor();
-    // Playwright's second down is a native repeated keydown, not a synthetic click.
     await page.keyboard.down('Enter');
     await page.keyboard.up('Enter');
     assert.equal(await page.getByTestId('end-call').count(), 0);

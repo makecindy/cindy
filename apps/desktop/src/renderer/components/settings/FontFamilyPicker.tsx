@@ -21,10 +21,6 @@ type FontOption = { id: string; label: string; family: string };
 
 hljs.registerLanguage('typescript', typescript);
 
-/**
- * 字体选择器只画整宽的选择按钮和弹层；名称、说明由外层 SettingsField 负责，
- * 「恢复默认」按钮用 FontFamilyResetButton 放在 SettingsField 的 action 里。
- */
 interface FontFamilyPickerProps {
   'data-setting-id'?: string;
   ariaLabel: string;
@@ -36,7 +32,6 @@ interface FontFamilyPickerProps {
   onChange: (family: string) => void;
 }
 
-/** 字体选择的「恢复默认」：只在有自定义字体时出现（单项还原，见 DefaultOverrideControls）。 */
 export function FontFamilyResetButton({ value, onReset }: { value: string; onReset: () => void }) {
   return <DefaultOverrideControls isCustomized={Boolean(value.trim())} onReset={onReset} />;
 }
@@ -79,7 +74,6 @@ export function FontFamilyPicker({
     const preset = presetOptions.find((option) => option.family === normalized);
     if (preset) return preset.label;
     if (!normalized) return t('settings.appearance.font.defaultPreset');
-    // 自定义值可能保留用户手写的 CSS 引号;显示前剥掉,避免触发按钮露出字面引号。
     return unquoteFontFamily(normalized);
   }, [presetOptions, t, value]);
 
@@ -110,7 +104,6 @@ export function FontFamilyPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        {/* Same frame as the shared Select trigger: 36px secondary pill. */}
         <Button
           variant="secondary"
           size="lg"
@@ -162,11 +155,12 @@ export function FontFamilyPicker({
             <div className="px-2 pb-1 text-11 font-medium uppercase tracking-[0.08em] text-[var(--text-secondary)]">
               {t('settings.appearance.font.presets')}
             </div>
-            <div className="flex flex-col gap-[2px]" role="listbox" aria-label={ariaLabel}>
+            <div data-setting-id={settingId} className="flex flex-col gap-0.5" role="listbox" aria-label={ariaLabel}>
               {presetOptions.map((option) => {
                 const isSelected = option.family === value.trim();
                 return (
                   <button
+                    data-setting-id={settingId}
                     key={option.id}
                     type="button"
                     role="option"
@@ -177,7 +171,7 @@ export function FontFamilyPicker({
                     onMouseEnter={() => setPreviewFamily(option.family)}
                     onMouseLeave={() => setPreviewFamily(null)}
                     className={cn(
-                      'flex h-[34px] w-full items-center justify-between rounded-[8px] px-3',
+                      'flex h-[34px] w-full items-center justify-between rounded-lg px-3',
                       'transition-colors hover:bg-[var(--settings-menu-bg-hover)]',
                       isSelected && 'bg-[var(--settings-menu-bg-hover)]',
                     )}

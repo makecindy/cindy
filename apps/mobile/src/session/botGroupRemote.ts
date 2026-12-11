@@ -1,27 +1,26 @@
-/**
- * 伙伴群聊在手机上的数据边界（docs/product-rules/bot-group-chat.md §8）。
- *
- * 群走 Remote Resource 协议：列表是 `bot-groups` 集合，群详情是 `bot-group-chat` 块，
- * 操作是集合动作。电脑是唯一的规则执行方，这里只做三件事：把电脑发来的数据当不可信
- * 输入逐字段校验、把被拒的动作读回群聊错误码、给列表与发送准备纯函数。不碰 React。
- */
 import { resolveRemoteText, type RemoteActionEffect, type RemoteCollectionItem, type RemoteResource, type RemoteResourceAvatar, type RemoteResourceRef } from '@cindy/device-link';
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_CHAT_PRIMITIVE,
+  BOT_GROUP_EXECUTION_PRIMITIVE,
+  BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
   isBotGroupRuntimeFailureCode,
+  normalizeBotGroupTopicTitle,
   readBotGroupRuntimeFailureReason,
   isBotGroupCapabilityNoticeCode,
   parseBotGroupQuoteView,
+  parseBotGroupLiveTaskView,
   parseBotGroupTaskCardView,
   parseBotGroupProcessRef,
   type BotGroupAttachment,
   type BotGroupAttachmentCategory,
   type BotGroupErrorCode,
+  type BotGroupFailureDiagnosticStage,
   type BotGroupLastMessage,
+  type BotGroupLocalFailureDiagnostic,
   type BotGroupMemberStatus,
   type BotGroupMemberView,
   type BotGroupMention,
@@ -37,10 +36,8 @@ import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { isPayloadDesktopLocalMediaUrl } from '@cindy/maker-shared/payload-summary';
 import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
 
-/** Member links point at the teammates collection; avatars come from its cached rows. */
 export const BOT_GROUP_TEAMMATES_COLLECTION_ID = 'teammates';
-/** Declared on `get` so the host sends the structured chat block instead of Markdown. */
-export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE];
+export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE];
 
 export function botGroupResourceRef(groupId: string): RemoteResourceRef {
   return { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId };
@@ -55,7 +52,6 @@ function recordOf(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-/** Old desktops have no group collection: the phone then hides groups entirely. */
 export function hasBotGroupCollection(manifest: unknown): boolean {
   const collections = recordOf(manifest)?.collections;
   return Array.isArray(collections) && collections.some((collection) => {
@@ -69,7 +65,6 @@ export interface BotGroupMemberLink {
   label: string;
 }
 
-/** Members of a list row, in member order, from the row's `member` links. */
 export function botGroupMemberLinks(item: Pick<RemoteCollectionItem, 'links'>, locale: string): BotGroupMemberLink[] {
   const seen = new Set<string>();
   return item.links.flatMap((link) => {
@@ -82,7 +77,6 @@ export function botGroupMemberLinks(item: Pick<RemoteCollectionItem, 'links'>, l
   });
 }
 
-/** Group rows: newest activity first, one row per host and group, filtered by name or member. */
 export function orderedBotGroups<T extends { host: { deviceId: string }; item: RemoteCollectionItem }>(
   rows: readonly T[],
   query: string,
@@ -105,8 +99,6 @@ export function orderedBotGroups<T extends { host: { deviceId: string }; item: R
   return [...unique.values()].sort((a, b) => (b.item.display.timestamp ?? 0) - (a.item.display.timestamp ?? 0));
 }
 
-// ---- Chat block validation ------------------------------------------------------
-
 const MEMBER_STATUSES = new Set<BotGroupMemberStatus>(['active', 'paused', 'error', 'archived', 'deleting', 'missing']);
 const MESSAGE_KINDS = new Set<BotGroupMessageView['kind']>(['message', 'round-end', 'notice', 'plan', 'plan-end']);
 const AUTHOR_KINDS = new Set<BotGroupMessageView['authorKind']>(['user', 'bot', 'system']);
@@ -127,6 +119,16 @@ const MAX_FILES = 64;
 
 function text(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.length <= max ? value : null;
+}
+function parseAvatarUrl(value: unknown): string | null {
+  const raw = text(value, 4_096);
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 function id(value: unknown): string | null {
   const parsed = text(value, MAX_ID);
@@ -150,27 +152,28 @@ function enumOf<T extends string>(value: unknown, allowed: ReadonlySet<T>): T | 
   return typeof value === 'string' && allowed.has(value as T) ? value as T : null;
 }
 
-function parseMember(value: unknown): BotGroupMemberView | null {
+function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberView | null {
   const record = recordOf(value);
   const botId = id(record?.botId);
   const name = text(record?.name, MAX_NAME);
   if (!record || !botId || name === null) return null;
-  let avatarUrl: string | null = null;
-  try {
-    const url = new URL(text(record.avatarUrl, 4_096) ?? '');
-    if (url.protocol === 'https:' && !url.username && !url.password) avatarUrl = url.href;
-  } catch { /* Invalid public images leave the existing avatar fallback intact. */ }
+  const actorKind = record.actorKind ?? defaultActorKind;
+  const avatarUrl = parseAvatarUrl(record.avatarUrl);
   return {
     botId,
     name,
     ...(text(record.displayName, MAX_NAME) ? { displayName: text(record.displayName, MAX_NAME)! } : {}),
     ...(text(record.nickname, MAX_NAME) ? { nickname: text(record.nickname, MAX_NAME)! } : {}),
+    ...(text(record.orgName, MAX_NAME) ? { orgName: text(record.orgName, MAX_NAME)! } : {}),
+    ...(text(record.department, MAX_NAME) ? { department: text(record.department, MAX_NAME)! } : {}),
+    ...(text(record.departmentPath, MAX_NAME) ? { departmentPath: text(record.departmentPath, MAX_NAME)! } : {}),
+    ...(record.external === true ? { external: true } : {}),
+    ...(record.showOrgName === true ? { showOrgName: true } : {}),
     ...(text(record.ownerName, MAX_NAME) ? { ownerName: text(record.ownerName, MAX_NAME)! } : {}),
     ...(id(record.actorId) ? { actorId: id(record.actorId)! } : {}),
-    ...(record.actorKind === 'human' || record.actorKind === 'bot' || record.actorKind === 'integration' ? { actorKind: record.actorKind } : {}),
+    ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
-    // The computer running my companion: its group tasks are read there, not on the route's computer.
     ...(id(record.homeDeviceId) ? { homeDeviceId: id(record.homeDeviceId)! } : {}),
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
     ...(record.role === 'owner' || record.role === 'admin' || record.role === 'member' || record.role === 'guest' ? { role: record.role } : {}),
@@ -186,10 +189,6 @@ function parseMentions(value: unknown): BotGroupMention {
   return { all: record?.all === true, ...(record?.allBots === true ? { allBots: true } : {}), botIds: stringList(record?.botIds, 32, MAX_ID) };
 }
 
-/**
- * What the user attached to a message. Only the computer's media address of an image is
- * kept (read through remote media); host paths never reach the phone.
- */
 function parseAttachment(value: unknown): BotGroupAttachment | null {
   const record = recordOf(value);
   const attachmentId = id(record?.id);
@@ -207,7 +206,6 @@ function parseAttachment(value: unknown): BotGroupAttachment | null {
     url: url && isPayloadDesktopLocalMediaUrl(url) ? url : null,
     path: null,
     ...(record.annotated === true ? { annotated: true } : {}),
-    // Not on the computer yet: kept so the phone shows loading / unavailable, not an openable file.
     ...(state ? { state } : {}),
   };
 }
@@ -221,6 +219,29 @@ function parseMaskAttribution(value: unknown): BotGroupMessageView['maskAttribut
     companion: { id: id(companion.id)!, name: companion.name, avatarUrl: text(companion.avatarUrl, 4096) } };
 }
 
+const FAILURE_DIAGNOSTIC_STAGES = new Set<BotGroupFailureDiagnosticStage>(['dispatch', 'runtime', 'runtime-closed', 'delivery', 'unknown']);
+
+function parseLocalFailureDiagnostic(value: unknown): BotGroupLocalFailureDiagnostic | undefined {
+  const record = recordOf(value);
+  if (!record) return undefined;
+  const stage = enumOf(record.stage, FAILURE_DIAGNOSTIC_STAGES);
+  const summary = text(record.summary, 400)?.trim();
+  const recordedAt = finite(record.recordedAt);
+  if (!stage || !summary || recordedAt === null) return undefined;
+  const errorCode = text(record.errorCode, 80)?.trim();
+  const rawStatus = finite(record.httpStatus);
+  const httpStatus = rawStatus !== null && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
+  const sessionId = optionalId(record.sessionId) ?? undefined;
+  return {
+    stage,
+    ...(errorCode ? { errorCode } : {}),
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    summary,
+    ...(sessionId ? { sessionId } : {}),
+    recordedAt,
+  };
+}
+
 function parseMessage(value: unknown): BotGroupMessageView | null {
   const record = recordOf(value);
   const messageId = id(record?.id);
@@ -229,42 +250,72 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
   const authorKind = enumOf(record?.authorKind, AUTHOR_KINDS);
   const content = text(record?.content, MAX_TEXT);
   const createdAt = finite(record?.createdAt);
-  // Unknown future kinds are dropped rather than shown as ordinary chat.
   if (!record || !messageId || sequence === null || !kind || !authorKind || content === null || createdAt === null) return null;
   const noticeCode = typeof record.noticeCode === 'string' && NOTICE_CODES.has(record.noticeCode)
     ? record.noticeCode as BotGroupMessageView['noticeCode']
     : null;
   const quote = parseBotGroupQuoteView(record.quote);
-  // A task this teammate started from the group (bot-group-chat.md §10); older computers send none.
   const task = authorKind === 'bot' ? parseBotGroupTaskCardView(record.task) : null;
-  const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
+  const parseLiveTaskItem = (raw: unknown) => {
+    const view = parseBotGroupLiveTaskView(raw);
+    if (!view) return null;
+    const item = recordOf(raw);
+    return {
+      ...view,
+      ...(item?.openable === true ? { openable: true } : {}),
+      ...(item?.here === true ? { here: true } : {}),
+    };
+  };
+  const liveTasks = authorKind === 'bot' && record.deleted !== true
+    ? Array.isArray(record.liveTasks)
+      ? record.liveTasks.slice(0, 20).flatMap(raw => {
+        const parsed = parseLiveTaskItem(raw);
+        return parsed ? [parsed] : [];
+      })
+      : (() => {
+        const single = parseLiveTaskItem(record.liveTask);
+        return single ? [single] : [];
+      })()
+    : [];
+  const liveTask = liveTasks[0] ?? null;
+  const maskAttribution = parseMaskAttribution(record.maskAttribution);
+  const process = (authorKind === 'bot' || Boolean(maskAttribution)) && record.deleted !== true
+    ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
+  const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
+    ? parseLocalFailureDiagnostic(record.runtimeFailureDiagnostic)
+    : undefined;
+  const title = typeof record.title === 'string' ? normalizeBotGroupTopicTitle(record.title) : null;
   return {
     id: messageId,
     sequence,
     ...(typeof record.serverSequence === 'string' && /^\d{1,30}$/.test(record.serverSequence) ? { serverSequence: record.serverSequence } : {}),
     kind,
     authorKind,
-    maskAttribution: parseMaskAttribution(record.maskAttribution),
+    maskAttribution,
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
     ...(optionalId(record.threadRootId) ? { threadRootId: optionalId(record.threadRootId) } : {}),
     authorBotId: optionalId(record.authorBotId),
     authorName: text(record.authorName, MAX_NAME) ?? '',
+    ...(title ? { title } : {}),
+    ...(record.canDelete === true ? { canDelete: true as const } : {}),
     content,
     mentions: parseMentions(record.mentions),
     noticeCode,
     ...(isBotGroupRuntimeFailureCode(record.runtimeFailureCode) ? { runtimeFailureCode: record.runtimeFailureCode } : {}),
+    ...(id(record.failureSourceMessageId) ? { failureSourceMessageId: id(record.failureSourceMessageId)! } : {}),
     ...(runtimeFailureReason ? { runtimeFailureReason } : {}),
+    ...(runtimeFailureDiagnostic ? { runtimeFailureDiagnostic } : {}),
     ...(kind === 'notice' && authorKind === 'bot' && record.deleted !== true && isBotGroupCapabilityNoticeCode(record.capabilityNoticeCode)
       ? { capabilityNoticeCode: record.capabilityNoticeCode } : {}),
+    ...(kind === 'notice' && record.capabilityNoticeCode === 'GROUP_ASSISTANT_DEVICE_REQUIRED' && record.canChooseAssistantDevice === true ? { canChooseAssistantDevice: true as const } : {}),
     planId: optionalId(record.planId),
     files: stringList(record.files, MAX_FILES, 1_024),
-    // Older computers send no attachments.
-    // 引用回复 and the tombstone it degrades to; older computers send neither.
     ...(record.deleted === true ? { deleted: true } : {}),
     ...(quote ? { quote } : {}),
     ...(task ? { task } : {}),
+    ...(liveTask ? { liveTask, liveTasks } : {}),
     ...(process ? { process } : {}),
     attachments: Array.isArray(record.attachments)
       ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
@@ -284,9 +335,6 @@ function parseStep(value: unknown): BotGroupPlanStepView | null {
   const task = text(record?.task, 4_096);
   if (!record || position === null || !botId || !status || task === null) return null;
   return { position, botId, canStop: record.canStop === true, botName: text(record.botName, MAX_NAME) ?? '', task, status,
-    // An explicit null means the turn published nothing (NO_REPLY); a missing field is an older
-    // projection that never reported it. Keeping them apart is what lets the queue show a skipped
-    // turn instead of claiming it spoke (#9909).
     ...(record.resultMessageId === null ? { resultMessageId: null }
       : id(record.resultMessageId) ? { resultMessageId: id(record.resultMessageId)! } : {}),
     ...(id(record.executionId) ? { executionId: id(record.executionId)! } : {}),
@@ -299,7 +347,6 @@ function parsePlan(value: unknown): BotGroupPlanView | null {
   const status = enumOf(record?.status, PLAN_STATUSES);
   if (!record || !planId || !status || !Array.isArray(record.steps)) return null;
   const steps = record.steps.slice(0, 32).map(parseStep);
-  // A plan with an unreadable step would misstate who does what; show it as unreadable instead.
   if (steps.length === 0 || steps.some((step) => step === null)) return null;
   const currentStep = record.currentStep === null ? null : finite(record.currentStep);
   return {
@@ -310,14 +357,12 @@ function parsePlan(value: unknown): BotGroupPlanView | null {
     canStop: typeof record.canStop === 'boolean' ? record.canStop : record.kind ? false : undefined,
     canManage: typeof record.canManage === 'boolean' ? record.canManage : undefined,
     canAdd: typeof record.canAdd === 'boolean' ? record.canAdd : undefined,
-    // The setting belongs to this computer; only a new host explicitly offers remote control.
     autoContinue: typeof record.autoContinue === 'boolean' ? record.autoContinue : undefined,
     canSetAutoContinue: record.canSetAutoContinue === true,
     organizerBotId: id(record.organizerBotId) ?? '',
     organizerName: text(record.organizerName, MAX_NAME) ?? '',
     steps: steps as BotGroupPlanStepView[],
     currentStep,
-    // Host paths never leave the computer.
     workDir: null,
     branch: text(record.branch, 1_024),
     createdAt: finite(record.createdAt) ?? 0,
@@ -389,18 +434,15 @@ function parseLastMessage(value: unknown): BotGroupLastMessage | null {
   };
 }
 
-/**
- * The host's `bot-group-chat` block data, validated field by field. Returns null when
- * the essentials (id, name, members, messages) are unreadable; malformed messages and
- * plans are dropped one by one so a single bad entry cannot blank the conversation.
- */
 export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | null {
   const record = recordOf(value);
   const groupId = id(record?.id);
   const name = text(record?.name, MAX_NAME);
   if (!record || !groupId || name === null || !Array.isArray(record.members) || !Array.isArray(record.messages)) return null;
+  const serverBacked = record.serverBacked === true;
+  const avatarUrl = parseAvatarUrl(record.avatarUrl);
   const members = record.members.slice(0, 16).flatMap((raw) => {
-    const member = parseMember(raw);
+    const member = parseMember(raw, serverBacked ? undefined : 'bot');
     return member ? [member] : [];
   });
   const messages = record.messages.slice(0, 500).flatMap((raw) => {
@@ -419,30 +461,61 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
   return {
     id: groupId,
     name,
-    serverBacked: record.serverBacked === true,
+    ...(avatarUrl ? { avatarUrl } : {}),
+    ...(text(record.orgName, MAX_NAME) ? { orgName: text(record.orgName, MAX_NAME)! } : {}),
+    ...(record.external === true ? { external: true } : {}),
+    serverBacked,
+    ...(record.supportsGroupExecution === false ? { supportsGroupExecution: false } : {}),
+    ...(typeof record.readSequence === 'string' && /^\d{1,30}$/.test(record.readSequence) ? { readSequence: record.readSequence } : {}),
+    ...(typeof record.latestFailureAt === 'number' && Number.isSafeInteger(record.latestFailureAt) && record.latestFailureAt > 0
+      ? { latestFailureAt: record.latestFailureAt } : {}),
     singleSpeaker: record.singleSpeaker === true,
     independentReplies: record.independentReplies === true,
     canStopAll: false, supportsOwnedStop: record.supportsOwnedStop === true,
     supportsScopedStop: record.supportsScopedStop === true,
     supportsMentionAudiences: record.supportsMentionAudiences === true,
     allowMentionAllBots: record.allowMentionAllBots === true,
+    supportsPersonalMentionHistory: record.supportsPersonalMentionHistory === true,
+    supportsMemberMentionAll: record.supportsMemberMentionAll === true,
+    allowMemberMentionAll: record.allowMemberMentionAll === true,
     supportsMemberInvites: record.supportsMemberInvites === true,
     allowMemberInvites: record.allowMemberInvites === true,
+    ...(record.supportsTopicMode === true ? { supportsTopicMode: true } : {}),
+    ...(record.supportsMessageDelete === true ? { supportsMessageDelete: true } : {}),
+    ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),
+    ...(record.topicPostPermission === 'all' || record.topicPostPermission === 'managers' ? { topicPostPermission: record.topicPostPermission } : {}),
     supportsDivision: record.supportsDivision === true,
     archived: record.archived === true,
     dissolvedAt: text(record.dissolvedAt, 64),
     supportsDissolve: record.supportsDissolve === true,
     supportsGroupLeave: record.supportsGroupLeave === true,
     supportsListRemoval: record.supportsListRemoval === true,
+    ...(Array.isArray(record.assistantComputers) ? {
+      assistantDeviceId: text(record.assistantDeviceId, 200),
+      assistantComputers: record.assistantComputers.slice(0, 129).flatMap(raw => {
+        const device = recordOf(raw);
+        const id = text(device?.id, 200), name = text(device?.name, 200);
+        return id && name ? [{ id, name }] : [];
+      }),
+      ...(Array.isArray(record.assistantDeviceWaits) ? { assistantDeviceWaits: record.assistantDeviceWaits.slice(0, 20).flatMap(raw => {
+        const wait = recordOf(raw);
+        const executionId = text(wait?.executionId, 200), sourceMessageId = text(wait?.sourceMessageId, 200);
+        return executionId && sourceMessageId ? [{ executionId, sourceMessageId, requestText: text(wait?.requestText, 500) ?? '' }] : [];
+      }) } : {}),
+    } : {}),
     supportsNotificationSettings: record.supportsNotificationSettings === true,
     ...(record.notificationMode === 'all' || record.notificationMode === 'mentions' || record.notificationMode === 'none'
-      ? { notificationMode: record.notificationMode } : {}),
+      ? { notificationMode: record.notificationMode,
+        ...(typeof record.notificationModeInherited === 'boolean' ? { notificationModeInherited: record.notificationModeInherited } : {}) } : {}),
     ...(Number.isSafeInteger(record.revision) && Number(record.revision) > 0 ? { revision: Number(record.revision) } : {}),
-    // 群介绍 shows on the phone; this path only renames (the computer ignores the rest).
     ...(text(record.topic, 250) ? { topic: text(record.topic, 250)! } : {}),
     ...(text(record.description, 2_000) ? { description: text(record.description, 2_000)! } : {}),
     supportsMemberRemoval: record.supportsMemberRemoval === true,
     supportsSettingsManagement: record.supportsSettingsManagement === true,
+    ...(record.supportsGroupAssistant === true && typeof record.assistantEnabled === 'boolean' ? {
+      supportsGroupAssistant: true, assistantEnabled: record.assistantEnabled,
+      supportsAssistantManagement: record.supportsAssistantManagement === true,
+    } : {}),
     supportsOwnBotRemoval: record.supportsOwnBotRemoval === true,
     supportsReadReceipts: record.supportsReadReceipts === true,
     ...(record.supportsLocalReadSync === true ? { supportsLocalReadSync: true } : {}),
@@ -463,20 +536,21 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     hasMoreBefore: record.hasMoreBefore === true,
     round: parseRound(record.round),
     plans,
-    // Older computers would drop attachments on `send`; only an explicit yes offers them.
     supportsAttachments: record.supportsAttachments === true,
   };
 }
 
-/** The chat block of a group resource read with `BOT_GROUP_CLIENT_PRIMITIVES`. */
 export function botGroupChatDataFromResource(resource: Pick<RemoteResource, 'blocks'>): BotGroupRemoteChatData | null {
-  const block = resource.blocks?.find((candidate) => candidate.primitive === BOT_GROUP_CHAT_PRIMITIVE);
-  return block ? parseBotGroupChatData(block.data) : null;
+  const block = resource.blocks?.find((candidate) => candidate.primitive === BOT_GROUP_CHAT_PRIMITIVE
+    || candidate.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE || candidate.primitive === BOT_GROUP_EXECUTION_PRIMITIVE);
+  const data = block ? parseBotGroupChatData(block.data) : null;
+  if (!data || !block) return null;
+  if (block.primitive === BOT_GROUP_EXECUTION_PRIMITIVE)
+    return { ...data, supportsGroupExecution: recordOf(block.data)?.supportsGroupExecution === true };
+  if (block.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE) return { ...data, supportsGroupExecution: false };
+  return data;
 }
 
-// ---- Actions ---------------------------------------------------------------
-
-/** Specific codes first: the transport code (INVALID_PARAMS / NOT_FOUND) wraps them. */
 const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'INVALID_ATTACHMENT',
   'ATTACHMENT_UNAVAILABLE',
@@ -494,7 +568,8 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'LAST_OWNER',
   'MEMBER_LIMIT',
   'MEMBER_UNAVAILABLE',
-  'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED',
+  'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
+  'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
   'PLAN_OPEN',
   'PLAN_CLOSED',
   'TURN_ALREADY_STARTED',
@@ -503,13 +578,11 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'INVALID_PARAMS',
 ];
 
-/** The group error code a refused action carries (as its message), if any. */
 export function botGroupErrorCode(error: unknown): BotGroupErrorCode | null {
   const message = formatRemoteError(error);
   return ERROR_CODES.find((code) => new RegExp(`(^|[^A-Z_])${code}([^A-Z_]|$)`).test(message)) ?? null;
 }
 
-/** The new group a `create` action navigated to. */
 export function createdBotGroupId(effects: readonly RemoteActionEffect[] | undefined): string | null {
   for (const effect of effects ?? []) {
     if (effect.kind !== 'navigate' || effect.target.kind !== 'resource') continue;
@@ -519,10 +592,6 @@ export function createdBotGroupId(effects: readonly RemoteActionEffect[] | undef
   return null;
 }
 
-/**
- * The same projection the teammates collection uses for a Bot avatar, from a member's
- * raw fields. Used only when the teammates cache has no row for that Bot.
- */
 export function botGroupMemberAvatar(member: Pick<BotGroupMemberView, 'avatar' | 'avatarColor' | 'name'>): RemoteResourceAvatar {
   const value = member.avatar;
   const kind = value.startsWith('cindy://avatar/')
@@ -541,18 +610,12 @@ export function botGroupMemberAvatar(member: Pick<BotGroupMemberView, 'avatar' |
 export interface BotGroupSendAttempt {
   text: string;
   division: boolean;
-  /** Ids of the attached uploads, in order. */
   attachmentIds: readonly string[];
-  /** Explicit target identity, independent of the displayed names. */
   mentionSignature?: string;
   quoteMessageId?: string;
   clientId: string;
 }
 
-/**
- * A retry of the same text, targets, 「分工」 tag and attachments reuses its
- * clientId, so the host returns the message it already stored instead of writing it twice.
- */
 export function nextBotGroupSendAttempt(
   previous: BotGroupSendAttempt | null,
   text: string,

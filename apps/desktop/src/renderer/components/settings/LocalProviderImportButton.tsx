@@ -12,6 +12,8 @@ import type {
   LocalProviderImportItem,
   LocalProviderImportScan,
 } from '../../../shared/localProviderImport';
+import { Checkbox } from '@/components/ui/checkbox';
+import { useProvidersPageApi } from './providersPageApi';
 
 const SOURCE_NAMES = {
   alma: 'Alma',
@@ -27,8 +29,8 @@ const WIRES = [
   'google-generative-ai',
 ] as const;
 
-/** Only source selection and non-secret edits. Review/commit reuse the existing batch dialog. */
 export function LocalProviderImportButton({ onImported }: { onImported: (ids: string[]) => void }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const localImportSetting = useSettingDefinition(providersSettings.localImport);
   const [open, setOpen] = useState(false);
@@ -46,7 +48,7 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
   const owned = useRef<string[]>([]);
   const cancelDrafts = (ids: string[]) => {
     for (const id of ids)
-      void window.electronAPI.maker.cancelProviderImport(id).catch(() => undefined);
+      void pageApi.maker.cancelProviderImport(id).catch(() => undefined);
   };
   useEffect(() => {
     alive.current = true;
@@ -82,7 +84,7 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
     setScan(null);
     setSelected(new Set());
     try {
-      const result = await window.electronAPI.maker.scanLocalProviderImports();
+      const result = await pageApi.maker.scanLocalProviderImports();
       if (!alive.current || current !== generation.current) {
         cancelDrafts(result.items.map((i) => i.importId));
         return;
@@ -106,7 +108,7 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
     setBusy(true);
     const current = generation.current;
     try {
-      const item = await window.electronAPI.maker.editLocalProviderImport(editing.importId, {
+      const item = await pageApi.maker.editLocalProviderImport(editing.importId, {
         name,
         endpoints: endpoints.map((e) => ({
           baseUrl: e.baseUrl,
@@ -164,12 +166,14 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
         type="button"
         variant="secondary"
         size="lg"
-        className="w-full"
+        compact
+        title={localImportSetting.title}
+        className="w-full min-w-0"
         disabled={busy}
         onClick={() => void start()}
       >
         <Monitor size={15} />
-        {localImportSetting.title}
+        <span className="min-w-0 truncate">{localImportSetting.title}</span>
       </Button>
       <ConfirmDialog
         open={open && !editing}
@@ -210,10 +214,8 @@ export function LocalProviderImportButton({ onImported }: { onImported: (ids: st
                     <li key={item.importId} className="space-y-2 py-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="flex min-h-9 min-w-0 items-center gap-2 font-medium">
-                          <input
+                          <Checkbox
                             data-settings-search-action="Select a temporary local-import candidate for review"
-                            type="checkbox"
-                            className="size-4 shrink-0 accent-[var(--text-primary)]"
                             checked={selected.has(item.importId)}
                             disabled={busy || !!item.issue}
                             onChange={(e) =>

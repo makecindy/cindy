@@ -1,5 +1,5 @@
 import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
-import type { Session } from '@cindy/maker-core';
+import type { AgentEvent, Session } from '@cindy/maker-core';
 import { persistSubagentTaskUpdate } from '../localDb/subagentRuns.js';
 import type { broadcastSubagentRunsChanged } from '../localDb/ipc/subagentRuns.js';
 import {
@@ -17,13 +17,22 @@ export interface PersistSessionStreamEventDeps {
   readonly log: Pick<ReturnType<typeof createLogger>, 'warn'>;
 }
 
+export function isFullAssistantTextBoundary(
+  agentKind: Session['agentKind'],
+  event: Pick<AgentEvent, 'source' | 'data'>,
+): boolean {
+  const text = event.data as { isFinal?: unknown; isFullText?: unknown } | null;
+  return text?.isFinal === true && text.isFullText === true
+    && (event.source === 'pi' || agentKind === 'acp');
+}
+
 export function persistSessionStreamEventCore(
   deps: PersistSessionStreamEventDeps & {
     persistence: ReturnType<typeof createMessagePersistence>;
     broadcastSubagentRunsChanged: typeof broadcastSubagentRunsChanged;
   },
   session: Session,
-  prepared: Pick<PreparedSessionEvent, 'event' | 'eventAgentMeta'>,
+  prepared: Pick<PreparedSessionEvent, 'event' | 'eventAgentMeta'> & Partial<Pick<PreparedSessionEvent, 'groupLaneInputClientId'>>,
 ) {
   const {
     enqueueDurableWrite,
@@ -40,6 +49,11 @@ export function persistSessionStreamEventCore(
   } = deps.persistence;
   const { broadcastSubagentRunsChanged } = deps;
   const { event, eventAgentMeta } = prepared;
+  const progressInput = prepared.groupLaneInputClientId ?? '';
+  const progressEligible = progressInput.startsWith('plugin-task:')
+    && event.turnScope !== 'background' && !event.runtimeRecovery && !eventAgentMeta?.parentUuid
+    && !eventAgentMeta?.botPrivateReply && !eventAgentMeta?.botTaskCoordination;
+  const deferredProgressEngine = event.source === 'claude-code' || session.agentKind === 'acp';
   let persistId: string | undefined;
   let resolvedContent: string | undefined;
   let persistedOnly = false;
@@ -69,15 +83,21 @@ export function persistSessionStreamEventCore(
   }
   if (event.type === 'text') {
     const td = event.data as { text?: unknown; isFinal?: unknown; isFullText?: unknown } | null;
-    // A Host runtime-recovery notice (#4349) is not the worker's reply: it is
-    // persisted and broadcast like any assistant text below, but must never be
-    // captured as an Orca worker result. Otherwise an error terminal that lacks
-    // finalText could fall back to the localized recovery prompt as the "result".
     if (typeof td?.text === 'string' && event.runtimeRecovery !== true) {
       deps.orcaTeamServiceForEvents?.captureWorkerText(session.id, td.text, {
         isFinal: td.isFinal === true,
       });
     }
+    const textPhase = (event.data as { phase?: unknown } | null)?.phase;
+    const pluginProgress = progressEligible && td?.isFinal === true
+      && ((event.source === 'codex' && textPhase === 'commentary' && td.isFullText === true)
+        || (event.source === 'claude-code' && eventAgentMeta?.stopReason === 'tool_use')
+        || (event.source === 'pi' && eventAgentMeta?.stopReason === 'toolUse'));
+    const claudeExplicitNonToolStop = event.source === 'claude-code'
+      && typeof eventAgentMeta?.stopReason === 'string'
+      && eventAgentMeta.stopReason !== 'tool_use';
+    const deferredProgressInputId = progressEligible && !pluginProgress && deferredProgressEngine && !claudeExplicitNonToolStop
+      ? progressInput : undefined;
     persistId = onAssistantTextEvent(
       session.id,
       event.data as {
@@ -86,31 +106,28 @@ export function persistSessionStreamEventCore(
         isFullText?: unknown;
         agentMessageId?: unknown;
       },
-      eventAgentMeta,
+      pluginProgress ? { ...eventAgentMeta, pluginProgressInputId: progressInput } : eventAgentMeta,
       event.turnScope,
+      ...(deferredProgressInputId ? [deferredProgressInputId] as const : [] as const),
     );
-    // Pi message_end carries the authoritative whole assistant message. Commit
-    // its calibrated block now: agent_settled may arrive much later (or never),
-    // and a subsequent assistant message must not overwrite this one in memory.
-    // This closes only the text block; turn completion/usage still waits for done.
-    if (event.source === 'pi' && td?.isFinal === true && td.isFullText === true) {
+    if (pluginProgress && event.source === 'codex' && persistId &&
+        deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
-    // A plugin engine's reply between turns has no done to commit it; its final
-    // segment (closed by maker-core once the agent pauses) is the whole message.
-    if (
-      session.agentKind === 'acp' && event.turnScope === 'background'
-      && td?.isFinal === true && td.isFullText === true
-    ) {
+    if (isFullAssistantTextBoundary(session.agentKind, event)
+      && (event.source === 'pi' || (persistId && deps.persistence.getSessionTextSnapshot(session.id)?.persistId === persistId))) {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
   } else if (event.type === 'tool_use') {
-    // tool_use 边界:先 flush 在飞 assistant(保证 assistant 行先于其 tool_use 入队
-    // 落库),再落 tool_use 本身,拿回 persistId 盖进 payload。两者都只入队、不阻塞。
     const data = event.data as { toolUseId?: unknown; toolName?: unknown; input?: unknown; acpInputPatch?: unknown };
     const acpTool = session.agentKind === 'acp';
     persistedOnly = acpTool && data.acpInputPatch === true;
-    if (!persistedOnly && event.turnScope !== 'background') flushAssistantBlock(session.id, eventAgentMeta);
+    if (!persistedOnly && event.turnScope !== 'background') {
+      if (progressEligible && deferredProgressEngine) {
+        deps.persistence.promotePluginProgress?.(session.id, progressInput);
+      }
+      flushAssistantBlock(session.id, eventAgentMeta);
+    }
     persistId = onToolUseEvent(
       session.id,
       data,
@@ -153,8 +170,10 @@ export function persistSessionStreamEventCore(
       );
     }
   } else if (event.type === 'thinking') {
-    // thinking final/redacted 落库收口 main;clientId=blockId(renderer 同源),无需
-    // persistId 回传。start/delta 不落库。
+    if (session.agentKind === 'acp' && progressEligible &&
+      (event.data as { stage?: unknown } | null)?.stage === 'start') {
+      deps.persistence.promotePluginProgress?.(session.id, progressInput);
+    }
     onThinkingEvent(
       session.id,
       event.data as {
@@ -168,9 +187,6 @@ export function persistSessionStreamEventCore(
   }
   if (event.type === 'agent_task_update') {
     onAgentTaskUpdateEvent(session.id, event.data);
-    // Subagent workspace is an observer only: normalize the existing
-    // harness event into Cindy's durable record on the same FIFO as chat
-    // messages. No launch/control path or provider payload is modified.
     const source =
       event.source === 'claude-code' || event.source === 'codex' || event.source === 'pi'
         ? event.source

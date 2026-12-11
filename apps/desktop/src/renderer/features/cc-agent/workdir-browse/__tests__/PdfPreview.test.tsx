@@ -149,7 +149,6 @@ describe('getPdfRenderPixelRatio', () => {
     [1e308, 1],
   ])('honors the budget after rounding a %s by %s viewport to integer pixels', (width, height) => {
     const ratio = getPdfRenderPixelRatio(width, height, 2);
-    // Match the actual backing-store allocation, including its one-pixel floor.
     const pixels = Math.max(1, Math.floor(width * ratio)) * Math.max(1, Math.floor(height * ratio));
     expect(ratio).toBeGreaterThan(0);
     expect(pixels).toBeGreaterThan(0);
@@ -158,9 +157,6 @@ describe('getPdfRenderPixelRatio', () => {
 });
 
 describe('PdfPreview lazy page rendering', () => {
-  // Issue #8425, unit: mount the production viewer with a scale-aware PDF fake.
-  // Existing tests cover raster lifetime, but not fit modes, resize, or file switches.
-  // Minimum regression: narrow a 632px pane to 332px with a 600pt-wide page.
   it('fits lazy placeholders on resize while keeping a manually chosen zoom unchanged', async () => {
     let width = 632;
     let height = 848;
@@ -244,8 +240,6 @@ describe('PdfPreview lazy page rendering', () => {
     heightSpy.mockRestore();
   });
 
-  // PR #8448, unit: a deferred landscape neighbor above the reading page
-  // replaces a portrait placeholder. Its height change must not move the text.
   it('preserves the reading position when a prefetched page reveals a different paper size', async () => {
     const makePage = (width: number) => ({
       getTextContent: vi.fn(async () => ({ items: [] })),
@@ -276,7 +270,6 @@ describe('PdfPreview lazy page rendering', () => {
     await waitFor(() => expect(view.container.querySelectorAll('[data-pdf-page]')).toHaveLength(3));
     const nodes = [...view.container.querySelectorAll<HTMLElement>('[data-pdf-page]')];
     const root = nodes[0].parentElement!.parentElement!;
-    // jsdom lacks layout: use the rendered paper heights to model the vertical stack.
     nodes.forEach((node, index) =>
       Object.defineProperties(node, {
         offsetHeight: { configurable: true, get: () => Number.parseFloat(node.style.height) },
@@ -289,8 +282,6 @@ describe('PdfPreview lazy page rendering', () => {
       }),
     );
     root.scrollTop = nodes[2].offsetTop + 120;
-    // CI run 41612221680: placeholders can commit before the observer effect runs.
-    // Wait for the prefetch target before exercising the reading-position regression.
     let observer: FakeIntersectionObserver | undefined;
     await waitFor(() => {
       observer = FakeIntersectionObserver.instances.find((item) => item.targets.has(nodes[1]));
@@ -305,8 +296,6 @@ describe('PdfPreview lazy page rendering', () => {
     expect(landscape.render).toHaveBeenCalledTimes(1);
   });
 
-  // PR #8448, unit: fit width can start outside the manual 10–800% range.
-  // A wheel operation must never zoom in the opposite direction at either edge.
   it.each([15000, 50])('keeps wheel zoom monotonic for a %spt-wide page', async (width) => {
     const page = {
       getViewport: ({ scale }: { scale: number }) => ({
@@ -333,8 +322,6 @@ describe('PdfPreview lazy page rendering', () => {
     expect(Number.parseFloat(node.style.width)).toBeGreaterThanOrEqual(fittedWidth);
   });
 
-  // Issue #8425, unit: the old toolbar had no page input or wheel shortcut.
-  // Exercise user events and their visible page/zoom, including native scroll cancellation.
   it('jumps to bounded page numbers and reserves modified wheel events for PDF zoom', async () => {
     const page = {
       getTextContent: vi.fn(async () => ({ items: [] })),
@@ -389,8 +376,6 @@ describe('PdfPreview lazy page rendering', () => {
       expect(modified.defaultPrevented).toBe(true);
       expect(view.getByText('110%')).toBeTruthy();
     }
-    // In a narrow pane the last page is shorter than the viewport, so scrolling
-    // to it stops at the document bottom with part of the previous page visible.
     Object.defineProperties(root, {
       scrollHeight: { configurable: true, value: 1200 },
       clientHeight: { configurable: true, value: 800 },
@@ -426,12 +411,8 @@ describe('PdfPreview lazy page rendering', () => {
     );
     await waitFor(() => expect(container.querySelectorAll('[data-pdf-page]')).toHaveLength(3));
     const pageNodes = [...container.querySelectorAll<HTMLElement>('[data-pdf-page]')];
-    // Exercise mixed-width overflow at maximum manual zoom; width fit is covered above.
     for (let i = 0; i < 30; i++)
       fireEvent.click(container.querySelector('[aria-label="attachmentPreview.zoomIn"]')!);
-    // jsdom has no layout: lock the cross-axis contract as well as the lazy
-    // lifecycle. Centering these children moves narrow placeholders outside
-    // the horizontal viewport once a wide page establishes the host width.
     expect(pageNodes[0].parentElement!.classList.contains('items-start')).toBe(true);
     let observer: FakeIntersectionObserver | undefined;
     await waitFor(() => {
@@ -479,7 +460,6 @@ describe('PdfPreview lazy page rendering', () => {
     );
     await waitFor(() => expect(container.querySelector('[data-pdf-page="1"]')).not.toBeNull());
     const pageNode = container.querySelector<HTMLElement>('[data-pdf-page="1"]')!;
-    // Keep the huge-page pixel-budget regression at maximum manual zoom.
     for (let i = 0; i < 30; i++)
       fireEvent.click(container.querySelector('[aria-label="attachmentPreview.zoomIn"]')!);
     let observer: FakeIntersectionObserver | undefined;
@@ -489,8 +469,6 @@ describe('PdfPreview lazy page rendering', () => {
       );
       expect(observer).toBeDefined();
     });
-    // jsdom does not calculate intersections. Lock the native observer contract:
-    // the visible fraction of a huge page can remain below 1% at every position.
     expect(observer!.options?.threshold).toBe(0);
     expect(observer!.options?.root).toBe(pageNode.parentElement?.parentElement);
 

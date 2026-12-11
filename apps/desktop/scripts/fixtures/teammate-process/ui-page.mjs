@@ -3,7 +3,6 @@ export default {
   name: 'teammate-process', entry: './process-fixture.tsx', viewport: { width: 720, height: 850 },
   stubs: {
     'src/renderer/components/chat/GhostToolCard': 'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
-    // Only replace fixture media transport; the actual image/video/audio cards render.
     'src/renderer/hooks/useRemoteMediaUrl': { partial: "export const useRemoteMediaUrl = (url) => url.includes('://fixture/') ? (url.startsWith('xdt-image:') ? \"data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22160%22 height=%22240%22%3E%3Crect width=%22160%22 height=%22240%22 fill=%22%23888%22/%3E%3C/svg%3E\" : url.startsWith('xdt-video:') ? \"data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAJnEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggJR7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjIuMy4xMDBXQYxMYXZmNjIuMy4xMDBEiYhAaQAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WI5u85iR3IihWcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgaC6gVqagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYyLjMuMTAwc3PWY8CLY8WI5u85iR3IihVnyKFFo4dFTkNPREVSRIeUTGF2YzYyLjExLjEwMCBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjIwMDAwMDAwMAAfQ7Z1QKjngQCju4EAAIBQBQCdASqgAFoAAEcIhYWIhYSIAgIABigSbvz16MvEc9ejLxHPXoy8Rz16MvEc9ejLxGUA/mgAo5iBACgAEQIABRCsABgAGFgv9AAIgIEAAACjmIEAUAARAgAFEKwAGAAYWC/0AAiAgQAAAKOYgQB4ABECAAUQrAAYABhYL/QACICBAAAAo5iBAKAAEQIABRCsABgAGFgv9AAIgIEAAAAcU7trkbuPs4EAt4r3gQHxggGj8IED\" : \"data:audio/wav;base64,UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==\") : url;" },
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
     'src/renderer/contexts/AuthContext': { partial: 'export const useAuth = () => ({ dataOwnerId: "fixture", isAuthenticated: false });' },
@@ -11,6 +10,9 @@ export default {
   real: 'MessageStream, ThreadPanel with compact styles, BotSessionTaskResultCard, teammate grouping, WorkGroupBlock, GeneratedFilesCard and SheetPreview, Markdown, theme and i18n',
   notCovered: 'Full CCAgentSessionView, login, host execution, document opening, native mobile layout and transport',
   cases: { default: { about: 'Live private turn with stage notes and initial thinking', data: { done: false } }, finished: { about: 'Completed private turn with final answer outside', data: { done: true } }, retry: { about: 'Two failed attempts followed by a running read: current action stays visible', data: { done: false, retry: true } },
+    'long-tool-title': { about: 'A title-only ACP command stays compact until inspected' },
+    'feishu-columns': { about: 'Saved and incoming Feishu cards align with companion replies and keep quoted context collapsible' },
+    'feishu-edit': { about: 'The inline Feishu editor keeps the source card’s responsive column' },
     'reply-columns': { about: 'Generated media, plan, running task and MCP App share the companion reply column', data: { columns: true } },
     'reply-columns-narrow': { about: 'All four top-level card kinds fit a narrow reply column', data: { columns: true }, viewport: { width: 320, height: 850 } },
     'reply-columns-task': { about: 'Ordinary tasks keep their original unindented card column', data: { columns: true, ordinary: true } },
@@ -31,6 +33,67 @@ export default {
     'artifacts-missing': { about: 'Missing files leave no empty avatar row' },
   },
   async check(page, ui) {
+    if (ui.case === 'feishu-columns' || ui.case === 'feishu-edit') {
+      const user = id => page.locator(`[data-user-msg-id="${id}"]`);
+      const card = id => user(id).locator('[data-selection-quote-body]').locator('xpath=../../..');
+      const reply = page.locator('[data-message-client-id="feishu-reply"] [data-bot-reply-bubble]');
+      await reply.waitFor();
+      await ui.capture('collapsed');
+      const replyBox = await reply.boundingBox();
+      const boxes = await Promise.all(['feishu-history', 'feishu-incoming'].map(id => card(id).boundingBox()));
+      const incomingText = await user('feishu-incoming').locator('[data-selection-quote-body]').textContent();
+      const checkSourceCards = async () => {
+        for (const box of boxes) {
+          assert.ok(Math.abs(box.x - replyBox.x) <= 0.5, `Card x=${box.x} vs reply x=${replyBox.x}`);
+          assert.ok(Math.abs(box.width - replyBox.width) <= 0.5, `Card width=${box.width} vs reply width=${replyBox.width}`);
+        }
+        assert.equal(incomingText, '请再核对新版本。\n保留已确认的条目。');
+        assert.match(await card('imessage-source').textContent(), /iMessage/);
+        assert.doesNotMatch(await card('imessage-source').textContent(), /imessage/);
+      };
+      if (ui.case === 'feishu-edit') {
+        const incoming = user('feishu-incoming');
+        const before = await card('feishu-incoming').boundingBox();
+        await incoming.hover();
+        await incoming.getByRole('button', { name: await ui.t('chat.messageActionBar.edit'), exact: true }).click();
+        const editor = incoming.getByRole('textbox');
+        await ui.capture('editing');
+        assert.equal(await editor.inputValue(), '请再核对新版本。\n保留已确认的条目。');
+        const box = await editor.locator('xpath=..').boundingBox();
+        assert.ok(Math.abs(box.x - before.x) <= 0.5 && Math.abs(box.width - before.width) <= 0.5,
+          'Editing keeps both edges aligned with the original card');
+        await incoming.getByRole('button', { name: await ui.t('chat.userMessage.editCancel'), exact: true }).click();
+        await card('feishu-incoming').waitFor();
+        await checkSourceCards();
+        return;
+      }
+      const native = user('feishu-native').locator('[data-selection-quote-body]');
+      assert.match(await native.textContent(), /原生输入保留字面 <p> 示例/);
+      assert.ok((await native.boundingBox()).x > replyBox.x, 'Native author bubble stays on the right');
+      const toggle = user('feishu-incoming').getByRole('button', { name: await ui.t('chat.threadContext.attachedContextCount', { count: 3 }) });
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+      await toggle.press('Enter');
+      const quote = user('feishu-incoming').getByRole('region', { name: await ui.t('chat.threadContext.referencedMessages', { count: 1 }) });
+      const group = user('feishu-incoming').getByRole('region', { name: await ui.t('chat.threadContext.groupBackgroundCount', { count: 2 }) });
+      await group.waitFor();
+      await ui.capture('expanded');
+      await checkSourceCards();
+      assert.equal(await user('feishu-history').locator('[data-selection-quote-body]').textContent(),
+        '请核对演示记录 & 备注。\n\n完成后告知结果。');
+      assert.match(await quote.textContent(), /上一版记录。\n第二行备注。/);
+      const quotedText = await quote.textContent();
+      assert.match(quotedText, /\[林岚\].*\[合并转发消息\]\n\[周晴\]/);
+      assert.match(quotedText, /\[图片\]\n\[文件: 演示记录.pdf\]\n\(被引消息的 2 个附件已随本轮一并提供\)/);
+      const literalCode = '```html\n<p><strong>示例原文</strong></p>\n```';
+      assert.ok(quotedText.includes(literalCode));
+      assert.doesNotMatch(quotedText.replace(literalCode, ''), /<\/?(?:p|br)\b/);
+      assert.match(await group.textContent(), /\[林岚\] 11-19 08:42 上一版已核对。\n\n新版保留已确认的条目。 \[文件: 记录.pdf\]/);
+      assert.match(await group.textContent(), /\[周晴\] 11-19 08:43 \[合并转发消息\]\n\[林岚\] 两版差异已整理。 \[图片\]/);
+      assert.doesNotMatch(await group.textContent(), /<\/?p\b/);
+      await toggle.click();
+      await quote.waitFor({ state: 'hidden' });
+      return;
+    }
     if (ui.data.columns) {
       const reply = page.locator('[data-message-client-id="columns-answer"]');
       await reply.scrollIntoViewIfNeeded();
@@ -82,6 +145,9 @@ export default {
           return !!portrait && !!(node.compareDocumentPosition(portrait) & Node.DOCUMENT_POSITION_FOLLOWING);
         });
         assert.ok(beforePortrait, 'NEW is before the shared portrait and process');
+        const processRow = page.locator('[data-render-item-key]').filter({ has: separator });
+        assert.equal(await processRow.locator(':scope > time').count(), 1, 'Reply clock precedes the process');
+        assert.equal(await page.locator('[data-message-client-id="final_answer"] > time').count(), 0);
       };
       await assertBoundary();
       if (!ui.data.done) {
@@ -113,14 +179,10 @@ export default {
       return;
     }
     if (ui.data.disclosure) {
-      // Browser integration: a long history plus an expanded tail reproduces
-      // scroll-range clamping. Sample animation frames; endpoint screenshots
-      // alone missed the one-frame jumps in the user's recording.
       if (!ui.data.reduced) await page.emulateMedia({ reducedMotion: 'no-preference' });
       const heading = page.locator('[data-teammate-process] > button').last();
       const scroll = page.locator('[data-scroll-container]');
       await heading.waitFor();
-      // Start with an expanded process at the actual scroll boundary, as in the recording.
       if (await heading.getAttribute('aria-expanded') === 'false') await heading.click();
       await page.evaluate(() => new Promise(resolve => {
         const start = performance.now();
@@ -190,8 +252,6 @@ export default {
         assert.equal(await page.getByText(await ui.t('chat.newMessageIndicator.label', { count: 0 }), { exact: true }).count(), 0, 'The departing unread indicator keeps its last count instead of flashing zero');
       }
       await ui.capture('follow-restored');
-      // #9249 r4501358984: End at the reserved tail has no native movement to
-      // restore following. Use real heading focus/keys and subsequent DOM growth.
       for (const key of ['End', 'Control+End']) {
         if (await heading.getAttribute('aria-expanded') === 'false') await sampleToggle(heading, `${key}-expand`);
         await scroll.evaluate(root => { root.scrollTop = root.scrollHeight; });
@@ -218,8 +278,6 @@ export default {
       }
       return;
     }
-    // Browser integration: the existing static stream cases never changed deferred.loading.
-    // A single visible note plus a detail refresh previously added a spinner row and shifted content.
     if (ui.data.refresh) {
       const journal = page.locator('[data-teammate-process]');
       const heading = journal.locator(':scope > button');
@@ -243,9 +301,6 @@ export default {
       assert.equal((await journal.boundingBox()).height, height);
       return;
     }
-    // Layout regression tier: the full MessageStream must align confirmed
-    // deliverables with its reply. Card-only jsdom tests cannot measure columns.
-    // Minimal failure: one assistant avatar followed by a generated file.
     if (ui.case.startsWith('artifacts-')) {
       const artifacts = page.getByTestId('bot-generated-artifacts');
       if (ui.case === 'artifacts-missing') {
@@ -266,9 +321,6 @@ export default {
         return;
       }
       if (ui.case === 'artifacts-cached') {
-        // PR #8601 P2: card-only seed tests miss the parent hiding cached chips.
-        // Renderer integration tier: remount the real stream with deferred host
-        // stats; assert geometry and disabled state, then resolve each outcome.
         await page.waitForFunction(() => !document.querySelector('button[title="/repo/deliveries.xlsx"]').disabled);
         const before = await artifacts.boundingBox();
         for (const outcome of ['confirm', 'remove']) {
@@ -311,7 +363,6 @@ export default {
       if (ui.case === 'artifacts-wide' || ui.case === 'artifacts-no-avatar')
         assert.equal(layout.sheetWidth, layout.maxSheetWidth, 'Wide cards keep their existing maximum width');
       assert.ok(layout.sheetRight <= layout.viewport, 'Sheet stays within the narrow column');
-      // Screenshot bug: a long learning row sized the footer to its text and ran past the column.
       const footer = await page.locator('[data-bot-learning-footer]').evaluate(node => {
         const box = node.getBoundingClientRect();
         const text = node.querySelector('span');
@@ -329,12 +380,28 @@ export default {
     const journal = page.locator('[data-teammate-process]');
     await journal.waitFor();
     assert.equal(await journal.count(), 1, 'One disclosure owns all intermediate notes');
-    // #8864 regression: process -> reply must retain a single visible portrait
-    // throughout completion and expansion, rather than splitting the turn visually.
     const processPortrait = journal.locator('xpath=../..').getByTestId('fixture-partner-avatar');
     assert.equal(await processPortrait.count(), 1);
     assert.equal(await processPortrait.isVisible(), true, 'The process portrait is visible');
     const heading = journal.locator(':scope > button');
+    if (ui.case === 'long-tool-title') {
+      const action = journal.locator('[data-teammate-segment] > button');
+      const label = action.getByText(/END_13720/);
+      const height = () => action.evaluate(el => el.getBoundingClientRect().height);
+      const collapsed = await height();
+      assert.ok(await label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+      await ui.capture('running');
+      await action.click();
+      assert.ok(await height() > collapsed);
+      assert.ok(await label.evaluate(el => el.scrollWidth === el.clientWidth));
+      await page.getByTestId('fixture-finish').click();
+      assert.equal(await action.getAttribute('aria-expanded'), 'true');
+      await ui.capture('complete-expanded');
+      await action.click();
+      assert.equal(await height(), collapsed);
+      await ui.capture('complete-collapsed');
+      return;
+    }
     if (definition.data.retry) {
       const action = journal.locator('[data-teammate-segment] > button');
       assert.match(await action.innerText(), /skills\.md/);

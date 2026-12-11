@@ -13,9 +13,6 @@ afterEach(async () => {
 });
 
 describe('mobile voice script redaction', () => {
-  // credentials-and-local-storage.md: checking configuration must not send
-  // credentials or audio to a cloud endpoint until the explicit --run action.
-  // The failure-redaction test below runs with --run and cannot protect this gate.
   it('keeps cloud preflight dry-run offline and hides its configured key', async () => {
     const source = readFileSync(resolve(process.cwd(), 'scripts/mobile-voice-cloud-preflight.mjs'), 'utf8');
     const start = source.indexOf('const DEFAULT_ASR_ENDPOINT =');

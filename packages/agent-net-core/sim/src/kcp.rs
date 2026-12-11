@@ -1,18 +1,3 @@
-//! 真实 KCP 的适配层，只在测试和对比里用，不进入产品。
-//!
-//! 对比时把官方资料里的配置都跑一遍，看 agent-net 和每一种单独比，也看每项指标和其中最好的值比。
-//! 后者等于和一个“每个场景每项指标都挑了最合适配置”的 KCP 比，现实里不存在，所以结论要两边一起看。
-//!
-//! - KCP README：普通模式 `nodelay(0, 40, 0, 0)`、快速模式 `nodelay(1, 10, 2, 1)`、最小 RTO 降到 10 毫秒。
-//! - KCP test.cpp：`nodelay(2, 10, 2, 1)` 加 `fastresend = 1` 和最小 RTO 10 毫秒，是官方代码里最激进的用法。
-//! - KCP 最佳实践 wiki：FEC 放在 KCP 下面一层，还原出的包不要重复交给 KCP（见 `fec.rs`）。
-//! - kcptun：fast `(0, 30, 2, 1)`、fast2 `(1, 20, 2, 1)`、fast3 `(1, 10, 2, 1)`，流模式，默认 FEC 10 + 3。
-//!   数据写入就发，确认按节拍发（`acknodelay` 默认关）。校验占比要高过丢包率，丢 30% 时用 5 + 5。
-//!   这些预设随版本变过，老版本的 fast 是 `(0, 40, 2, 1)`；2026-10 上游仓库访问不到，数值取自 fork 的
-//!   `client/main.go` 和社区资料。三档的节拍 10、20、30 毫秒都覆盖到了。kcptun 实际跑在 kcp-go 上，
-//!   这里用 C 版 KCP 加同样参数模拟，行为接近但不完全相同。
-//! - 额外给 KCP 一档官方没有、但对它更有利的用法：收包后也立刻冲刷，不等节拍。
-
 use std::ffi::{c_char, c_int, c_long, c_void};
 
 use crate::Peer;
@@ -42,21 +27,17 @@ unsafe extern "C" {
     fn agent_net_kcp_tune(kcp: *mut Kcp, min_rto: c_int, stream: c_int);
 }
 
-/// KCP 的一种配置。
 #[derive(Clone, Copy, Debug)]
 pub struct KcpVariant {
     pub label: &'static str,
-    /// `ikcp_nodelay` 的四个参数。
     nodelay: i32,
     interval: i32,
     resend: i32,
     nc: i32,
-    /// 0 表示保持 `ikcp_nodelay` 设的默认值。
     min_rto: i32,
     stream: bool,
     flush_on_write: bool,
     flush_on_input: bool,
-    /// Reed-Solomon 的数据片和校验片数量。
     fec: Option<(usize, usize)>,
 }
 
@@ -110,7 +91,6 @@ impl KcpVariant {
 }
 
 unsafe extern "C" fn collect(buffer: *const c_char, len: c_int, _: *mut Kcp, user: *mut c_void) -> c_int {
-    // SAFETY: `user` 是 ikcp_create 时传入的 Vec 指针，存活到 ikcp_release；buffer 由 KCP 保证有 len 字节。
     unsafe {
         let queue = &mut *(user as *mut Vec<Vec<u8>>);
         queue.push(std::slice::from_raw_parts(buffer as *const u8, len as usize).to_vec());
@@ -143,11 +123,9 @@ impl KcpPeer {
     }
 
     pub fn variant(variant: KcpVariant, window: i32) -> Self {
-        // kcp-go 会从 MTU 里扣掉 FEC 头，保证加头之后的包仍不超过 1400 字节。
         let mtu = if variant.fec.is_some() { 1400 - fec::DATA_HEADER_LEN } else { 1400 };
         let mut queue = Box::new(Vec::new());
         let user = (&mut *queue) as *mut Vec<Vec<u8>> as *mut c_void;
-        // SAFETY: queue 被 Box 固定在堆上，与 kcp 同生命周期。
         let kcp = unsafe {
             let kcp = ikcp_create(1, user);
             ikcp_setoutput(kcp, collect);
@@ -176,7 +154,6 @@ impl KcpPeer {
 
 impl Drop for KcpPeer {
     fn drop(&mut self) {
-        // SAFETY: kcp 由 ikcp_create 创建，只释放一次。
         unsafe { ikcp_release(self.kcp) };
     }
 }
@@ -188,7 +165,6 @@ fn ms(now_us: u64) -> u32 {
 impl Peer for KcpPeer {
     fn write(&mut self, now_us: u64, data: &[u8]) -> usize {
         let mut written = 0;
-        // SAFETY: 所有指针都指向存活的缓冲，长度不超过切片长度。
         unsafe {
             while written < data.len() && ikcp_waitsnd(self.kcp) < 2 * self.window {
                 let size = (data.len() - written).min(self.mss);
@@ -206,7 +182,6 @@ impl Peer for KcpPeer {
     }
     fn read(&mut self, _: u64, out: &mut [u8]) -> usize {
         if self.pending_offset == 0 {
-            // SAFETY: pending 长度足够容纳单条消息，KCP 按缓冲长度截断检查。
             let size = unsafe { ikcp_recv(self.kcp, self.pending.as_mut_ptr() as *mut c_char, self.pending.len() as c_int) };
             if size <= 0 {
                 return 0;
@@ -224,7 +199,6 @@ impl Peer for KcpPeer {
     }
     fn input(&mut self, now_us: u64, packet: &[u8]) {
         self.now_ms = ms(now_us);
-        // SAFETY: 交给 ikcp_input 的切片在调用期间有效。
         unsafe {
             match &mut self.fec {
                 Some(fec) => {
@@ -249,7 +223,6 @@ impl Peer for KcpPeer {
         self.now_ms = ms(now_us);
         if !self.started {
             self.started = true;
-            // SAFETY: kcp 有效。
             unsafe { ikcp_update(self.kcp, ms(now_us)) };
         }
         let mut encoded = core::mem::take(&mut self.scratch);
@@ -274,7 +247,6 @@ impl Peer for KcpPeer {
     }
     fn on_wake(&mut self, now_us: u64) {
         self.now_ms = ms(now_us);
-        // SAFETY: kcp 有效。
         unsafe { ikcp_update(self.kcp, ms(now_us)) };
     }
     fn buffered(&self) -> usize {
@@ -287,7 +259,6 @@ impl Peer for KcpPeer {
 
 impl KcpPeer {
     fn next_check(&self) -> u64 {
-        // SAFETY: kcp 有效，ikcp_check 只读。
         let at = unsafe { ikcp_check(self.kcp, self.now_ms) };
         at as u64 * 1000
     }

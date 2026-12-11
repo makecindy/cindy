@@ -152,6 +152,87 @@ describe('new maker dialogue route target request', () => {
         },
       }),
     ).toBeNull();
+    expect(
+      readNewMakerDialogueTargetRequest({
+        dialogueTargetRequest: {
+          requestId: 'bad-local-dir',
+          deviceId: null,
+          deviceName: null,
+          workingDir: '/remote/project',
+        },
+      }),
+    ).toBeNull();
+    expect(
+      readNewMakerDialogueTargetRequest({
+        dialogueTargetRequest: {
+          requestId: 'bad-local-dialogue',
+          deviceId: null,
+          deviceName: null,
+          explicitNoProject: true,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      readNewMakerDialogueTargetRequest({
+        dialogueTargetRequest: {
+          requestId: 'bad-conflict',
+          deviceId: 'remote-a',
+          deviceName: 'Remote A',
+          workingDir: '/remote/project',
+          explicitNoProject: true,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      readNewMakerDialogueTargetRequest({
+        dialogueTargetRequest: {
+          requestId: 'bad-blank-dir',
+          deviceId: 'remote-a',
+          deviceName: 'Remote A',
+          workingDir: '   ',
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it('preserves validated remote workingDir and explicitNoProject hints on dialogueTargetRequest', () => {
+    expect(
+      readNewMakerDialogueTargetRequest({
+        workspacePrompt: 'generic',
+        dialogueTargetRequest: {
+          requestId: 'remote-dir',
+          deviceId: 'remote-a',
+          deviceName: 'Remote A',
+          preserveWorkspaceIfSameDevice: true,
+          workingDir: '/remote/project',
+        },
+      }),
+    ).toEqual({
+      requestId: 'remote-dir',
+      deviceId: 'remote-a',
+      deviceName: 'Remote A',
+      preserveWorkspaceIfSameDevice: true,
+      workingDir: '/remote/project',
+    });
+
+    expect(
+      readNewMakerDialogueTargetRequest({
+        workspacePrompt: 'generic',
+        dialogueTargetRequest: {
+          requestId: 'remote-dialogue',
+          deviceId: 'remote-a',
+          deviceName: 'Remote A',
+          preserveWorkspaceIfSameDevice: true,
+          explicitNoProject: true,
+        },
+      }),
+    ).toEqual({
+      requestId: 'remote-dialogue',
+      deviceId: 'remote-a',
+      deviceName: 'Remote A',
+      preserveWorkspaceIfSameDevice: true,
+      explicitNoProject: true,
+    });
   });
 
   it('consumes an applied target request without changing the original or other route state', () => {

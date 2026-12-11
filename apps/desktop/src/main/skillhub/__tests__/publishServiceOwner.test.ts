@@ -27,7 +27,7 @@ vi.mock('../registry', () => ({ registryService: {
 } }));
 vi.mock('../../serverApiClient.desktop', () => ({ ServerApiError: class extends Error {} }));
 
-import { SkillPublishService } from '../publishService';
+import { SkillPublishService } from '../publishService.desktop';
 
 function deferred() {
   let resolve!: () => void;

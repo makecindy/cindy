@@ -1,6 +1,8 @@
 import { Script } from 'node:vm';
+import { defaultTreeAdapter, parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
+import { MCP_APP_RESOURCE_PRESENTED_SCRIPT } from '@cindy/maker-shared/mcp-apps';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
+import { MCP_APP_RETENTION_INTERACTION_SCRIPT, mcpAppDirectSandboxDocument } from '../sandboxBridge.js';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -16,21 +18,167 @@ function fixture() {
   const fetch = vi.fn<(url: string, input: { body: string }) => Promise<{ ok: boolean; json(): Promise<unknown> }>>(() => new Promise((resolve) => pending.push(resolve)));
   const window = { parent, addEventListener: (name: string, callback: (event: unknown) => void) =>
     handlers.set(name, callback) };
-  const document = { createElement: () => frame, body: { appendChild: vi.fn() } };
+  const style = { colorScheme: 'light' };
+  const document = { documentElement: { style }, createElement: () => frame, body: { appendChild: vi.fn() } };
   const html = mcpAppDirectSandboxDocument('cindy-mcp-app://view-view/resource', 'cindy-mcp-app://view/bridge');
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
-  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout });
-  return { handlers, parent, frame, fetch, pending };
+  const userActivation = { isActive: false };
+  new Script(script).runInNewContext({ window, document, fetch, setTimeout, clearTimeout, performance, navigator: { userActivation } });
+  return { handlers, parent, frame, fetch, pending, style, userActivation };
 }
+
+it('changes only the wrapper scheme on an exact theme message from its parent', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const theme = { type: 'cindy:sandbox-color-scheme', scheme: 'dark' };
+  for (const data of [{ ...theme, scheme: 'light dark' }, { ...theme, extra: true }, { scheme: 'dark' }])
+    receive({ source: f.parent, data });
+  receive({ source: f.frame.contentWindow, data: theme });
+  expect(f.style.colorScheme).toBe('light');
+  receive({ source: f.parent, data: theme });
+  expect(f.style.colorScheme).toBe('dark');
+  expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
+it('parks the trusted wrapper after delivering the hidden context and restarts only when its parent resumes it', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const control = (paused: boolean) => ({ type: 'cindy:sandbox-window-paused', paused });
+  const context = (visible: boolean) => ({
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: {
+      cindy: { region: 'global', window: { visible, focused: visible } },
+    },
+  });
+  receive({ source: f.parent, data: control(true) });
+  f.pending[0](Response.json([{ seq: 1, message: context(false) }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(context(false), '*');
+  receive({ source: f.frame.contentWindow, data: control(false) });
+  receive({ source: f.frame.contentWindow, data: { jsonrpc: '2.0', method: 'tools/list', id: 1 } });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  expect(f.parent.postMessage).toHaveBeenCalledWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-hidden-activity',
+  }, '*');
+  receive({ source: f.parent, data: control(false) });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(f.fetch.mock.calls[1][1].body)).toEqual({ op: 'poll', after: 1 });
+  f.pending[1](Response.json([{ seq: 2, message: context(true) }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(context(true), '*');
+});
+
+it('wakes a retained wrapper for teardown and relays only the matching reply and one final save', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const origin = 'cindy-mcp-app://view-view';
+  const fromPage = (data: object, sourceOrigin = origin) => receive({
+    source: f.frame.contentWindow, origin: sourceOrigin, data,
+  });
+  const close = { type: 'cindy:sandbox-close-retained' };
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
+  f.pending[0](Response.json([{ seq: 1, message: {
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed',
+    params: { cindy: { window: { visible: false } } },
+  } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  fromPage(close);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  receive({ source: f.parent, data: close });
+  await vi.advanceTimersByTimeAsync(0);
+  const teardown = { jsonrpc: '2.0', method: 'ui/resource-teardown', id: 41, params: {} };
+  f.pending[1](Response.json([{ seq: 2, message: teardown }, {
+    seq: 3, message: { jsonrpc: '2.0', id: 17, result: 'unrelated' },
+  }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(teardown, origin);
+  const save = { jsonrpc: '2.0', method: 'cindy/view-state/set', id: 42, params: { state: { draft: 'last' } } };
+  fromPage({ jsonrpc: '2.0', method: 'tools/call', id: 17, params: {} });
+  fromPage({ jsonrpc: '2.0', id: 17, result: {} });
+  fromPage(save, 'null');
+  fromPage(save);
+  fromPage({ ...save, id: 43 });
+  const saveReply = { jsonrpc: '2.0', id: 42, result: {} };
+  f.pending[2](Response.json([{ seq: 4, message: saveReply }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenLastCalledWith(saveReply, origin);
+  const reply = { jsonrpc: '2.0', id: 41, result: {} };
+  fromPage(reply);
+  fromPage(reply);
+  const forwarded = f.fetch.mock.calls.map(([, request]) => JSON.parse(request.body))
+    .filter(input => input.op === 'message').map(input => input.message);
+  expect(forwarded).toEqual([save, reply]);
+});
+
+it('reports a loaded resource only from its own resource window and origin', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const data = { type: 'cindy:resource-presented' };
+  const origin = 'cindy-mcp-app://view-view';
+  receive({ source: f.parent, origin, data });
+  receive({ source: f.frame.contentWindow, origin: 'null', data });
+  receive({ source: f.frame.contentWindow, origin, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  } });
+  const callbacks = new Map<string, () => void>();
+  const script = parseFragment(MCP_APP_RESOURCE_PRESENTED_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing resource-presented script');
+  const resource = script.childNodes.filter(defaultTreeAdapter.isTextNode)
+    .map(defaultTreeAdapter.getTextNodeContent).join('');
+  new Script(resource).runInNewContext({
+    window: { addEventListener: (name: string, callback: () => void) => callbacks.set(name, callback) },
+    parent: { postMessage: (payload: unknown) => receive({ source: f.frame.contentWindow, origin, data: payload }) },
+  });
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  callbacks.get('load')!();
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-loaded',
+  }, '*');
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
+it('reports interaction from the visible resource with browser activation without issuing a bridge request', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const resourceWindow = f.frame.contentWindow;
+  const origin = 'cindy-mcp-app://view-view';
+  const data = { type: 'cindy:resource-interaction' };
+  receive({ source: resourceWindow, origin, data });
+  f.userActivation.isActive = true;
+  receive({ source: {}, origin, data });
+  receive({ source: resourceWindow, origin: 'null', data });
+  const script = parseFragment(MCP_APP_RETENTION_INTERACTION_SCRIPT).childNodes
+    .find((node): node is DefaultTreeAdapterTypes.Element => 'tagName' in node && node.tagName === 'script');
+  if (!script) throw new Error('Missing retention interaction script');
+  const callbacks = new Map<string, (event: { isTrusted: boolean }) => void>();
+  new Script(script.childNodes.filter(defaultTreeAdapter.isTextNode).map(defaultTreeAdapter.getTextNodeContent).join(''))
+    .runInNewContext({
+      addEventListener: (name: string, callback: (event: { isTrusted: boolean }) => void) => callbacks.set(name, callback),
+      parent: { postMessage: (payload: unknown) => receive({ source: resourceWindow, origin, data: payload }) },
+    });
+  callbacks.get('pointerup')!({ isTrusted: false });
+  expect(f.parent.postMessage).not.toHaveBeenCalled();
+  callbacks.get('pointerup')!({ isTrusted: true });
+  expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-interaction',
+  }, '*');
+  receive({ source: f.parent, data: { type: 'cindy:sandbox-window-paused', paused: true } });
+  callbacks.get('keydown')!({ isTrusted: true });
+  expect(f.parent.postMessage).toHaveBeenCalledOnce();
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
 it('ignores forged App requests and Host responses from the Renderer, relaying only the inner window', () => {
   const f = fixture();
-  // G5: only add form events; top-navigation and popups remain sandboxed.
   expect(f.frame.setAttribute).toHaveBeenCalledWith('sandbox', 'allow-scripts allow-same-origin allow-forms');
   const receive = f.handlers.get('message')!;
   const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'credentialed-tool' } };
   receive({ source: f.parent, data: call });
   receive({ source: f.parent, data: { jsonrpc: '2.0', id: 2, result: { forged: true } } });
-  expect(f.fetch).toHaveBeenCalledOnce(); // The proxy's own Host poll only.
+  expect(f.fetch).toHaveBeenCalledOnce();
   expect(f.frame.contentWindow.postMessage).not.toHaveBeenCalled();
   receive({ source: f.frame.contentWindow, data: call });
   expect(f.fetch).toHaveBeenCalledTimes(2);
@@ -41,8 +189,21 @@ it('ignores forged App requests and Host responses from the Renderer, relaying o
   receive({ source: f.frame.contentWindow, data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-escape' } });
   expect(f.parent.postMessage).not.toHaveBeenCalled();
 });
-// PR #11917, unit: an authenticated poll can report revocation before the
-// document-removal notice arrives. Exercise the script that runs in the frame.
+it('forwards Cindy links only from the mounted resource origin without gating HTTP', () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const send = (origin: string, url: string) => receive({
+    source: f.frame.contentWindow, origin,
+    data: { jsonrpc: '2.0', id: 1, method: 'ui/open-link', params: { url } },
+  });
+  const url = 'cindy://session/target';
+  send('https://different.invalid', url);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  send('cindy-mcp-app://view-view', url);
+  send('https://different.invalid', 'https://example.invalid');
+  expect(f.fetch.mock.calls.slice(1).map(([, request]) => JSON.parse(request.body).message.params.url))
+    .toEqual([url, 'https://example.invalid']);
+});
 it.each(['MCP_PLUGIN_UNAVAILABLE', 'MCP_APP_SERVER_CHANGED'])('preserves %s from an outstanding sandbox poll', async code => {
   const f = fixture();
   f.pending[0](Response.json({ code }, { status: 410 }));
@@ -107,8 +268,68 @@ it('emits host-owned handshake and result markers, while rejecting page-forged m
     { jsonrpc: '2.0', method: 'ui/notifications/sandbox-result-delivered' }, '*');
 });
 
-// Greptile 4427568732: a poll already on the wire can arrive after initialize.
-// Real emitted bridge script, deferred network response, reused request ID.
+it.each(['result', 'error'])('tracks one startup tool through its matching Host %s', async outcome => {
+  const f = fixture();
+  const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
+  const method = 'ui/notifications/sandbox-initial-tool-active';
+  const activity = () => f.parent.postMessage.mock.calls.map(([m]) => m)
+    .filter(m => m.method === method);
+  const call = { jsonrpc: '2.0', method: 'tools/call', id: 37, params: { name: 'private' } };
+  receive({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+  f.pending[1](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  if (outcome === 'error') receive(call);
+  f.pending[0](Response.json([{ seq: 1, generation: 0, message: { jsonrpc: '2.0', method: 'ui/notifications/tool-result' } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  if (outcome === 'result') receive(call);
+  expect(activity()).toEqual([{ jsonrpc: '2.0', method, params: { active: true } }]);
+  const ops = f.fetch.mock.calls.map(([, input]) => JSON.parse(input.body));
+  f.pending[ops.findIndex(op => op.message?.id === 37)](Response.json({}));
+  receive({ jsonrpc: '2.0', method, params: { active: false } });
+  receive({ jsonrpc: '2.0', id: 37, result: {} });
+  const poll = ops.findIndex(op => op.op === 'poll' && op.after === 1);
+  f.pending[poll](Response.json([{ seq: 2, generation: 1, message: { jsonrpc: '2.0', id: 37, result: {} } },
+    { seq: 3, generation: 0, message: { jsonrpc: '2.0', id: 99, result: {} } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(activity()).toHaveLength(1);
+  const nextPoll = f.fetch.mock.calls.findIndex(([, i]) => JSON.parse(i.body).after === 3);
+  f.pending[nextPoll](Response.json([{ seq: 4, generation: 0, message: { jsonrpc: '2.0', id: 37, [outcome]: {} } }]));
+  await vi.advanceTimersByTimeAsync(0);
+  receive({ ...call, id: 38 });
+  expect(activity()).toEqual([true, false].map(active => ({ jsonrpc: '2.0', method, params: { active } })));
+});
+
+it('clears initial tool activity on reinitialize and ignores later user tools', async () => {
+  const f = fixture();
+  const receive = (method: string, id?: number) => f.handlers.get('message')!({
+    source: f.frame.contentWindow, data: { jsonrpc: '2.0', method, id },
+  });
+  const pollResult = (after: number, generation: number) => {
+    const i = f.fetch.mock.calls.findIndex(([, input]) => JSON.parse(input.body).after === after);
+    f.pending[i](Response.json([{ seq: after + 1, generation, message: {
+      jsonrpc: '2.0', method: 'ui/notifications/tool-result',
+    } }]));
+  };
+  receive('ui/notifications/initialized');
+  f.pending[1](Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  pollResult(0, 0);
+  await vi.advanceTimersByTimeAsync(0);
+  receive('tools/call', 37);
+  receive('ui/initialize', 38);
+  f.pending.at(-1)!(Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  receive('ui/notifications/initialized');
+  f.pending.at(-1)!(Response.json({}));
+  await vi.advanceTimersByTimeAsync(0);
+  pollResult(1, 1);
+  await vi.advanceTimersByTimeAsync(501);
+  receive('tools/call', 37);
+  expect(f.parent.postMessage.mock.calls.map(([m]) => m)
+    .filter(m => m.method === 'ui/notifications/sandbox-initial-tool-active').map(m => m.params.active))
+    .toEqual([true, false]);
+});
+
 it('drops in-flight old-document replies before posting to the new frame', async () => {
   const f = fixture();
   const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
@@ -124,9 +345,6 @@ it('drops in-flight old-document replies before posting to the new frame', async
   expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(current, '*');
 });
 
-// Codex 4427968303: Desktop owns RPC in the real proxy, bypassing Controller
-// initialize handling. A replacement that never becomes ready must close, while
-// same-generation retries cannot keep it alive. Unit tier, fake timers only.
 it('bounds replacement initialization without extending the deadline for retries', () => {
   const f = fixture();
   const receive = (method: string) => f.handlers.get('message')!({ source: f.frame.contentWindow,
@@ -160,9 +378,6 @@ it('clears a ready replacement deadline and gives the next document a fresh one'
     { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed' }, '*');
 });
 
-// Codex 4429338500 also applies to concurrent local protocol fetches.
-// Execute the production proxy: defer initialized delivery and let the new
-// initialize overtake it if permitted. Unit tier, no real network/waits.
 it('orders handshake fetches without blocking on outstanding tools', async () => {
   const f = fixture();
   const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
@@ -203,10 +418,9 @@ it('reports one sandbox failure and stops messages queued behind a failed handsh
   await vi.advanceTimersByTimeAsync(0);
   expect(f.parent.postMessage).toHaveBeenCalledExactlyOnceWith(
     { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed' }, '*');
-  expect(f.fetch).toHaveBeenCalledTimes(2); // One poll and the failed handshake.
+  expect(f.fetch).toHaveBeenCalledTimes(2);
 });
 
-// 4429355993 / 4429359688: remote Desktop must still render legacy Host replies.
 it('delivers replacement replies from a Host without generation fields', async () => {
   const f = fixture();
   const receive = (data: unknown) => f.handlers.get('message')!({ source: f.frame.contentWindow, data });
@@ -218,7 +432,6 @@ it('delivers replacement replies from a Host without generation fields', async (
   expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(current, '*');
 });
 
-// 4429469516: the Main operation may finish after the proxy has changed documents.
 it('does not report an old link result after document replacement', async () => {
   const f = fixture();
   f.pending[0]({ ok: true, json: async () => [

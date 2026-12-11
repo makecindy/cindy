@@ -1,3 +1,4 @@
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import manifest from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/ghost.json';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../src/shared/ghost';
@@ -17,11 +18,11 @@ import { ContentHeaderSlot } from '../../../src/renderer/components/layout/Conte
 import { FeatureSidebarSlotProvider } from '../../../src/renderer/features/feature-context';
 import { ctx, mountPage } from '../../ui-page/harness';
 
-// The isolated HTTP fixture needs local correlation IDs for attachment/provider calls.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
 }
+setDataOwnerGeneration('fixture-owner');
 const ghost: InstalledGhost = { manifest: manifest as unknown as InstalledGhost['manifest'], enabled: true,
   dir: '/fixture', approval: { state: 'approved', revision: 'fixture' } };
 const fields = getApprovedGhostHostUi(ghost)!.settings!;
@@ -31,16 +32,18 @@ const session = { id: 'fixture-task', title: '示例任务', status: 'active', m
 const noOp = () => {};
 
 if (ctx.case === 'sidebar-section') {
-  // Exercise the real host presenter with a local stand-in for the sandbox document.
   const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src')!;
   Object.defineProperty(HTMLIFrameElement.prototype, 'src', {
     ...src,
     set(this: HTMLIFrameElement, value: string) {
-      if (value !== 'cindy-mcp-app://sidebar-fixture/sandbox') {
+      if (value.split('?')[0] !== 'cindy-mcp-app://sidebar-fixture/sandbox') {
         src.set!.call(this, value);
         return;
       }
       this.addEventListener('load', () => {
+        this.contentWindow!.postMessage = message => {
+          if (message?.type === 'cindy:sandbox-color-scheme') this.contentDocument!.documentElement.style.colorScheme = message.scheme;
+        };
         const body = this.contentDocument!.body;
         body.style.cssText = 'margin:8px;font:14px system-ui;color:CanvasText';
         body.style.colorScheme = document.documentElement.classList.contains('dark') ? 'dark' : 'light';
@@ -49,7 +52,7 @@ if (ctx.case === 'sidebar-section') {
           source: this.contentWindow,
           data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-handshake-started' },
         }));
-      }, { once: true });
+      }, { capture: true, once: true });
     },
   });
 }

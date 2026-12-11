@@ -5,9 +5,8 @@ import matter from 'gray-matter';
 import type { LiziMcpSessionContext, SessionPathAuthorization, SessionPathAuthorizationRequest, SkillhubAgentCallback } from '@cindy/mcps';
 import type { SkillhubIdentityPolicy } from '../../shared/skillhubIdentityPolicy';
 import type { SkillhubMarketService } from './marketService';
-import type { SkillPublishService } from './publishService';
+import type { SkillPublishServiceCore as SkillPublishService } from './publishService';
 
-/** Reuse the same publisher, account policy and managed roots as the Skills page. */
 export interface SkillhubAgentServices {
   market: Pick<SkillhubMarketService, 'listMarket' | 'info' | 'getScanStatus'>;
   publisher: Pick<SkillPublishService, 'publish'>;
@@ -28,7 +27,6 @@ function isInside(root: string, target: string): boolean {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
-/** Agent identity comes from the live host context, never from tool arguments. */
 export function createSkillhubAgentTools(deps: {
   isCurrentSession: (context: LiziMcpSessionContext) => boolean;
   authorizePath: (request: SessionPathAuthorizationRequest) => Promise<SessionPathAuthorization>;
@@ -51,7 +49,6 @@ export function createSkillhubAgentTools(deps: {
         const scopes: Array<'market' | 'team'> = request.scope && request.scope !== 'all'
           ? [request.scope] : organization ? ['market', 'team'] : ['market'];
         if (request.cursor && (!request.scope || request.scope === 'all')) return fail('INVALID_ARGS', 'Choose one catalog when requesting its next page.');
-        // Keep catalogs separate: identical slugs are different resources, with independent pages.
         const results = await Promise.allSettled(scopes.map((scope) => host.market.listMarket({
           q: request.query, scope, cursor: request.cursor, limit: 24,
         })));
@@ -131,7 +128,6 @@ export function createSkillhubAgentTools(deps: {
       };
       if (!isAuthorized()) return changed();
       const skillMdPath = path.join(absolutePath, 'SKILL.md');
-      // The upload is a folder, not an arbitrary file or an external SKILL.md symlink.
       if (!directoryIdentity.isDirectory() || !(await fs.lstat(skillMdPath)).isFile()) {
         return fail('MANIFEST_INVALID', 'The Skill folder must contain a regular SKILL.md file.');
       }
@@ -160,10 +156,8 @@ export function createSkillhubAgentTools(deps: {
         absolutePath, name: input.name, isFirstPublish: input.mode === 'create',
         displayName: input.display_name, summary: input.summary,
         description: frontmatter.description.trim(), changelog: input.changelog,
-        // Ownership comes from the signed-in identity; visibleSlugs only selects the audience.
         ...(input.mode === 'create' ? { visibility, tags: input.tags, visibleSlugs: input.visible_slugs } : {}),
       }, undefined, { isCurrent: isAuthorized });
-      // A committed publication remains successful even if the task closes afterwards.
       if (result.success && result.result) return {
         ok: true, name: result.result.name, version: result.result.version, status: 'uploaded',
         guidance: 'The version was uploaded. Use get_skill_publish_status to check scan/review status; upload success does not mean public approval.',

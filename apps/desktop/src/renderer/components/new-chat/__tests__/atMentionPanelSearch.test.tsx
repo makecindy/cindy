@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 「+」统一建议面板自带搜索框。
- *
- * 「+」面板浮在输入框上方、盖住了输入框本身,所以「输入关键字搜索文件和任务」
- * 不能再只是一行静态提示:用户点了必须有个能打字的地方。面板拿焦点后编辑器
- * 收不到按键,↑↓/Enter 的键盘导航也要由面板自己实现一份。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -83,8 +76,6 @@ describe('「+」面板的搜索框', () => {
   it('打开即聚焦,输入即回报搜索词', () => {
     render(<Harness />);
     const box = searchBox();
-    // 面板浮在编辑器上方、盖住了编辑器:焦点必须落在搜索框,否则用户是在对着
-    // 看不见的输入框打字。
     expect(document.activeElement).toBe(box);
     fireEvent.change(box, { target: { value: 'readme' } });
     expect((box as HTMLInputElement).value).toBe('readme');
@@ -100,7 +91,6 @@ describe('「+」面板的搜索框', () => {
   it('↑↓ 在面板内移动焦点行', () => {
     render(<Harness />);
     fireEvent.keyDown(searchBox(), { key: 'ArrowDown' });
-    // 焦点行变化会反映到面板行的高亮标记上。
     const current = document.querySelectorAll(`[${MENU_ROW_ATTR}][${MENU_CURRENT_ROW_ATTR}]`);
     expect(current.length).toBe(1);
     expect(current[0].textContent).toContain('New goal');
@@ -120,13 +110,6 @@ describe('「+」面板的搜索框', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  // #9536 / #9573：内嵌长列表必须在真实外壳里只有一层能滚。
-  // 生产入口：ExtraDirsButton 挂载 AtMentionPanel 与 MorphPopover。旧断言只看 class 字面量，列表被裁掉也会过。
-  // 最小输入：外壳上限 240，内容自然高 600。外壳 overflow 为 hidden，内滚根高度等于 240，
-  // 资源行保持 44px 且不被 flex 压扁。搜索把内容收到 80 后，外壳和内滚根一起收到 80。
-  // 独立 @ 浮层不走外壳，仍用自己的 maxHeight。Tier: unit。
-  // #9573 移交限高后漏了默认值；原用例直接传 240，未经过真实 + 入口。
-  // 默认聊天：自然高 600、未传上限，应收在 400；新建任务仍收在 240。
   it.each([undefined, 240])('内嵌长列表经 + 入口限高并滚动（上限 %s）', async (maxContentHeight) => {
     const expectedHeight = maxContentHeight ?? 400;
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);

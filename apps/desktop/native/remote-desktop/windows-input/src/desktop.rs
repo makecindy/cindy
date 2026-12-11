@@ -1,6 +1,3 @@
-//! Input belongs to the active Windows desktop, not permanently to Default.
-//! This does not grant access: the OS still checks the process token. Secure
-//! desktops require the session worker to be launched by the SYSTEM broker.
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::StationsAndDesktops::*;
 
@@ -21,21 +18,11 @@ impl InputDesktop {
         }
     }
 
-    /// Call only on the input thread, which must never own windows or hooks.
-    /// Returns true after a transition; callers discard the transition batch
-    /// so characters intended for the previous screen cannot reach a password
-    /// prompt or another user's desktop. The error is the Win32 status of the
-    /// call that failed, so a machine that cannot bind can be told apart in the
-    /// field without a debugger.
     pub fn bind(&mut self) -> Result<bool, u32> {
         unsafe {
             let next = OpenInputDesktop(
                 0,
                 0,
-                // An explicitly attached desktop needs JOURNALPLAYBACK access
-                // for SendInput, even though we do not install journaling hooks.
-                // Without it binding succeeds, then the first input fails with
-                // ERROR_ACCESS_DENIED. The desktop ACL and UIPI still apply.
                 DESKTOP_READOBJECTS
                     | DESKTOP_WRITEOBJECTS
                     | DESKTOP_SWITCHDESKTOP
@@ -54,7 +41,6 @@ impl InputDesktop {
                 &mut needed,
             ) == 0
             {
-                // Read the status before closing: closing has its own result.
                 let status = GetLastError();
                 CloseDesktop(next);
                 return Err(status);
@@ -83,7 +69,6 @@ impl InputDesktop {
 impl Drop for InputDesktop {
     fn drop(&mut self) {
         unsafe {
-            // A desktop cannot be closed while still assigned to this thread.
             if !self.handle.is_null() && SetThreadDesktop(self.original) != 0 {
                 CloseDesktop(self.handle);
             }
@@ -96,8 +81,6 @@ mod tests {
     use super::InputDesktop;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-    // Explicit native integration check: run on an unlocked interactive Windows
-    // desktop. Zero relative movement never clicks, types or moves the pointer.
     fn accepts_zero_movement() -> bool {
         let input = INPUT {
             r#type: INPUT_MOUSE,
@@ -141,19 +124,13 @@ mod tests {
     }
 }
 
-/// Query only this process's user session. A secure input desktop can be UAC,
-/// so its name alone is not proof that Windows locked the workstation.
 pub fn locked() -> Option<bool> {
     use windows_sys::Win32::System::RemoteDesktop::*;
     unsafe {
-        // These are out-only slots: Windows initializes both on success.
-        // Do not model the returned allocation as an initially-null pointer.
-        // https://learn.microsoft.com/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw
         let mut data = std::mem::MaybeUninit::<*mut u16>::uninit();
         let mut size = std::mem::MaybeUninit::<u32>::uninit();
         if WTSQuerySessionInformationW(std::ptr::null_mut(), u32::MAX, WTSSessionInfoEx,
                                       data.as_mut_ptr(), size.as_mut_ptr()) == 0 { return None; }
-        // SAFETY: the successful API call wrote its documented output slots.
         let data = data.assume_init();
         let size = size.assume_init();
         let result = if !data.is_null() && size as usize >= std::mem::size_of::<WTSINFOEXW>() {
@@ -175,7 +152,6 @@ pub fn lock() -> bool {
     use windows_sys::Win32::System::Shutdown::LockWorkStation;
     if locked() == Some(true) { return true; }
     if unsafe { LockWorkStation() } == 0 { return false; }
-    // LockWorkStation only accepts the request; wait for session confirmation.
     for _ in 0..30 {
         if locked() == Some(true) { return true; }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -183,7 +159,6 @@ pub fn lock() -> bool {
     false
 }
 
-/// Covers and hooks belong to Default, never to UAC or another secure desktop.
 pub fn user_desktop_active() -> bool {
     unsafe {
         let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);

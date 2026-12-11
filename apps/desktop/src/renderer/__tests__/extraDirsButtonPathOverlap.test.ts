@@ -29,8 +29,6 @@ describe('ExtraDirsButton path overlap normalization', () => {
     expect(isSelfOrSubdir('D:\\repo-other', 'D:/repo')).toBe(false);
   });
 
-  // PR #8602 review：最近列表直接授权，漏判上级目录 = 不经二次确认就把整个上级目录交给 Agent。
-  // 根目录曾被比成空串；Windows 盘符路径大小写不同也认不出。POSIX 路径仍区分大小写。
   it.each([
     ['/', '/home/me/project', []],
     ['D:/repo', 'D:/Repo/App', []],
@@ -144,7 +142,6 @@ describe('pickAndAddExtraDir', () => {
 });
 
 describe('添加目录二级页的保存与留页依据', () => {
-  // 取消系统选择器时二级页要留着，ChatInput 靠返回值决定关不关面板。
   it('选择器取消时返回 false 且不保存', async () => {
     vi.stubGlobal('window', {
       electronAPI: { dialog: { showOpenDirectory: vi.fn(async () => ({ success: true, path: null })) } },

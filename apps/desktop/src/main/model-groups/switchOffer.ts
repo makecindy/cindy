@@ -1,20 +1,31 @@
-/**
- * 撞配额时的「换到下一个来源继续」提议(model-groups.md §6.1)。只回答「同一条路线里现在还有谁能接着用」，
- * 不切换、不排时、不重试，也不推进「轮流」的位置或记一次选择；用户点了才走选择器同一条换模型路径。
- * 纯函数，所有事实由调用方注入。
- */
 import {
+  modelGroupAutoSwitchFor,
+  modelGroupCandidateAccountId,
+  modelGroupCandidateBaseKey,
+  type ModelGroupResolveRequest,
   modelGroupCandidateKey,
   type ModelGroupAgentKind,
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSwitchOffer,
 } from '../../shared/modelGroups.js';
+import {
+  providerGroupBindingMatchesLocation,
+  providerGroupLocalAccountKey,
+  providerGroupMemberKey,
+} from '../../shared/providerGroup.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from './pick.js';
-import { modelGroupRouteFor } from './routeFor.js';
+import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 
-/** 会话行里判断「是不是本机的普通任务」与「现在用着谁」要用的几列。 */
+export interface ExhaustedProviderGroupScope {
+  ownerDeviceId: string | null;
+  providerId: string;
+  activeMemberKeys?: ReadonlySet<string> | null;
+  localDeviceId?: string | null;
+}
+
 export interface ModelGroupSwitchOfferSessionRow {
   source?: string | null;
   agentKind?: string | null;
@@ -28,85 +39,273 @@ export interface ModelGroupSwitchOfferSessionRow {
 export interface ModelGroupSwitchOfferDeps {
   readBinding(sessionId: string): ModelGroupSessionBinding | null;
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
-  /** 正在共享给别的账号。 */
   isShared(sessionId: string): boolean;
-  /** 这个任务有目标(目标模式自己管撞限额后的续跑)。 */
   hasGoal(sessionId: string): Promise<boolean>;
   config(): ModelGroupsConfig;
-  candidateFacts(route: ModelGroupRoute): Promise<ModelGroupCandidateFacts[]>;
+  candidateFacts(
+    route: ModelGroupRoute,
+    context?: ModelGroupResolveRequest['context'],
+    options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
+  ): Promise<ModelGroupCandidateFacts[]>;
+  readProviderGroupBinding?(sessionId: string): {
+    providerId: string;
+    memberKey: string;
+    groupDeviceId?: string | null;
+  } | null;
+  localDeviceId?(): string | null;
+  readExhaustedProviderGroup?(
+    sessionId: string,
+    current: { agentDeviceId?: string; providerId: string },
+  ): Promise<ExhaustedProviderGroupScope | null> | ExhaustedProviderGroupScope | null;
   now(): number;
 }
 
 function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
-  return value === 'cc' || value === 'codex' || value === 'pi';
+  return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp';
 }
 
-/**
- * 只给本机直接开的普通任务：伙伴、定时与自动化、IM、复核等来源，SSH、Agent 在另一台电脑、协同
- * (Lead / Worker)、共享中的任务与目标都不提议。被控电脑上的任务由那台的主进程回答，本机查不到会话行。
- */
-function isPlainLocalTask(row: ModelGroupSwitchOfferSessionRow): boolean {
-  return row.source === 'desktop' && !row.remoteHostId && !row.agentDeviceId && !row.orcaRole;
+export function isModelGroupRecoverySource(source: string | null | undefined): boolean {
+  return source !== 'review';
+}
+
+export interface ModelGroupRecoveryRequest {
+  scheduled?: boolean;
+  readOnlyLocal?: boolean;
+  visited: ReadonlySet<string>;
+  coolingRoutes?: readonly string[];
+  accountUnavailable: boolean;
+  hasImages?: boolean;
+  manual?: true;
+  providerGroupExhausted?: true;
+  providerGroupMemberBlocked?: true;
+  unavailableDeviceId?: string;
+  overrideSelection?: ModelGroupSessionBinding['selection'];
+  recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
+  current: {
+    agentKind: ModelGroupAgentKind;
+    providerId: string;
+    model: string;
+    agentDeviceId?: string | null;
+    effort?: string | null;
+    fastMode?: boolean | 'ultrafast' | null;
+  };
+}
+
+export interface ModelGroupSwitchOfferHint {
+  providerGroupExhausted?: boolean;
+}
+
+function isCandidateInExhaustedProviderGroup(
+  candidate: { agentDeviceId?: string; providerId: string; accountId?: string },
+  group: ExhaustedProviderGroupScope | null,
+): boolean {
+  if (!group) return false;
+  const candidateDeviceId = candidate.agentDeviceId || null;
+  if (candidateDeviceId === group.ownerDeviceId && candidate.providerId === group.providerId) {
+    return true;
+  }
+  if (!group.activeMemberKeys) return false;
+  if (candidateDeviceId === null) {
+    if (group.ownerDeviceId === null) {
+      return group.activeMemberKeys.has(providerGroupLocalAccountKey(candidate.providerId));
+    }
+    return Boolean(group.localDeviceId)
+      && group.activeMemberKeys.has(providerGroupMemberKey(group.localDeviceId!, candidate.providerId));
+  }
+  return group.activeMemberKeys.has(providerGroupMemberKey(candidateDeviceId, candidate.providerId));
 }
 
 export async function computeModelGroupSwitchOffer(
   deps: ModelGroupSwitchOfferDeps,
   sessionId: string,
-  recovery?: { visited: ReadonlySet<string>; accountUnavailable: boolean; hasImages?: boolean; recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void; current: { agentKind: ModelGroupAgentKind; providerId: string; model: string } },
-): Promise<(ModelGroupSwitchOffer & { effort?: string }) | null> {
-  const binding = deps.readBinding(sessionId);
-  if (!binding) return null;
+  recovery?: ModelGroupRecoveryRequest,
+  hint?: ModelGroupSwitchOfferHint,
+): Promise<(ModelGroupSwitchOffer & { effort?: string; fastMode?: true | 'ultrafast'; fromLabel?: string }) | null> {
+  const storedBinding = deps.readBinding(sessionId);
+  if (!storedBinding && !recovery?.overrideSelection) return null;
   const row = await deps.readSession(sessionId);
-  if (!row || !isPlainLocalTask(row) || deps.isShared(sessionId) || await deps.hasGoal(sessionId)) return null;
+  if (!row || !isModelGroupRecoverySource(row.source)) return null;
   if (!isModelGroupAgentKind(row.agentKind) || !row.providerId || !row.model) return null;
-  // 任务此刻的运行位置(只给本机任务提议，所以这里总是本机)；记录里的候选键同样带位置。
-  const location = row.agentDeviceId || undefined;
-  const current = recovery?.current ?? { agentKind: row.agentKind, providerId: row.providerId, model: row.model, agentDeviceId: location };
-  if (modelGroupCandidateKey(current) !== binding.pickedKey && !recovery?.visited.has(binding.pickedKey)) {
-    // 模型或来源此刻不是记下的这个(用户自己换了，或别处换了)：不提议。记录不删 —— 跨引擎的换模型
-    // 可能只是登记了「下一条消息再换」，任务还在旧模型上跑；等真换过去时记录要照样有效。
+
+  const rowLocation = row.agentDeviceId || undefined;
+  const currentLocation = recovery?.current.agentDeviceId !== undefined
+    ? (recovery.current.agentDeviceId || undefined)
+    : rowLocation;
+  const currentBase = recovery?.current
+    ? { ...recovery.current, agentDeviceId: currentLocation }
+    : { agentKind: row.agentKind, providerId: row.providerId, model: row.model, agentDeviceId: rowLocation };
+  const currentBaseKey = modelGroupCandidateKey(currentBase);
+  const storedBaseMatch = !!storedBinding && modelGroupCandidateBaseKey(storedBinding.pickedKey) === currentBaseKey;
+  const currentAccountId = storedBaseMatch ? modelGroupCandidateAccountId(storedBinding.pickedKey) : undefined;
+  const current = { ...currentBase, ...(currentAccountId ? { accountId: currentAccountId } : {}) };
+  const currentKey = modelGroupCandidateKey(current);
+
+  const rawGroupBinding = deps.readProviderGroupBinding?.(sessionId) ?? null;
+  const localDeviceId = deps.localDeviceId?.() ?? null;
+  const groupBinding = rawGroupBinding && providerGroupBindingMatchesLocation(
+    rawGroupBinding,
+    { agentDeviceId: currentLocation ?? null, providerId: current.providerId },
+    localDeviceId,
+  ) ? rawGroupBinding : null;
+  const groupOriginLocation = groupBinding ? (groupBinding.groupDeviceId || undefined) : undefined;
+  const groupOriginBase = groupBinding && (
+    groupOriginLocation !== currentLocation || groupBinding.providerId !== current.providerId
+  )
+    ? { agentKind: current.agentKind, providerId: groupBinding.providerId, model: current.model, agentDeviceId: groupOriginLocation }
+    : null;
+  const groupOriginBaseKey = groupOriginBase ? modelGroupCandidateKey(groupOriginBase) : null;
+  const storedGroupOriginMatch = !!storedBinding && groupOriginBaseKey !== null
+    && modelGroupCandidateBaseKey(storedBinding.pickedKey) === groupOriginBaseKey;
+
+  const bindingMatchesCurrent = !!storedBinding && (
+    currentKey === storedBinding.pickedKey
+    || storedBaseMatch
+    || storedGroupOriginMatch
+    || !!recovery?.visited.has(storedBinding.pickedKey)
+    || !!recovery?.visited.has(modelGroupCandidateBaseKey(storedBinding.pickedKey))
+  );
+  const selection = bindingMatchesCurrent
+    ? storedBinding.selection
+    : recovery?.overrideSelection ?? null;
+  if (!selection) {
     return null;
   }
+  const lastPickedKey = bindingMatchesCurrent ? storedBinding.pickedKey : currentKey;
+
   const now = deps.now();
-  const target = modelGroupRouteFor(deps.config(), binding.selection, now);
+  const config = deps.config();
+  if (recovery && !recovery.manual && !modelGroupAutoSwitchFor(config, selection)) return null;
+  const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') return null;
   const { route } = target;
-  // 同一个供应商连接是同一个账号、同一份配额：一并跳过，连同正在用的这个。
-  // 在别的位置运行的来源也跳过：把运行中的任务挪到另一台电脑不是这个提议做的事。
-  const currentKey = modelGroupCandidateKey(current);
+
+  const sshHostId = row.remoteHostId || undefined;
   const accountUnavailable = recovery?.accountUnavailable ?? true;
+  const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
+  const blockedDelegatedOrigin = recovery?.providerGroupMemberBlocked === true && groupOriginBase !== null;
+  const exhaustedGroup = groupExhausted && deps.readExhaustedProviderGroup
+    ? await deps.readExhaustedProviderGroup(sessionId, current)
+    : undefined;
+  const unavailableDeviceId = recovery?.unavailableDeviceId;
   const eligible: ModelGroupRoute = {
     ...route,
     candidates: route.candidates.map((candidate) => {
       const key = modelGroupCandidateKey(candidate);
-      const failed = candidate.agentDeviceId === location && (key === currentKey ||
-        (accountUnavailable && candidate.providerId === current.providerId));
+      const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
+      const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
+      const sameGroup = groupExhausted
+        ? (exhaustedGroup === undefined
+          ? candidate.providerId === current.providerId
+            && !isProviderShareAgentDeviceId(candidate.agentDeviceId) && !isProviderShareAgentDeviceId(currentLocation)
+          : isCandidateInExhaustedProviderGroup(candidate, exhaustedGroup))
+        : false;
+      const failedOrigin = blockedDelegatedOrigin
+        && (candidate.agentDeviceId || undefined) === groupOriginBase.agentDeviceId
+        && candidate.providerId === groupOriginBase.providerId;
+      const failedCurrent = !blockedDelegatedOrigin && (
+        key === currentKey
+        || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
+      );
+      const failed = failedCurrent || failedOrigin || sameGroup
+        || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
       if (failed) recovery?.recordUnavailable(candidate);
-      return candidate.agentDeviceId !== location || failed || recovery?.visited.has(key)
-        ? { ...candidate, off: true } : candidate;
+      const locationBlocked = ((!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId)
+        || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
+      return locationBlocked || failed || recovery?.visited.has(key)
+        ? { ...candidate, off: true }
+        : candidate;
     }),
   };
   if (!eligible.candidates.some((candidate) => !candidate.off)) return null;
-  // 跳过的来源(含别的位置上的)已标成停用，不为它们去读别处的目录。
-  const facts = await deps.candidateFacts(eligible);
-  // 「轮流」从正在用的这个往后数；不读也不改新任务用的轮流位置。
-  const picked = pickModelGroupCandidate(eligible, facts, { now, lastPickedKey: binding.pickedKey,
-    needsImage: recovery?.hasImages === true && route.exceptions?.some(item => item.when.type === 'image'),
+
+  const wanted = recovery?.current;
+  const preferredTaskEffort = storedBinding?.taskEffort
+    ? (storedBinding.taskEffortLevel ?? wanted?.effort ?? undefined)
+    : undefined;
+  const effectiveEffort = preferredTaskEffort ?? wanted?.effort ?? undefined;
+  const facts = await deps.candidateFacts(
+    eligible,
+    wanted || preferredTaskEffort ? {
+      ...(recovery?.scheduled ? { scheduled: true } : {}),
+      ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+      ...(wanted?.fastMode ? { fastMode: wanted.fastMode } : {}),
+      ...(preferredTaskEffort ? { taskEffort: true as const } : {}),
+    } : undefined,
+    sshHostId ? { sshHostId } : undefined,
+  );
+
+  const needsImage = recovery?.hasImages === true && (
+    !!route.exceptions?.some((item) => item.when.type === 'image')
+    || route.candidates.some((item, index) => !item.off && facts[index]?.acceptsImage === true)
+  );
+  const pickFrom = (candidates: ModelGroupRoute) => pickModelGroupCandidate(candidates, facts, {
+    now,
+    lastPickedKey,
+    needsImage,
   });
-  if (picked.index === null) return null;
+  const usablePick = (pick: ReturnType<typeof pickFrom>) =>
+    pick.index !== null && !('limitedUntilMs' in pick.trace[pick.index]) ? pick : null;
+  const isSameEngine = (
+    a: { agentKind: ModelGroupAgentKind; providerId: string },
+    b: { agentKind: ModelGroupAgentKind; providerId: string },
+  ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
+
+  const filterRoute = (
+    source: ModelGroupRoute,
+    predicate: (candidate: ModelGroupRoute['candidates'][number], index: number) => boolean,
+  ): ModelGroupRoute => ({
+    ...source,
+    candidates: source.candidates.map((candidate, index) =>
+      candidate.off || predicate(candidate, index) ? candidate : { ...candidate, off: true }),
+  });
+  const tryBucket = (bucket: ModelGroupRoute) =>
+    (bucket.candidates.some((candidate) => !candidate.off) ? usablePick(pickFrom(bucket)) : null);
+
+  let picked: ReturnType<typeof pickFrom> | null = null;
+  if (recovery && !recovery.manual) {
+    const pickAutomatic = (source: ModelGroupRoute) =>
+      tryBucket(filterRoute(source, (c) => isSameEngine(c, current) && (c.agentDeviceId || undefined) === currentLocation))
+      ?? tryBucket(filterRoute(source, (c) => isSameEngine(c, current)))
+      ?? tryBucket(filterRoute(source, (c) => (c.agentDeviceId || undefined) === currentLocation))
+      ?? tryBucket(source);
+
+    const cooling = new Set(recovery.coolingRoutes?.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000')));
+    if (cooling.size && eligible.candidates.some((c) => !c.off && cooling.has(modelGroupCandidateKey(c)))) {
+      const withoutCooldown = (source: ModelGroupRoute) =>
+        filterRoute(source, (c) => !cooling.has(modelGroupCandidateKey(c)));
+      if (needsImage) {
+        const vision = filterRoute(eligible, (_candidate, index) => facts[index]?.acceptsImage === true);
+        picked = pickAutomatic(withoutCooldown(vision)) ?? pickAutomatic(vision);
+      }
+      picked ??= pickAutomatic(withoutCooldown(eligible));
+    }
+    picked ??= pickAutomatic(eligible);
+  } else {
+    picked =
+      tryBucket(filterRoute(eligible, (c) => (c.agentDeviceId || undefined) === currentLocation))
+      ?? usablePick(pickFrom(eligible));
+  }
+  if (!picked || picked.index === null) return null;
   const entry = picked.trace[picked.index];
-  // 能用的都撞了上限时 pick 仍会选最早恢复的那个(带 limitedUntilMs)；换过去一样要等，不提议。
-  if ('limitedUntilMs' in entry) return null;
   const candidate = route.candidates[picked.index];
+  const fromKey = blockedDelegatedOrigin && groupOriginBaseKey ? groupOriginBaseKey : currentKey;
+  const currentIndex = route.candidates.findIndex((item) => modelGroupCandidateKey(item) === fromKey);
+  const fromEntry = currentIndex >= 0 ? picked.trace[currentIndex] : undefined;
+  const crossLocation = (candidate.agentDeviceId || undefined) !== currentLocation;
   return {
+    ...(fromEntry ? { fromLabel: `${fromEntry.modelName} · ${fromEntry.sourceName}` } : {}),
     groupName: target.groupName,
-    selection: binding.selection,
+    selection,
     agentKind: candidate.agentKind,
     providerId: candidate.providerId,
     model: candidate.model,
+    ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}),
+    ...(candidate.accountId ? { accountId: candidate.accountId } : {}),
     modelName: entry.modelName,
     sourceName: entry.sourceName,
     ...(recovery && facts[picked.index].effort ? { effort: facts[picked.index].effort } : {}),
-    crossEngine: candidate.agentKind !== current.agentKind,
+    ...(recovery && facts[picked.index].fastMode ? { fastMode: facts[picked.index].fastMode } : {}),
+    crossEngine: !isSameEngine(candidate, current),
+    ...(crossLocation ? { crossLocation: true } : {}),
   };
 }

@@ -1,6 +1,3 @@
-// Unit regression: the mobile mirror must reject prior-account/connection replies while retaining current project names.
-// Existing generic mirror tests lack mobile owner stamps/topic ownership. Minimal failure: one pending read,
-// then account switch, peer suspend or last sessions-owner release before that read resolves.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   acceptRemoteProjectAliasesChanged,
@@ -55,7 +52,6 @@ describe('mobile project alias ownership', () => {
     expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('当前代');
   });
 
-  // A rejected stale read retains the old visible mirror; it must not lower the newer push watermark.
   it('keeps a newer notification watermark after rejecting an older read over an existing mirror', async () => {
     await refreshRemoteProjectAliases('desktop', async () => snapshot('已知名称', 'user-a', 1));
     expect(acceptRemoteProjectAliasesChanged('desktop', snapshot('新通知', 'user-a', 3).ownerStamp)).toBe(true);
@@ -80,8 +76,6 @@ describe('mobile project alias ownership', () => {
     expect(remoteProjectAliasesSnapshot().get('desktop')?.aliases[0].alias).toBe('重启后名称');
   });
 
-  // Reconnect can fail once before a restarted host responds with a lower generation.
-  // A retained display snapshot must not restore the suspended connection's owner watermark.
   it('accepts a restarted host after the first reconnect read fails while retaining its old display name', async () => {
     await refreshRemoteProjectAliases('desktop', async () => snapshot('重启前名称', 'user-a', 8));
     suspendRemoteProjectAliases('desktop');

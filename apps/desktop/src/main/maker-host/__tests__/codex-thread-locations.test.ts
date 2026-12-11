@@ -32,9 +32,6 @@ describe('native thread locations across accounts', () => {
     await expect(locations.prepareResume('thread', async () => undefined)).rejects.toThrow('location changed');
     expect(await locations.read('thread')).toBe(archived);
   });
-  // #7436 unit: read-then-rename cannot CAS against another process. Keep the
-  // durable alias intact until the normal native lifecycle records its location.
-  // Windows: this file completes in 0.31s, including module collection.
   it('returns the repaired path without replacing the index before native registration', async () => {
     const { root } = await fixture();
     const directory = path.join(root, 'locations');

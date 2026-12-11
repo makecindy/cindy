@@ -1,18 +1,5 @@
 import type { ViewInstance } from 'react-native';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
-/**
- * QuoteCapsule — 「N 处引用」胶囊(chat-text-quote,对照桌面 Codex 风格)。
- *
- * 两个宿主:
- * - `variant="composer"`:会话页输入区上方,常驻 X 清空全部引用(手机无
- *   hover,X 直接可见)。
- * - `variant="bubble"`:发出的 user 气泡上方(右对齐),无 X(消息已定型)。
- *
- * 预览是**锚定浮窗**(透明 Modal + measureInWindow 定位在胶囊上方,对齐桌面
- * hover 浮层的 bottom-full 语义):点胶囊弹出、点任意处关闭,不占布局流——
- * 不能把输入框 / 消息内容顶开(产品真机反馈)。逐条:引用文本中文引号包裹、
- * 截 3 行;文件来源条目附 FileText 图标 + basename/行号。
- */
 import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquareQuote, X } from 'lucide-react-native';
@@ -21,9 +8,7 @@ import { Text } from '@/components/AppText';
 import { quoteSourceDisplayLabel, type ChatQuote } from '@cindy/maker-shared/chat-quotes';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 
-/** 预览卡最大宽度(对照桌面 w-80);屏窄时被左右边距 clamp。 */
 const PREVIEW_MAX_WIDTH = 320;
-/** 预览卡最大高度(对照桌面 max-h-64),超出内部滚动。 */
 const PREVIEW_MAX_HEIGHT = 256;
 
 interface PreviewAnchor {
@@ -36,7 +21,6 @@ interface PreviewAnchor {
 export interface QuoteCapsuleProps {
   quotes: readonly ChatQuote[];
   variant: 'composer' | 'bubble';
-  /** 清空全部引用(仅 composer 侧)。 */
   onClear?: () => void;
   testIDPrefix?: string;
 }
@@ -47,7 +31,6 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
   const { t } = useTranslation();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const capsuleRef = useRef<ViewInstance>(null);
-  // 非空 = 预览浮窗开启(记录胶囊的 window 坐标供浮窗锚定)。
   const [previewAnchor, setPreviewAnchor] = useState<PreviewAnchor | null>(null);
 
   const openPreview = useCallback(() => {
@@ -59,10 +42,6 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
 
   if (quotes.length === 0) return null;
 
-  // 浮窗锚定:默认卡片底边贴胶囊顶边(向上生长);胶囊靠近屏幕顶部、上方
-  // 放不下整卡时翻到胶囊下方(review P2:只设 bottom 时首屏顶部的气泡胶囊
-  // 会把长预览顶出屏外)。composer 左对齐胶囊、bubble 右对齐胶囊(消息列
-  // 靠右,左锚会溢出屏幕),两侧均 clamp 进屏。
   const cardWidth = Math.min(PREVIEW_MAX_WIDTH, screenWidth - spacing.lg * 2);
   const placeBelow = previewAnchor !== null
     && previewAnchor.y - spacing.lg < PREVIEW_MAX_HEIGHT + spacing.sm;
@@ -117,7 +96,6 @@ export function QuoteCapsule({ quotes, variant, onClear, testIDPrefix = 'quoteCa
           transparent
           visible
         >
-          {/* 全屏透明背板:点任意处关闭;浮窗卡片自身拦截点击不透传。 */}
           <Pressable
             accessibilityLabel={t('message.quote.closePreview')}
             onPress={closePreview}
@@ -188,8 +166,6 @@ function makeQuoteCapsuleStyles(colors: ThemeColors) {
     previewBackdrop: {
       flex: 1,
     },
-    // 无阴影:仓库 UI 统一后组件层零 shadowColor 先例(designTokenDiscipline
-    // 守卫禁字面色值),浮窗与背景的分离靠 surfaceElevated + border。
     previewCard: {
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,

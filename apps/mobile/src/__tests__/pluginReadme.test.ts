@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import { parsePluginReadme, pluginReadmeImageSources } from "@/plugins/pluginReadme";
 import { buildSelectableMarkdownHtml } from "@/session/selectableMarkdownHtml";
 
-// Plugin detailed introduction: only package images the Host returned may render on the phone;
-// external, escaping or unreturned images stay text placeholders (no network loads).
 describe("plugin detailed introduction", () => {
   it("renders only Host-provided package images", () => {
     const content = parsePluginReadme({
@@ -23,7 +21,6 @@ describe("plugin detailed introduction", () => {
       },
     })!;
     const sources = pluginReadmeImageSources(content);
-    // Reference-style images are rewritten inline so lookup and rendering see the same text.
     expect([...sources.keys()]).toEqual(["shot.png", "ref.png"]);
     const html = buildSelectableMarkdownHtml(content.markdown, { imageSources: sources });
     expect(html).toContain('<img src="data:image/png;base64,AAAA"');

@@ -1,13 +1,13 @@
 ## 4.0.3a 只读 Agent 模型目录
 
 设置页、panel、mainView 和电子脑均可 GET 同源 `/agent-models`。无参时返回本机已连接且可用于新任务的模型，并追加 `locations:[{agentDeviceId,name}]`（同账号其他电脑与生效中的供应商分享，不含本机；读不到位置时省略该字段）。可选查询参数只有 `agent_device_id`：带上后只投影那台位置允许远程调用的来源，响应回显 `agentDeviceId`。同一模型在不同来源下是多项。
-返回 `{ok:true,models:[{id,name,agent,providerId,providerName,efforts,defaultEffort,visible,...展示字段}],agentDeviceId?,locations?,supportsRemoteRoutes?}`。
+返回 `{ok:true,models:[{id,name,agent,providerId,providerName,efforts,defaultEffort,visible,...展示字段}],agentDeviceId?,locations?,supportsRemoteRoutes?}`。`agent` 除内置 `codex` / `claude-code` / `pi` 外，新版 Host 还会包含本机及远程/分享的插件引擎条目（`agent:"acp"`，`providerId` 以 `acp-plugin:` 开头，`providerName` 为引擎展示名，并可附带声明引擎名 `harnessName`、`efforts`、`defaultEffort`、`supportsFastMode:false`）。
 新版 Host 还在每项附带与 Cindy 模型选择器同源的**可选展示字段**（不需要权限，旧 Host 缺这些字段时照原样显示）：
 `description`（选择器里的模型说明，跟随 Cindy 界面语言；没有说明时省略）、`icon`（目录图标 id，已知值
-`claude`/`anthropic`、`codex`/`openai`/`gpt`、`cindy`/`xd`，大小写不敏感；缺省或未知时改用供应商标）、
+`claude`/`anthropic`、`codex`/`openai`/`gpt`、`cindy`/`xd`、`antigravity`，大小写不敏感；缺省或未知时改用供应商标）、
 `group`（厂商分组 id）、`contextWindow`（tokens）、`supportsFastMode`（布尔，新版恒有）、
 `supportsUltrafastMode:true`（仅可用 Ultrafast 时出现）、`effortDisplayNames`（模型专属档位显示名，多数模型没有）、
-`logoKind`（供应商标种类）。它们只用于展示，不是路由或能力判据；执行前 Host 仍按真实路由核验 Fast 与档位。
+`harnessName`（插件引擎声明的引擎名，缺省时省略）、`logoKind`（供应商标种类）。它们只用于展示，不是路由或能力判据；执行前 Host 仍按真实路由核验 Fast 与档位。
 无参时 visible 跟随当前账号模型选择器；带参时 visible 用模型目录默认值，不套本机开关。建议默认显示可见项，隐藏项由用户展开。旧 Host 缺这些字段时兼容原列表。
 新版无参响应带 `supportsRemoteRoutes:true`，表示统一选择器与 `will-start-task` 裁决都支持
 可选 `agentDeviceId`（同账号电脑或 `share:<shareId>`；省略为插件执行电脑）。没有这个标志时，
@@ -33,8 +33,10 @@ button.addEventListener('click', async () => {
     anchor: { x, y, width, height },
     // initial: savedRoute,
     // allowRemote: false, // 默认 true；只能消费本机配置的调用方须显式关闭。
+    // ...(window.cindyUI.supportsClearOption ? { clearOption: { label: '跟随当前任务', selected: !savedRoute } } : {}),
   });
-  if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId。
+  if (result.ok && result.cleared) savedRoute = null;
+  else if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId / modelGroup。
 });
 ```
 
@@ -71,7 +73,11 @@ if (selected.ok) {
 }
 ```
 
-成功：`{ok:true,route:{agentKind,providerId,model,effort,fastMode,agentDeviceId?}}`。
+成功：`{ok:true,route:{agentKind,providerId,model,effort,fastMode,agentDeviceId?,modelGroup?}}`。
+用户选的是智能路由（包括合并了整个供应商的路由）时带 `modelGroup`（路由 id），其余字段是路由此刻选中的来源，
+也是路由被删或暂时选不出来源时的回落；`agentKind` 可能是插件引擎 `acp`。原样保存并交给 `cindy.tasks`：
+新建任务由路由选来源并纳入它的托管，续用同一路由的任务不再重新选。无参 `/agent-models` 的可选 `modelGroups`
+列出用户自建的路由（`id`、`name` 等，仅作展示）；合并供应商的路由不在其中，按它代表的模型名显示。
 `allowRemote:true` 显式开启同账号电脑与供应商分享；未传时保持本机选择，远程答案也会被拒绝。
 `agentDeviceId` 相对插件执行电脑；省略表示该电脑，`share:<shareId>` 表示其收到的供应商分享。
 本机、远程 Desktop 设置页与手机选择器使用同一来源语义，调用方须完整保存并回传；
@@ -79,7 +85,7 @@ if (selected.ok) {
 `tasks.capabilities().remoteRoutes:true` 表示自建任务的 create、setModel、发送、结果与取消
 支持此字段；缺少该标记时须显式 `allowRemote:false`，不能删掉来源后执行。
 `will-start-task` 路由继续支持此字段。
-`agentKind` 为 `cc | codex | pi`，`effort` 为空串表示未指定，
+`agentKind` 为 `cc | codex | pi | acp`（`acp` 是插件引擎：`providerId` 以 `acp-plugin:` 开头，`fastMode` 恒为 false），`effort` 为空串表示未指定，
 `fastMode` 为布尔值或 `"ultrafast"`。保留完整组合，不根据模型名重新猜来源或引擎。
 失败：`{ok:false,errorCode,message}`；`CANCELLED` 表示本次选择已取消，
 `BUSY` 表示已有选择器，`UNAVAILABLE` 表示没有可用宿主页面，
@@ -111,7 +117,7 @@ const selected = await response.json();
 此接口可选择 Agent 运行来源，任务文件仍在任务电脑上；不选择 SSH 工作区，也不提供凭证、endpoint 或完整 ProviderView。
 依赖此接口的插件仍须保留运行时能力检查。
 
-## 4.0.3c 模型收藏与最近使用（新增接口，尚未发布）
+## 4.0.3c 模型收藏与最近使用
 
 想在自己的页面里画一份与 Cindy 一致的模型选择器（搜索、收藏、最近使用）时使用；能嵌入 Host 选择器的
 桌面页面优先用 §4.0.3b，不需要本权限。身份卡需声明：

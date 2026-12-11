@@ -76,8 +76,6 @@ it.each([false, true])(
     });
     channel.frame(new Uint8Array());
     await receive;
-    // Compare every byte natively; generic deep equality enumerates a million
-    // Buffer indices and can consume the whole test timeout on Windows runners.
     const expected = Buffer.concat(
       Array.from({ length: 64 }, (_, n) => Buffer.alloc(16384, n)),
     );
@@ -111,8 +109,6 @@ it("rejects a closed receive without writing queued data after an outstanding br
   expect(write).toHaveBeenCalledOnce();
 });
 
-// Unit: high-bitrate playback must not pay one IPC round trip per 16 KiB frame.
-// Batch only the trusted local read; an old receiver still gets identical credit-bound frames.
 it('batches source reads while retaining wire framing, credit and EOF', async () => {
   let pc: any;
   class SourcePeer extends Peer {

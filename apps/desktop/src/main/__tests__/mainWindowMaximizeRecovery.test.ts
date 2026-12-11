@@ -17,33 +17,12 @@ import {
   type WorkAreaScreen,
 } from '../mainWindowWorkAreaBounds';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：commitReplacedNormalBounds。窗口已按默认尺寸建好、还没最大化时
- *   调 keeper.saveState，退出记下的是这份尺寸和原来的 x/y；最大化之后再保存只改标记。
- *   下次启动因此不再把整块工作区当成还原目标。
- * - Bug／规则依据：PR #9572 最后一条评审。只改 BrowserWindow 构造参数时，keeper 闭包里仍是
- *   工作区矩形；maximize() 之后它不再改宽高，退出就把旧矩形和 isMaximized=true 存回去。
- * - 现有覆盖缺口：mainWindowWorkAreaBounds 的假 manage 直接读窗口，没有先保存再最大化
- *   这条时序；本文件原来只覆盖显示器抖动后的重新最大化。
- * - 最小失败输入：已保存的合法工作区矩形 + isMaximized=false，窗口先处在替换尺寸，
- *   不调 saveState 就 maximize，然后关窗。
- * - tier：unit。不启 Electron。写入规则与 electron-window-state 的 updateState 相同：
- *   普通窗口才覆盖宽高，已最大化只更新标记。
- * - 实测耗时：随本文件一起跑，pnpm --dir apps/desktop exec vitest run
- *   src/main/__tests__/mainWindowMaximizeRecovery.test.ts。
- */
-
 interface KeeperWindow extends PersistableWindow {
   on(event: string, listener: () => void): void;
   maximize(): void;
   close(): void;
 }
 
-/**
- * Listeners fire in registration order, the same way Electron does, so a maximize
- * that happens after manage() is visible to the keeper's resize handler.
- */
 function createKeeperWindow(initial: {
   x: number;
   y: number;
@@ -84,11 +63,6 @@ interface SavedWindowState extends WorkAreaRect {
   isFullScreen: boolean;
 }
 
-/**
- * The write inside electron-window-state `updateState`: a normal window replaces the
- * rectangle, a maximized one does not. `saveState` and the `manage` listeners both
- * end there, which is the whole bug.
- */
 function applyKeeperUpdate(saved: SavedWindowState, win: PersistableWindow): void {
   if (!win.isMaximized() && !win.isMinimized() && !win.isFullScreen()) {
     Object.assign(saved, win.getBounds());
@@ -171,11 +145,6 @@ describe('readPersistedWindowMaximized', () => {
 
 type Timer = { callback: () => void; ms: number; cleared: boolean };
 
-// PR #9380 made app windows transparent. Native caption double-clicks then stopped
-// maximizing on Windows. Existing recovery tests only emit state transitions; they
-// cannot cause the missing transition. Exercise the production native adapter here
-// with SC_MAXIMIZE | HTCAPTION (0xf032), captured from an actual caption double-click,
-// including restoration during display recovery. Tier: unit; no Electron startup.
 describe('transparent Windows title bar', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -232,7 +201,7 @@ describe('transparent Windows title bar', () => {
   it('maximizes, then restores without display recovery overriding the second gesture', () => {
     const h = titleBarHarness();
     h.doubleClick();
-    expect(h.state.maximized).toBe(false); // never resize inside native message dispatch
+    expect(h.state.maximized).toBe(false);
     vi.runAllTimers();
     expect(h.state.maximized).toBe(true);
     h.fireDisplay();
@@ -452,14 +421,12 @@ describe('installMainWindowMaximizeRecovery', () => {
     const h = createHarness();
     h.state.maximized = true;
 
-    // Unmaximize first (Windows re-layout), display event shortly after.
     h.osUnmaximize();
     h.advance(500);
     h.fireDisplay();
     h.runTimers();
     expect(h.win.maximize).toHaveBeenCalledOnce();
 
-    // Display event first, unmaximize inside the grace window.
     h.advance(10_000);
     h.fireDisplay();
     h.advance(1_000);
@@ -722,9 +689,6 @@ describe('installMainWindowNativeRestoreIntent', () => {
     };
   }
 
-  // The main window disposes this from its 'closed' event, after the native window is gone.
-  // Touching it then threw "Object has been destroyed" as an uncaughtException during the
-  // Windows update relaunch (forceQuit destroys every window).
   it('disposes without touching a window that is already destroyed', () => {
     const h = createNativeHarness();
     const dispose = installMainWindowNativeRestoreIntent(h.win, vi.fn(), 'win32');

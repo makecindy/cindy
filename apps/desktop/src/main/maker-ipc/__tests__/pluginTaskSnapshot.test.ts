@@ -5,16 +5,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import ts from 'typescript';
-import { PluginTaskError, readPluginTaskPlanReceipt } from '../pluginTaskService.js';
+import { PluginTaskError } from '../pluginTaskService.js';
+import { getPluginTaskTeam, openPluginTask } from '../pluginTaskCore.js';
+import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
+import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import type { PluginTaskRoute } from '../../../shared/pluginTasks.js';
+import { modelGroupCandidateKey } from '../../../shared/modelGroups.js';
 import { resolvePluginWorkerDirectory } from '../pluginWorkerDirectory.js';
 import { pluginTaskRouteAttempts, pluginTaskSelectionIsOpen } from '../pluginTaskDefaultRoute.js';
 
 import { createSessionExecutionResolver } from '../sessionExecutionSelection';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { clampPluginTaskPermissionMode } from '../../cindy-brain/pluginTaskPrefsStore.js';
-import { resolveRemotePluginTaskRoute, savedPluginTaskRemoteRoute } from '../pluginTaskModelRoute.js';
+import {
+  applyPluginTaskModelRoute,
+  resolvePluginTaskReadRoute,
+  resolveRemotePluginTaskRoute,
+  savedPluginTaskRemoteRoute,
+} from '../pluginTaskModelRoute.js';
 import { readDeviceProviderViews } from '../../remote-agent/controller/deviceCatalog.js';
+import { builtinAgentKindOrNull } from '../../maker-host/engineKind.js';
 import * as sessionAgentSwitch from '../sessionAgentSwitchHandler.js';
 import { getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl.js';
 import { createSessionControlService, type SessionControlServiceDeps } from '../sessionControlService.js';
@@ -22,9 +32,6 @@ import { createSessionControlRuntimeWriter } from '../sessionControlRuntimeWrite
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
 
-// User regression: tasks must consume the exact source returned by pickModel. Existing
-// local admission tests could accidentally validate a remote namesake against this host.
-// Production remote parser + route resolver, no network/real account; tier: unit.
 it.each(['other-computer', 'share:provider'])('admits %s only against its authorized live catalog and axes', async agentDeviceId => {
   const route: PluginTaskRoute = { agentKind: 'codex', providerId: 'same', model: 'model', effort: 'high', fastMode: false, agentDeviceId };
   const provider = { id: 'same', name: 'Provider', source: 'user', connected: true,
@@ -38,7 +45,6 @@ it.each(['other-computer', 'share:provider'])('admits %s only against its author
   for (const changed of [{ providerId: 'other' }, { model: 'other' }, { effort: 'low' }, { fastMode: true }]) {
     await expect(resolveRemotePluginTaskRoute({ ...route, ...changed }, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
   }
-  // The provider still exists, with the very same ID, after its remote grant is withdrawn.
   provider.remoteInvocationEnabled = false;
   await expect(resolveRemotePluginTaskRoute(route, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
   authorized = false;
@@ -49,6 +55,41 @@ it.each(['other-computer', 'share:provider'])('admits %s only against its author
   deps.readProviders = async () => { return []; };
   deps.assertCurrent.mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new PluginTaskError('PERMISSION_DENIED', 'Owner changed'); });
   await expect(resolveRemotePluginTaskRoute(route, deps)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+});
+
+it.each(['other-computer', 'share:provider'])('admits remote plugin-engine (acp) routes on %s only against live offered engines', async agentDeviceId => {
+  const route: PluginTaskRoute = {
+    agentKind: 'acp',
+    providerId: 'acp-plugin:antigravity:agy',
+    model: 'gemini-4-neon',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId,
+  };
+  let engine: PluginEngineView = {
+    key: 'antigravity:agy',
+    providerId: 'acp-plugin:antigravity:agy',
+    ghostId: 'antigravity',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state: 'available' },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'high'] }],
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  const deps = {
+    assertCurrent: vi.fn(),
+    readProviders: vi.fn(async () => []),
+    readPluginEngines: vi.fn(async () => [engine]),
+  };
+  expect(await resolveRemotePluginTaskRoute(route, deps)).toEqual(route);
+  expect(deps.readPluginEngines).toHaveBeenCalledWith(agentDeviceId);
+  expect(deps.readProviders).not.toHaveBeenCalled();
+  for (const changed of [{ providerId: 'acp-plugin:other:x' }, { model: 'other' }, { effort: 'xhigh' }, { fastMode: true }]) {
+    await expect(resolveRemotePluginTaskRoute({ ...route, ...changed }, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
+  }
+  engine = { ...engine, suspended: true };
+  await expect(resolveRemotePluginTaskRoute(route, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });
 });
 
 it.each(['other-computer', 'share:provider'])('forwards %s from the production task creator into ordinary Session storage', async agentDeviceId => {
@@ -67,8 +108,24 @@ it.each(['other-computer', 'share:provider'])('forwards %s from the production t
   }));
 });
 function compile(text: string, deps: Record<string, unknown>) {
-  // The production route resolver reads the saved run location through this pure helper.
-  deps = { readProviderGroupBinding: () => null, providerGroupService: null, savedPluginTaskRemoteRoute, ...deps };
+  const defaultQuery = {
+    from: () => defaultQuery,
+    where: () => defaultQuery,
+    limit: async () => [{ agentKind: 'codex', providerId: 'old', agentDeviceId: null }],
+  };
+  deps = {
+    readProviderGroupBinding: () => null,
+    providerGroupService: null,
+    savedPluginTaskRemoteRoute,
+    applyPluginTaskModelRoute,
+    resolvePluginTaskReadRoute,
+    builtinAgentKindOrNull,
+    agentSwitchPending: { get: () => undefined },
+    snapshot: { client: { drizzle: { select: () => defaultQuery } } },
+    sessions: {},
+    eq: () => true,
+    ...deps,
+  };
   return new Function(...Object.keys(deps), ts.transpileModule(text, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText)(...Object.values(deps));
@@ -78,8 +135,6 @@ function handler(kind: string, next: string, deps: Record<string, unknown>) {
   return compile(`return async function(pluginId,request){switch(request.kind){${branch}}}`, deps);
 }
 
-// Unlike the existing helper fixture, this runs the production runtime writer.
-// A remote-only model and an unavailable local catalog must still stage the exact source.
 it.each(['other-computer', 'share:provider'])('uses the %s catalog in the production runtime controller', async agentDeviceId => {
   const remote = vi.fn(async () => [{ id: 'remote-only', name: 'Remote', source: 'user', connected: true,
     agents: ['codex'], routing: { codex: {} }, models: { codex: [{ id: 'model', efforts: ['high'] }] } }]);
@@ -96,7 +151,7 @@ it.each(['other-computer', 'share:provider'])('uses the %s catalog in the produc
     readSessionRuntimeProfiles: async () => ({ effective: { agentKind: 'codex', model: 'old', effort: null, fastMode: false } }),
     readUsableAgentDeviceProviders: remote, getDesktopProviderService: local, assertModelRouteUsable: local,
     agentSwitchDeps: {},
-    updateScheduledPreference: async () => true, reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    keepSessionTaskChoice: async () => {},
   };
   const run = createSessionControlRuntimeWriter(ports as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
   const request = { targetSessionId: 'task', expectedGeneration: getSessionRuntimeControlSnapshot('task').generation,
@@ -115,8 +170,6 @@ it.each(['other-computer', 'share:provider'])('uses the %s catalog in the produc
   }
 });
 
-// Remote output is persisted on the task computer. Read the production history
-// branch and recheck ownership after the async read, as with local tasks. Tier: unit.
 it('reads remote output from its own task history and withholds it after plugin revocation', async () => {
   const epoch = {};
   let authorized = true;
@@ -139,9 +192,81 @@ it('reads remote output from its own task history and withholds it after plugin 
   await expect(run('p', { kind: 'readMessages', taskId: 'own-remote-task' })).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
 });
 
-// PR #10988: the old live Agent must not veto a permission supported by the
-// selected Agent. Existing adapters mocked SessionControlService's mixed validation.
-// One Codex -> Claude acceptEdits continuation; real control service, unit tier.
+it('ties the progress page to the authorized run and its own task', async () => {
+  const epoch = {};
+  const read = vi.fn(async () => ({ items: [], nextCursor: null }));
+  const run = handler('readMessages', 'getRun', {
+    service: { get: async () => ({}), getRun: async () => ({
+      runId: 'r', taskId: 'chat-a', inputMessageId: 'plugin-task:r', acceptedAt: 123,
+    }) },
+    getCurrentDbClientSnapshot: () => epoch, getMessagesForHistory: read, drainPersistQueue: async () => {}, PluginTaskError,
+  });
+  await expect(run('p', { kind: 'readMessages', taskId: 'chat-b', progressForRun: 'r' }))
+    .rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+  expect(read).not.toHaveBeenCalled();
+  expect(await run('p', { kind: 'readMessages', taskId: 'chat-a', progressForRun: 'r' }))
+    .toEqual({ progressForRun: 'r', items: [], nextCursor: null });
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ sessionIds: ['chat-a'],
+    pluginProgressInputId: 'plugin-task:r', fromMs: 123 }));
+});
+
+it('binds a deferred plugin task switch to the remote ACP route using its default effort', async () => {
+  const resolveStart = source.indexOf('    const resolveRoute = async');
+  const resolveSource = source.slice(resolveStart, source.indexOf('    const readExecution', resolveStart));
+  const applyStart = source.indexOf('      setModel: async (');
+  const applySource = source.slice(applyStart, source.indexOf('      assertTeamPlanUnstarted:', applyStart)).trim().replace(/,$/, '');
+  const groupId = 'route:test';
+  const picked = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'new-model', agentDeviceId: 'remote' };
+  const fallback: PluginTaskRoute = {
+    agentKind: 'acp', providerId: picked.providerId, model: 'old-model', agentDeviceId: 'remote', effort: 'high',
+    fastMode: false, modelGroup: groupId,
+  };
+  const engines: PluginEngineView[] = [{
+    key: 'fixture:engine', providerId: picked.providerId, ghostId: 'fixture', harnessId: 'engine', name: 'Fixture',
+    availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+    models: [
+      { id: 'old-model', displayName: 'Old', efforts: ['high'] },
+      { id: 'new-model', displayName: 'New', efforts: ['low'] },
+    ],
+  }];
+  const pending = sessionAgentSwitch.createPendingAgentSwitchRegistry();
+  const bind = vi.fn(() => true);
+  const prepare = vi.fn(async () => ({ route: picked, token: 'prepared' }));
+  const api = compile(`${resolveSource}\nreturn { resolveRoute, setModel: ({${applySource}}).setModel };`, {
+    assertPlugin: () => {}, assertCurrent: () => {}, getPluginTaskDefaults: () => fallback,
+    modelGroupSessionStart: { prepare },
+    PLUGIN_ENGINE_DEFAULT_MODEL: 'default', resolveRemotePluginTaskRoute, readRemotePluginEngines: async () => engines,
+    readPluginRouteProviders: async () => [], pendingPluginGroupStarts: new Map(), pluginGroupKey: () => 'start',
+    agentSwitchPending: pending, agentSwitchDeps: {},
+    performSessionAgentSwitch: async (_deps: unknown, params: {
+      sessionId: string;
+      targetAgentKind: sessionAgentSwitch.PendingAgentSwitchIntent['targetAgentKind'];
+      model: string;
+      effort?: string | null;
+      beforeMutation?: () => Promise<void>;
+    }) => {
+      await params.beforeMutation?.();
+      pending.set(params.sessionId, {
+        targetAgentKind: params.targetAgentKind, model: params.model, providerId: picked.providerId,
+        targetAgentDeviceId: picked.agentDeviceId, ...(params.effort ? { effort: params.effort } : {}),
+      });
+      return { deferred: true };
+    },
+    bindModelGroupSession: bind, modelGroupCandidateKey,
+  });
+  const route = await api.resolveRoute('plugin', undefined, undefined, 'switch');
+  await expect(api.setModel('task', route, async () => {})).resolves.toEqual({ status: 'deferred' });
+  expect(route).toEqual({ ...picked, modelGroup: groupId, effort: '', fastMode: false });
+  const pickedKey = modelGroupCandidateKey(picked);
+  expect(bind).toHaveBeenCalledWith('task', { type: 'route', id: groupId }, pickedKey);
+  expect(pending.get('task')).toMatchObject({ model: picked.model, modelGroupPickedKey: pickedKey });
+  expect(pending.get('task')?.effort).toBeUndefined();
+  expect(await api.resolveRoute('plugin')).toEqual({ ...picked, effort: '', fastMode: false });
+  prepare.mockRejectedValueOnce(new Error('route unavailable'));
+  const { modelGroup: _group, ...concreteFallback } = fallback;
+  expect(await api.resolveRoute('plugin', fallback, undefined, 'switch')).toEqual(concreteFallback);
+});
+
 it('applies project permission only after the selected idle Agent has replaced the old one', async () => {
   const start = source.indexOf('      setModel: async (');
   const property = source.slice(start, source.indexOf('      assertTeamPlanUnstarted:', start)).trim().replace(/,$/, '');
@@ -157,8 +282,9 @@ it('applies project permission only after the selected idle Agent has replaced t
     permission = mode;
   });
   const control = createSessionControlService({
-    sessionExists: async () => true, getLiveSession: () => live,
+    sessionExists: async () => true, isPluginEngineTask: async () => false, getLiveSession: () => live,
     getSessionActivitySnapshot: async () => ({}),
+    readQueueBlock: async () => undefined,
     getSessionRuntimeDetails: async () => ({ runtimeGeneration: generation, effectiveProfile: effective,
       baselineProfile: effective, pendingMutation: pending ? { profile: pending } : null, permissionMode: permission }),
     setSessionRuntime: async ({ patch, beforeMutation }: Parameters<SessionControlServiceDeps['setSessionRuntime']>[0]) => {
@@ -223,9 +349,6 @@ it.each([
     patch: { harness: 'codex', providerId: 'same', model: 'model', effort: null, fastMode: false, agentDeviceId: target ?? null } }));
 });
 
-// Plugin task routes must distinguish local and remote namesakes on both deferred and
-// effective snapshots. Existing snapshot tests changed the model but never its location.
-// Production entry: readSession callback; minimum input: one plugin row and a staged move. Tier: unit.
 it.each(['other-computer', 'share:provider'])('keeps source %s in task configuration and revision across deferred relocation', async agentDeviceId => {
   const start = source.indexOf('      readSession: async taskId =>');
   const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
@@ -249,8 +372,6 @@ it.each(['other-computer', 'share:provider'])('keeps source %s in task configura
   expect(applied.revision).toBe(pending.revision);
 });
 
-// Ordinary provider-group assignment can choose a member before vendor acceptance.
-// The selected group remains the logical source only with Host-verified membership.
 it('keeps a verified remote provider group as the source while rejecting an unrelated executor', async () => {
   const start = source.indexOf('      readSession: async taskId =>');
   const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
@@ -270,8 +391,6 @@ it('keeps a verified remote provider group as the source while rejecting an unre
       return group;
     } },
   });
-  // PR #9155 P2: the same logical route was hashed in a different property order
-  // after group assignment. The existing test only read an already bound task.
   const staged = await read('task');
   pending = false;
   const bound = await read('task');
@@ -357,6 +476,40 @@ it.each(['codex', 'claude-code'] as const)('keeps the accepted next-input route 
   expect(applied.revision).toBe(accepted.revision);
 });
 
+it('keeps the accepted next-input route and revision stable when a deferred switch crosses an acp boundary', async () => {
+  const start = source.indexOf('      readSession: async taskId =>');
+  const property = source.slice(start, source.indexOf('      scheduleAutoTitle:', start)).trim().replace(/,$/, '');
+  const old = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', effort: 'medium', fastMode: false, agentDeviceId: null as string | null };
+  const next = { agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy', model: 'gemini-4-pro', effort: 'high', fastMode: false, agentDeviceId: 'mac-mini' };
+  const row = { id: 'task', source: 'plugin', status: 'active', permissionMode: 'ask', planModeEnabled: false, ...old };
+  let pending: Record<string, unknown> | undefined = {
+    targetAgentKind: 'acp',
+    providerId: next.providerId,
+    model: next.model,
+    effort: next.effort,
+    fastMode: false,
+    targetAgentDeviceId: next.agentDeviceId,
+    runtimeSource: 'agent',
+  };
+  const query = { from: () => query, where: () => query, limit: async () => [row] };
+  const read = compile(`return ({${property}}).readSession;`, {
+    assertCurrent: () => {},
+    snapshot: { client: { drizzle: { select: () => query } } },
+    sessions: {},
+    eq: () => true,
+    pluginTaskConfigHash: createHash,
+    agentSwitchPending: { get: () => pending },
+    readSessionRuntimeProfiles: async () => (row.agentKind === 'acp' ? null : { effective: old, pendingMutation: null }),
+  });
+  const beforeSend = await read('task');
+  expect(beforeSend.resolvedConfig).toEqual(next);
+  pending = undefined;
+  Object.assign(row, next);
+  const afterSend = await read('task');
+  expect(afterSend.resolvedConfig).toEqual(beforeSend.resolvedConfig);
+  expect(afterSend.revision).toBe(beforeSend.revision);
+});
+
 it('freezes the directory returned by admission without mutating the caller plan', async () => {
   const epoch = {};
   const save = vi.fn();
@@ -434,8 +587,17 @@ it.each(['provider', 'receipt', 'directory', 'creator'])('keeps default-route co
         },
       }),
       routeUnavailable: () => { throw Error('unavailable'); },
-      // These configurations name a complete route, so the auxiliary-chain default never applies.
-      pluginTaskSelectionIsOpen, pluginTaskRouteAttempts,
+      pluginTaskSelectionIsOpen, pluginTaskRouteAttempts, savedPluginTaskRemoteRoute,
+      readRemotePluginEngines: async () => [],
+      admitLocalPluginEngineTaskRoute: (sel: Record<string, unknown>) => ({
+        agentKind: 'acp' as const,
+        providerId: String(sel.providerId ?? ''),
+        model: String(sel.model ?? ''),
+        effort: typeof sel.effort === 'string' ? sel.effort : '',
+        fastMode: false as const,
+      }),
+      isPluginEngineKind: (kind: unknown) => kind === 'acp',
+      maker: { getSessionMeta: async () => null },
       getEffectiveAuxiliaryModelRefs: () => [], getEffectiveAuxiliaryModelChainSnapshot: () => '',
       auxiliaryChainSessionCandidates: () => [],
       resolvePluginWorkerDirectory: async () => { if (phase === 'directory') change(); return '/root'; },
@@ -450,8 +612,6 @@ it.each(['provider', 'receipt', 'directory', 'creator'])('keeps default-route co
   }
 });
 
-// unit: exercise the production defaults reader and creator together. Hidden
-// legacy values must neither supply creation fields nor invalidate an await.
 const loadTaskDefaults = createGhostProductionCallbacks<{
   getPluginTaskDefaults(id: string): Record<string, unknown>;
 }>({ functions: ['getPluginTaskDefaults'] });
@@ -508,16 +668,17 @@ it('forwards the explicit route when revalidating creation', async () => {
 it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before reporting team state: %s', async state => {
   let restored = false;
   let pending: string[] = [];
-  const query = { from: () => query, where: () => query, limit: async () => [{ totalTokenUsage: 0 }] };
-  const epoch = { client: { drizzle: { select: () => query } } };
-  const workspace = vi.fn(async () => ({ ok: true, workers: [] }));
-  const run = handler('getTeam', 'create', {
-    PluginTaskError, readPluginTaskPlanReceipt, getCurrentDbClientSnapshot: () => epoch, service: { get: async () => ({}) },
-    getOrcaWorkspaceInfoReadOnly: workspace, createOrcaDiagnosticsDeps: () => ({}),
-    maker: { getSession: () => undefined }, sessions: {}, eq: vi.fn(),
-    createPluginTaskStore: () => ({ get: async () => ({ payload: '{}' }) }),
-    readCollaborationSettings: () => ({ workerHardLimit: 4 }),
-    inputCoordinator: {
+  const query = { from: () => query, where: () => query, limit: async () => [], groupBy: async () => [] };
+  const epoch = { client: { drizzle: { select: () => query } } } as unknown as CurrentDbClientSnapshot;
+  const workspace = vi.fn(async () => ({ ok: true as const, workers: [] }));
+  const result = getPluginTaskTeam('plugin', 'task', {
+    getCurrentDbClientSnapshot: () => epoch,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: workspace,
+    readWorkerCompletion: async () => { throw Error('No workers'); },
+    getSession: () => undefined,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 4, occupiedSlots, remainingSlots: 4 - occupiedSlots }),
+    inputQueue: {
       ensureQueueRestored: async () => {
         if (state === 'error') throw Error('queue unavailable');
         restored = state !== 'incomplete'; pending = state === 'pending' ? ['old input'] : [];
@@ -526,7 +687,141 @@ it.each(['pending', 'empty', 'incomplete', 'error'])('restores Lead input before
       getQueueControlSnapshot: () => ({ pendingQueue: pending }),
     },
   });
-  const result = run('plugin', { kind: 'getTeam', taskId: 'task' });
   if (state === 'incomplete' || state === 'error') await expect(result).rejects.toThrow();
   else expect((await result).leadWorking).toBe(state === 'pending');
+});
+
+it('getTeam batches daily_session_usage and message costs for lifetime totals after clearing context', async () => {
+  const msgQuery = { from: () => msgQuery, where: () => msgQuery, orderBy: () => msgQuery, limit: async () => [{ at: 1000 }] };
+  const leadQuery = { from: () => leadQuery, where: () => leadQuery, limit: async () => [{ totalTokenUsage: 0, totalCostCurrency: null, totalCostAmount: 0, totalCostIsApproximate: false, clearedAt: 1600 }] };
+  const groupBy = vi.fn(async () => [
+    { sessionId: 'lead-task', tokens: 2653171 },
+    { sessionId: 'worker-acp-sess', tokens: 11126624 },
+  ]);
+  const dailyQuery = { from: () => dailyQuery, where: () => dailyQuery, groupBy };
+  const usageMsgRows = vi.fn(async () => [
+    {
+      sessionId: 'lead-task',
+      role: 'assistant',
+      createdAt: 1500,
+      agentMeta: JSON.stringify({
+        turnCost: { amount: 0.042, currency: 'USD', approximate: true, kind: 'value-estimate' },
+        turnUsageDetails: { inputTokens: 2000, outputTokens: 1000, cacheReadTokens: 0, cacheCreateTokens: 0, totalTokens: 3000, model: 'gpt-6-luna' },
+      }),
+    },
+    {
+      sessionId: 'worker-acp-sess',
+      role: 'assistant',
+      createdAt: Date.parse('2026-11-21T00:00:00Z'),
+      agentMeta: JSON.stringify({
+        turnUsageDetails: {
+          inputTokens: 100_000,
+          outputTokens: 50_000,
+          cacheReadTokens: 1_000_000,
+          cacheCreateTokens: 0,
+          totalTokens: 1_150_000,
+          model: 'gemini-4-neon',
+        },
+      }),
+    },
+  ]);
+  const usageMsgQuery = { from: () => usageMsgQuery, where: usageMsgRows };
+  const select = vi.fn()
+    .mockReturnValueOnce(dailyQuery)
+    .mockReturnValueOnce(usageMsgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(msgQuery)
+    .mockReturnValueOnce(leadQuery);
+  const epoch = { client: { drizzle: { select } } } as unknown as CurrentDbClientSnapshot;
+  const result = await getPluginTaskTeam('plugin', 'lead-task', {
+    readWorkerCompletion: async () => ({
+      row: {
+        createdAt: 900,
+        activeTurnStartedAt: 1000,
+        lastTurnEndedAt: 2000,
+        totalTokenUsage: 0,
+        totalCostCurrency: null,
+        totalCostAmount: 0,
+        totalCostIsApproximate: false,
+        clearedAt: Date.parse('2026-11-22T00:00:00Z'),
+        permissionMode: 'bypassPermissions',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        fastMode: false,
+      },
+      completedAt: 2000,
+      status: 'done',
+    }),
+    getCurrentDbClientSnapshot: () => epoch,
+    getTask: async (_pluginId, taskId) => ({ taskId }),
+    readWorkspace: async () => ({
+      ok: true,
+      workers: [{ worker_id: 'w1', session_id: 'worker-acp-sess', status: 'done', label: 'eval-1' }],
+    }),
+    getSession: () => undefined,
+    readCapacity: (occupiedSlots) => ({ hardLimit: 8, occupiedSlots, remainingSlots: 8 - occupiedSlots }),
+    inputQueue: {
+      ensureQueueRestored: async () => undefined,
+      isQueueRestored: () => true,
+      getQueueControlSnapshot: () => ({ pendingQueue: [] }),
+    },
+  });
+  expect(groupBy).toHaveBeenCalledOnce();
+  expect(usageMsgRows).toHaveBeenCalledOnce();
+  expect(result.coordinatorUsage.tokens).toBe(2653171);
+  expect(result.coordinatorUsage.costUSD).toBeCloseTo(0.042, 6);
+  expect(result.coordinatorUsage.costBasis).toBe('reference');
+  expect(result.workers[0].usage.tokens).toBe(11126624);
+  expect(result.workers[0].usage.costUSD).toBeCloseTo(1.2, 6);
+  expect(result.workers[0].usage.approximate).toBe(true);
+  expect(result.workers[0].usage.costBasis).toBe('reference');
+  expect(result.workers[0].usage.reason).toBeNull();
+});
+
+function createPluginTaskOpenFixture() {
+  return {
+    getCurrentDbClientSnapshot: vi.fn<() => CurrentDbClientSnapshot | null>().mockReturnValue(null),
+    getTask: vi.fn(async () => ({ taskId: 'owned-task' })),
+    assertCallerCurrent: vi.fn(),
+    presentMobileTask: vi.fn(() => true),
+    hasDesktopWindow: vi.fn(() => true),
+    openDesktopTask: vi.fn(),
+  };
+}
+
+it.each([undefined, 'mobile-page'])('opens an owned task only on its requested surface: %s', async mobilePageId => {
+  const deps = createPluginTaskOpenFixture();
+  const pending = openPluginTask('plugin', { taskId: 'requested-task', mobilePageId }, deps);
+  expect(deps.getTask).toHaveBeenCalledWith('plugin', 'requested-task');
+  expect(deps.assertCallerCurrent).not.toHaveBeenCalled();
+  await expect(pending).resolves.toEqual({ opened: true, taskId: 'owned-task' });
+  expect(deps.assertCallerCurrent).toHaveBeenCalledOnce();
+  if (mobilePageId) {
+    expect(deps.presentMobileTask).toHaveBeenCalledWith('plugin', mobilePageId, 'owned-task');
+    expect(deps.openDesktopTask).not.toHaveBeenCalled();
+  } else {
+    expect(deps.presentMobileTask).not.toHaveBeenCalled();
+    expect(deps.openDesktopTask).toHaveBeenCalledWith('owned-task');
+  }
+});
+
+it.each(['task ownership', 'caller authorization', 'account epoch'])('does not navigate after losing %s', async reason => {
+  const deps = createPluginTaskOpenFixture();
+  const denied = new PluginTaskError('PERMISSION_DENIED', reason);
+  if (reason === 'task ownership') deps.getTask.mockRejectedValueOnce(denied);
+  if (reason === 'caller authorization') deps.assertCallerCurrent.mockImplementationOnce(() => { throw denied; });
+  if (reason === 'account epoch') deps.getCurrentDbClientSnapshot.mockReturnValueOnce({ clientEpoch: 1 } as CurrentDbClientSnapshot);
+  await expect(openPluginTask('plugin', { taskId: 'task', mobilePageId: 'mobile-page' }, deps))
+    .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(deps.presentMobileTask).not.toHaveBeenCalled();
+  expect(deps.openDesktopTask).not.toHaveBeenCalled();
+});
+
+it.each([undefined, 'mobile-page'])('does not fall back to a different surface when %s is unavailable', async mobilePageId => {
+  const deps = createPluginTaskOpenFixture();
+  if (mobilePageId) deps.presentMobileTask.mockReturnValue(false);
+  else deps.hasDesktopWindow.mockReturnValue(false);
+  await expect(openPluginTask('plugin', { taskId: 'task', mobilePageId }, deps))
+    .rejects.toMatchObject({ code: 'HOST_NOT_READY', retryable: true });
+  expect(deps.openDesktopTask).not.toHaveBeenCalled();
+  if (!mobilePageId) expect(deps.presentMobileTask).not.toHaveBeenCalled();
 });

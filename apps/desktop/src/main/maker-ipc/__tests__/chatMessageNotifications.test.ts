@@ -3,8 +3,6 @@ import { createChatMessageNotifications, selectChatAttentionMessage, type ChatNo
 
 afterEach(() => vi.useRealTimers());
 
-// Unit: the same eligibility feeds both alert surfaces; ensure a mention does not get displaced
-// by newer ordinary traffic, and reading/muting its thread reveals the remaining unread message.
 it('selects an unread mention first and falls back to ordinary unread after its read position advances', () => {
   const ordinary = message('ordinary', { seq: '9007199254740995' });
   const mention = message('mention', { threadRootId: 'topic', mentions: ['me'] });
@@ -31,7 +29,6 @@ function fixture(messages: ChatNotificationMessage[]) {
   return { service, snapshot, notify };
 }
 
-// Unit: real socket notification consumer; no prior ordinary-chat delivery covered read/mute/replay races.
 it('delivers people and companions once, with sender identity and the exact destination', async () => {
   vi.useFakeTimers();
   const f = fixture([message('person'), message('bot')]);
@@ -96,8 +93,6 @@ it('recovers a transient snapshot failure and fetches an event outside the lates
   service.dispose();
 });
 
-// Unit: a read or mute may arrive while the notification's sender presentation is loading.
-// A stale snapshot must neither display a notice nor consume a still-unread message.
 it('rechecks read state when the room changes during notification presentation', async () => {
   vi.useFakeTimers();
   let revision = 0;
@@ -122,8 +117,6 @@ it('rechecks read state when the room changes during notification presentation',
   service.dispose();
 });
 
-// Unit: two flushes of one consumer can both pass the pre-await handled check.
-// The second must see the claim before notify, or one message produces two toasts.
 it('notifies once when a second flush overlaps presentation of the same message', async () => {
   vi.useFakeTimers();
   const snapshot = { room: { name: 'Team' }, messages: [message('peer')],
@@ -154,13 +147,14 @@ it('notifies once when a second flush overlaps presentation of the same message'
   service.dispose();
 });
 
-// Unit: the new personal range must affect native alerts only. A merged burst
-// uses one snapshot, filters before sender/media preparation, and never replays.
-it('filters a mentions-only burst without changing the island projection or adding per-message reads', async () => {
+it.each([
+  { defaultScope: undefined, override: 'mentions' },
+  { defaultScope: 'mentions', override: null },
+] as const)('filters a mentions-only burst for both alerts and the island projection: %j', async ({ defaultScope, override }) => {
   vi.useFakeTimers();
   const ordinary = message('ordinary', { seq: '9007199254740994' });
-  const snapshot = { room: { name: 'Team', kind: 'group' }, messages: [ordinary, message('mention', { mentions: ['me'] }), message('my-bot', { mentions: ['bot-owned-by-me'] })],
-    reads: [{ thread_key: 'main', read_seq: '0', notification_scope: 'mentions' as const }] };
+  const snapshot = { room: { name: 'Team', kind: 'group', default_notification_scope: defaultScope }, messages: [ordinary, message('mention', { mentions: ['me'] }), message('my-bot', { mentions: ['bot-owned-by-me'] })],
+    reads: [{ thread_key: 'main', read_seq: '0', notification_scope: override }] };
   const read = vi.fn(async () => snapshot), notify = vi.fn();
   const present = vi.fn(async () => ({ senderName: 'Peer', avatar: '', preview: 'Hello' }));
   const service = createChatMessageNotifications({ current: () => true, selfId: () => 'me', snapshot: read, present, notify });
@@ -169,7 +163,9 @@ it('filters a mentions-only burst without changing the island projection or addi
   expect(read).toHaveBeenCalledOnce();
   expect(present).toHaveBeenCalledOnce();
   expect(notify.mock.calls.map(([event]) => event.messageId)).toEqual(['mention']);
-  expect(selectChatAttentionMessage({ ...snapshot, messages: [ordinary] }, 'me')).toBe(ordinary);
+  expect(selectChatAttentionMessage({ ...snapshot, messages: [ordinary] }, 'me')).toBeNull();
+  expect(selectChatAttentionMessage(snapshot, 'me')?.id).toBe('mention');
+  expect(selectChatAttentionMessage({ ...snapshot, room: { ...snapshot.room, kind: 'direct' }, messages: [ordinary] }, 'me')).toBe(ordinary);
   service.enqueue('room', ordinary.id);
   await vi.advanceTimersByTimeAsync(1200);
   expect(read).toHaveBeenCalledOnce();

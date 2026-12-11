@@ -1,5 +1,3 @@
-/** Electron adapter for the shared, platform-independent filesystem browsing helpers. */
-
 import { ipcMain } from 'electron';
 
 import { requireObject, requireString } from '../utils/ipcValidate.js';
@@ -7,7 +5,6 @@ import { listDir, mkdirP, statPath } from './core.js';
 
 export * from './core.js';
 
-/** Register the local and Device Link project-directory browsing handlers. */
 export function registerFsBrowseIpc(): void {
   ipcMain.handle('fs:list-dir', async (_e, arg: unknown) => {
     const obj = requireObject(arg);

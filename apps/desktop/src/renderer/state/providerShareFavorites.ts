@@ -3,6 +3,8 @@ import type { ControlledModelFavoriteSource } from '../../shared/controlledModel
 import {
   parseProviderShareFavoriteSource,
   providerShareFavoriteSource,
+  providerShareFavoriteWireKey,
+  providerSharePickerState,
   type ProviderShareReceived,
 } from '@cindy/device-link';
 import {
@@ -39,12 +41,10 @@ export function providerShareFavoriteRegionsOf(items: readonly Pick<ModelFavorit
   }))];
 }
 
-/** 原收藏就是未完成清理的持久线索，不依赖另写一份可能同样失败的清理队列。 */
 export function getProviderShareFavoriteRegions(ownerId: string | null): Source['region'][] {
   return providerShareFavoriteRegionsOf(accessHostModelFavorites(ownerId));
 }
 
-/** 可用来源立即发布；删除收藏需要退出回执或 Main 对成员终止的确认。 */
 export function reconcileProviderShareFavorites(next: ProviderShareReceivedSnapshot): boolean {
   if (!next || !isDataOwnerPushStampCurrent(next.ownerStamp)) return false;
   let cleanupFailed = false;
@@ -56,9 +56,10 @@ export function reconcileProviderShareFavorites(next: ProviderShareReceivedSnaps
       const source = parseProviderShareFavoriteSource(item.providerId);
       if (!source) continue;
       const current = received.get(source.shareId);
-      const replaced = next.confirmedRegions.includes(source.region) && current?.owner.region === source.region
+      const confirmationRegion = (next.shareBudgetRegions && Object.hasOwn(next.shareBudgetRegions, source.shareId)
+        ? next.shareBudgetRegions[source.shareId] : undefined) ?? source.region;
+      const replaced = next.confirmedRegions.includes(confirmationRegion) && current?.owner.region === source.region
         && current.memberId !== source.memberId;
-      // List omission suspends the projection; the favorite cannot grant access.
       if (!left.has(source.memberId) && !replaced) continue;
       accessHostModelFavorites(next.ownerStamp.dataOwnerId, { kind: 'remove', expected: item });
     }
@@ -75,17 +76,51 @@ export function useProviderShareFavoriteCleanupFailed(): boolean {
   return !!state.membership && isDataOwnerPushStampCurrent(state.membership.ownerStamp) && state.cleanupFailed;
 }
 
-/** 聚合收藏只解析当前账号仍可用的原授权；同名供应商或重新申请的分享不能接管旧副本。 */
 export function useProviderShareFavoriteSources(routed?: ReadonlyMap<string, ControlledModelFavoriteSource>): ReadonlyMap<string, string> {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const current = state.membership && isDataOwnerPushStampCurrent(state.membership.ownerStamp)
     ? state.membership : null;
   return useMemo(() => routed ? new Map([...routed].map(([deviceId, share]) => [providerShareFavoriteSource(share), deviceId])) : new Map(
     (current?.received ?? [])
-      .filter((share) => share.status === 'active' && share.hostOnline && share.hostCapable
+      .filter((share) => providerSharePickerState(share) !== 'paused' && !(share.hostOnline && !share.hostCapable)
         && !current?.unavailableShareIds?.includes(share.shareId) && !current?.leftMemberIds?.includes(share.memberId))
       .map((share) => [providerShareFavoriteSource(share), `share:${share.shareId}`]),
   ), [current, routed]);
+}
+
+export function useProviderShareFavoriteKeysByDevice(
+  routed?: ReadonlyMap<string, ControlledModelFavoriteSource>,
+  wireLimit = false,
+): ReadonlyMap<string, { providerId: string; sourceKey: string }> {
+  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const current = state.membership && isDataOwnerPushStampCurrent(state.membership.ownerStamp)
+    ? state.membership : null;
+  return useMemo(() => {
+    const map = new Map<string, { providerId: string; sourceKey: string }>();
+    const encode = (share: { shareId: string; memberId: string; providerId: string; owner: { region: 'cn' | 'global' } }): string | null => {
+      if (wireLimit) return providerShareFavoriteWireKey(share);
+      try {
+        return providerShareFavoriteSource(share);
+      } catch {
+        return null;
+      }
+    };
+    if (routed) {
+      for (const [deviceId, share] of routed) {
+        const sourceKey = encode(share);
+        if (sourceKey) map.set(deviceId, { providerId: share.providerId, sourceKey });
+      }
+      return map;
+    }
+    for (const share of current?.received ?? []) {
+      if (share.status !== 'active'
+        || current?.unavailableShareIds?.includes(share.shareId)
+        || current?.leftMemberIds?.includes(share.memberId)) continue;
+      const sourceKey = encode(share);
+      if (sourceKey) map.set(`share:${share.shareId}`, { providerId: share.providerId, sourceKey });
+    }
+    return map;
+  }, [current, routed, wireLimit]);
 }
 
 export function useProviderShareFavorites(
@@ -145,7 +180,11 @@ export function useProviderShareFavorites(
       const item = { ...before, ...patch };
       accessHostModelFavorites(owner.dataOwnerId, {
         kind: 'update', expected: before,
-        item: { ...item, effort: item.effort ?? undefined, fast: item.fast ? true : undefined },
+        item: {
+          ...item,
+          effort: item.effort ?? undefined,
+          fast: item.fast === 'ultrafast' ? 'ultrafast' : item.fast ? true : undefined,
+        },
       });
     },
     remove: (uid) => {

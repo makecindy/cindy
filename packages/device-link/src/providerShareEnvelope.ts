@@ -15,7 +15,6 @@ function peerKey(share: string, endpoint: ProviderShareEndpoint, device: unknown
   return endpoint.role === 'host' ? providerShareHostPeer(share, id) : providerShareGuestPeer(share, endpoint.memberId, id);
 }
 
-/** Returns null when the frame is not addressed to a provider-share peer. */
 export function encodeProviderShareEnvelope(env: Envelope, supportsScope: boolean): Envelope | null {
   const peer = parseProviderSharePeer(env.dst);
   if (!peer) return null;
@@ -28,7 +27,6 @@ export function encodeProviderShareEnvelope(env: Envelope, supportsScope: boolea
   } };
 }
 
-/** Only relay-authored scope can become a local scoped key. Invalid scope never falls back. */
 export function decodeProviderShareEnvelope(env: Envelope, supportsScope: boolean): Envelope | null {
   try {
     if (!supportsScope || env.sharedTask !== undefined || (!ROUTED_KINDS.has(env.kind) && env.kind !== 'relay-error')) return null;
@@ -48,7 +46,6 @@ export function decodeProviderShareEnvelope(env: Envelope, supportsScope: boolea
 
 export interface ScopeSupport { sharedTask: boolean; providerShare: boolean }
 
-/** Encode only at the socket boundary, after local reliable-link bookkeeping. */
 export function encodeScopedEnvelope(env: Envelope, support: ScopeSupport): Envelope {
   const provider = encodeProviderShareEnvelope(env, support.providerShare);
   if (provider) return provider;
@@ -56,7 +53,6 @@ export function encodeScopedEnvelope(env: Envelope, support: ScopeSupport): Enve
   return encodeSharedTaskEnvelope(env, support.sharedTask);
 }
 
-/** Decode relay frames into local peer keys; a frame may carry at most one scope. */
 export function decodeScopedEnvelope(env: Envelope, support: ScopeSupport): Envelope | null {
   if (env.providerShare !== undefined) return decodeProviderShareEnvelope(env, support.providerShare);
   return decodeSharedTaskEnvelope(env, support.sharedTask);

@@ -2,16 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { handleGhostHarnessesRequest } from '../ghostHarnessesEndpoint.js';
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：handleGhostHarnessesRequest（cindy-ghost:// 的 /harnesses 与远程设置页共用）的
- *   状态码、读回内容、落盘与通知次数。
- * - Bug／规则依据：docs/plans/acp-plugin-bridge.md「可用状态」（整体覆盖、内容不变无副作用、未声明 403、
- *   格式错误 400 且不改原状态、只收元数据）；plugin-security-and-authoring.md §3（自主能力按声明守门）。
- * - 现有覆盖缺口：新端点；/models 的测试不覆盖未声明 id、额外字段与旧记录过滤。
- * - 最小失败输入：PUT 未声明的 id；同内容重复 PUT；带 command 字段的条目。
- * - tier：unit（内存 store）。实测耗时：< 1s。
- */
 const declared = [{ id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'engine.js' }];
 const available = { id: 'dsh', available: true, version: '0.2.2' };
 
@@ -33,22 +23,21 @@ describe('handleGhostHarnessesRequest', () => {
   it('replaces the whole list, reads it back and notifies only when the content changes', async () => {
     const { call, onChanged, store } = setup(declared);
     expect(await call('GET')).toEqual({ status: 200, body: { harnesses: [] } });
-    // Extra fields are metadata the Host does not keep; a command can never be published.
     const put = await call('PUT', JSON.stringify({ harnesses: [{ ...available, command: 'rm -rf /' }] }));
     expect(put).toEqual({ status: 200, body: { harnesses: [available] } });
     expect(store.write).toHaveBeenCalledWith('dsh-plugin', { harnesses: [available] });
     expect(await call('GET')).toEqual({ status: 200, body: { harnesses: [available] } });
     await call('PUT', JSON.stringify({ harnesses: [available] }));
     expect(store.write).toHaveBeenCalledTimes(1);
-    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith([], [available]);
     const missing = { id: 'dsh', available: false, reason: 'not-installed', message: 'Run npm i -g @deepseek-ai/dsh' };
     expect((await call('PUT', JSON.stringify({ harnesses: [missing] }))).status).toBe(200);
     expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenLastCalledWith([available], [missing]);
     expect((await call('PUT', JSON.stringify({ harnesses: [] }))).body).toEqual({ harnesses: [] });
     expect(onChanged).toHaveBeenCalledTimes(3);
   });
 
-  // Runtime discovery may persist the capability; private balances must never enter the roster.
   it('stores only the usage capability, and removes it on an older report', async () => {
     const { call, store } = setup(declared);
     const enabled = { ...available, reportsUsage: true };
@@ -58,7 +47,6 @@ describe('handleGhostHarnessesRequest', () => {
     expect((await call('GET')).body).toEqual({ harnesses: [available] });
   });
 
-  // 插件自己列出引擎的模型(2026-11-18 用户决定：模型由插件提供，获取与展示同普通供应商)。
   it('keeps the model list a plugin publishes, dropping fields other than id, name, description and group', async () => {
     const { call, store } = setup(declared);
     const models = [
@@ -77,8 +65,6 @@ describe('handleGhostHarnessesRequest', () => {
     expect(store.write).toHaveBeenCalledWith('dsh-plugin', { harnesses: [kept] });
   });
 
-  // 插件引擎的思考深度(2026-11-19 用户决定：插件基座通用支持，展示与普通模型一致)。DSH 的
-  // reasoning_effort 选项是 off / low / high / max:Cindy 没有 off,只收它认得的档位。
   it('keeps the reasoning levels a model offers in low-to-high order and skips level ids Cindy does not know', async () => {
     const { call } = setup(declared);
     const models = [
@@ -95,7 +81,6 @@ describe('handleGhostHarnessesRequest', () => {
     ]);
   });
 
-  // Antigravity(agy)公布 default / accept-edits / auto / plan，插件按 Cindy 权限档 id 上报(2026-11-19)。
   it('keeps the working modes an engine offers in its own order, skipping mode ids Cindy does not know', async () => {
     const { call } = setup(declared);
     const put = await call('PUT', JSON.stringify({ harnesses: [{
@@ -105,6 +90,22 @@ describe('handleGhostHarnessesRequest', () => {
     expect(put.body.harnesses[0]).toEqual({ ...available, modes: ['default', 'acceptEdits', 'auto', 'plan'], defaultMode: 'default' });
     const unknownDefault = await call('PUT', JSON.stringify({ harnesses: [{ ...available, modes: ['plan'], defaultMode: 'yolo' }] }));
     expect(unknownDefault.body.harnesses[0]).toEqual({ ...available, modes: ['plan'] });
+  });
+
+  it('keeps the sign-in methods an engine publishes for its accounts, skipping kinds Cindy does not know', async () => {
+    const { call } = setup(declared);
+    const accounts = { methods: [
+      { id: 'api-key', label: 'API Key', kind: 'secret', secretLabel: 'DeepSeek API Key', help: 'x' },
+      { id: 'device', label: 'Device code', kind: 'device-code' },
+      { id: 'google', label: 'Google', kind: 'browser', secretLabel: 'ignored' },
+    ] };
+    const put = await call('PUT', JSON.stringify({ harnesses: [{ ...available, accounts }] }));
+    expect(put.body.harnesses[0].accounts).toEqual({ methods: [
+      { id: 'api-key', label: 'API Key', kind: 'secret', secretLabel: 'DeepSeek API Key' },
+      { id: 'google', label: 'Google', kind: 'browser' },
+    ] });
+    const off = await call('PUT', JSON.stringify({ harnesses: [{ id: 'dsh', available: false, accounts }] }));
+    expect(off.body.harnesses[0]).not.toHaveProperty('accounts');
   });
 
   it.each([
@@ -125,6 +126,10 @@ describe('handleGhostHarnessesRequest', () => {
     ['modes that are not a list', JSON.stringify({ harnesses: [{ ...available, modes: 'plan' }] })],
     ['a default mode without modes', JSON.stringify({ harnesses: [{ ...available, defaultMode: 'plan' }] })],
     ['a default without efforts', JSON.stringify({ harnesses: [{ ...available, models: [{ id: 'a', name: 'A', defaultEffort: 'high' }] }] })],
+    ['accounts without methods', JSON.stringify({ harnesses: [{ ...available, accounts: {} }] })],
+    ['an account method without a label', JSON.stringify({ harnesses: [{ ...available, accounts: { methods: [{ id: 'k', kind: 'secret' }] } }] })],
+    ['duplicate account methods', JSON.stringify({ harnesses: [{ ...available, accounts: { methods: [
+      { id: 'k', label: 'K', kind: 'secret' }, { id: 'k', label: 'K2', kind: 'browser' }] } }] })],
   ])('rejects %s with 400 and keeps the previous list', async (_label, body) => {
     const { call, store, onChanged } = setup(declared, { harnesses: [available] });
     expect((await call('PUT', body)).status).toBe(400);

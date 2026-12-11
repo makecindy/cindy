@@ -1,31 +1,27 @@
-/**
- * 设置 → 模型供应商里由插件提供的供应商(插件引擎，docs/plans/acp-plugin-bridge.md)。
- *
- * 这台电脑上已启用并批准的插件声明的每个引擎占一行，接在本机供应商后面，名字后带「插件」标识；
- * 插件停用或卸载后，那一行随引擎列表一起消失。行与详情读同一份引擎列表(usePluginEngines：主进程
- * 每次变化推完整列表)，这里不另外读取，也不改动普通供应商的任何存储。
- *
- * 与普通供应商一致的部分：重命名(只在这台电脑上的显示名)、在模型选择器中隐藏、停用、逐模型开关、
- * 「允许被远程调用」与分享入口、账号用量。不同的部分照实呈现：登录和连接由插件自己管理(详情给
- * 「打开插件」，没有删除，卸载在插件页)；模型由引擎自己上报，打开详情时请插件重新上报一次(主进程
- * 按插件冷却)；不参与拖动排序、供应商组和引擎切换。
- */
-import { Eye, EyeOff, MoreHorizontal, Pencil, Power, RotateCcw } from 'lucide-react';
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { Eye, EyeOff, MoreHorizontal, Pencil, Power, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import {
+  isAntigravityPluginId,
+  pluginEngineHarnessIconDataUrl,
+  pluginEngineHarnessName,
+} from '@cindy/maker-shared/branding';
 
+import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
+import { useUninstallPlugin } from '@/features/plugin/lib/useUninstallPlugin';
+import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
 import { pluginEngineUsageAccount } from '@/components/status/pluginEngineUsageAccount';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { usePluginEngineRemoteUseSwitch } from '@/features/plugin/PluginEngineRemoteUse';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
@@ -40,7 +36,12 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { providersSettings } from './ProvidersSection.settings-search';
+import { PluginModelAdvancedDialog } from './PluginModelAdvancedDialog';
+import { ProviderAccountHeader } from './ProviderAccountHeader';
+import { useProviderTaskHeader, type ProviderTaskUsage } from './ProviderTasksInUse';
 import { SettingsTextInput } from './SettingsTextInput';
+import { SubscriptionAccountsSection } from './SubscriptionAccountsSection';
+import { useProvidersPageApi, type ProvidersPageApi } from './providersPageApi';
 
 const AVATAR_STYLE = {
   backgroundColor: 'var(--settings-integration-avatar-bg)',
@@ -49,14 +50,12 @@ const AVATAR_STYLE = {
 } as const;
 const DIVIDER_STYLE = { borderColor: 'var(--settings-theme-card-border)' } as const;
 
-/** 左栏分组：还在模型选择器里的、只隐藏的、已停用的(停用优先于隐藏，与普通供应商同一口径)。 */
 export function pluginEngineRailGroup(engine: Pick<PluginEngineView, 'hidden' | 'suspended'>): 'active' | 'hidden' | 'suspended' {
   return engine.suspended ? 'suspended' : engine.hidden ? 'hidden' : 'active';
 }
 
-/** 写一项设置；失败时提示并返回 false。新的列表由主进程推回来，这里不改本地状态。 */
-function writePluginEnginePrefs(input: PluginEnginePrefsInput, errorText: string): Promise<boolean> {
-  const write = window.electronAPI?.maker?.setPluginEnginePrefs;
+function writePluginEnginePrefs(pageApi: ProvidersPageApi, input: PluginEnginePrefsInput, errorText: string): Promise<boolean> {
+  const write = pageApi.maker?.setPluginEnginePrefs;
   if (!write) {
     toast.error(errorText);
     return Promise.resolve(false);
@@ -88,8 +87,8 @@ function EngineNameInput({ initialName, onChange }: { initialName: string; onCha
   );
 }
 
-/** 重命名：只改这台电脑上的显示名；改回插件声明的名字就不再记。 */
 function usePluginEngineRename(): (engine: PluginEngineView) => Promise<void> {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   return async (engine) => {
@@ -104,6 +103,7 @@ function usePluginEngineRename(): (engine: PluginEngineView) => Promise<void> {
     const next = name.trim();
     if (!confirmed || !isDataOwnerGenerationCurrent(ownerGeneration) || !next || next === engine.name) return;
     await writePluginEnginePrefs(
+      pageApi,
       {
         key: engine.key,
         name: next === (engine.declaredName ?? engine.name) ? null : next,
@@ -114,8 +114,7 @@ function usePluginEngineRename(): (engine: PluginEngineView) => Promise<void> {
   };
 }
 
-/** 「插件」标识：告诉用户这一项来自插件，而不是自己添加的连接。 */
-function PluginTag({ size }: { size: 'row' | 'detail' }) {
+export function PluginTag({ size }: { size: 'row' | 'detail' }) {
   const { t } = useTranslation();
   return (
     <span
@@ -132,10 +131,9 @@ function PluginTag({ size }: { size: 'row' | 'detail' }) {
 }
 
 function engineReady(engine: PluginEngineView): boolean {
-  return engine.availability.state !== 'unavailable';
+  return engine.availability.state === 'available';
 }
 
-/** 左栏里由插件提供的供应商：与本机供应商同一行式，接在它们下面，不参与拖动排序。 */
 export function PluginEngineProviderRows({
   engines,
   selectedKey,
@@ -194,7 +192,6 @@ export function PluginEngineProviderRows({
   );
 }
 
-/** 一条带上边线的说明，右侧可带动作；与普通供应商的已停用 / 已隐藏说明条同一行式。 */
 function NoticeRow({ testId, text, children }: { testId: string; text: string; children?: ReactNode }) {
   return (
     <div
@@ -208,10 +205,6 @@ function NoticeRow({ testId, text, children }: { testId: string; text: string; c
   );
 }
 
-/**
- * 「允许被远程调用」与分享入口：与插件详情页的卡片是同一个开关(usePluginEngineRemoteUseSwitch)，
- * 在哪一边改，另一边都跟着变。本机没有允许远程控制、或插件不支持时开关仍显示但不可用，并说明原因。
- */
 function RemoteAccessRow({
   engine,
   remoteControlEnabled,
@@ -275,11 +268,7 @@ function RemoteAccessRow({
   );
 }
 
-/**
- * 引擎账号的用量：打开详情和窗口重新获得焦点时读一次(与任务里的用量标签共用一分钟内的读取)，
- * 读不到或插件没有数据时整块不出现。
- */
-function EngineUsage({ engine }: { engine: PluginEngineView }) {
+export function PluginEngineUsage({ deviceId, engineKey }: { deviceId: string | null; engineKey: string }) {
   const { t, i18n } = useTranslation();
   const [reading, setReading] = useState<{ usage: GhostHarnessUsage; now: number } | null>(null);
   useEffect(() => {
@@ -287,7 +276,7 @@ function EngineUsage({ engine }: { engine: PluginEngineView }) {
     let active = true;
     const read = () => {
       if (document.hidden) return;
-      void readPluginEngineUsage(owner, null, engine.key).result.then((usage) => {
+      void readPluginEngineUsage(owner, deviceId, engineKey).result.then((usage) => {
         if (!active || !isDataOwnerGenerationCurrent(owner)) return;
         setReading(usage ? { usage, now: Date.now() } : null);
       });
@@ -298,7 +287,7 @@ function EngineUsage({ engine }: { engine: PluginEngineView }) {
       active = false;
       window.removeEventListener('focus', read);
     };
-  }, [engine.key]);
+  }, [deviceId, engineKey]);
   if (!reading) return null;
   return (
     <div data-testid="provider-usage-module" className="shrink-0 border-t px-1 py-2" style={DIVIDER_STYLE}>
@@ -314,21 +303,28 @@ function EngineUsage({ engine }: { engine: PluginEngineView }) {
 }
 
 function ModelRow({
-  engine,
   model,
   enabled,
+  busy,
+  advanced,
+  triggerId,
+  onOpenAdvanced,
+  onToggle,
 }: {
-  engine: PluginEngineView;
   model: PluginEngineModel;
   enabled: boolean;
+  busy: boolean;
+  advanced: boolean;
+  triggerId: string;
+  onOpenAdvanced: () => void;
+  onToggle: (enabled: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
   const name = model.displayName || model.id;
   return (
     <li
       data-plugin-engine-model={model.id}
-      className="flex items-center gap-3 rounded-lg px-3 py-2 text-13"
+      className="group flex items-center gap-3 rounded-lg px-3 py-2 text-13 hover:bg-[var(--surface-hover)]"
       style={{ color: enabled ? 'var(--text-primary)' : 'var(--text-tertiary)' }}
     >
       <span className="min-w-0 flex-1">
@@ -339,28 +335,72 @@ function ModelRow({
           </span>
         )}
       </span>
+      <Tip text={t('settings.providers.models.advanced.open')}>
+        <button type="button" id={triggerId}
+          data-settings-search-action="Open advanced settings for this plugin model"
+          aria-label={t('settings.providers.models.advanced.openAria', { name })}
+          className={cn('flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)]',
+            'opacity-0 transition-opacity hover:bg-[var(--surface-hover)] focus-visible:opacity-100 group-hover:opacity-100',
+            advanced && 'opacity-100')}
+          onClick={onOpenAdvanced}
+        >
+          <SlidersHorizontal size={14} aria-hidden />
+        </button>
+      </Tip>
       <Switch
         data-setting-id={providersSettings.pluginProviders.id}
         checked={enabled}
         disabled={busy}
         aria-label={t('settings.providers.plugin.modelSwitchAria', { model: name })}
-        onCheckedChange={(next) => {
-          setBusy(true);
-          void writePluginEnginePrefs(
-            { key: engine.key, models: { ids: [model.id], disabled: !next } },
-            t('settings.providers.models.accessWriteFailed'),
-          ).finally(() => setBusy(false));
-        }}
+        onCheckedChange={onToggle}
       />
     </li>
   );
 }
 
-/** 引擎列出的模型，逐个可关；关掉的收在下面的「已停用」里。引擎还没列出模型时用一句话说明。 */
 function EngineModels({ engine }: { engine: PluginEngineView }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const off = engine.disabledModels ?? [];
   const total = engine.models.length + off.length;
+  const triggerPrefix = useId();
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const [opened, setOpened] = useState<{ owner: typeof owner; key: string; modelId: string }>();
+  const [pending, setPending] = useState<{ owner: typeof owner; ids: string[] }>();
+  const pendingIds = pending?.owner === owner ? pending.ids : [];
+  const activeId = opened?.owner === owner && opened.key === engine.key ? opened.modelId : undefined;
+  const enabledModel = engine.models.find(model => model.id === activeId);
+  const currentModel = enabledModel ?? off.find(model => model.id === activeId);
+  const ownerStamp = { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+  const triggerIdFor = (modelId: string) => [triggerPrefix, engine.key, modelId].join('-');
+
+  function setModelEnabled(id: string, next: boolean) {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    setPending(prior => ({ owner, ids: [...(prior?.owner === owner ? prior.ids : []), id] }));
+    void writePluginEnginePrefs(
+      pageApi,
+      { key: engine.key, models: { ids: [id], disabled: !next }, ownerStamp },
+      t('settings.providers.models.accessWriteFailed'),
+    ).finally(() => {
+      setPending(prior => prior?.owner === owner ? { owner, ids: prior.ids.filter(modelId => modelId !== id) } : prior);
+    });
+  }
+
+  function renderRow(model: PluginEngineModel, enabled: boolean) {
+    return (
+      <ModelRow
+        key={JSON.stringify([engine.key, model.id])}
+        model={model}
+        enabled={enabled}
+        busy={pendingIds.includes(model.id)}
+        advanced={activeId === model.id}
+        triggerId={triggerIdFor(model.id)}
+        onOpenAdvanced={() => setOpened({ owner, key: engine.key, modelId: model.id })}
+        onToggle={next => setModelEnabled(model.id, next)}
+      />
+    );
+  }
+
   return (
     <div className="flex flex-col border-t" style={DIVIDER_STYLE}>
       <div className="flex shrink-0 items-baseline gap-2 px-5 pb-2 pt-3">
@@ -380,9 +420,7 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
       ) : (
         <>
           <ul data-testid="plugin-engine-models" className="px-2 pb-3">
-            {engine.models.map((model) => (
-              <ModelRow key={model.id} engine={engine} model={model} enabled />
-            ))}
+            {engine.models.map(model => renderRow(model, true))}
           </ul>
           {off.length > 0 && (
             <div role="group" aria-label={t('settings.providers.models.disabledGroup')}>
@@ -390,39 +428,91 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
                 {t('settings.providers.models.disabledGroup')}
               </span>
               <ul data-testid="plugin-engine-models-off" className="px-2 pb-3">
-                {off.map((model) => (
-                  <ModelRow key={model.id} engine={engine} model={model} enabled={false} />
-                ))}
+                {off.map(model => renderRow(model, false))}
               </ul>
             </div>
           )}
         </>
       )}
+      {currentModel && (
+        <PluginModelAdvancedDialog
+          key={currentModel.id}
+          model={currentModel}
+          reported={engine.reportedModelDetails?.find(details => details.modelId === currentModel.id)}
+          antigravity={isAntigravityPluginId(engine.ghostId)}
+          providerName={engine.name}
+          customized={Object.hasOwn(engine.modelEfforts ?? {}, currentModel.id)}
+          enabled={Boolean(enabledModel)}
+          visibilityBusy={pendingIds.includes(currentModel.id)}
+          onToggle={next => setModelEnabled(currentModel.id, next)}
+          onSave={effort => {
+            if (!isDataOwnerGenerationCurrent(owner)) return Promise.resolve(false);
+            return writePluginEnginePrefs(pageApi, {
+              key: engine.key,
+              modelEffort: { id: currentModel.id, effort },
+              ownerStamp,
+            }, t('settings.providers.models.accessWriteFailed'));
+          }}
+          onClose={() => setOpened(undefined)}
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            if (isDataOwnerGenerationCurrent(owner)) document.getElementById(triggerIdFor(currentModel.id))?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }
 
-/** 右栏：一个由插件提供的供应商。 */
+export function PluginHarnessTag({ engine }: {
+  engine: { ghostId?: string | null; providerId: string; name: string; iconDataUrl?: string };
+}) {
+  const harnessName = pluginEngineHarnessName(engine);
+  if (harnessName === engine.name) return null;
+  const harnessIconDataUrl = pluginEngineHarnessIconDataUrl(engine);
+  return (
+    <span
+      data-testid="plugin-engine-harness-tag"
+      className="inline-flex h-[18px] shrink-0 select-none items-center gap-1 rounded-full border px-2 text-11 font-medium"
+      style={{ borderColor: 'var(--settings-integration-avatar-border)', color: 'var(--text-secondary)' }}
+    >
+      <PluginEngineIcon size={11} iconDataUrl={harnessIconDataUrl} className="text-current" />
+      {harnessName}
+    </span>
+  );
+}
+
 export function PluginEngineProviderDetail({
   engine,
+  taskUsage,
   remoteControlEnabled,
   pendingShareRequests,
   onManageShare,
 }: {
+  taskUsage?: ProviderTaskUsage;
   engine: PluginEngineView;
-  /** null = 还没读到：先不显示「允许被远程调用」一行，免得闪一下「未允许远程控制」。 */
   remoteControlEnabled: boolean | null;
   pendingShareRequests: number;
   onManageShare: () => void;
 }) {
+  const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const rename = usePluginEngineRename();
   const visibilityError = t('settings.providers.models.visibilityWriteFailed');
   const accessError = t('settings.providers.models.accessWriteFailed');
+  const uninstallPlugin = useUninstallPlugin();
+  const uninstallProviderPlugin = () => {
+    const ghost = findInstalledGhostByInstanceId(readInstalledGhostsSnapshot(), engine.ghostId);
+    if (!ghost) {
+      toast.error(t('settings.ghosts.market.errors.stateChanged'));
+      return;
+    }
+    const marketId = ghost.publishingSource?.kind === 'public-market' ? ghost.publishingSource.pluginId : undefined;
+    void uninstallPlugin(ghost, ghost.manifest.name, marketId);
+  };
   const openPlugin = () => navigate(`/settings?tab=ghosts&ghost=${encodeURIComponent(engine.ghostId)}`);
-  const unavailable = !engine.suspended && !engineReady(engine);
-  // 与模型选择器同一时机：打开时请插件重新上报模型(主进程按插件冷却)，新列表随推送到达。
+  const unavailable = !engine.suspended && engine.availability.state === 'unavailable';
   useEffect(() => {
     requestPluginEnginesRefresh(engine.ghostId);
   }, [engine.ghostId]);
@@ -432,34 +522,13 @@ export function PluginEngineProviderDetail({
       ? 'newChat.pluginEngines.unavailable'
       : engine.hidden
         ? 'settings.providers.pill.hidden'
-        : 'settings.providers.remote.statusReady';
+        : engineReady(engine) ? 'settings.providers.remote.statusReady' : 'settings.providers.wizard.engineState.unknown';
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: engine.name });
   return (
-    <div data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-3 gap-y-2">
-          <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>
-              <PluginEngineIcon size={18} iconDataUrl={engine.iconDataUrl} className="" />
-            </div>
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="min-w-0 truncate text-14 font-medium leading-tight"
-                  style={{ color: engine.suspended ? 'var(--text-tertiary)' : 'var(--settings-section-title)' }}
-                >
-                  {engine.name}
-                </span>
-                <PluginTag size="detail" />
-              </div>
-              <span className="truncate text-13 leading-tight" style={{ color: 'var(--settings-integration-subtitle)' }}>
-                {engine.declaredName
-                  ? t('settings.providers.plugin.declaredName', { name: engine.declaredName })
-                  : engine.description || t('settings.providers.plugin.source')}
-              </span>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2.5">
-            <span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+    <div ref={taskHeader.rootRef} data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
+      <ProviderAccountHeader icon={<PluginEngineIcon size={18} iconDataUrl={engine.iconDataUrl} className=""/>} title={engine.name} titleMuted={engine.suspended} subtitle={engine.declaredName ? t('settings.providers.plugin.declaredName', { name: engine.declaredName }) : engine.description || t('settings.providers.plugin.source')} badges={<><PluginTag size="detail"/><PluginHarnessTag engine={engine}/></>}
+        usageStatus={taskHeader.usageStatus}
+        actions={<><span role="status" className="inline-flex shrink-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
               <span
                 aria-hidden="true"
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -474,22 +543,23 @@ export function PluginEngineProviderDetail({
               onClick={openPlugin}
             >
               {t('settings.providers.plugin.openPlugin')}
-            </Button>
-            <DropdownMenu>
+            </Button></>}
+        overflowMenu={(collapsed) => <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Tip text={t('settings.providers.detail.moreActionsAria')}>
-                  <button
+                  <button data-provider-tasks-overflow-trigger
                     type="button"
                     data-settings-search-action="Open the action menu of a provider that a plugin offers"
                     aria-label={t('settings.providers.detail.moreActionsAria')}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
+                    className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                     style={{ color: 'var(--text-tertiary)' }}
                   >
-                    <MoreHorizontal size={18} />
+                    <MoreHorizontal size={18} />{taskHeader.runningDot(collapsed)}
                   </button>
                 </Tip>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent align="end" onCloseAutoFocus={taskHeader.onCloseAutoFocus}>
+              {taskHeader.menuItem(collapsed)}
                 <DropdownMenuItem onClick={() => void rename(engine)}>
                   <Pencil size={18} className="mr-2.5" />
                   {t('settings.providers.pill.rename')}
@@ -497,30 +567,33 @@ export function PluginEngineProviderDetail({
                 {engine.declaredName ? (
                   <DropdownMenuItem
                     onClick={() => void writePluginEnginePrefs(
-                      { key: engine.key, name: null }, t('settings.providers.custom.toast.saveFailed'))}
+                      pageApi, { key: engine.key, name: null }, t('settings.providers.custom.toast.saveFailed'))}
                   >
                     <RotateCcw size={18} className="mr-2.5" />
                     {t('settings.providers.plugin.resetName')}
                   </DropdownMenuItem>
                 ) : null}
-                {/* 与普通供应商同一组词：隐藏只收起模型选择器里的那一项，停用是不再让新任务用它。 */}
                 <DropdownMenuItem
-                  onClick={() => void writePluginEnginePrefs({ key: engine.key, hidden: !engine.hidden }, visibilityError)}
+                  onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: !engine.hidden }, visibilityError)}
                 >
                   {engine.hidden ? <Eye size={18} className="mr-2.5" /> : <EyeOff size={18} className="mr-2.5" />}
                   {t(engine.hidden ? 'settings.providers.menu.showProvider' : 'settings.providers.menu.hideProvider')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  onClick={() => void writePluginEnginePrefs({ key: engine.key, suspended: !engine.suspended }, accessError)}
+                  onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, suspended: !engine.suspended }, accessError)}
                 >
                   <Power size={18} className="mr-2.5" />
                   {t(engine.suspended ? 'settings.providers.menu.enableProvider' : 'settings.providers.menu.disableProvider')}
                 </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="danger" onSelect={uninstallProviderPlugin}>
+                  <Trash2 size={18} className="mr-2.5" />
+                  {t('settings.ghosts.detail.dangerTitle')}
+                </DropdownMenuItem>
               </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-      </div>
+            </DropdownMenu>}
+      />
+      {taskHeader.dialog}
 
       <div
         data-testid="provider-detail-scroll"
@@ -529,7 +602,7 @@ export function PluginEngineProviderDetail({
         {!engine.suspended && (
           <div className="border-t px-5 py-3" style={DIVIDER_STYLE}>
             <p className="text-13 leading-[1.5]" style={{ color: 'var(--settings-section-desc)' }}>
-              {t('settings.providers.plugin.note')}
+              {t(engine.accounts?.methods.length ? 'settings.providers.plugin.noteAccounts' : 'settings.providers.plugin.note')}
             </p>
           </div>
         )}
@@ -540,7 +613,7 @@ export function PluginEngineProviderDetail({
                 data-settings-search-action="Hide a provider that a plugin offers instead of turning it off"
                 variant="secondary"
                 size="md"
-                onClick={() => void writePluginEnginePrefs({ key: engine.key, hidden: true, suspended: false }, accessError)}
+                onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: true, suspended: false }, accessError)}
               >
                 {t('settings.providers.button.hideInstead')}
               </Button>
@@ -549,7 +622,7 @@ export function PluginEngineProviderDetail({
               data-settings-search-action="Turn a provider that a plugin offers on again"
               variant="secondary"
               size="md"
-              onClick={() => void writePluginEnginePrefs({ key: engine.key, suspended: false }, accessError)}
+              onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, suspended: false }, accessError)}
             >
               {t('settings.providers.button.enableProvider')}
             </Button>
@@ -561,7 +634,7 @@ export function PluginEngineProviderDetail({
               data-settings-search-action="Show a provider that a plugin offers in the model picker again"
               variant="secondary"
               size="md"
-              onClick={() => void writePluginEnginePrefs({ key: engine.key, hidden: false }, visibilityError)}
+              onClick={() => void writePluginEnginePrefs(pageApi, { key: engine.key, hidden: false }, visibilityError)}
             >
               {t('settings.providers.button.showProvider')}
             </Button>
@@ -584,7 +657,12 @@ export function PluginEngineProviderDetail({
             onManageShare={onManageShare}
           />
         )}
-        {!engine.suspended && engine.reportsUsage && <EngineUsage key={`usage:${engine.key}`} engine={engine} />}
+        {!engine.suspended && engine.accounts && (
+          <SubscriptionAccountsSection key={`accounts:${engine.providerId}`} providerId={engine.providerId} providerName={engine.name} />
+        )}
+        {!engine.suspended && !engine.accounts && engine.reportsUsage && (
+          <PluginEngineUsage key={`usage:${engine.key}`} deviceId={null} engineKey={engine.key} />
+        )}
         {!engine.suspended && <EngineModels engine={engine} />}
       </div>
     </div>

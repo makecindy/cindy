@@ -1,17 +1,3 @@
-/**
- * xdt-helper/get_chat_history.ts —— history 类工具 3/3。
- *
- * 按 session_ids / workdir / 时间段 / agent_kind / roles 任意组合过滤拉 messages,
- * 原样返回(包含 raw role + JSON.parse 后的 content + agentMeta)。
- *
- * 设计:
- *  - 必须至少提供一种主要 filter(session_ids / workdir / from / to), 否则一次性
- *    扫全表风险大, 返 INVALID_FILTER 引导调用方先用 list_sessions 缩范围
- *  - JOIN sessions 拿 workingDir / agentKind / title 元数据带在 message 行里,
- *    方便调用方区分跨 session 结果
- *  - 默认排除 rewindAt IS NOT NULL 的软删消息, includeRewound=true 时全量返
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { redactSensitiveTextDeep } from '@cindy/maker-shared/error-redaction';
 import { z } from 'zod';
@@ -36,20 +22,8 @@ const ROLE_VALUES = [
   'error',
 ] as const satisfies readonly HistoryRole[];
 
-/**
- * 默认只返"问答"类 role: 用户消息 / 助手回复 / 主动询问用户 / plan 评审。
- * tool_use / tool_result / thinking 是开发者 debug 用的技术性 role, 体积大且
- * 对"回顾历史对话"语义无价值, 默认排除避免撑爆调用方上下文。需要时调用方
- * 显式在 roles 里列出来即可。
- */
 const DEFAULT_QA_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const satisfies readonly HistoryRole[];
 
-/**
- * workdir 模式下若调用方既不传 from 也不传 include_full_history=true,
- * 自动套一个 180 天窗口, 防止 LLM 一时手抖触发"workdir 全量扫描"(随
- * 用户数据增长该路径成本会线性放大)。180 天覆盖绝大多数"近期回顾"
- * 场景, 真要全量明示 include_full_history=true 即可。
- */
 const DEFAULT_WORKDIR_WINDOW_DAYS = 180;
 const DEFAULT_WORKDIR_WINDOW_MS = DEFAULT_WORKDIR_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
@@ -92,8 +66,10 @@ const DESCRIPTION = [
   '  - sessions: { [sessionId]: { workingDir, agentKind, title } } —— 涉及到的 session 元数据,',
   '    按 id 索引一次, 避免在每条 message 上重复(同 session 拉 N 条消息 → 元数据只出现一次)。',
   '  - messages: 数组, 每行字段 id / sessionId / role / content(已 JSON 解析) / createdAt(ISO);',
-  '    可选字段(仅在非 null 时出现): toolUseId / agentMeta(已 JSON 解析) / rewindAt(ISO)。',
+  '    可选字段: clientId（源记录提供时返回）/ toolUseId / agentMeta(已 JSON 解析) / rewindAt(ISO)。',
   '  要拿某条 message 的 workdir / agentKind / title, 用 sessions[message.sessionId] 查。',
+  '【用户消息链接】取目标用户消息的 clientId，在原 sessionUrl 上设置 message 查询参数并保留 device 等现有参数，例如 cindy://session/s1?device=d1&message=c1。',
+  '  示例：const url = new URL(sessionUrl); url.searchParams.set("message", clientId); 使用 url.href。clientId 缺失时引用原任务链接。消息行 id 和 agentMeta.uuid 不能用作消息锚点。',
   '',
   '【分页】游标分页, 默认 200/次, 最大 1000。串联 nextCursor 多次调用拿全量, 信息不丢。',
   '源设备可按完整记录的 64 KiB 软预算提前分页；单条超大记录仍完整返回。limit 是条数上限，继续读 nextCursor，不要按返回条数判断结束。',
@@ -114,7 +90,6 @@ export function registerGetChatHistoryTool(
     category: 'history',
     description: DESCRIPTION,
     inputShape: {
-      // device-link hosts may use one `deviceId::sessionId`; the host enforces the trusted route.
       session_ids: stringArrayParam(z.array(z.string().min(1)).max(50))
         .optional()
         .describe('一批 sessionId(最多 50 个)。与 workdir / 时间段可叠加(AND)。'),
@@ -131,7 +106,7 @@ export function registerGetChatHistoryTool(
         .optional()
         .describe('ISO 8601 (不含): 过滤 messages.createdAt < to。'),
       agent_kind: z
-        .enum(['cc', 'codex', 'pi'])
+        .enum(['cc', 'codex', 'pi', 'acp'])
         .optional()
         .describe('按 session.agentKind 过滤; 不传 = 全部返。'),
       roles: stringArrayParam(z.array(z.enum(ROLE_VALUES)))
@@ -193,7 +168,6 @@ export function registerGetChatHistoryTool(
           { denied_session_ids: scope.deniedSessionIds },
         );
       }
-      // 至少一个主过滤
       const hasMainFilter =
         (session_ids !== undefined && session_ids.length > 0) ||
         (workdir !== undefined && workdir.length > 0) ||
@@ -217,15 +191,8 @@ export function registerGetChatHistoryTool(
       }
       const cursorObj = decodeCursor(cursor);
 
-      // roles 缺省时套用 DEFAULT_QA_ROLES, 把工具调用/思考链等技术性 role 过滤掉,
-      // 避免一次 get_chat_history 把调用方上下文撑爆。调用方需要技术 role 时显式
-      // 在 roles 数组里列出来即可绕过该默认。
       const effectiveRoles: HistoryRole[] = roles ?? [...DEFAULT_QA_ROLES];
 
-      // workdir 模式默认窗口: 仅当 workdir 是唯一主过滤(无 session_ids 且无 from)
-      // 且未显式 include_full_history 时, 套 180 天上界, 防止 LLM 触发 workdir
-      // 全量扫描这种随数据线性退化的路径。to 不动 — 即使调用方只传了 to
-      // 也不影响"近 180 天"语义。
       const workdirOnly =
         workdir !== undefined && workdir.length > 0 &&
         (session_ids === undefined || session_ids.length === 0);
@@ -258,11 +225,6 @@ export function registerGetChatHistoryTool(
         return errorPayload(result.errorCode, result.message);
       }
       const { page } = result;
-      // Token 优化: session 元数据 (workingDir / agentKind / title) 对同一 sessionId
-      // 是恒定的, 按消息逐条复制会在跨 session 拉量大时浪费可观 token。
-      // 改成顶层 sessions map (sessionId -> meta), message 行只留 sessionId 引用。
-      // 同时对 toolUseId / agentMeta / rewindAt 这三个"默认场景几乎永远 null"
-      // 的字段做 omit-when-null, 进一步压响应体。
       const sessionsMap: Record<string, { workingDir: string | null; agentKind: string; title: string; sessionUrl?: string }> = {};
       const messagesOut = page.items.map((m) => {
         if (!sessionsMap[m.sessionId]) {
@@ -273,10 +235,6 @@ export function registerGetChatHistoryTool(
             ...(deps.history.sessionUrl ? { sessionUrl: deps.history.sessionUrl(m.sessionId) } : {}),
           };
         }
-        // error 行的 content：写入侧只对 message / sdkError 过过 redactSensitiveText，
-        // reason 等其余字段是入库原样内容。出口必须自己兜住，否则未知结构的原始字段会
-        // 直接出网 —— 与 desktop 侧历史出口同一口径。
-        // 其余 role 逐字节透传，保持既有行为不变。
         const out: Record<string, unknown> = {
           id: m.id,
           sessionId: m.sessionId,
@@ -307,8 +265,6 @@ export function registerGetChatHistoryTool(
           roles_defaulted: roles === undefined,
           include_rewound,
           include_full_history,
-          // 自动套窗时把生效的 from 回吐给调用方, 方便理解返回范围;
-          // 0 = 未生效。
           auto_window_days: autoWindowApplied ? DEFAULT_WORKDIR_WINDOW_DAYS : 0,
           effective_from: effectiveFromMs !== null
             ? new Date(effectiveFromMs).toISOString()

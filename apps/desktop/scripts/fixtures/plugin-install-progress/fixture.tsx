@@ -16,7 +16,6 @@ const noop = () => {};
 const MB = 1024 * 1024;
 const SIZE = 4.8 * MB;
 
-/** Main's pushes, delivered through the page's own subscription. */
 let push: (event: PluginMarketInstallProgress) => void = noop;
 
 function download(phase: DownloadProgress['phase'], fraction: number, extra: Partial<DownloadProgress> = {}): DownloadProgress {
@@ -29,12 +28,10 @@ function download(phase: DownloadProgress['phase'], fraction: number, extra: Par
 
 type Step = { download: DownloadProgress; consent?: true } | 'failed';
 
-/** Puts one plugin into a state exactly as the page and Main would: begin, then pushes. */
 function seed(pluginId: string, intent: PluginInstallIntent, step: Step) {
   beginPluginInstallProgress(pluginId, intent);
   if (step === 'failed') {
     push({ pluginId, download: download('downloading', 0.61) });
-    // The runner records the translated reason its failure toast showed.
     failPluginInstallProgress(pluginId, 'Download timed out');
     return;
   }
@@ -67,7 +64,9 @@ const marketStates: Array<{ id: string; name: string; step: Step; compact?: true
 
 function Cards() {
   useState(() => {
-    for (const state of installedStates) seed(`installed-${state.id}`, 'update', state.step);
+    for (const state of installedStates) {
+      if (state.id !== 'consent') seed(`installed-${state.id}`, 'update', state.step);
+    }
     for (const state of marketStates) seed(`market-${state.id}`, 'install', state.step);
     return null;
   });
@@ -77,8 +76,11 @@ function Cards() {
         {installedStates.map(state => (
           <GhostPluginCard key={state.id}
             item={{ id: `installed-${state.id}`, name: state.name, description: market.description, enabled: true, canUse: true, tabPanel: true }}
-            marketItem={{ ...market, pluginId: `installed-${state.id}`, name: state.name }}
-            updateVersion="1.4.0" onUpdate={noop} onPrimary={noop} onManage={noop} />
+            marketItem={{ ...market, pluginId: `installed-${state.id}`, name: state.name,
+              updateRequiresConsent: state.id === 'consent' ? true : undefined }}
+            updateVersion="1.4.0"
+            onUpdate={state.id === 'consent' ? () => seed(`installed-${state.id}`, 'update', state.step) : noop}
+            onPrimary={noop} onManage={noop} />
         ))}
         {marketStates.map(state => (
           <MarketPluginCard key={state.id} compact={state.compact}

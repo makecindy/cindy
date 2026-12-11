@@ -1,12 +1,9 @@
-/**
- * 供应商分享受邀者任务独占的 Codex proxy：推理请求的模型必须由分享的供应商提供，请求必须属于
- * 登记过的受邀者会话；认不出会话时只有分享的是网关 / ChatGPT 订阅且鉴权形态一致才按默认路由直达，
- * 不做按模型的隐式推断。自定义供应商路径(冻结路由只有分享的那一个)与控制面请求照常。
- */
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket, WebSocketServer } from 'ws';
 
-// Proxy routing does not perform standby-share cloud mutations. Keep this
-// external writer outside the test process rather than booting the whole app.
 vi.mock('../../device-link/providerShareAvailabilityTransport.js', () => ({
   disableShareAvailability: () => { throw new Error('Unexpected standby-share mutation in proxy test'); },
 }));
@@ -33,16 +30,19 @@ vi.mock('../logger-adapter', () => ({
 }));
 
 import { buildUserProvider } from '@cindy/model-providers';
-import type { RoutingDecision } from '@cindy/anthropic-compat-proxy';
+import { standardSpeedRequest } from '@cindy/maker-core';
+import type { ProxyOptions, RoutingDecision } from '@cindy/anthropic-compat-proxy';
 
 import { getActiveCatalog, getActiveCatalogWithCodexModels, setCustomProviders, setDiscoveredCodexModels } from '../active-catalog';
+import { createCodexProxyHost, type CodexProxyHostPorts } from '../codex-proxy-host';
 import { createCodexGuestRoutingGuard, createModelRoutingTransform, registerComposed, registerReviewerRouteContext, unregister } from '../codex-proxy-host.desktop';
-import { CODEX_CUSTOM_PROVIDER_ROUTE_ROOT, deriveCodexCustomProviderRoutes } from '../codex-custom-provider-route';
-import { captureGuestRequestUsage, registerGuestProviderRoute, resetGuestProviderRoutesForTest, setGuestProviderModelCatalogReader } from '../guest-provider-route-store';
-import { bindHostedSessionProvider, clearAllSessionProviders, setSessionProvider } from '../session-provider-store';
+import { CODEX_CUSTOM_PROVIDER_ROUTE_ROOT, deriveCodexCustomProviderRoutes, isCodexCustomProviderNamespacePath, parseCodexCustomProviderPath } from '../codex-custom-provider-route';
+import { captureGuestRequestUsage, guestProviderModelAllowed, registerGuestProviderRoute, resetGuestProviderRoutesForTest, setGuestProviderModelCatalogReader, type GuestRequestUsage } from '../guest-provider-route-store';
+import { bindHostedSessionProvider, clearAllSessionProviders, clearSessionProvider, setSessionProvider } from '../session-provider-store';
 import { setCustomProviderKeyReader } from '../provider-route';
 import { createUsagePricingObserver } from '../model-usage-pricing';
 import { decideProviderGroupFailure } from '../../provider-group/failurePolicy';
+import { bindPoolExecutionRoute, registerSessionSubscriptionAccount } from '../../subscription-accounts/session';
 
 function ctx(url: string, headers: Record<string, string> = {}, method = 'POST') {
   return { reqId: 1, method, url, headers } as never;
@@ -58,12 +58,27 @@ async function statusOf(input: RoutingDecision | null | undefined | Promise<Rout
 }
 
 describe('Codex proxy guard for shared-provider guests', () => {
-  // Unit: follow the real guest guard's HTTP refusal into the common group
-  // policy. Earlier tests asserted only 403, missing the automatic relocation.
+  it('keeps a pooled connection within its original live grant', async () => {
+    let current = true;
+    const guest = registerGuestProviderRoute('pooled-guest', 'openai', model => model === 'fixture-model');
+    const release = bindPoolExecutionRoute('pooled-guest', { providerId: 'openai', connectionId: 'official-key',
+      captureTurnRejection: () => undefined,
+      assertCurrent() { if (!current) throw new Error('retired credential'); } });
+    const guard = createCodexGuestRoutingGuard('official-key', 'env-key', 'pooled-guest');
+    try {
+      expect(await guestProviderModelAllowed('official-key', 'fixture-model', 'pooled-guest')).toBe(true);
+      expect(await guestProviderModelAllowed('official-key', 'foreign-model', 'pooled-guest')).toBe(false);
+      expect(await statusOf(guard({ model: 'fixture-model' }, ctx('/v1/responses')))).toBe(403);
+      current = false;
+      expect(await guestProviderModelAllowed('official-key', 'fixture-model', 'pooled-guest')).toBe(false);
+    } finally {
+      release();
+      guest.release();
+    }
+  });
+
   it('keeps a rejected request outside the shared provider out of group failover', async () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'guest-session');
-    // The registered guest session now belongs to another provider. This is
-    // explicit scope evidence, unlike a missing model in the shared catalog.
     setSessionProvider('guest-session', 'other-b');
     const decision = await guard({ model: 'other-model' }, ctx('/responses', { 'thread-id': 'guest-thread' }));
     let status = 0;
@@ -82,9 +97,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
       .toEqual({ action: 'stay', why: 'policy' });
   });
 
-  // A missing MIME header must not drop the only token source in receipt mode.
-  // The actual guest binding/receipt parser must also count a duplicate terminal
-  // frame only once, and reject a response belonging to a replaced binding.
   it('meters an untyped Codex SSE response once and isolates replaced guest bindings', () => {
     const record = vi.fn();
     const binding = registerGuestProviderRoute('guest-session', 'shared-a', undefined, undefined, undefined, record);
@@ -160,12 +172,67 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await guard({ model: 'shared-model' }, ctx('/responses', { 'thread-id': 'guest-thread' }))).toBeUndefined();
   });
 
-  // Unit regression: provider-group admission sees the account pool, but the
-  // outbound proxy previously checked only default-account discovery. Existing
-  // guard fixtures put every model in that default catalog and missed this 403.
-  // Minimum: a valid guest/session grant and one model found only in the pool.
-  // The existing proxy graph is imported once; this case adds no process, I/O,
-  // or real wait. Standalone timings are recorded in the PR validation.
+  it('dispatches only the exact leased share to ChatGPT and rejects a replaced lease', async () => {
+    const sharedProviderId = 'openai-sub-test';
+    const otherProviderId = 'openai-sub-other';
+    const model = 'gpt-6.2-astra';
+    const session = 'guest-session';
+    const registered = { 'thread-id': 'guest-thread' };
+    setGuestProviderModelCatalogReader(() => {
+      const catalog = getActiveCatalogWithCodexModels([{ id: model, name: model, contextWindow: 100_000,
+        efforts: [], defaultEffort: null }]);
+      const openai = catalog.providers.find(provider => provider.id === 'openai')!;
+      return { ...catalog, providers: [...catalog.providers, { ...openai, id: sharedProviderId }, { ...openai, id: otherProviderId }] };
+    });
+    let allowed = true;
+    const grant = registerGuestProviderRoute(session, sharedProviderId, () => allowed);
+    const lease = { id: 'lease', configDir: '/unused', assertCurrent: () => {},
+      readState: async () => ({ authenticated: true }), sharedProviderId };
+    const release = registerSessionSubscriptionAccount(session, lease);
+    const otherSession = 'other-guest-session';
+    const otherGrant = registerGuestProviderRoute(otherSession, otherProviderId);
+    registerComposed(otherSession, 'other-guest-thread', 'prompt');
+    const releaseOther = registerSessionSubscriptionAccount(otherSession, {
+      ...lease, id: 'other-lease', sharedProviderId: otherProviderId,
+    });
+    let releaseReplacement: (() => void) | undefined;
+    try {
+      const guard = createCodexGuestRoutingGuard(sharedProviderId, 'oauth-bearer', session);
+      const request = (headers: Record<string, string> = {}) => guard({ model }, ctx('/responses', headers));
+      const first = await request(registered);
+      for (const result of [first, await request()]) {
+        expect(result?.upstreamOverride).toBe('https://chatgpt.com/backend-api/codex');
+        expect(result?.headerOverride?.authorization).toBeUndefined();
+        expect(result?.dispatchGenerationValid?.()).toBe(true);
+      }
+      const otherThread = { 'thread-id': 'other-guest-thread' };
+      const otherGuard = createCodexGuestRoutingGuard(otherProviderId, 'oauth-bearer', otherSession);
+      const otherResult = await otherGuard({ model }, ctx('/responses', otherThread));
+      expect(otherResult?.upstreamOverride).toBe('https://chatgpt.com/backend-api/codex');
+      expect(await statusOf(request(otherThread))).toBe(403);
+      expect(await statusOf(otherGuard({ model }, ctx('/responses', registered)))).toBe(403);
+      expect(await statusOf(guard({ model: 'absent-from-catalog' }, ctx('/responses', registered)))).toBe(403);
+      allowed = false;
+      expect(await statusOf(request(registered))).toBe(403);
+      allowed = true;
+      releaseReplacement = registerSessionSubscriptionAccount(session, { ...lease, sharedProviderId: otherProviderId });
+      expect(first?.dispatchGenerationValid?.()).toBe(false);
+      expect(await statusOf(request())).toBe(403);
+      expect(await statusOf(request(registered))).toBe(403);
+      expect(otherResult?.dispatchGenerationValid?.()).toBe(true);
+      otherGrant.release();
+      expect(otherResult?.dispatchGenerationValid?.()).toBe(false);
+      expect(await statusOf(otherGuard({ model }, ctx('/responses', otherThread)))).toBe(403);
+    } finally {
+      otherGrant.release();
+      grant.release();
+      unregister(otherSession);
+      releaseOther();
+      releaseReplacement?.();
+      release();
+    }
+  });
+
   it('uses live pooled membership for guest inference without bypassing model grants', async () => {
     const model = { id: 'pool-only-model', name: 'Pool only model', contextWindow: 100_000,
       efforts: [], defaultEffort: null };
@@ -177,7 +244,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     const guard = createCodexGuestRoutingGuard('openai', 'oauth-bearer', 'guest-session');
     const request = () => guard({ model: model.id }, ctx('/responses', { 'thread-id': 'guest-thread' }));
 
-    // Reproduce the old reader: authorization succeeds, catalog membership fails.
     setGuestProviderModelCatalogReader(getActiveCatalog);
     expect(await statusOf(request())).toBe(403);
     expect(authorize).toHaveReturnedWith(true);
@@ -206,7 +272,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await statusOf(guard({ model: 'codex/gpt-5.5' }, ctx('/responses', { 'thread-id': 'guest-thread' })))).toBe(403);
   });
 
-  // A member allowlist must also guard the frozen custom path and take effect without restarting the task.
   it('rechecks model grants for custom routes and refuses requests without a task identity', async () => {
     let allowed = true;
     registerGuestProviderRoute('guest-session', 'shared-a', (model) => allowed && model === 'shared-model', () => true);
@@ -220,9 +285,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await statusOf(guard({ model: 'other-model' }, ctx(path, { 'thread-id': 'guest-thread' })))).toBe(403);
   });
 
-  // Unit regression for review 4327641928 / provider-sharing §12. Guest-only tests
-  // missed same-account hosted requests. Minimum: authorized parent A and child B
-  // at the same provider; the production proxy must deny B and observe live grants.
   it.each(['ordinary', 'custom'].flatMap(pathKind => ['shared-a', 'other-b'].map(childProvider => ({ pathKind, childProvider }))))('checks same-account child grants on $pathKind routes to $childProvider', async ({ pathKind, childProvider }) => {
     setCustomProviders(['shared-a', 'other-b'].map(id => buildUserProvider({ id, name: id, runtimes: {
       codex: { baseUrl: `https://${id}.example/v1`, wireProtocol: 'openai-responses', supportsImageGeneration: true,
@@ -252,9 +314,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
       .toMatchObject({ upstreamOverride: 'https://shared-a.example/v1' });
   });
 
-  // Unit regression for review 4326610462: the public guard must authorize Guardian's
-  // actual reviewer model, including live revocation. Existing tests only sent catalog ids;
-  // the minimal failure is an allowlisted parent with the internal codex-auto-review marker.
   it.each([
     ['shared-a', '/responses'],
     ['shared-a', `${CODEX_CUSTOM_PROVIDER_ROUTE_ROOT}/0123456789abcdef0123/responses`],
@@ -279,17 +338,12 @@ describe('Codex proxy guard for shared-provider guests', () => {
 
   it('refuses requests that do not belong to the registered guest session', async () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key');
-    // 认不出会话：分享的是自定义供应商，没有可直达的默认路由。
     expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses')))).toBe(403);
-    // 会话属于本机用户自己的任务。
     setSessionProvider('owner-session', 'shared-a');
     registerComposed('owner-session', 'owner-thread', 'prompt');
     expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses', { 'thread-id': 'owner-thread' })))).toBe(403);
   });
 
-  // A guest Codex fork binds its proxy to the fork host's own key, which is never registered:
-  // thread/fork and rollback need no upstream, so every request must be refused, including
-  // control-plane GETs and headers that name another guest's registered thread.
   it('refuses everything for a proxy bound to an unregistered guest session', async () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'local-fork:00000000-0000-4000-8000-000000000000');
     expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses')))).toBe(403);
@@ -300,7 +354,6 @@ describe('Codex proxy guard for shared-provider guests', () => {
 
   it('routes an unresolved request straight to the default upstream only when that is the shared provider', async () => {
     const gateway = createCodexGuestRoutingGuard('xd', 'env-key');
-    // 模型核对按 xd 的目录：这里的 fixture 没有 xd 模型，所以推理请求被拒；非推理路径只看默认路由。
     expect(await gateway({ model: 'gpt-image-1' }, ctx('/images/generations'))).toBeNull();
     const mismatched = createCodexGuestRoutingGuard('xd', 'oauth-bearer');
     return statusOf(mismatched({ model: 'gpt-image-1' }, ctx('/images/generations')))
@@ -311,5 +364,562 @@ describe('Codex proxy guard for shared-provider guests', () => {
     const guard = createCodexGuestRoutingGuard('shared-a', 'env-key');
     expect(await guard({ model: 'other-model' }, ctx(`${CODEX_CUSTOM_PROVIDER_ROUTE_ROOT}/0123456789abcdef0123/responses`))).toBeUndefined();
     expect(await guard(undefined, ctx('/models', {}, 'GET'))).toBeUndefined();
+  });
+});
+
+describe('Codex proxy gated WebSocket passthrough for guest and hosted OpenAI OAuth sessions', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!();
+    resetGuestProviderRoutesForTest();
+    clearAllSessionProviders();
+    setCustomProviders([]);
+    setDiscoveredCodexModels([]);
+  });
+
+  async function startLoopbackWsUpstream(onMessage?: (ws: WebSocket, parsed: Record<string, unknown>, count: number) => void) {
+    const server = createServer();
+    const wss = new WebSocketServer({ server });
+    const received: Array<Record<string, unknown>> = [];
+    const upstreamSockets = new Set<WebSocket>();
+    wss.on('connection', (ws) => {
+      upstreamSockets.add(ws);
+      ws.on('close', () => upstreamSockets.delete(ws));
+      ws.on('message', (data) => {
+        const parsed = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+        received.push(parsed);
+        if (onMessage) {
+          onMessage(ws, parsed, received.length);
+        } else {
+          ws.send(JSON.stringify({
+            type: 'response.completed',
+            response: {
+              id: `resp_${received.length}`,
+              model: parsed.model,
+              usage: {
+                input_tokens: 120,
+                output_tokens: 30,
+                input_tokens_details: { cached_tokens: 20 },
+              },
+            },
+          }));
+        }
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = (server.address() as AddressInfo).port;
+    cleanups.push(async () => {
+      for (const ws of upstreamSockets) ws.terminate();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    return { url: `http://127.0.0.1:${port}`, received, upstreamSockets };
+  }
+
+  function createLiveCodexHost(opts: {
+    upstreamUrl: string;
+    fastAllowed?: () => boolean;
+    authorizeInbound?: ProxyOptions['authorizeInbound'];
+    extraOpenAiProviders?: ReadonlySet<string>;
+    onFitRequest?: () => Promise<void>;
+  }) {
+    const host = createCodexProxyHost({
+      bearerKeyFromHeaders: () => null,
+      reportCindyGatewayKeyRejected: () => {},
+      createAttachmentRecovery: () => () => null,
+      createRequestSizeController: (_resolve: unknown, preprocessor: import('@cindy/anthropic-compat-proxy').InlineImagePreprocessor) => ({
+        preprocessor,
+        control: async () => {
+          await opts.onFitRequest?.();
+          return null;
+        },
+      }),
+      restrictSubscriptionRequest: (body: unknown) => (opts.fastAllowed?.() === false ? standardSpeedRequest(body) : null),
+      withSubscriptionFastRequestPolicy: (decision: RoutingDecision | null) => decision,
+      peekGrokAccessToken: () => null,
+      isClaudeSubscriptionProviderId: (id?: string | null) => id === 'anthropic',
+      isXaiSubscriptionProviderId: (id?: string | null) => id === 'xai',
+      buildCodexGatewayBaseUrl: () => 'http://127.0.0.1:2/v1',
+      CODEX_OAUTH_UPSTREAM: opts.upstreamUrl,
+      claudeUpstreamEndpoint: () => 'http://127.0.0.1:2',
+      isOpenAiSubscriptionProviderId: (id?: string | null) =>
+        id === 'openai' || (!!id && opts.extraOpenAiProviders?.has(id) === true),
+      createXaiProxyAuthInvalidationObserver: () => () => null,
+      resolveDesktopOutboundProxy: async () => null,
+      outboundFetch: async () => new Response(null),
+      readSilentEncryptedRetrySettings: () => ({ enabled: false }),
+      recordXaiRateLimitSnapshot: () => {},
+      CODEX_IMAGE_GENERATION_ACTOR_HEADER: 'x-cindy-image-generation-actor',
+      codexCustomProviderRoutesSignature: () => '',
+      findCodexAppliedCustomProviderRoute: () => null,
+      isCodexCustomProviderNamespacePath,
+      parseCodexCustomProviderPath,
+      relativeProviderRequestPath: (url: string) => url,
+      setAppliedCustomProviderRoutes: () => {},
+      ...(opts.authorizeInbound ? { authorizeInbound: opts.authorizeInbound } : {}),
+    } as unknown as CodexProxyHostPorts);
+    cleanups.push(() => host.disposeCodexProxy());
+    return host;
+  }
+
+  function wsUrl(httpBase: string, path = '/v1/responses'): string {
+    return `${httpBase.replace(/^http:/, 'ws:')}${path}`;
+  }
+
+  async function openClientWs(url: string, headers: Record<string, string> = {}): Promise<WebSocket> {
+    const client = new WebSocket(url, { headers, perMessageDeflate: false });
+    cleanups.push(() => {
+      if (client.readyState === WebSocket.OPEN || client.readyState === WebSocket.CONNECTING) {
+        client.terminate();
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      client.once('open', () => resolve());
+      client.once('error', (error) => reject(error));
+      client.once('unexpected-response', (_req, res) => reject(new Error(`HTTP_${res.statusCode}`)));
+    });
+    return client;
+  }
+
+  async function expectUpgradeStatus(url: string, headers: Record<string, string>, expectedStatus: number): Promise<void> {
+    const client = new WebSocket(url, { headers, perMessageDeflate: false });
+    cleanups.push(() => client.terminate());
+    const status = await new Promise<number>((resolve, reject) => {
+      client.once('open', () => {
+        client.terminate();
+        reject(new Error('Expected upgrade rejection but WebSocket opened'));
+      });
+      client.once('unexpected-response', (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      client.once('error', (error) => reject(error));
+    });
+    expect(status).toBe(expectedStatus);
+  }
+
+  async function sendAndReceiveJson(client: WebSocket, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const nextMessage = once(client, 'message');
+    client.send(JSON.stringify(payload));
+    const [raw] = await nextMessage;
+    return JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
+  }
+
+  it('forwards incremental guest OpenAI OAuth WS frames, enforces Fast policy, and meters usage', async () => {
+    setDiscoveredCodexModels([{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null }]);
+    const upstream = await startLoopbackWsUpstream();
+    let fastAllowed = false;
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url, fastAllowed: () => fastAllowed });
+    const usageSamples: GuestRequestUsage[] = [];
+    const guest = registerGuestProviderRoute(
+      'guest-ws-session',
+      'openai',
+      async (model) => model === 'gpt-5.5',
+      () => true,
+      undefined,
+      (sample) => usageSamples.push(sample),
+    );
+    cleanups.push(() => guest.release());
+    host.registerComposed('guest-ws-session', 'guest-ws-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('guest-ws-scope', 'oauth-bearer', [], 'openai', 'guest-ws-session');
+    const endpoint = host.getCodexCustomContextProxyEndpoint('guest-ws-scope');
+
+    const client = await openClientWs(wsUrl(endpoint), { 'thread-id': 'guest-ws-thread' });
+    const turn1 = await sendAndReceiveJson(client, {
+      type: 'response.create',
+      model: 'gpt-5.5',
+      service_tier: 'priority',
+      input: [{ type: 'message', role: 'user', content: 'first' }],
+    });
+    expect(turn1.type).toBe('response.completed');
+    expect(upstream.received[0]?.service_tier).toBe('default');
+
+    fastAllowed = true;
+    const turn2 = await sendAndReceiveJson(client, {
+      type: 'response.create',
+      model: 'gpt-5.5',
+      service_tier: 'priority',
+      previous_response_id: 'resp_1',
+      input: [{ type: 'function_call_output', call_id: 'c1', output: 'delta' }],
+    });
+    expect(turn2.type).toBe('response.completed');
+    expect(upstream.received).toHaveLength(2);
+    expect(upstream.received[1]).toMatchObject({
+      model: 'gpt-5.5',
+      service_tier: 'priority',
+      previous_response_id: 'resp_1',
+    });
+    expect(usageSamples).toEqual([
+      { model: 'gpt-5.5', inputTokens: 100, outputTokens: 30, cacheReadTokens: 20, cacheCreateTokens: 0 },
+      { model: 'gpt-5.5', inputTokens: 100, outputTokens: 30, cacheReadTokens: 20, cacheCreateTokens: 0 },
+    ]);
+  });
+
+  it('blocks denied or budget-paused guest WS frames before upstream and falls back cleanly via 426 to HTTP 403', async () => {
+    setDiscoveredCodexModels([
+      { id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null },
+      { id: 'gpt-5.5-pro', name: 'GPT-5.5 Pro', contextWindow: 128_000, efforts: [], defaultEffort: null },
+    ]);
+    const upstream = await startLoopbackWsUpstream();
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+    let budgetPaused = false;
+    const budgetCode = 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED';
+    const budgetMsg = `[${budgetCode}] Model paused by share limit.`;
+    const guest = registerGuestProviderRoute(
+      'guest-budget-session',
+      'openai',
+      async (model) => !budgetPaused && model === 'gpt-5.5',
+      () => true,
+      (model) => (budgetPaused && model === 'gpt-5.5' ? { code: budgetCode, message: budgetMsg } : null),
+    );
+    cleanups.push(() => guest.release());
+    host.registerComposed('guest-budget-session', 'guest-budget-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('guest-budget-scope', 'oauth-bearer', [], 'openai', 'guest-budget-session');
+    const endpoint = host.getCodexCustomContextProxyEndpoint('guest-budget-scope');
+
+    const client = await openClientWs(wsUrl(endpoint), { 'thread-id': 'guest-budget-thread' });
+    const first = await sendAndReceiveJson(client, { type: 'response.create', model: 'gpt-5.5', input: [] });
+    expect(first.type).toBe('response.completed');
+
+    budgetPaused = true;
+    const closed = once(client, 'close');
+    client.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', previous_response_id: 'resp_1', input: [] }));
+    await closed;
+    expect(upstream.received).toHaveLength(1);
+
+    await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': 'guest-budget-thread' }, 426);
+    const httpRes = await fetch(`${endpoint}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'thread-id': 'guest-budget-thread' },
+      body: JSON.stringify({ model: 'gpt-5.5', input: [] }),
+    });
+    expect(httpRes.status).toBe(403);
+    const httpJson = await httpRes.json() as { error: { code: string; message: string } };
+    expect(httpJson.error).toMatchObject({ code: budgetCode, message: budgetMsg });
+  });
+
+  it.each([
+    { label: 'disallowed model', payload: { type: 'response.create', model: 'gpt-5.5-pro', input: [] } },
+    { label: 'gateway-prefixed model', payload: { type: 'response.create', model: 'codex/gpt-5.5', input: [] } },
+    { label: 'missing model on response.create', payload: { type: 'response.create', input: [] } },
+  ])('blocks $label on guest WS before forwarding any bytes to upstream', async ({ payload }) => {
+    setDiscoveredCodexModels([
+      { id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null },
+      { id: 'gpt-5.5-pro', name: 'GPT-5.5 Pro', contextWindow: 128_000, efforts: [], defaultEffort: null },
+    ]);
+    const upstream = await startLoopbackWsUpstream();
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+    const guest = registerGuestProviderRoute('guest-reject', 'openai', async (model) => model === 'gpt-5.5', () => true);
+    cleanups.push(() => guest.release());
+    host.registerComposed('guest-reject', 'guest-reject-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('guest-reject-scope', 'oauth-bearer', [], 'openai', 'guest-reject');
+    const endpoint = host.getCodexCustomContextProxyEndpoint('guest-reject-scope');
+
+    const client = await openClientWs(wsUrl(endpoint), { 'thread-id': 'guest-reject-thread' });
+    const closed = once(client, 'close');
+    client.send(JSON.stringify(payload));
+    await closed;
+    expect(upstream.received).toHaveLength(0);
+    await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': 'guest-reject-thread' }, 426);
+  });
+
+  it.each([
+    'guestRoute.release',
+    'clearSessionProvider',
+    'clearAllSessionProviders',
+    'subscription-lease-released',
+    'ownerRoute.release',
+    'ownerRoute.setProvider',
+  ] as const)('immediately disconnects active idle WS and declines reconnect on %s', async (trigger) => {
+    setDiscoveredCodexModels([{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null }]);
+    const upstream = await startLoopbackWsUpstream();
+    const isOwner = trigger.startsWith('ownerRoute.');
+    const isLease = trigger === 'subscription-lease-released';
+    const providerId = isLease ? 'openai-shared-pool' : 'openai';
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+
+    let endpoint: string;
+    let revoke: () => void;
+    const threadId = `revoke-thread-${trigger}`;
+    const sessionId = `revoke-session-${trigger}`;
+
+    if (isOwner) {
+      host.setCodexProxyAuthInjection('oauth-bearer');
+      await host.ensureCodexProxyReady();
+      endpoint = host.getCodexProxyEndpoint();
+      const ownerRoute = bindHostedSessionProvider(sessionId, 'openai', (provider, model) => provider === 'openai' && model === 'gpt-5.5');
+      cleanups.push(() => ownerRoute.release());
+      host.registerComposed(sessionId, threadId, 'prompt');
+      revoke = trigger === 'ownerRoute.release'
+        ? () => ownerRoute.release()
+        : () => ownerRoute.setProvider('xd');
+    } else {
+      let releaseLease: (() => void) | undefined;
+      if (isLease) {
+        releaseLease = registerSessionSubscriptionAccount(sessionId, {
+          id: 'lease-1',
+          sharedProviderId: providerId,
+          configDir: '/tmp/lease-1',
+          assertCurrent: () => {},
+          readState: async () => ({ authenticated: true }),
+        });
+        cleanups.push(() => releaseLease?.());
+      }
+      const guestRoute = registerGuestProviderRoute(sessionId, providerId, async (model) => model === 'gpt-5.5', () => true);
+      cleanups.push(() => guestRoute.release());
+      host.registerComposed(sessionId, threadId, 'prompt');
+      await host.ensureCodexCustomContextProxyReady(`scope-${trigger}`, 'oauth-bearer', [], providerId, sessionId);
+      endpoint = host.getCodexCustomContextProxyEndpoint(`scope-${trigger}`);
+      revoke = trigger === 'guestRoute.release'
+        ? () => guestRoute.release()
+        : trigger === 'clearSessionProvider'
+          ? () => clearSessionProvider(sessionId)
+          : trigger === 'clearAllSessionProviders'
+            ? () => clearAllSessionProviders()
+            : () => releaseLease?.();
+    }
+
+    const client = await openClientWs(wsUrl(endpoint), { 'thread-id': threadId });
+    expect(upstream.upstreamSockets.size).toBe(1);
+    const [upstreamWs] = [...upstream.upstreamSockets];
+    const clientClosed = once(client, 'close');
+    const upstreamClosed = once(upstreamWs!, 'close');
+
+    revoke();
+    await Promise.all([clientClosed, upstreamClosed]);
+
+    await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': threadId }, 426);
+  });
+
+  it('enforces live per-frame model access on hosted owner WS and aborts prewarmed sockets that later bind to hosted sessions', async () => {
+    setDiscoveredCodexModels([
+      { id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null },
+      { id: 'gpt-5.5-pro', name: 'GPT-5.5 Pro', contextWindow: 128_000, efforts: [], defaultEffort: null },
+    ]);
+    const upstream = await startLoopbackWsUpstream();
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    await host.ensureCodexProxyReady();
+    const endpoint = host.getCodexProxyEndpoint();
+
+    let allowed = true;
+    const ownerRoute = bindHostedSessionProvider(
+      'hosted-owner-ws',
+      'openai',
+      (provider, model) => allowed && provider === 'openai' && model === 'gpt-5.5',
+    );
+    cleanups.push(() => ownerRoute.release());
+    host.registerComposed('hosted-owner-ws', 'hosted-owner-thread', 'prompt');
+
+    const client = await openClientWs(wsUrl(endpoint), { 'thread-id': 'hosted-owner-thread' });
+    const ok = await sendAndReceiveJson(client, { type: 'response.create', model: 'gpt-5.5', input: [] });
+    expect(ok.type).toBe('response.completed');
+
+    allowed = false;
+    const closed = once(client, 'close');
+    client.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', previous_response_id: 'resp_1', input: [] }));
+    await closed;
+    expect(upstream.received).toHaveLength(1);
+    await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': 'hosted-owner-thread' }, 426);
+
+    const prewarmed = await openClientWs(wsUrl(endpoint), { 'thread-id': 'prewarm-hosted-thread' });
+    const lateOwner = bindHostedSessionProvider('late-hosted', 'openai', () => true);
+    cleanups.push(() => lateOwner.release());
+    host.registerComposed('late-hosted', 'prewarm-hosted-thread', 'prompt');
+    const prewarmClosed = once(prewarmed, 'close');
+    prewarmed.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+    await prewarmClosed;
+    expect(upstream.received).toHaveLength(1);
+  });
+
+  it('declines non-OAuth, non-OpenAI, pooled API-key, subagent, recovery, spoofed, and unauthorized WS upgrades', async () => {
+    setDiscoveredCodexModels([{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null }]);
+    setCustomProviders([buildUserProvider({
+      id: 'shared-a',
+      name: 'Shared A',
+      runtimes: { codex: { baseUrl: 'https://shared-a.example/v1', wireProtocol: 'openai-responses', models: [{ id: 'shared-model', name: 'Shared' }] } },
+    })]);
+    const upstream = await startLoopbackWsUpstream();
+    const host = createLiveCodexHost({
+      upstreamUrl: upstream.url,
+      authorizeInbound: ({ headers }) => (headers['x-cindy-proxy-token'] === 'valid-token'
+        ? null
+        : { status: 403, code: 'inbound_credentials_required', message: 'denied' }),
+    });
+    const authHeaders = { 'x-cindy-proxy-token': 'valid-token' };
+
+    const envGuest = registerGuestProviderRoute('guest-env', 'openai', async () => true);
+    cleanups.push(() => envGuest.release());
+    await host.ensureCodexCustomContextProxyReady('scope-env', 'env-key', [], 'openai', 'guest-env');
+    await expectUpgradeStatus(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-env')), authHeaders, 426);
+
+    const customGuest = registerGuestProviderRoute('guest-custom', 'shared-a', async () => true);
+    cleanups.push(() => customGuest.release());
+    await host.ensureCodexCustomContextProxyReady('scope-custom', 'oauth-bearer', [], 'shared-a', 'guest-custom');
+    await expectUpgradeStatus(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-custom')), authHeaders, 426);
+
+    const openaiGuest = registerGuestProviderRoute('guest-oa', 'openai', async () => true);
+    cleanups.push(() => openaiGuest.release());
+    host.registerComposed('guest-oa', 'guest-oa-thread', 'prompt');
+    host.registerComposed('other-session', 'other-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('scope-oa', 'oauth-bearer', [], 'openai', 'guest-oa');
+    const guestEndpoint = host.getCodexCustomContextProxyEndpoint('scope-oa');
+
+    await expectUpgradeStatus(wsUrl(guestEndpoint), { 'thread-id': 'guest-oa-thread' }, 403);
+    await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'other-thread' }, 426);
+    await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'child-t', 'x-openai-subagent': 'collab_spawn', 'x-codex-parent-thread-id': 'guest-oa-thread' }, 426);
+    await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guard-t', 'x-openai-subagent': 'guardian', 'x-codex-parent-thread-id': 'guest-oa-thread' }, 426);
+    await expectUpgradeStatus(wsUrl(guestEndpoint, `${CODEX_CUSTOM_PROVIDER_ROUTE_ROOT}/0123456789abcdef0123/responses`), { ...authHeaders, 'thread-id': 'guest-oa-thread' }, 426);
+    const releasePool = bindPoolExecutionRoute('guest-oa', {
+      providerId: 'openai',
+      connectionId: 'official-key',
+      captureTurnRejection: () => undefined,
+      assertCurrent: () => {},
+    });
+    cleanups.push(() => releasePool());
+    await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guest-oa-thread' }, 426);
+    releasePool();
+
+    const activeForRecovery = await openClientWs(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guest-oa-thread' });
+    const recoveryClosed = once(activeForRecovery, 'close');
+    expect(host.armCodexHttpRecovery({
+      sessionId: 'guest-oa',
+      threadId: 'guest-oa-thread',
+      message: 'This request does not support user-supplied input item IDs.',
+    })).toBe('responses_input_item_ids_unsupported');
+    await recoveryClosed;
+    await expectUpgradeStatus(wsUrl(guestEndpoint), { ...authHeaders, 'thread-id': 'guest-oa-thread' }, 426);
+
+    await host.ensureCodexCustomContextProxyReady('scope-unreg', 'oauth-bearer', [], 'openai', 'unregistered-guest');
+    await expectUpgradeStatus(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-unreg')), authHeaders, 426);
+  });
+
+  it.each(['guest', 'hosted-owner'] as const)('blocks %s WS frame when model access or budget is revoked during async fitWebSocketRequest', async (mode) => {
+    setDiscoveredCodexModels([{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null }]);
+    const upstream = await startLoopbackWsUpstream();
+    let resolveFitStarted!: () => void;
+    let releaseFit!: () => void;
+    const fitStarted = new Promise<void>((resolve) => { resolveFitStarted = resolve; });
+    const fitGate = new Promise<void>((resolve) => { releaseFit = resolve; });
+    const host = createLiveCodexHost({
+      upstreamUrl: upstream.url,
+      onFitRequest: async () => {
+        resolveFitStarted();
+        await fitGate;
+      },
+    });
+    let modelAllowed = true;
+    const sessionId = `midfit-session-${mode}`;
+    const threadId = `midfit-thread-${mode}`;
+    let endpoint: string;
+    if (mode === 'guest') {
+      const guest = registerGuestProviderRoute(sessionId, 'openai', async (model) => modelAllowed && model === 'gpt-5.5', () => true);
+      cleanups.push(() => guest.release());
+      host.registerComposed(sessionId, threadId, 'prompt');
+      await host.ensureCodexCustomContextProxyReady(`scope-${mode}`, 'oauth-bearer', [], 'openai', sessionId);
+      endpoint = host.getCodexCustomContextProxyEndpoint(`scope-${mode}`);
+    } else {
+      host.setCodexProxyAuthInjection('oauth-bearer');
+      await host.ensureCodexProxyReady();
+      endpoint = host.getCodexProxyEndpoint();
+      const owner = bindHostedSessionProvider(sessionId, 'openai', (provider, model) => modelAllowed && provider === 'openai' && model === 'gpt-5.5');
+      cleanups.push(() => owner.release());
+      host.registerComposed(sessionId, threadId, 'prompt');
+    }
+
+    const client = await openClientWs(wsUrl(endpoint), { 'thread-id': threadId });
+    const closed = once(client, 'close');
+    client.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+
+    await fitStarted;
+    modelAllowed = false;
+    releaseFit();
+    await closed;
+
+    expect(upstream.received).toHaveLength(0);
+    await expectUpgradeStatus(wsUrl(endpoint), { 'thread-id': threadId }, 426);
+  });
+
+  it('blocks pre-WS revoked hosted sessions, enforces live authInjection changes, and correlates guest WS usage by response.id', async () => {
+    setDiscoveredCodexModels([
+      { id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 128_000, efforts: [], defaultEffort: null },
+      { id: 'gpt-5.5-mini', name: 'GPT-5.5 Mini', contextWindow: 128_000, efforts: [], defaultEffort: null },
+    ]);
+    const upstream = await startLoopbackWsUpstream((ws, parsed, count) => {
+      if (count === 1) {
+        ws.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_fail' } }));
+        ws.send(JSON.stringify({ type: 'response.failed', response: { id: 'resp_fail', error: { code: 'server_error' } } }));
+        ws.send(JSON.stringify({ type: 'error', error: { code: 'server_error', message: 'trailing error' } }));
+      } else {
+        ws.send(JSON.stringify({ type: 'response.created', response: { id: 'resp_ok' } }));
+        ws.send(JSON.stringify({
+          type: 'response.completed',
+          response: {
+            id: 'resp_ok',
+            model: parsed.model,
+            usage: { input_tokens: 90, output_tokens: 15, input_tokens_details: { cached_tokens: 10 } },
+          },
+        }));
+      }
+    });
+    const host = createLiveCodexHost({ upstreamUrl: upstream.url });
+    host.setCodexProxyAuthInjection('oauth-bearer');
+    await host.ensureCodexProxyReady();
+    const sharedEndpoint = host.getCodexProxyEndpoint();
+
+    const preRevoked = bindHostedSessionProvider('pre-revoked-owner', 'openai', () => true);
+    host.registerComposed('pre-revoked-owner', 'pre-revoked-thread', 'prompt');
+    preRevoked.release();
+    await expectUpgradeStatus(wsUrl(sharedEndpoint), { 'thread-id': 'pre-revoked-thread' }, 426);
+
+    const liveOwner = bindHostedSessionProvider('auth-switch-owner', 'openai', () => true);
+    cleanups.push(() => liveOwner.release());
+    host.registerComposed('auth-switch-owner', 'auth-switch-thread', 'prompt');
+    const ownerWs = await openClientWs(wsUrl(sharedEndpoint), { 'thread-id': 'auth-switch-thread' });
+    host.setCodexProxyAuthInjection('env-key');
+    const ownerClosed = once(ownerWs, 'close');
+    ownerWs.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+    await ownerClosed;
+    expect(upstream.received).toHaveLength(0);
+
+    const usageSamples: GuestRequestUsage[] = [];
+    const guest = registerGuestProviderRoute(
+      'guest-corr-session',
+      'openai',
+      async (model) => model === 'gpt-5.5' || model === 'gpt-5.5-mini',
+      () => true,
+      undefined,
+      (sample) => usageSamples.push(sample),
+    );
+    cleanups.push(() => guest.release());
+    host.registerComposed('guest-corr-session', 'guest-corr-thread', 'prompt');
+    await host.ensureCodexCustomContextProxyReady('scope-corr', 'oauth-bearer', [], 'openai', 'guest-corr-session');
+    const guestWs = await openClientWs(wsUrl(host.getCodexCustomContextProxyEndpoint('scope-corr')), { 'thread-id': 'guest-corr-thread' });
+
+    const waitMessages = (expected: number) => new Promise<Array<Record<string, unknown>>>((resolve) => {
+      const collected: Array<Record<string, unknown>> = [];
+      const onMsg = (raw: WebSocket.RawData) => {
+        collected.push(JSON.parse(raw.toString('utf8')) as Record<string, unknown>);
+        if (collected.length === expected) {
+          guestWs.off('message', onMsg);
+          resolve(collected);
+        }
+      };
+      guestWs.on('message', onMsg);
+    });
+
+    const firstTurn = waitMessages(3);
+    guestWs.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5', input: [] }));
+    await firstTurn;
+    expect(usageSamples).toHaveLength(0);
+
+    const secondTurn = waitMessages(2);
+    guestWs.send(JSON.stringify({ type: 'response.create', model: 'gpt-5.5-mini', input: [] }));
+    await secondTurn;
+    expect(usageSamples).toEqual([
+      { model: 'gpt-5.5-mini', inputTokens: 80, outputTokens: 15, cacheReadTokens: 10, cacheCreateTokens: 0 },
+    ]);
   });
 });

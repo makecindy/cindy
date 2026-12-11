@@ -1,11 +1,4 @@
-/**
- * Owner-scoped, non-secret settings for the personal WeChat channel.
- *
- * A working directory can only enter this store after the user selected it in
- * a native directory picker. Missing/inaccessible saved directories fall back
- * to the channel-managed directory instead of breaking inbound messages.
- */
-
+import { WECHAT_DEFAULTS as DEFAULTS, WECHAT_SETTINGS_VERSION as SETTINGS_VERSION, normalizeWechatSettings as normalizeSettings, type WechatChannelSettings, type WechatChannelSettingsState } from '../../savedSettingsProjections.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -15,23 +8,7 @@ import { createLogger, maskPath } from '../../logger';
 import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
 
 const log = createLogger('im/wechat/channel-settings');
-const SETTINGS_VERSION = 1;
-
-export interface WechatChannelSettings {
-  version: typeof SETTINGS_VERSION;
-  workingDir: string | null;
-  /** Absent means the original independent personal WeChat routing. */
-  companionBotId?: string;
-}
-
-export interface WechatChannelSettingsState extends WechatChannelSettings {
-  workingDirAvailable: boolean;
-}
-
-const DEFAULTS: WechatChannelSettings = {
-  version: SETTINGS_VERSION,
-  workingDir: null,
-};
+export type { WechatChannelSettings, WechatChannelSettingsState } from '../../savedSettingsProjections.js';
 
 function settingsFilePath(rootPath?: string): string {
   return rootPath
@@ -126,21 +103,6 @@ function normalizeSelectedDirectory(selectedPath: string): string {
   const normalized = normalizeWorkingDirForStorage(realPath);
   if (!normalized) throw new Error('WECHAT_WORKING_DIR_INVALID');
   return normalized;
-}
-
-function normalizeSettings(raw: unknown): WechatChannelSettings {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULTS };
-  const input = raw as Record<string, unknown>;
-  const workingDir =
-    typeof input.workingDir === 'string' && path.isAbsolute(input.workingDir)
-      ? normalizeWorkingDirForStorage(input.workingDir)
-      : null;
-  return {
-    version: SETTINGS_VERSION,
-    workingDir,
-    ...(typeof input.companionBotId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(input.companionBotId)
-      ? { companionBotId: input.companionBotId } : {}),
-  };
 }
 
 function isAccessibleDirectory(candidate: string): boolean {

@@ -1,15 +1,3 @@
-/**
- * 插件代理 fetch 的网络层失败分类(networkSlot 的 catch 出口专用)。
- *
- * undici 把所有连接层失败包成 `TypeError('fetch failed')`,真正可执行的原因
- * (证书过期、DNS 失败、连接被重置……)只在 `cause.code` 里,常见形态还会再套
- * 一层 AggregateError(并发尝试多个地址全部失败)。这里沿 cause 链取第一个能
- * 识别的错误码,给插件一个稳定的 errorCode,并把原始码带进 message 方便排查。
- *
- * 识别不出的异常(主机守门抛错等)返回 null:调用方保持原 message、不打码,
- * 避免把非网络问题误标成网络错误。
- */
-
 export type GhostFetchNetworkErrorCode =
   | 'NETWORK_TIMEOUT'
   | 'TLS_ERROR'
@@ -21,14 +9,11 @@ export type GhostFetchNetworkErrorCode =
 
 export interface GhostFetchNetworkFailure {
   errorCode: GhostFetchNetworkErrorCode;
-  /** 底层原始错误码(如 CERT_HAS_EXPIRED);只拿到 fetch failed 时缺省。 */
   causeCode?: string;
-  /** 交给插件的原因说明,不含「请求失败:」前缀。 */
   reason: string;
 }
 
 const LABELS: Record<GhostFetchNetworkErrorCode, string> = {
-  // 保持「请求超时」字样:存量插件按这几个字识别超时。
   NETWORK_TIMEOUT: '请求超时',
   TLS_ERROR: 'HTTPS 证书或加密连接校验失败',
   DNS_FAILED: '域名解析失败',
@@ -63,7 +48,6 @@ function groupOf(code: string): GhostFetchNetworkErrorCode | null {
   return TLS_CODE_PREFIXES.some((prefix) => code.startsWith(prefix)) ? 'TLS_ERROR' : null;
 }
 
-/** 沿 cause 链(含 AggregateError.errors)广度优先收集带 code 的错误。 */
 function codedErrors(err: unknown): Array<{ code: string; message: string }> {
   const found: Array<{ code: string; message: string }> = [];
   let layer: unknown[] = [err];
@@ -102,7 +86,6 @@ export function classifyFetchNetworkFailure(err: unknown): GhostFetchNetworkFail
   return { errorCode: 'NETWORK_ERROR', reason: `${LABELS.NETWORK_ERROR}(${message})` };
 }
 
-/** 主机自身的超时中断(AbortController 到点)。 */
 export function fetchTimeoutFailure(timeoutMs: number): GhostFetchNetworkFailure {
   return { errorCode: 'NETWORK_TIMEOUT', reason: `${LABELS.NETWORK_TIMEOUT}(${timeoutMs}ms)` };
 }

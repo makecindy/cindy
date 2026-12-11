@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 
+import { isWindowHidden } from '@/lib/hiddenAnimationGate';
+
 export function isWindowVisiblyFocused(): boolean {
   return document.visibilityState === 'visible' && document.hasFocus();
 }
@@ -60,4 +62,29 @@ export function useDocumentVisible(enabled = true): boolean {
   }, [enabled]);
 
   return visible;
+}
+
+export function isWindowShown(): boolean {
+  return isDocumentVisible() && !isWindowHidden();
+}
+
+export function useWindowShown(): boolean {
+  const [shown, setShown] = useState(() => typeof document === 'undefined' || isWindowShown());
+
+  useEffect(() => {
+    let windowHidden = isWindowHidden();
+    const update = () => setShown(isDocumentVisible() && !windowHidden);
+    const offHidden = window.electronAPI?.onWindowHiddenChange?.((hidden) => {
+      windowHidden = hidden;
+      update();
+    });
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      offHidden?.();
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, []);
+
+  return shown;
 }

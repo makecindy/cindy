@@ -1,11 +1,10 @@
 import type { Schedule, ScheduleWebhookEvent } from '@cindy/maker-scheduler';
-import { schedulePrTriggers } from '@cindy/maker-scheduler';
+import { isGithubPrTriggerUrl, schedulePrTriggers } from '@cindy/maker-scheduler';
 
 export const GITHUB_WATCH_SCHEDULE = '__github_pr_watch__';
 export const GITHUB_EVENT_CACHE_TTL_MS = 5 * 60_000;
 export interface GithubPrRefresh {
   reason: 'event' | 'overflow' | 'reconnect';
-  /** Comments can change without changing the PR summary. CI uses the status observer. */
   notify: readonly string[];
   reviews?: readonly string[];
   closed?: readonly string[];
@@ -17,22 +16,19 @@ export interface GithubAppStatus {
   installUrl?: string;
   repositories?: string[];
   unavailable?: string[];
-  /** Optional capabilities; absent on older servers. */
   userAuthorization?: boolean;
   prSubscriptions?: boolean;
   dailyQuotaExempt?: boolean;
   automationSubscriptions?: boolean;
   events?: string[];
-  /** False when the regional queue or upstream permission checks are delayed. */
   deliveryHealthy?: boolean;
 }
 
-/** Subscribe only to repositories named by existing active PR follow-up checks. */
 export function followedGithubPrs(schedules: readonly Schedule[]): string[] {
   const urls = new Set<string>();
   for (const schedule of schedules) {
     if (schedule.status !== 'active') continue;
-    for (const trigger of schedulePrTriggers(schedule)) urls.add(trigger.url);
+    for (const trigger of schedulePrTriggers(schedule)) if (isGithubPrTriggerUrl(trigger.url)) urls.add(trigger.url);
   }
   return [...urls];
 }

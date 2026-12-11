@@ -1,10 +1,3 @@
-/**
- * notifySlot.test.ts — 系统提示槽单测(纯 DI,无 Electron)。
- * 覆盖:happy path(广播带主机填的身份三件套)、能力资格审(未声明 notify
- * 即拒)、沉睡拒、载荷校验(text 形状/空/超长、tone 白名单)、净化
- * (控制字符剥除、\r\n 归一)、每意识限速(注入时钟直测)。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 import { GhostNotifySlot, type NotifySlotDeps } from '../notifySlot';
@@ -99,7 +92,6 @@ describe('GhostNotifySlot', () => {
     const g = fakeGhost();
     const broadcast = vi.fn();
     const slot = new GhostNotifySlot({
-      // 两个意识同库直测:按 id 返回不同 ghost
       getGhost: (id) =>
         id === 'weather'
           ? g
@@ -110,7 +102,6 @@ describe('GhostNotifySlot', () => {
     expect(slot.handleNotify('weather', { type: 'notify', text: '1' }).ok).toBe(true);
     now += GHOST_NOTIFY_MIN_INTERVAL_MS - 1;
     expect(slot.handleNotify('weather', { type: 'notify', text: '2' }).ok).toBe(false);
-    // 别的意识不受这家的限速影响
     expect(slot.handleNotify('other', { type: 'notify', text: '3' }).ok).toBe(true);
     now += 1;
     expect(slot.handleNotify('weather', { type: 'notify', text: '4' }).ok).toBe(true);

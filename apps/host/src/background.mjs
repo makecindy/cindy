@@ -9,9 +9,6 @@ function processExists(pid) {
   catch (error) { if (error.code === 'ESRCH') return false; throw error; }
 }
 
-/** Read-only attachment. An unreachable live Host must not be replaced: it may
- * still be executing a tool. The authenticated health result binds the address
- * to the endpoint's instance, rather than trusting a reused port or PID. */
 export async function existingHost(profile, deps = {}) {
   const endpoint = (deps.readEndpoint ?? readHostEndpoint)(profile);
   if (!endpoint) return null;
@@ -26,39 +23,44 @@ export async function existingHost(profile, deps = {}) {
   return status;
 }
 
-/** Developer opt-in. The backend belongs to the profile, not to the desktop
- * child or its terminal. No signal/exit handler here stops a Host. On timeout
- * leave the process and its log available for diagnosis, never infer it is idle.
- * The Host's existing OS lease arbitrates simultaneous launchers. */
 export async function ensureBackgroundHost({ profile, command, args, cwd, env = process.env,
   timeoutMs = 60_000 }, deps = {}) {
   const inspect = deps.existingHost ?? existingHost;
-  const current = await inspect(profile);
+  const current = deps.maintenanceSpawn ? null : await inspect(profile);
   if (current) return { ...current, started: false };
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
   const log = path.join(profile, 'host-background.log');
   const output = fs.openSync(log, 'a', 0o600);
   const childEnv = { ...env, CINDY_HOST_DATA_DIR: profile };
-  // Never become another writer of the launching Desktop's health heartbeat.
   for (const key of ['CINDY_PERSONAL_MONITOR_DIR', 'CINDY_PERSONAL_GENERATION', 'CINDY_HOST_API',
     'CINDY_HOST_INSTANCE', 'ELECTRON_RUN_AS_NODE', 'NODE_CHANNEL_FD', 'NODE_CHANNEL_SERIALIZATION_MODE']) delete childEnv[key];
-  let child, launchError;
+  let child, launchError, expected;
   try {
     fs.fchmodSync(output, 0o600);
-    child = (deps.spawn ?? spawn)(command, args, {
+    const options = {
       cwd, env: childEnv, detached: true, windowsHide: true, stdio: ['ignore', output, output],
-    });
-    child.once('error', error => { launchError = error; });
-    child.unref();
+    };
+    if (deps.maintenanceSpawn) {
+      const claim = await deps.maintenanceSpawn(command, args, options, { profile, inspect: () => inspect(profile), timeoutMs });
+      if (claim.ready) return { ...claim.ready, started: false };
+      child = claim.child;
+      expected = claim.expected;
+    } else child = (deps.spawn ?? spawn)(command, args, options);
+    child?.once('error', error => { launchError = error; });
+    child?.unref();
   } finally { fs.closeSync(output); }
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? delay;
   const deadline = now() + timeoutMs;
   do {
     const ready = await inspect(profile);
-    if (ready) return { ...ready, started: ready.pid === child.pid, log };
+    if (ready) {
+      if (expected && (ready.pid !== expected.pid || ready.instanceId !== expected.instanceId))
+        throw new Error('Ready Host differs from claimed instance');
+      return { ...ready, started: ready.pid === child?.pid, log };
+    }
     if (launchError) throw new Error(`Cannot start Host; inspect ${log}`, { cause: launchError });
-    if (child.exitCode !== null || child.signalCode !== null) {
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
       throw new Error(`Host exited before readiness; inspect ${log}`);
     }
     await wait(100);

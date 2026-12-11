@@ -12,6 +12,9 @@ import { createLogger } from '@/lib/logger';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import type { HelpFeedbackDraftInput, HelpLocale, HelpMessage } from '@/../shared/helpTypes';
 import { resolveSystemLocale } from '@/../shared/locale';
+import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
+import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
+import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
 const log = createLogger('HelpThreadView');
 
@@ -19,12 +22,6 @@ function localeFromI18n(lang: string): HelpLocale {
   return resolveSystemLocale(lang);
 }
 
-/**
- * Truncate the question for use in the prefilled feedback-draft title so it
- * stays scannable in any future issue queue. The localized title shell
- * (e.g. "文档缺失:" / "doc gap:") comes from i18n key
- * `settings.help.qnaFeedbackTitleDefault` via t({question}).
- */
 function shortenForTitle(question: string): string {
   const trimmed = question.trim().replace(/\s+/g, ' ');
   const cap = 80;
@@ -36,21 +33,43 @@ export function HelpThreadView() {
   const navigate = useNavigate();
   const { messages, pending } = useHelpThread();
   const [value, setValue] = useState('');
+  const [stoppingVoice, setStoppingVoice] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const submittingVoiceRef = useRef(false);
 
-  const canSend = value.trim().length > 0 && !pending;
+  const voice = useFieldVoiceInput<HTMLInputElement>({
+    draftKey: 'help-thread',
+    inputRef,
+    value,
+    onChange: (next) => setValue(next),
+    disabled: pending,
+  });
+
+  const canSend = voice.displayText.trim().length > 0 && !pending && !stoppingVoice;
   const locale = localeFromI18n(i18n.language);
 
-  // Keep the newest message in view (data-then-render: store is hydrated on
-  // module load, so opening the panel renders the full thread already scrolled).
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, pending]);
 
-  const send = () => {
-    if (!canSend) return;
-    const next = value;
+  const send = async () => {
+    if (!canSend || submittingVoiceRef.current) return;
+    let next = value;
+    if (voice.isBusy) {
+      submittingVoiceRef.current = true;
+      setStoppingVoice(true);
+      try {
+        const stopped = await voice.stop();
+        if (stopped === null) return;
+        next = stopped;
+      } finally {
+        submittingVoiceRef.current = false;
+        setStoppingVoice(false);
+      }
+      if (!next.trim() || pending) return;
+    }
     setValue('');
     void askHelp(next, locale);
   };
@@ -72,11 +91,6 @@ export function HelpThreadView() {
             {messages.map((message, index) => {
               const prior = index > 0 ? messages[index - 1] : undefined;
               const priorUserQuestion = prior && prior.role === 'user' ? prior.content : '';
-              // Stable id-based key avoids React reusing the same form
-              // instance across messages when the array shifts (e.g.
-              // truncation dropping older turns shifts every subsequent
-              // index by one, which with an index key would carry feedback
-              // edit state into the wrong message).
               return (
                 <HelpMessageRow
                   key={message.id ?? `idx-${index}`}
@@ -94,25 +108,32 @@ export function HelpThreadView() {
 
       <div className="shrink-0 border-t border-[var(--settings-theme-card-border)] px-4 py-3">
         <div className="flex items-center gap-2">
-          <input
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing && canSend) {
-                event.preventDefault();
-                send();
-              }
-            }}
-            disabled={pending}
-            placeholder={t('settings.help.qnaPlaceholder')}
-            className="min-w-0 flex-1 rounded-full border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-4 py-2 text-13 text-[var(--settings-section-title)] outline-none placeholder:text-[var(--text-placeholder)] disabled:opacity-60"
-          />
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] py-1 pl-4 pr-1 focus-within:border-[var(--focus-ring)]">
+            <input
+              ref={inputRef}
+              data-settings-search-action="Enter a question for Cindy Help"
+              value={voice.displayText}
+              readOnly={voice.isBusy}
+              onChange={(event) => setValue(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && canSend) {
+                  event.preventDefault();
+                  void send();
+                }
+              }}
+              disabled={pending}
+              placeholder={t('settings.help.qnaPlaceholder')}
+              className="min-w-0 flex-1 bg-transparent py-1 text-13 text-[var(--settings-section-title)] outline-none placeholder:text-[var(--text-placeholder)] disabled:opacity-60"
+            />
+            <VoiceInputButton {...voice.buttonProps} testId="help-thread-voice" tipSide="top" />
+          </div>
           <button
             type="button"
+            data-settings-search-action="Send the help question"
             disabled={!canSend}
-            onClick={send}
+            onClick={() => void send()}
             className={cn(
-              'shrink-0 rounded-full px-4 py-2 text-12 font-medium transition-colors',
+              'h-[40px] shrink-0 rounded-full px-4 text-12 font-medium transition-colors',
               canSend
                 ? 'bg-[var(--settings-menu-bg-selected)] text-[var(--settings-menu-text-selected)]'
                 : 'bg-[var(--surface-chip)] text-[var(--text-tertiary)]',
@@ -121,6 +142,7 @@ export function HelpThreadView() {
             {t('settings.help.qnaSend')}
           </button>
         </div>
+        <FieldVoiceInputNotice {...voice.noticeProps} className="mt-1.5" />
       </div>
     </div>
   );
@@ -149,11 +171,8 @@ function HelpMessageRow({
     );
   }
 
-  // Empty assistant content is the persisted representation of a no-answer turn.
   const isNoAnswer = message.content.trim().length === 0;
   const action = message.action;
-  // The feedback affordance only makes sense when there's a paired user
-  // question to put on the draft — guard against a stray assistant-first row.
   const canReport = priorUserQuestion.trim().length > 0;
 
   return (
@@ -164,10 +183,6 @@ function HelpMessageRow({
             {t('settings.help.qnaNoAnswer')}
           </div>
         ) : (
-          // Help-assistant answers may contain markdown (bold / lists / code spans).
-          // Reuse the chat-side renderer so **bold** etc. actually render, instead of
-          // showing as literal text. workingDir="" because help replies don't carry
-          // session paths; relative-link normalization is a no-op for typical answers.
           <div className="help-md-bubble text-13 leading-[1.6] text-[var(--settings-section-title)]">
             <MarkdownRenderer content={message.content} workingDir="" />
           </div>
@@ -211,16 +226,6 @@ function HelpMessageRow({
   );
 }
 
-/**
- * Feedback affordance for an assistant message. Three states, all rendered in
- * the same inline slot (no modal / portal):
- *   - `idle`     : a 👎 "report this answer" button.
- *   - `editing`  : an inline form (title + body + save / cancel).
- *   - `recorded` : a "feedback recorded" chip, terminal state.
- * Once a message has `feedbackDraftId` it stays in `recorded` forever — Phase 1
- * doesn't let users re-flag the same message (the draft lives in main's JSON;
- * the user can edit / submit it later when the GitHub path lands).
- */
 function FeedbackSection(props: {
   messageId: string;
   question: string;
@@ -254,9 +259,6 @@ function FeedbackSection(props: {
         compact
         type="button"
         onClick={() => {
-          // Prefill from i18n so the user sees a draft in their own language.
-          // The body template's `{{answer}}` slot gets the actual answer text,
-          // or a localized placeholder when the assistant returned no-answer.
           const answerForTemplate =
             answer.trim().length > 0
               ? answer
@@ -308,8 +310,6 @@ function FeedbackSection(props: {
     try {
       const draft = await window.electronAPI.maker.helpFeedbackCreate(input);
       markMessageFeedbackSubmitted(messageId, draft.id);
-      // editing → false is implicit: the row re-renders into the recorded state
-      // because the store update flows back through useHelpThread → existingDraftId.
     } catch (err) {
       log.warn('helpFeedbackCreate failed', {
         error: err instanceof Error ? err.message : String(err),
@@ -324,16 +324,17 @@ function FeedbackSection(props: {
   };
 
   return (
-    <div className="mt-3 flex flex-col gap-2 rounded-md border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] p-2.5">
+    <div className="mt-3 flex flex-col gap-2 rounded-lg border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] p-2.5">
       <div className="flex flex-col gap-1">
         <label className="text-11 font-medium text-[var(--settings-section-sublabel)]">
           {t('settings.help.qnaFeedbackTitleLabel', { defaultValue: 'Title' })}
         </label>
         <input
+          data-settings-search-action="Types the title of a help feedback message; not a setting"
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           disabled={submitting}
-          className="w-full rounded border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-2 py-1 text-12 text-[var(--settings-section-title)] outline-none disabled:opacity-60"
+          className="w-full rounded-full border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-2 py-1 text-12 text-[var(--settings-section-title)] outline-none disabled:opacity-60"
         />
       </div>
       <div className="flex flex-col gap-1">
@@ -343,11 +344,12 @@ function FeedbackSection(props: {
           })}
         </label>
         <textarea
+          data-settings-search-action="Types the details of a help feedback message; not a setting"
           value={body}
           onChange={(e) => setBody(e.target.value)}
           disabled={submitting}
           rows={8}
-          className="w-full resize-y rounded border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-2 py-1.5 font-mono text-11 leading-[1.5] text-[var(--settings-section-title)] outline-none disabled:opacity-60"
+          className="w-full resize-y rounded-lg border border-[var(--settings-theme-card-border)] bg-[var(--settings-theme-card-bg)] px-2 py-1.5 font-mono text-11 leading-[1.5] text-[var(--settings-section-title)] outline-none disabled:opacity-60"
         />
       </div>
       {errorMsg && <div className="text-11 text-[var(--error-fg)]">{errorMsg}</div>}

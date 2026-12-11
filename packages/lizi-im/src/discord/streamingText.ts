@@ -1,5 +1,5 @@
 import type { StreamingTextHandle } from '../types.js';
-import type { chunkDiscordText } from './chunk.js';
+import type { chunkDiscordFinalText } from './chunk.js';
 import type { markdownToDiscord } from './markdown.js';
 
 export const UPDATE_THROTTLE_MS = 1300;
@@ -12,7 +12,7 @@ export function startStreaming(
     edit: (messageId: string, text: string) => Promise<void>;
     remove: (messageId: string) => Promise<void>;
     markdownToDiscord: typeof markdownToDiscord;
-    chunk: typeof chunkDiscordText;
+    chunk: typeof chunkDiscordFinalText;
     resolveImageUrl?: (url: string) => string;
     uploadImages: (messageId: string, absPaths: string[]) => Promise<void>;
   },
@@ -76,12 +76,9 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
 
-    // 正文图与 tool_result 账本图按 absPath 去重——同一张图两个来源都到场时
-    // (ghost 读文档 xdt_media_inline 内联场景)只上传一份。
     const imageAbsPaths = [...this.extraImageAbsPaths];
     const seenAbsPaths = new Set(imageAbsPaths);
     const { text, imageUrls } = this.deps.markdownToDiscord(finalText);
@@ -93,13 +90,11 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
         seenAbsPaths.add(absPath);
         imageAbsPaths.push(absPath);
       } catch {
-        /* best-effort */
       }
     }
 
-    const chunks = this.deps.chunk(text);
-    const firstChunk = chunks[0] ?? '';
-    if (firstChunk.trim().length > 0) {
+    const [firstChunk, ...remainingChunks] = this.deps.chunk(text);
+    if (firstChunk !== undefined) {
       await this.settleFirstMessage(firstChunk);
     } else if (imageAbsPaths.length > 0) {
       await this.settleFirstMessage(IMAGE_ONLY_PLACEHOLDER);
@@ -107,7 +102,7 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       await this.deps.remove(this.messageId);
       return;
     }
-    for (const chunk of chunks.slice(1)) {
+    for (const chunk of remainingChunks) {
       await this.deps.send(chunk);
     }
 
@@ -116,10 +111,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
     }
   }
 
-  /**
-   * 终稿首条：优先就地编辑占位消息；编辑不了（消息对象已失效、连接重建后拿不到、频道里
-   * 没有读取历史权限等）就改发新消息，绝不让最终回复静默丢失。占位消息尽力撤掉。
-   */
   private async settleFirstMessage(text: string): Promise<void> {
     try {
       await this.deps.edit(this.messageId, text);
@@ -142,10 +133,10 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
       try {
         await this.inFlight;
       } catch {
-        /* swallow */
       }
     }
     if (this.done || this.buffer === this.flushed) return;
+    if (!this.buffer.trim()) return;
     if (this.buffer.length > INTERMEDIATE_EDIT_LIMIT) return;
 
     const next = this.buffer;
@@ -154,7 +145,6 @@ class DiscordStreamingTextHandle implements StreamingTextHandle {
         await this.deps.edit(this.messageId, next);
         this.flushed = next;
       } catch {
-        /* retry on the next scheduled flush */
       } finally {
         this.inFlight = null;
       }

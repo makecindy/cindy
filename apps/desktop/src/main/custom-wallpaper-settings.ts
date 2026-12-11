@@ -1,3 +1,4 @@
+import { referencedPlaylistMedia } from './wallpaper-playlist-store.js';
 import { app } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -8,15 +9,14 @@ import manifest from '../shared/wallpaper-video-manifest.json';
 import { blobUrl } from './cindy-media/blobStore.desktop.js';
 import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 import { parsePluginAppearanceSource, type PluginAppearanceSource } from '../shared/pluginAppearance.js';
+import { readReferencedCompanionWallpaperUrls } from './companion-wallpaper-settings.js';
 
 const filePath = () => path.join(app.getPath('userData'), 'custom-wallpaper.json');
 let appearanceWallpaperReferences: () => string[] = () => [];
-/** The appearance owner supplies selected and in-flight theme media references. */
 export function configureAppearanceWallpaperReferences(read: () => string[]): void {
   appearanceWallpaperReferences = read;
 }
 
-// Like theme preferences, the media is shared by accounts in this Desktop profile.
 export const customWallpaperStore = createOverrideSettingsFile<{ url: string; fallbackUrl?: string; pluginSource?: PluginAppearanceSource }>({
   filePath,
   defaults: { url: '' },
@@ -39,10 +39,7 @@ export function readCustomWallpaperUrl(): string {
   return customWallpaperStore.read().url;
 }
 
-/** Both custom media and optional official downloads own references in this scope. */
 export function readReferencedClientWallpaperUrls(): string[] {
-  // Display reads may fall back to defaults; recycling must never interpret a
-  // corrupt/unreadable preference as permission to delete the user's video.
   let customUrl = '';
   let fallbackUrl = '';
   let exists = true;
@@ -69,6 +66,8 @@ export function readReferencedClientWallpaperUrls(): string[] {
   return [
     customUrl,
     fallbackUrl,
+    ...referencedPlaylistMedia(),
+    ...readReferencedCompanionWallpaperUrls(),
     ...appearanceWallpaperReferences(),
     ...Object.values(manifest)
       .filter((item) => item.delivery === 'cdn')

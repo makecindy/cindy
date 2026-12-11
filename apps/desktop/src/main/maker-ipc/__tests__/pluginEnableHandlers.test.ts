@@ -3,10 +3,6 @@ import { MAKER_INVOKE } from '../channels.js';
 import { registerPluginEnableHandlers } from '../pluginEnableHandlers.js';
 import { IpcHarness } from './helpers/ipcHarness.js';
 
-/** #10409: IPC validation and commit ordering; bridge behavior lives in piEnvironment.test.ts.
- * These rejected/pending writes were not covered by the project-policy or Codex refresh tests.
- * Minimal input: a machine toggle whose persistence has not succeeded. Unit tier, no disk/OS input.
- */
 function setup() {
   const harness = new IpcHarness();
   const pluginRegistry = { setEnabled: vi.fn(async () => true), clearEnabled: vi.fn(async () => true) };

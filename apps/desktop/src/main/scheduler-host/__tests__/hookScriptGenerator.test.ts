@@ -5,12 +5,15 @@
  * @vitest-environment node
  */
 
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, realpathSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
+
+import { isCwdIndependentPrGateCommand, shellQuotePath } from '../hookCommandCore';
+import { pinHookDirectory } from '../hookScriptFiles';
 
 import {
   buildHookCommand,
@@ -21,8 +24,10 @@ import {
   installHookScript,
   parseGeneratedScriptPath,
   resolveHookScriptPath,
+  remapMissingPluginSkillProjection,
   stabilizeHookCommand,
   stabilizeManagedSkillLinks,
+  type PluginSkillProjectionRemapTarget,
 } from '../hook-script-generator';
 
 const fakeMaker = {} as Maker;
@@ -70,7 +75,6 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
       'scripts/schedule-checks/x.mjs',
     );
     expect(parseGeneratedScriptPath('node "C:\\a b\\x.mjs"')).toBe('C:\\a b\\x.mjs');
-    // POSIX shellQuotePath 的单引号形态(修改流复用不因转义方式换代而失效)
     expect(parseGeneratedScriptPath("node '/a b/x.mjs'")).toBe('/a b/x.mjs');
     expect(parseGeneratedScriptPath("xdt-node '/Users/x/Library/hooks/check.mjs'")).toBe(
       '/Users/x/Library/hooks/check.mjs',
@@ -105,8 +109,31 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     ).toBe(`node ${shellQuote(script)}`);
   });
 
-  // 实测:Claude Code 看到的托管技能是每个进程临时生成的链接目录,Agent 把它写进 /pr 跟进的
-  // 检查命令后,Cindy 一重启检查就永远 fail-closed。落库前换成技能的真实稳定位置。
+  it('按任务目录固化直接执行的 POSIX 模块路径，保留 shell 的执行方式', () => {
+    const wd = path.join(tmpdir(), "user's project");
+    for (const [command, filename] of [
+      ['./check.mjs', 'check.mjs'],
+      ["'./my checks/检查.mjs'", 'my checks/检查.mjs'],
+      ['"./my checks/检查.mjs"', 'my checks/检查.mjs'],
+    ]) {
+      const file = path.join(wd, filename);
+      expect(stabilizeHookCommand(command, wd, candidate => candidate === file))
+        .toBe(process.platform === 'win32' ? command : shellQuotePath(file));
+    }
+  });
+
+  it('保留依赖 shell、工作目录或尚未落盘的直接命令', () => {
+    const wd = tmpdir();
+    for (const command of [
+      'check.mjs', './check.mjs --verbose', './*.mjs', './check.mjs||./other.mjs',
+      '"./$CHECK.mjs"', './check.mjs\u00a0', 'pnpm check', shellQuotePath(path.join(wd, 'check.mjs')),
+    ]) {
+      expect(stabilizeHookCommand(command, wd, () => true)).toBe(command);
+    }
+    expect(stabilizeHookCommand('./check.mjs', undefined, () => true)).toBe('./check.mjs');
+    expect(stabilizeHookCommand('./check.mjs', wd, () => false)).toBe('./check.mjs');
+  });
+
   it('stabilizeHookCommand 把 Claude 临时技能链接换成技能的稳定 .active 路径', () => {
     const link = path.join(tmpdir(), 'cindy-claude-skills-AbC123', 'cindy', 'skills', 'pr');
     const versioned = path.join(tmpdir(), 'shared-system-skills', '.versions', 'v26-abc', 'pr');
@@ -119,13 +146,10 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     expect(stabilizeHookCommand(command, undefined, (p) => p === active, realpath)).toBe(
       `node ${shellQuote(active)} https://github.com/o/r/pull/1`,
     );
-    // 链接已经不在(旧对话照抄失效路径):拒绝落库,而不是存一个永远失败的检查。
     const gone = `node "${path.join(tmpdir(), 'cindy-claude-skills-gone', 'cindy', 'skills', 'pr', 'scripts', 'gate.mjs')}" x`;
     expect(() => stabilizeHookCommand(gone, undefined, () => false, realpath)).toThrow(/temporary Skill link/);
   });
 
-  // 插件技能的文件在带安装版本号的批准快照里,插件一更新,存下来的快照路径就还在跑旧版脚本。
-  // 落库前换成插件技能的私有投影入口:名字跨版本不变,始终指向当前快照。
   it('stabilizeHookCommand 把插件技能的快照路径换成跨版本不变的投影入口', () => {
     const state = path.join(tmpdir(), 'owners', 'o1', 'ghost-install-state');
     const snapshot = path.join(state, 'skill-snapshots', 'cindy-github', 'rev-1', 'skills', 'pr');
@@ -142,23 +166,147 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
       throw new Error('ENOENT');
     };
     const gate = path.join(projection, 'scripts', 'gate.mjs');
-    // Claude 看到的是临时链接目录。
     expect(
       stabilizeManagedSkillLinks(`node "${path.join(claudeLink, 'scripts', 'gate.mjs')}" x`, realpath, () => false, readdir),
     ).toBe(`node ${shellQuote(gate)} x`);
-    // Codex / Pi 按技能说明先 realpath,拿到的就是快照路径。
     expect(
       stabilizeManagedSkillLinks(`node "${path.join(snapshot, 'scripts', 'gate.mjs')}" x`, realpath, () => false, readdir),
     ).toBe(`node ${shellQuote(gate)} x`);
-    // 没有投影入口指向它(插件已停用等):保留原路径,不猜测。
     const stale = path.join(state, 'skill-snapshots', 'cindy-github', 'rev-0', 'skills', 'pr', 'scripts', 'gate.mjs');
     expect(stabilizeManagedSkillLinks(`node "${stale}" x`, realpath, () => false, readdir)).toBe(`node "${stale}" x`);
 
-    // 不带空格的 shell 运算符不并入路径。
     const bare = path.join(snapshot, 'scripts', 'gate.mjs');
     for (const operator of ['&&exit 0', ';exit 0', '|cat', '>/dev/null']) {
       expect(stabilizeManagedSkillLinks(`node ${bare}${operator}`, realpath, () => false, readdir)).toBe(`node ${shellQuote(gate)}${operator}`);
     }
+  });
+
+  it('remapMissingPluginSkillProjection 仅在源与目标的 owner 和注册表逻辑身份均确认一致时重映射，并拒绝跨 owner、跨 namespace 与归属不明的裸源路径', () => {
+    const owner = 'abae59844621cadf5062';
+    const currentRoot = path.join(tmpdir(), 'CindyGlobal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
+    const targetScript = path.join(currentRoot, 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const orgBareScript = path.join(currentRoot, 'helper--check', 'scripts', 'check.mjs');
+    const rootCoexistScript = path.join(currentRoot, '_root__helper--check', 'scripts', 'check.mjs');
+    const foreignInstance = path.join(
+      tmpdir(),
+      'CindyGlobal-dev2-personal',
+      'owners',
+      owner,
+      'ghost-install-state',
+      'agent-skills',
+      'skills',
+      '_root__cindy-github--pr',
+      'scripts',
+      'pr-node.cjs',
+    );
+    const target: PluginSkillProjectionRemapTarget = {
+      skillsRoot: currentRoot,
+      resolveStoragePart: ({ namespace, ghostId }) => {
+        if (ghostId === 'cindy-github' && namespace === null) return 'cindy-github';
+        if (ghostId === 'helper' && namespace === 'acme') return 'helper';
+        return null;
+      },
+    };
+    const exists = (p: string) => p === targetScript || p === orgBareScript || p === rootCoexistScript;
+
+    expect(
+      stabilizeHookCommand(`node "${foreignInstance}" pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`, undefined, exists, undefined, target),
+    ).toBe(`node ${shellQuote(targetScript)} pr-heartbeat-gate.mjs https://github.com/o/r/pull/84`);
+
+    const existingCmd = `node "${foreignInstance}" arg`;
+    expect(remapMissingPluginSkillProjection(existingCmd, target, (p) => p === foreignInstance)).toBe(existingCmd);
+    const existingBare = path.join(tmpdir(), 'CindyGlobal-dev2-personal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    expect(remapMissingPluginSkillProjection(`node "${existingBare}" arg`, target, (p) => p === existingBare)).toBe(`node "${existingBare}" arg`);
+
+    const otherOwnerScript = path.join(
+      tmpdir(),
+      'CindyGlobal-dev2-personal',
+      'owners',
+      'other-owner-key',
+      'ghost-install-state',
+      'agent-skills',
+      'skills',
+      '_root__cindy-github--pr',
+      'scripts',
+      'pr-node.cjs',
+    );
+    expect(remapMissingPluginSkillProjection(`node "${otherOwnerScript}" x`, target, exists)).toBe(`node "${otherOwnerScript}" x`);
+
+    const orgNsScript = path.join(
+      tmpdir(),
+      'CindyGlobal-dev2-personal',
+      'owners',
+      owner,
+      'ghost-install-state',
+      'agent-skills',
+      'skills',
+      '_ns__xd__cindy-github--pr',
+      'scripts',
+      'pr-node.cjs',
+    );
+    expect(remapMissingPluginSkillProjection(`node "${orgNsScript}" x`, target, exists)).toBe(`node "${orgNsScript}" x`);
+
+    const foreignRootHelper = path.join(tmpdir(), 'CindyGlobal-dev2-personal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', '_root__helper--check', 'scripts', 'check.mjs');
+    const foreignAcmeHelper = path.join(tmpdir(), 'CindyGlobal-dev2-personal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', '_ns__acme__helper--check', 'scripts', 'check.mjs');
+    expect(remapMissingPluginSkillProjection(`node "${foreignRootHelper}" x`, target, exists)).toBe(`node "${foreignRootHelper}" x`);
+    expect(remapMissingPluginSkillProjection(`node "${foreignAcmeHelper}" x`, target, exists)).toBe(`node ${shellQuote(orgBareScript)} x`);
+
+    const coexistTarget: PluginSkillProjectionRemapTarget = {
+      skillsRoot: currentRoot,
+      resolveStoragePart: ({ namespace, ghostId }) => {
+        if (ghostId === 'helper' && namespace === null) return '_root__helper';
+        if (ghostId === 'helper' && namespace === 'acme') return 'helper';
+        return null;
+      },
+    };
+    expect(remapMissingPluginSkillProjection(`node "${foreignRootHelper}" x`, coexistTarget, exists)).toBe(`node ${shellQuote(rootCoexistScript)} x`);
+    expect(remapMissingPluginSkillProjection(`node "${foreignAcmeHelper}" x`, coexistTarget, exists)).toBe(`node ${shellQuote(orgBareScript)} x`);
+
+    let bareLookups = 0;
+    const strictTarget: PluginSkillProjectionRemapTarget = {
+      skillsRoot: currentRoot,
+      resolveStoragePart: () => { bareLookups += 1; return 'cindy-github'; },
+    };
+    expect(remapMissingPluginSkillProjection(`node "${existingBare}" x`, strictTarget, exists)).toBe(`node "${existingBare}" x`);
+    expect(bareLookups).toBe(0);
+
+    expect(remapMissingPluginSkillProjection(`node "${foreignInstance}" x`, target, () => false)).toBe(`node "${foreignInstance}" x`);
+    expect(
+      remapMissingPluginSkillProjection(
+        `node "${foreignInstance}" x`,
+        { skillsRoot: currentRoot, resolveStoragePart: () => '../escape' },
+        exists,
+      ),
+    ).toBe(`node "${foreignInstance}" x`);
+
+    const winRoot = path.win32.join('C:\\Users\\alice\\AppData\\Roaming\\CindyGlobal', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills');
+    const winTarget = path.win32.join(winRoot, 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const winForeign = path.win32.join('C:\\Users\\alice\\AppData\\Roaming\\CindyGlobal-dev2', 'owners', owner, 'ghost-install-state', 'agent-skills', 'skills', '_root__cindy-github--pr', 'scripts', 'pr-node.cjs');
+    expect(
+      remapMissingPluginSkillProjection(
+        `node "${winForeign}" gate.mjs`,
+        { skillsRoot: winRoot, resolveStoragePart: ({ namespace, ghostId }) => (ghostId === 'cindy-github' && namespace === null ? 'cindy-github' : null) },
+        (p) => p === winTarget,
+        path.win32,
+      ),
+    ).toBe(`node ${shellQuote(winTarget)} gate.mjs`);
+  });
+
+  it('remaps a missing hook whose generated command quotes apostrophes in the instance and script paths', () => {
+    const projection = ['owners', 'owner', 'ghost-install-state', 'agent-skills', 'skills'];
+    const root = path.join(tmpdir(), "Cindy's current instance", ...projection);
+    const before = path.join(tmpdir(), "Cindy's previous instance", ...projection, '_root__cindy-github--pr', "reviewer's check.mjs");
+    const after = path.join(root, 'cindy-github--pr', "reviewer's check.mjs");
+    const command = `node ${shellQuotePath(before)}&&echo done`;
+    const target: PluginSkillProjectionRemapTarget = {
+      skillsRoot: root,
+      resolveStoragePart: ({ namespace, ghostId }) => (ghostId === 'cindy-github' && namespace === null ? 'cindy-github' : null),
+    };
+
+    expect(stabilizeHookCommand(command, undefined, (filePath) => filePath === after, undefined, target))
+      .toBe(`node ${shellQuotePath(after)}&&echo done`);
+    expect(remapMissingPluginSkillProjection(command, target, (filePath) => filePath === before || filePath === after))
+      .toBe(command);
   });
 
   it('stabilizeHookCommand 在文件不存在或缺少原 cwd 时明确报错', () => {
@@ -351,6 +499,60 @@ describe('installHookScript(统一安装通道:script/description 双模式 + �
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each(['script', 'description'] as const)('keeps the installed %s wrapper runnable after a plugin update', async (mode) => {
+    const state = path.join(realpathSync(dir), "user's data", 'ghost-install-state');
+    const skill = (revision: string) => path.join(state, 'skill-snapshots', 'plugin', revision, 'skills', 'check');
+    const projection = path.join(state, 'agent-skills', 'skills', 'plugin--check');
+    mkdirSync(path.dirname(projection), { recursive: true });
+    for (const revision of ['old', 'new']) {
+      mkdirSync(skill(revision), { recursive: true });
+      writeFileSync(path.join(skill(revision), 'decision'), revision === 'old' ? '0' : '2');
+    }
+    symlinkSync(skill('old'), projection, 'junction');
+    const alias = path.join(dir, 'data-alias');
+    symlinkSync(path.dirname(state), alias, 'junction');
+    const literal = JSON.stringify(path.join(alias, path.relative(path.dirname(state), skill('old')), 'decision'));
+    const script = [
+      "import { readFileSync } from 'node:fs';",
+      `// Original input: ${literal}`,
+      `process.exit(Number(readFileSync(${literal}, 'utf8')));`,
+    ].join('\n');
+    const result = await installHookScript({
+      maker: null, fallbackDir: dir, hasSystemNode: async () => true,
+      requestText: async () => utilitySuccess(script),
+    }, mode === 'script' ? { script } : { description: 'use the plugin decision' });
+    expect(result.test.exitCode).toBe(0);
+    expect(result.content).toContain(`// Original input: ${literal}`);
+    expect(readFileSync(result.filePath, 'utf8')).toBe(result.content + '\n');
+
+    unlinkSync(projection);
+    symlinkSync(skill('new'), projection, 'junction');
+    rmSync(skill('old'), { recursive: true });
+    const { executePreRunHook } = await import('../pre-run-hook');
+    const next = await executePreRunHook({
+      command: result.command, cwd: dir,
+      stdinPayload: { event: 'schedule-pre-run', scheduleId: 'test', scheduleName: 'check', runId: 'second', firedAt: Date.now() },
+    });
+    expect(next.decision).toBe('skip');
+    expect(next.exitCode).toBe(2);
+  });
+
+  it('keeps concurrent installs with the same name on separate scripts', async () => {
+    const deps = { maker: null, fallbackDir: dir, hasSystemNode: async () => true };
+    const missingSnapshot = JSON.stringify(path.join(dir, 'ghost-install-state', 'skill-snapshots', 'old'));
+    const skipScript = `const snapshot = ${missingSnapshot};\nprocess.exit(snapshot ? 2 : 1);`;
+    const [skip, run] = await Promise.all([
+      installHookScript(deps, { scheduleName: 'Same name', script: skipScript }),
+      installHookScript(deps, { scheduleName: 'Same name', script: 'process.exit(0);' }),
+    ]);
+
+    expect(skip.command).not.toBe(run.command);
+    expect(skip.test.decision).toBe('skip');
+    expect(run.test.decision).toBe('run');
+    expect(readFileSync(skip.filePath, 'utf8')).toBe(skipScript + '\n');
+    expect(readFileSync(run.filePath, 'utf8')).toBe('process.exit(0);\n');
+  });
+
   it('script 模式:agent 提供内容 → 落盘规范路径 + 自测返回 skip(exit 2)', async () => {
     const result = await installHookScript(
       { maker: null, fallbackDir: path.join(dir, 'fb') },
@@ -417,7 +619,7 @@ describe('installHookScript(统一安装通道:script/description 双模式 + �
   });
 });
 
-describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
+describe('运行时探测:缺少 Node 时保留原脚本', () => {
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(path.join(tmpdir(), 'xdmaker-hookruntime-'));
@@ -426,19 +628,15 @@ describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('description 模式:hasSystemNode=false → xdt-node 前缀命令', async () => {
-    const result = await installHookScript(
-      {
-        maker: null,
-        fallbackDir: path.join(dir, 'fb'),
-        requestText: async () => utilitySuccess('```js\nprocess.exit(0)\n```'),
-        hasSystemNode: async () => false,
-      },
-      { description: 'always run', scheduleName: 'X Y', workingDir: dir },
-    );
-    expect(result.command).toBe(`xdt-node ${shellQuote(result.filePath)}`);
-    // 自测走执行器的 xdt-node 解析(测试环境 execPath 即 node),照样能跑
-    expect(result.test.exitCode).toBe(0);
+  it('rejects generation before requesting a model or writing a script when Node is missing', async () => {
+    const requestText = vi.fn();
+    const fallbackDir = path.join(dir, 'fb');
+    await expect(installHookScript(
+      { maker: null, fallbackDir, requestText, hasSystemNode: async () => false },
+      { description: 'always run' },
+    )).rejects.toThrow('Node.js is required');
+    expect(requestText).not.toHaveBeenCalled();
+    expect(existsSync(fallbackDir)).toBe(false);
   });
 
   it('script 模式:hasSystemNode=true → 维持 node 前缀', async () => {
@@ -453,12 +651,12 @@ describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
     expect(result.command).toBe(`node ${shellQuote(result.filePath)}`);
   });
 
-  it('修改流识别 xdt-node 前缀命令并覆写同一路径', async () => {
+  it('preserves the original legacy script when Node is missing', async () => {
     const scriptDir = path.join(dir, 'scripts', 'schedule-checks');
     mkdirSync(scriptDir, { recursive: true });
     const old = path.join(scriptDir, 'x-y.mjs');
     writeFileSync(old, 'process.exit(0)\n', 'utf8');
-    const result = await installHookScript(
+    await expect(installHookScript(
       {
         maker: null,
         fallbackDir: path.join(dir, 'fb'),
@@ -470,8 +668,270 @@ describe('运行时探测:系统无 node 时命令用 xdt-node 兜底', () => {
         workingDir: dir,
         currentCommand: 'xdt-node scripts/schedule-checks/x-y.mjs',
       },
-    );
-    expect(result.filePath).toBe(old);
-    expect(readFileSync(old, 'utf8')).toBe('process.exit(2)\n');
+    )).rejects.toThrow('Node.js is required');
+    expect(readFileSync(old, 'utf8')).toBe('process.exit(0)\n');
+  });
+});
+
+describe('isCwdIndependentPrGateCommand', () => {
+  it('accepts absolute pr-node.cjs / pr-heartbeat-gate.mjs invocations with safe args and env', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const stateDir = path.join(tmpdir(), 'pr-state');
+    expect(isCwdIndependentPrGateCommand(
+      `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `xdt-node ${shellQuote(direct)} --repo makecindy/cindy 17287 --rule final --json --triggered --no-pacing --state-dir ${shellQuote(stateDir)} --max-snapshot-failures 3`,
+      { CINDY_PR_STATE_DIR: stateDir },
+    )).toBe(true);
+  });
+
+  it('rejects relative scripts, shell composition/expansion, cwd-dependent flags, and unsafe env overrides', () => {
+    const wrapper = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-node.cjs');
+    const direct = path.join(tmpdir(), 'skills', 'cindy-github--pr', 'scripts', 'pr-heartbeat-gate.mjs');
+    const valid = `node ${shellQuote(wrapper)} pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`;
+    expect(isCwdIndependentPrGateCommand('node scripts/pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287', {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(wrapper)} other-script.mjs https://github.com/makecindy/cindy/pull/17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} && echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid}; echo hi`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/$(cat id)"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node "${wrapper}" pr-heartbeat-gate.mjs "https://github.com/makecindy/cindy/pull/\`cat id\`"`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --snapshot ./snap.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --rule-file ./rule.json`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`${valid} --state-dir ./pr-state`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(`node ${shellQuote(direct)} 17287`, {})).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { PR_SNAPSHOT_SCRIPT: './custom-snapshot.mjs' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { CINDY_PR_STATE_DIR: './relative-state' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { NODE_OPTIONS: '--require ./preload.cjs' })).toBe(false);
+    expect(isCwdIndependentPrGateCommand(valid, { NODE_OPTIONS: '--max-old-space-size=8192' })).toBe(false);
+
+    expect(isCwdIndependentPrGateCommand(
+      `node 'C:\\skills\\pr-node.cjs' pr-heartbeat-gate.mjs 'https://github.com/makecindy/cindy/pull/17287&whoami'`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node 'C:\\skills\\pr-node.cjs' pr-heartbeat-gate.mjs 'https://github.com/makecindy/cindy/pull/17287>out.txt'`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs\\" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { node_options: '--require ./preload.cjs' },
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "/skills/pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287 --state-dir "\\pr-state"`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { CINDY_PR_STATE_DIR: '\\pr-state' },
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\\\server\\share\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(true);
+    expect(isCwdIndependentPrGateCommand(
+      `node "\\\\?\\C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "%CD%\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287 --state-dir "%CD%\\pr-state"`,
+      {},
+      'win32',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node "C:\\skills\\pr-node.cjs" pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      {},
+      'darwin',
+    )).toBe(false);
+    expect(isCwdIndependentPrGateCommand(
+      `node '/skills/pr-node.cjs' pr-heartbeat-gate.mjs https://github.com/makecindy/cindy/pull/17287`,
+      { CINDY_PR_STATE_DIR: 'C:\\pr-state' },
+      'darwin',
+    )).toBe(false);
+  });
+});
+
+describe('hook installation ownership and admission', () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, () => {
+    const directory = path.join(root, 'Project');
+    mkdirSync(directory);
+    const script = path.join(directory, 'Check.mjs');
+    writeFileSync(script, 'process.exit(2)\n');
+    const pinned = pinHookDirectory(path.join(root, 'project'));
+    try {
+      expect(pinned.access('check.mjs', 'read')).toBe('process.exit(2)\n');
+      expect(pinned.access('check.mjs', 'create', 'process.exit(1)\n')).toBeNull();
+      expect(readFileSync(script, 'utf8')).toBe('process.exit(2)\n');
+      pinned.access('check.mjs', 'replace', 'process.exit(0)\n');
+      expect(readFileSync(script, 'utf8')).toBe('process.exit(0)\n');
+      expect(pinned.access('new.mjs', 'create', 'process.exit(0)\n')).toBe('');
+      expect(readFileSync(path.join(directory, 'new.mjs'), 'utf8')).toBe('process.exit(0)\n');
+    } finally {
+      pinned.close();
+    }
+  });
+
+  it.each(['old project', 'fallback'])('installs a complete script without touching the previous %s script', async previousLocation => {
+    const fallbackDir = path.join(root, 'fallback');
+    const previousDir = previousLocation === 'fallback' ? fallbackDir : path.join(root, 'old', 'scripts', 'schedule-checks');
+    const workingDir = path.join(root, 'new');
+    mkdirSync(previousDir, { recursive: true });
+    mkdirSync(workingDir);
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('process.exit(0)'));
+    const deps = { maker: fakeMaker, fallbackDir, hasSystemNode: async () => true, requestText };
+    const currentCommand = buildHookCommand(previous);
+
+    await expect(generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' }))
+      .rejects.toThrow('outside the approved directory');
+    const result = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
+
+    expect(result.filePath).toBe(path.join(workingDir, 'scripts', 'schedule-checks', 'check.mjs'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(result.test.status).toBe('passed');
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).not.toHaveBeenCalled();
+  });
+
+  it.each(['complete script', 'model edit'])('keeps a subproject script when a %s moves the schedule to the parent project', async mode => {
+    const workingDir = path.join(root, 'project');
+    const previousDir = path.join(workingDir, 'subproject', 'scripts', 'schedule-checks');
+    mkdirSync(previousDir, { recursive: true });
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    const deps = { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true, requestText };
+    const currentCommand = buildHookCommand(previous);
+
+    let result;
+    if (mode === 'complete script') {
+      const installed = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
+      expect(installed.test.status).toBe('passed');
+      result = installed;
+    } else {
+      result = await generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' });
+    }
+
+    expect(path.dirname(result.filePath)).toBe(path.join(workingDir, 'scripts', 'schedule-checks'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).toHaveBeenCalledTimes(mode === 'model edit' ? 1 : 0);
+  });
+
+  it('still edits a script in place inside the project hooks directory', async () => {
+    const workingDir = path.join(root, 'project');
+    const hooksDir = path.join(workingDir, 'scripts', 'schedule-checks');
+    mkdirSync(hooksDir, { recursive: true });
+    const previous = path.join(hooksDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const deps = { maker: fakeMaker, fallbackDir: path.join(root, 'fallback'), hasSystemNode: async () => true };
+
+    const result = await installHookScript(deps, { workingDir, currentCommand: buildHookCommand(previous), script: 'process.exit(0)' });
+
+    expect(result.filePath).toBe(previous);
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(0)\n');
+    expect(result.test.status).toBe('passed');
+  });
+
+  it.runIf(process.platform === 'win32')('edits the existing hook when its Windows directory differs only by case', { timeout: 30_000 }, async () => {
+    const workingDir = path.join(root, 'Project');
+    const hooksDir = path.join(workingDir, 'scripts', 'schedule-checks');
+    mkdirSync(hooksDir, { recursive: true });
+    const previous = path.join(root, 'project', 'Scripts', 'schedule-checks', 'check.mjs');
+    writeFileSync(path.join(hooksDir, 'check.mjs'), 'process.exit(2)\n');
+
+    const result = await installHookScript({ maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true }, {
+      workingDir, currentCommand: buildHookCommand(previous), scheduleName: 'check', script: 'process.exit(0)',
+    });
+
+    expect(result.command).toBe(buildHookCommand(previous));
+    expect(readFileSync(path.join(hooksDir, 'check.mjs'), 'utf8')).toBe('process.exit(0)\n');
+    expect(existsSync(path.join(hooksDir, 'check-2.mjs'))).toBe(false);
+    expect(result.test.status).toBe('passed');
+  });
+
+  it('checks the lease after model completion before creating any directories', async () => {
+    let current = true;
+    await expect(generateHookScript({
+      maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true,
+      requestText: async () => { current = false; return utilitySuccess('```js\nprocess.exit(0)\n```'); },
+      assertCurrent: () => { if (!current) throw Error('lease revoked'); },
+    }, { workingDir: root, description: 'test fixture' })).rejects.toThrow('lease revoked');
+    expect(existsSync(path.join(root, 'scripts'))).toBe(false);
+  });
+
+  it.each(['file', 'directory'])('requires a physical %s for a previous script', async kind => {
+    const dir = path.join(root, 'physical');
+    mkdirSync(dir);
+    const original = path.join(dir, 'original.mjs');
+    writeFileSync(original, 'original');
+    const alias = path.join(root, kind === 'file' ? 'alias.mjs' : 'alias');
+    symlinkSync(kind === 'file' ? original : dir, alias, kind === 'file' ? 'file' : 'junction');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    await expect(generateHookScript({ maker: fakeMaker, fallbackDir: root, hasSystemNode: async () => true, requestText }, {
+      description: 'fixture', currentCommand: buildHookCommand(kind === 'file' ? alias : path.join(alias, 'original.mjs')),
+    })).rejects.toThrow();
+    expect(requestText).not.toHaveBeenCalled();
+    expect(readFileSync(original, 'utf8')).toBe('original');
+  });
+
+  it('rechecks admission at the spawn boundary after the cwd probe', async () => {
+    const { executePreRunHook } = await import('../pre-run-hook');
+    const marker = path.join(root, 'started');
+    const file = path.join(root, 'fixture.cjs');
+    writeFileSync(file, 'require("node:fs").writeFileSync(' + JSON.stringify(marker) + ', "yes")');
+    let current = true;
+    const run = executePreRunHook({ command: 'cindy-node-script "' + file + '"', cwd: root,
+      assertCurrent: () => { if (!current) throw Error('lease revoked'); },
+      stdinPayload: { event: 'schedule-pre-run', scheduleId: 's', scheduleName: 'test', runId: 'r', firedAt: 0 } });
+    current = false;
+    await expect(run).rejects.toThrow('lease revoked');
+    expect(existsSync(marker)).toBe(false);
   });
 });

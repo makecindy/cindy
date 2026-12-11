@@ -1,20 +1,8 @@
 import { estimateWordTokens } from '../shared/calibrated-token-speed.js';
 
-/**
- * A real Codex app-server turn reduced to what speed measurement reads: when
- * each notification arrived, how much answer text it carried, and the usage
- * every response reported. No text survives, so a recording can be kept in the
- * repository and replayed by tests and `scripts/token-speed-replay.ts`.
- *
- * Events are `[ms since the first event, code, ...]`:
- * `t` turn/started · `b` / `e` item started / completed: id, type · `d` answer
- * delta: item id, estimated words · `u` output tokens, reasoning tokens · `r`
- * turn/completed.
- */
 export interface RecordedCodexStream {
   format: 'codex-stream-timing/1';
   model: string;
-  /** How it was recorded: Codex version, effort, what the turn did. */
   note: string;
   events: RecordedCodexEvent[];
 }
@@ -23,10 +11,12 @@ export type RecordedCodexEvent =
   | [number, 't']
   | [number, 'b' | 'e', string, string]
   | [number, 'd', string, number]
+  | [number, 'z', string, number]
   | [number, 'u', number, number]
+  | [number, 'x']
+  | [number, 's', number, number]
   | [number, 'r'];
 
-/** One app-server notification with its arrival time. */
 export interface TimedCodexNotification {
   t: number;
   msg: { method?: string; params?: Record<string, unknown> };
@@ -35,11 +25,9 @@ export interface TimedCodexNotification {
 const TURN_ID = 'recorded-turn';
 const THREAD_ID = 'recorded-thread';
 
-/** Strips a captured app-server stream down to timing and sizes. */
 export function compactCodexStream(lines: TimedCodexNotification[], model: string, note: string): RecordedCodexStream {
   const events: RecordedCodexEvent[] = [];
   let origin: number | null = null;
-  // Provider item ids identify a real conversation; a recording only needs them distinct.
   const ids = new Map<string, string>();
   const anonymous = (id: unknown): string => {
     const key = String(id);
@@ -64,11 +52,12 @@ export function compactCodexStream(lines: TimedCodexNotification[], model: strin
         break;
       case 'item/agentMessage/delta': {
         const words = estimateWordTokens(String(params.delta ?? ''));
-        const last = events.at(-1);
-        const itemId = anonymous(params.itemId);
-        // Deltas that arrived in the same millisecond measure the same as one.
-        if (last && last[1] === 'd' && last[0] === at && last[2] === itemId) last[3] += words;
-        else if (words > 0) events.push([at, 'd', itemId, words]);
+        if (words > 0) events.push([at, 'd', anonymous(params.itemId), words]);
+        break;
+      }
+      case 'item/reasoning/summaryTextDelta': {
+        const words = estimateWordTokens(String(params.delta ?? ''));
+        if (words > 0) events.push([at, 'z', anonymous(params.itemId), words]);
         break;
       }
       case 'thread/tokenUsage/updated': {
@@ -76,6 +65,12 @@ export function compactCodexStream(lines: TimedCodexNotification[], model: strin
         events.push([at, 'u', last?.outputTokens ?? 0, last?.reasoningOutputTokens ?? 0]);
         break;
       }
+      case 'turn/moderationMetadata':
+        events.push([at, 'x']);
+        break;
+      case 'cindy/response/timing':
+        events.push([at, 's', Number(params.sampledTokensTotal), Number(params.samplingMs)]);
+        break;
       case 'turn/completed':
         events.push([at, 'r']);
         break;
@@ -86,7 +81,6 @@ export function compactCodexStream(lines: TimedCodexNotification[], model: strin
   return { format: 'codex-stream-timing/1', model, note, events };
 }
 
-/** Rebuilds notifications that measure exactly like the recorded ones. */
 export function expandCodexStream(stream: RecordedCodexStream): TimedCodexNotification[] {
   const notify = (t: number, method: string, params: Record<string, unknown>): TimedCodexNotification =>
     ({ t, msg: { method, params: { threadId: THREAD_ID, turnId: TURN_ID, ...params } } });
@@ -105,6 +99,14 @@ export function expandCodexStream(stream: RecordedCodexStream): TimedCodexNotifi
       case 'u':
         return notify(t, 'thread/tokenUsage/updated', {
           tokenUsage: { last: { outputTokens: recorded[2], reasoningOutputTokens: recorded[3] } },
+        });
+      case 'z':
+        return notify(t, 'item/reasoning/summaryTextDelta', { itemId: recorded[2], summaryIndex: 0, delta: 'w '.repeat(recorded[3]) });
+      case 'x':
+        return notify(t, 'turn/moderationMetadata', {});
+      case 's':
+        return notify(t, 'cindy/response/timing', {
+          responseId: `recorded-response-${recorded[2]}`, sampledTokensTotal: recorded[2], samplingMs: recorded[3],
         });
       case 'r':
         return notify(t, 'turn/completed', { turn: { id: TURN_ID, status: 'completed' } });

@@ -1,13 +1,3 @@
-/**
- * Local Goal + Worktree preparation as a compensated transaction.
- *
- * The local worktree API needs a session id, so the renderer first creates an
- * empty session against the base repository. If worktree creation or the
- * managed-path update fails, that brand-new session must be soft-deleted before
- * the caller lets the user retry; otherwise each retry leaves another empty
- * base-repo task behind.
- */
-
 export type LocalGoalWorktreeCreateResponse =
   | { ok: true; meta: { path: string; branch: string } }
   | { ok: false; error: { kind: string; message?: string } };
@@ -40,11 +30,13 @@ export async function prepareLocalGoalWorktree(input: {
   name: string;
   initialBranchName: string;
   sourceBranch: string;
+  sparseProfile?: string;
   createWorktree: (request: {
     sessionId: string;
     baseRepo: string;
     name: string;
     sourceBranch: string;
+    sparseProfile?: string;
   }) => Promise<LocalGoalWorktreeCreateResponse>;
   updateWorkingDir: (path: string) => Promise<void>;
   patchWorkingDir: (path: string) => void;
@@ -62,6 +54,7 @@ export async function prepareLocalGoalWorktree(input: {
       baseRepo: input.baseRepo,
       name: input.name,
       sourceBranch: input.sourceBranch,
+      ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
     });
     if (!response.ok) {
       throw new Error(response.error.message ?? response.error.kind);

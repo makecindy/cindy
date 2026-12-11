@@ -1,28 +1,28 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DeviceLinkError,
-  DL_HISTORY_MESSAGES_CHANNEL,
   DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
   sharedTaskHostPeer,
 } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import {
   estimateMobileReferenceTokens,
   extractMobileSessionReferences,
-  MAX_MOBILE_REFERENCE_MESSAGES,
+  MAX_MOBILE_SESSION_REFERENCES,
   MobileSessionReferenceError,
   canFallbackToStoredMobileSessionReferenceSnapshot,
   prepareMobileQueuedSessionReferencesForSteer,
   prepareMobileQueuedSessionReferences,
   resolveMobileSessionReferences,
+  selectMobileSessionRefsForHydration,
   serializeMobileSessionReferencePayload,
   type MobileSessionReference,
   type MobileSessionReferenceContext,
 } from '@/session/sessionReferences';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -67,6 +67,39 @@ function hasIsolatedSurrogate(text: string): boolean {
 }
 
 describe('mobile session-reference links', () => {
+  it.each([prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer])(
+    'reconciles stored device hints with edited text before preparing queue input (%#)',
+    async (prepare) => {
+      const text = [
+        'cindy://session/offline', 'cindy://session/local', 'cindy://session/unknown',
+        'cindy://session/explicit?device=dev-current',
+      ].join(' ');
+      const item = {
+        text,
+        sessionRefDevices: { offline: 'dev-source', local: 'dev-stale', explicit: 'dev-stale', removed: 'dev-old' },
+      };
+      const invoke = vi.fn();
+      await expect(prepare(item, invoke, (id) => id === 'local' ? 'dev-target' : undefined, 'dev-target'))
+        .resolves.toEqual({ text, sessionRefDevices: { offline: 'dev-source', explicit: 'dev-current' } });
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it('replays plain outbox links after losing the live mirror without requesting history', async () => {
+    const text = 'cindy://session/local cindy://session/remote cindy://session/unknown';
+    const devices: Record<string, string> = { local: 'dev-target', remote: 'dev-source' };
+    const item = buildOutboxItem({
+      clientId: 'client', sessionId: 'target', text, permissionModeAtSend: 'default',
+      sessionRefs: extractMobileSessionReferences(text, (id) => devices[id]), readyAttachments: [], claimedUploads: [],
+    });
+    const restored = JSON.parse(JSON.stringify(item)) as typeof item;
+    const invoke = vi.fn();
+    await expect(prepareMobileQueuedSessionReferences(
+      { text: restored.text, sessionRefs: restored.sessionRefs }, invoke, () => undefined, 'dev-target',
+    )).resolves.toEqual({ text, sessionRefDevices: { remote: 'dev-source' } });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('only permits stored-snapshot fallback for transient source outages', () => {
     expect(canFallbackToStoredMobileSessionReferenceSnapshot(
       new MobileSessionReferenceError('SESSION_REFERENCE_OFFLINE', 'offline'),
@@ -79,10 +112,10 @@ describe('mobile session-reference links', () => {
     )).toBe(false);
   });
 
-  it('retains a queued steer projection when the source is unavailable', async () => {
+  it('retains a queued steer projection when a raw anchor source is unavailable', async () => {
     const item = {
-      text: 'continue cindy://session/source',
-      sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
+      text: 'continue cindy://session/source?message=anchor',
+      sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor', deviceId: 'dev-source' }],
     };
     const invoke = asInvoke(async (_deviceId, channel) => {
       if (channel === DL_SESSION_REFERENCE_CAPABILITY_CHANNEL) {
@@ -105,8 +138,8 @@ describe('mobile session-reference links', () => {
 
   it('does not reuse a stored steer projection when the target itself is unavailable', async () => {
     const item = {
-      text: 'continue cindy://session/source',
-      sessionRefs: [{ sessionId: 'source', deviceId: 'dev-source' }],
+      text: 'continue cindy://session/source?message=anchor',
+      sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor', deviceId: 'dev-source' }],
     };
     const invoke = asInvoke(async (_deviceId, channel) => {
       expect(channel).toBe(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL);
@@ -176,7 +209,26 @@ describe('mobile session-reference links', () => {
     )).toEqual([{ sessionId: 'source', messageClientId: 'anchor', deviceId: peer }]);
   });
 
-  // Unit through send preparation: preserve the entire guest link when a different device lists the same ID.
+  it('selects only raw un-inlined message anchors and caps them at MAX_MOBILE_SESSION_REFERENCES', () => {
+    const refs: MobileSessionReference[] = [
+      { sessionId: 'plain', deviceId: 'dev-a' },
+      { sessionId: 'inlined', messageClientId: 'm-inline', deviceId: 'dev-a' },
+      ...Array.from({ length: 10 }, (_, index) => ({
+        sessionId: `s-${index}`,
+        messageClientId: `m-${index}`,
+        deviceId: 'dev-b',
+      })),
+    ];
+
+    expect(selectMobileSessionRefsForHydration(refs, new Set(['inlined\u0000m-inline']))).toEqual(
+      Array.from({ length: MAX_MOBILE_SESSION_REFERENCES }, (_, index) => ({
+        sessionId: `s-${index}`,
+        messageClientId: `m-${index}`,
+        deviceId: 'dev-b',
+      })),
+    );
+  });
+
   it('sends the copied guest link intact for a fresh progress read without fetching same-account history', async () => {
     const peer = sharedTaskHostPeer('shared-task', "host (QA)");
     const text = buildMobileSessionDeepLink('task.1', { deviceId: peer });
@@ -185,17 +237,52 @@ describe('mobile session-reference links', () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it('skips capability probe and history reads for plain session links and inlined message chips while preserving remote device origins', async () => {
+    const invoke = vi.fn();
+    const plainText = Array.from({ length: 10 }, (_, i) => `cindy://session/s-${i}`).join(' ');
+    const expectedDevices = Object.fromEntries(
+      Array.from({ length: 10 }, (_, i) => [`s-${i}`, 'dev-source']),
+    );
+    await expect(
+      prepareMobileQueuedSessionReferences({ text: plainText }, asInvoke(invoke), () => 'dev-source', 'target'),
+    ).resolves.toEqual({ text: plainText, sessionRefDevices: expectedDevices });
+    await expect(
+      prepareMobileQueuedSessionReferences({ text: 'cindy://session/local-on-target' }, asInvoke(invoke), () => 'target', 'target'),
+    ).resolves.toEqual({ text: 'cindy://session/local-on-target' });
+
+    const chipHref = 'cindy://session/s-1?message=anchor';
+    const inlinedItem = {
+      text: chipHref,
+      agentReferences: [
+        {
+          kind: 'message' as const,
+          start: 0,
+          end: chipHref.length,
+          href: chipHref,
+          sessionId: 's-1',
+          messageClientId: 'anchor',
+          text: 'verbatim message already inline',
+        },
+      ],
+    };
+    await expect(
+      prepareMobileQueuedSessionReferences(inlinedItem, asInvoke(invoke), () => 'dev-source', 'target'),
+    ).resolves.toEqual(inlinedItem);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('clears stale refs and trusted snapshots when an edit removes the link', async () => {
     const invoke = vi.fn();
     const prepared = await prepareMobileQueuedSessionReferences({
       text: 'plain text after editing',
-      sessionRefs: [{ sessionId: 'old', deviceId: 'dev-old' }],
+      sessionRefs: [{ sessionId: 'old', messageClientId: 'm-1', deviceId: 'dev-old' }],
       trustedSessionReferenceContexts: [{
         sessionId: 'old',
+        messageClientId: 'm-1',
         source: 'device-link',
         deviceId: 'dev-old',
         messages: [{ role: 'user', content: 'old secret' }],
-        range: 'recent',
+        range: 'around-anchor',
         messageCount: 1,
         truncated: false,
       }],
@@ -214,11 +301,11 @@ describe('mobile session-reference links', () => {
     });
 
     await expect(prepareMobileQueuedSessionReferences(
-      { text: 'compare cindy://session/source' },
+      { text: 'compare cindy://session/source?message=anchor' },
       asInvoke(invoke),
       () => 'source-device',
       'target-old',
-    )).resolves.toEqual({ text: 'compare cindy://session/source' });
+    )).resolves.toEqual({ text: 'compare cindy://session/source?message=anchor' });
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(console.warn).toHaveBeenCalledWith(
       '[session-references] trusted history unavailable; preserving raw link text',
@@ -236,7 +323,7 @@ describe('mobile session-reference links', () => {
     });
 
     await expect(prepareMobileQueuedSessionReferences(
-      { text: 'compare cindy://session/source' },
+      { text: 'compare cindy://session/source?message=anchor' },
       asInvoke(invoke),
       () => 'source-device',
       'target-offline',
@@ -255,14 +342,14 @@ describe('mobile session-reference links', () => {
 
     await expect(prepareMobileQueuedSessionReferences(
       {
-        text: 'compare cindy://session/foreign',
-        sessionRefs: [{ sessionId: 'stale', deviceId: 'old-device' }],
+        text: 'compare cindy://session/foreign?message=anchor',
+        sessionRefs: [{ sessionId: 'stale', messageClientId: 'old', deviceId: 'old-device' }],
         sessionReferencesRequireTrustedSnapshot: true,
       },
       asInvoke(invoke),
       () => 'source-device',
       'target-new',
-    )).resolves.toEqual({ text: 'compare cindy://session/foreign' });
+    )).resolves.toEqual({ text: 'compare cindy://session/foreign?message=anchor' });
     expect(invoke.mock.calls.map((call) => call[1])).toEqual([
       DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
       'local-db:sessions:get',
@@ -285,20 +372,20 @@ describe('mobile session-reference links', () => {
 
     await expect(prepareMobileQueuedSessionReferences(
       {
-        text: 'compare cindy://session/source',
-        sessionRefs: [{ sessionId: 'source', deviceId: 'source-device' }],
+        text: 'compare cindy://session/source?message=anchor',
+        sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor', deviceId: 'source-device' }],
       },
       asInvoke(invoke),
       () => undefined,
       'target-device',
-    )).resolves.toEqual({ text: 'compare cindy://session/source' });
+    )).resolves.toEqual({ text: 'compare cindy://session/source?message=anchor' });
     expect(console.warn).toHaveBeenCalledWith(
       '[session-references] trusted history unavailable; preserving raw link text',
       expect.objectContaining({ phase: 'source-resolution', code: 'SESSION_REFERENCE_OFFLINE' }),
     );
   });
 
-  it('probes a new target before resolving source history', async () => {
+  it('probes a new target before resolving a raw anchor message without fetching neighbors', async () => {
     const channels: string[] = [];
     const invoke = asInvoke(async (_deviceId, channel, args) => {
       channels.push(channel);
@@ -306,11 +393,8 @@ describe('mobile session-reference links', () => {
         return { supported: true, version: 1 };
       }
       if (channel === 'local-db:sessions:get') return { id: args[0], title: 'Source' };
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        return {
-          items: [message('source', '1', 'c1', 'trusted body')],
-          hasMore: false,
-        };
+      if (channel === 'local-db:messages:around-client-id') {
+        return [message('source', '1', 'anchor', 'trusted anchor body')];
       }
       throw new Error(`unexpected channel ${channel}`);
     });
@@ -319,7 +403,7 @@ describe('mobile session-reference links', () => {
       text: string;
       trustedSessionReferenceContexts?: MobileSessionReferenceContext[];
     }>(
-      { text: 'compare cindy://session/source' },
+      { text: 'compare cindy://session/source?message=anchor' },
       invoke,
       () => 'source-device',
       'target-new',
@@ -328,10 +412,11 @@ describe('mobile session-reference links', () => {
     expect(channels).toEqual([
       DL_SESSION_REFERENCE_CAPABILITY_CHANNEL,
       'local-db:sessions:get',
-      DL_HISTORY_MESSAGES_CHANNEL,
+      'local-db:messages:around-client-id',
     ]);
-    expect(prepared.trustedSessionReferenceContexts?.[0]?.messages[0]?.content)
-      .toBe('trusted body');
+    expect(prepared.trustedSessionReferenceContexts?.[0]?.messages).toEqual([
+      { role: 'user', content: 'trusted anchor body', createdAt: 1_000 },
+    ]);
   });
 
   it('preserves queued source device hints when the live mirror is unavailable', async () => {
@@ -340,11 +425,8 @@ describe('mobile session-reference links', () => {
         return { supported: true, version: 1 };
       }
       if (channel === 'local-db:sessions:get') return { id: args[0], title: 'Source' };
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        return {
-          items: [message('source', '1', 'c1', 'trusted body')],
-          hasMore: false,
-        };
+      if (channel === 'local-db:messages:around-client-id') {
+        return [message('source', '1', 'anchor', 'trusted body')];
       }
       throw new Error(`unexpected channel ${channel}`);
     });
@@ -355,8 +437,8 @@ describe('mobile session-reference links', () => {
       trustedSessionReferenceContexts?: MobileSessionReferenceContext[];
     }>(
       {
-        text: 'compare cindy://session/source',
-        sessionRefs: [{ sessionId: 'source', deviceId: 'source-device' }],
+        text: 'compare cindy://session/source?message=anchor',
+        sessionRefs: [{ sessionId: 'source', messageClientId: 'anchor', deviceId: 'source-device' }],
       },
       invoke,
       () => undefined,
@@ -364,7 +446,7 @@ describe('mobile session-reference links', () => {
     );
 
     expect(prepared.sessionRefs).toEqual([
-      { sessionId: 'source', deviceId: 'source-device' },
+      { sessionId: 'source', messageClientId: 'anchor', deviceId: 'source-device' },
     ]);
     expect(prepared.trustedSessionReferenceContexts?.[0]?.deviceId)
       .toBe('source-device');
@@ -376,11 +458,8 @@ describe('mobile session-reference links', () => {
         return { supported: true, version: 2 };
       }
       if (channel === 'local-db:sessions:get') return { id: args[0], title: 'Source' };
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        return {
-          items: [message('source', '1', 'c1', 'trusted body')],
-          hasMore: false,
-        };
+      if (channel === 'local-db:messages:around-client-id') {
+        return [message('source', '1', 'anchor', 'trusted body')];
       }
       throw new Error(`unexpected channel ${channel}`);
     });
@@ -389,7 +468,7 @@ describe('mobile session-reference links', () => {
       text: string;
       trustedSessionReferenceContexts?: MobileSessionReferenceContext[];
     }>(
-      { text: 'compare cindy://session/source' },
+      { text: 'compare cindy://session/source?message=anchor' },
       invoke,
       () => 'source-device',
       'target-new',
@@ -401,145 +480,28 @@ describe('mobile session-reference links', () => {
 });
 
 describe('resolveMobileSessionReferences', () => {
-  it('reads recent history from the source device with the hardened history query', async () => {
-    const invokeMock = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
-      expect(deviceId).toBe('dev-c');
-      if (channel === 'local-db:sessions:get') {
-        return {
-          id: 'session-c',
-          title: ' Source session ',
-          clearedAt: '2026-07-22T00:00:00.000Z',
-        };
-      }
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        return {
-          items: [
-            message('session-c', '3', 'c3', 'newest', 'assistant', 3_000),
-            message('session-c', '2', 'c2', 'hidden tool', 'tool_use', 2_000),
-            message('session-c', '1', 'c1', 'oldest', 'user', 1_000),
-            message('wrong-session', '0', 'c0', 'wrong', 'user', 0),
-          ],
-          hasMore: true,
-        };
-      }
-      throw new Error(`unexpected channel ${channel}`);
-    });
-    const invoke = asInvoke(invokeMock);
-
-    const [context] = await resolveMobileSessionReferences([
-      { sessionId: 'session-c', deviceId: 'dev-c' },
-    ], invoke);
-
-    expect(context).toMatchObject({
-      sessionId: 'session-c',
-      deviceId: 'dev-c',
-      title: 'Source session',
-      source: 'device-link',
-      range: 'recent',
-      messageCount: 2,
-      truncated: true,
-    });
-    expect(context.messages.map((item) => item.content)).toEqual(['oldest', 'newest']);
-    const historyCall = invokeMock.mock.calls.find((call) => call[1] === DL_HISTORY_MESSAGES_CHANNEL);
-    expect(historyCall?.[2]).toEqual([expect.objectContaining({
-      sessionId: 'session-c',
-      fromMs: Date.parse('2026-07-22T00:00:00.000Z') + 1,
-      roles: ['user', 'assistant'],
-      includeRewound: false,
-      contentCharLimit: 8_000,
-      order: 'desc',
-      limit: 20,
-    })]);
-  });
-
-  it('filters hidden synthetic and auto-resume user rows before quoting history', async () => {
-    const invoke = asInvoke(async (_deviceId, channel) => {
-      if (channel === 'local-db:sessions:get') return { id: 's1', title: 'Session' };
-      return {
-        items: [
-          message('s1', '1', 'hidden-raw', '[UI_ACTION_TRIGGER] continue', 'user'),
-          {
-            ...message('s1', '2', 'hidden-structured', 'ignored', 'user'),
-            content: { text: '[UI_ACTION_TRIGGER] continue' },
-          },
-          {
-            ...message('s1', '3', 'hidden-resume', 'resume internally', 'user'),
-            agentMeta: { autoResume: true },
-          },
-          message('s1', '4', 'visible', 'visible user message', 'user'),
+  it('skips plain session references and inlined message anchors without remote calls', async () => {
+    const invokeMock = vi.fn();
+    await expect(
+      resolveMobileSessionReferences(
+        [
+          { sessionId: 'session-c', deviceId: 'dev-c' },
+          { sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-b' },
         ],
-        hasMore: false,
-      };
-    });
-
-    const [context] = await resolveMobileSessionReferences([
-      { sessionId: 's1', deviceId: 'dev-a' },
-    ], invoke);
-
-    expect(context.messages).toEqual([
-      { role: 'user', content: 'visible user message', createdAt: 1_000 },
-    ]);
+        asInvoke(invokeMock),
+        { inlineMessageKeys: new Set(['s1\u0000anchor']) },
+      ),
+    ).resolves.toEqual([]);
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  it('fetches another remote page when hidden rows consume the visible window', async () => {
-    const invokeMock = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
-      if (channel === 'local-db:sessions:get') return { id: 's1', title: 'Session' };
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        const request = args[0] as { cursor: unknown };
-        if (request.cursor === null) {
-          return {
-            items: [
-              message('s1', 'hidden', 'hidden', '[UI_ACTION_TRIGGER] continue'),
-              message('s1', 'visible-1', 'visible-1', 'visible one'),
-            ],
-            hasMore: true,
-            nextCursor: { createdAt: 2, id: 'hidden' },
-          };
-        }
-        return {
-          items: [message('s1', 'visible-2', 'visible-2', 'visible two', 'assistant')],
-          hasMore: false,
-          nextCursor: null,
-        };
-      }
-      throw new Error(`unexpected channel ${channel}`);
-    });
-
-    const [context] = await resolveMobileSessionReferences(
-      [{ sessionId: 's1', deviceId: 'dev-a' }],
-      asInvoke(invokeMock),
-    );
-
-    expect(context.messages.map((item) => item.content)).toEqual(['visible two', 'visible one']);
-    expect(invokeMock.mock.calls.filter((call) => call[1] === DL_HISTORY_MESSAGES_CHANNEL)).toHaveLength(2);
-  });
-
-  it('loads an anchor and chronological messages on both sides', async () => {
-    const invokeMock = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
-      if (channel === 'local-db:sessions:get') return { id: 's1', title: 'Anchored' };
+  it('loads only the targeted anchor message without surrounding history pages', async () => {
+    const invokeMock = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+      expect(deviceId).toBe('dev-b');
+      if (channel === 'local-db:sessions:get') return { id: 's1', title: ' Anchored ' };
       if (channel === 'local-db:messages:around-client-id') {
         expect(args).toEqual(['s1', 'anchor', { radius: 0, contentCharLimit: 8_000 }]);
         return [{ ...message('s1', '5', 'anchor', 'anchor body', 'assistant', 5_000), rowid: 42 }];
-      }
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        const request = args[0] as { order: string; cursor: unknown };
-        expect(request.cursor).toEqual({ createdAt: 5_000, id: '5', rowid: 42 });
-        if (request.order === 'desc') {
-          return {
-            items: [
-              message('s1', '4', 'c4', 'before 4', 'user', 4_000),
-              message('s1', '3', 'c3', 'before 3', 'assistant', 3_000),
-            ],
-            hasMore: false,
-          };
-        }
-        return {
-          items: [
-            message('s1', '6', 'c6', 'after 6', 'user', 6_000),
-            message('s1', '7', 'c7', 'after 7', 'assistant', 7_000),
-          ],
-          hasMore: false,
-        };
       }
       throw new Error(`unexpected channel ${channel}`);
     });
@@ -548,155 +510,44 @@ describe('resolveMobileSessionReferences', () => {
       { sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-b' },
     ], asInvoke(invokeMock));
 
-    expect(context.range).toBe('around-anchor');
-    expect(context.messageClientId).toBe('anchor');
-    expect(context.messages.map((item) => item.content)).toEqual([
-      'before 3',
-      'before 4',
-      'anchor body',
-      'after 6',
-      'after 7',
-    ]);
+    expect(context).toEqual({
+      sessionId: 's1',
+      title: 'Anchored',
+      source: 'device-link',
+      deviceId: 'dev-b',
+      messageClientId: 'anchor',
+      messages: [{ role: 'assistant', content: 'anchor body', createdAt: 5_000 }],
+      range: 'around-anchor',
+      messageCount: 1,
+      truncated: false,
+    });
+    expect(invokeMock).toHaveBeenCalledTimes(2);
   });
 
-  it('omits an anchor the composer already delivered verbatim in the message text', async () => {
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0] };
-      if (channel === 'local-db:messages:around-client-id') {
-        return [message('s1', '5', 'anchor', '报告全文', 'assistant', 5_000)];
-      }
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        const request = args[0] as { order: string };
-        return request.order === 'desc'
-          ? { items: [message('s1', '4', 'c4', '更早的一条', 'user', 4_000)], hasMore: false }
-          : { items: [], hasMore: false };
-      }
-      throw new Error(`unexpected channel ${channel}`);
+  it('rejects hidden synthetic, auto-resume, or cleared anchors', async () => {
+    const invokeSynthetic = asInvoke(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') return { id: 's1', title: 'Session' };
+      return [message('s1', '1', 'anchor', '[UI_ACTION_TRIGGER] continue', 'user', 2_000)];
     });
+    await expect(
+      resolveMobileSessionReferences(
+        [{ sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-a' }],
+        invokeSynthetic,
+      ),
+    ).rejects.toMatchObject({ code: 'SESSION_REFERENCE_NOT_FOUND' });
 
-    const [context] = await resolveMobileSessionReferences(
-      [{ sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-b' }],
-      invoke,
-      { inlineMessageKeys: new Set(['s1\u0000anchor']) },
-    );
-
-    // The quoted body already reached the model inside the user message, so the
-    // payload must not deliver it a second time (and must not trim it).
-    expect(context.messages.map((item) => item.content)).toEqual(['更早的一条']);
-    expect(context.messageClientId).toBe('anchor');
-    expect(context.range).toBe('around-anchor');
-  });
-
-  it('keeps the anchor whole when the serialized payload has to shrink', async () => {
-    // The anchor is the longest message and carries quotes, so the escaped
-    // JSON costs far more than the raw text: the final payload fit has to shed
-    // content, and it must not shed the anchor the user pointed at.
-    const anchorBody = '结'.repeat(2_000) + '"'.repeat(8_000);
-    const neighborBody = '邻'.repeat(2_900);
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0] };
-      if (channel === 'local-db:messages:around-client-id') {
-        return [message('s1', '5', 'anchor', anchorBody, 'assistant', 5_000)];
+    const invokeCleared = asInvoke(async (_deviceId, channel) => {
+      if (channel === 'local-db:sessions:get') {
+        return { id: 's1', title: 'Session', clearedAt: '2026-07-22T00:00:00.000Z' };
       }
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        const request = args[0] as { order: string };
-        return request.order === 'desc'
-          ? { items: [], hasMore: false }
-          : { items: [message('s1', '6', 'c6', neighborBody, 'user', 6_000)], hasMore: false };
-      }
-      throw new Error(`unexpected channel ${channel}`);
+      return [message('s1', '1', 'anchor', 'before clear', 'user', Date.parse('2026-07-21T00:00:00.000Z'))];
     });
-
-    const [context] = await resolveMobileSessionReferences(
-      [{ sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-b' }],
-      invoke,
-    );
-
-    expect(context.messages[0]?.content).toBe(anchorBody);
-    expect(context.messages[1]?.content.startsWith('…')).toBe(true);
-    expect(estimateMobileReferenceTokens(serializeMobileSessionReferencePayload([context])))
-      .toBeLessThanOrEqual(8_000 - 128);
-  });
-
-  it('trims the anchor instead of throwing when only a single-character neighbor remains', async () => {
-    // The escaped anchor alone exceeds the final payload budget, and the only
-    // neighbor cannot shed content: the fit must fall back to the anchor
-    // instead of dropping the whole quote.
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0] };
-      if (channel === 'local-db:messages:around-client-id') {
-        return [message('s1', '5', 'anchor', '"'.repeat(30_000), 'assistant', 5_000)];
-      }
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        const request = args[0] as { order: string };
-        return request.order === 'desc'
-          ? { items: [], hasMore: false }
-          : { items: [message('s1', '6', 'c6', 'x', 'user', 6_000)], hasMore: false };
-      }
-      throw new Error(`unexpected channel ${channel}`);
-    });
-
-    const [context] = await resolveMobileSessionReferences(
-      [{ sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-b' }],
-      invoke,
-    );
-
-    expect(context.truncated).toBe(true);
-    expect(context.messages[0]?.content.startsWith('…')).toBe(true);
-    expect(context.messages[1]?.content).toBe('x');
-    expect(estimateMobileReferenceTokens(serializeMobileSessionReferencePayload([context])))
-      .toBeLessThanOrEqual(8_000 - 128);
-  });
-
-  it('trims the anchor after a two-character neighbor can no longer shrink', async () => {
-    // The neighbor sheds down to one character and then stalls the loop; the
-    // anchor fallback must still bring the payload under budget.
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0] };
-      if (channel === 'local-db:messages:around-client-id') {
-        return [message('s1', '5', 'anchor', '"'.repeat(30_000), 'assistant', 5_000)];
-      }
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        const request = args[0] as { order: string };
-        return request.order === 'desc'
-          ? { items: [], hasMore: false }
-          : { items: [message('s1', '6', 'c6', 'ab', 'user', 6_000)], hasMore: false };
-      }
-      throw new Error(`unexpected channel ${channel}`);
-    });
-
-    const [context] = await resolveMobileSessionReferences(
-      [{ sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-b' }],
-      invoke,
-    );
-
-    expect(context.truncated).toBe(true);
-    expect(context.messages[0]?.content.startsWith('…')).toBe(true);
-    expect(context.messages[1]?.content.length).toBeLessThanOrEqual(1);
-    expect(estimateMobileReferenceTokens(serializeMobileSessionReferencePayload([context])))
-      .toBeLessThanOrEqual(8_000 - 128);
-  });
-
-  it('marks an anchored neighbor as truncated when it is partially kept', async () => {
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0] };
-      if (channel === 'local-db:messages:around-client-id') {
-        return [message('s-anchor', '1', 'anchor', 'anchor', 'user', 1_000)];
-      }
-      const request = args[0] as { sessionId: string; order: string };
-      if (request.sessionId === 's-other') {
-        return { items: [message('s-other', '3', 'other', 'other')], hasMore: false };
-      }
-      if (request.order === 'desc') return { items: [], hasMore: false };
-      return { items: [message('s-anchor', '2', 'after', 'x'.repeat(20_000), 'assistant', 2_000)], hasMore: false };
-    });
-    const [context] = await resolveMobileSessionReferences([
-      { sessionId: 's-anchor', messageClientId: 'anchor', deviceId: 'dev-a' },
-      { sessionId: 's-other', deviceId: 'dev-a' },
-    ], invoke);
-    expect(context.truncated).toBe(true);
-    const partialNeighbor = context.messages.find((item) => item.role === 'assistant');
-    expect(partialNeighbor?.content.length).toBeLessThan(20_000);
+    await expect(
+      resolveMobileSessionReferences(
+        [{ sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-a' }],
+        invokeCleared,
+      ),
+    ).rejects.toMatchObject({ code: 'SESSION_REFERENCE_NOT_FOUND' });
   });
 
   it.each([
@@ -705,19 +556,17 @@ describe('resolveMobileSessionReferences', () => {
   ])('keeps emoji whole when the serialized payload cut trims $layout content', async ({ payloadBody }) => {
     const invoke = asInvoke(async (_deviceId, channel, args) => {
       if (channel === 'local-db:sessions:get') return { id: args[0] };
-      const request = args[0] as { sessionId: string };
-      const content = request.sessionId === 's-tail'
+      const sessionId = args[0] as string;
+      const clientId = args[1] as string;
+      const content = sessionId === 's-tail'
         ? '😀'.repeat(5_000)
         : payloadBody.repeat(3_000);
-      return {
-        items: [message(request.sessionId, '1', 'c1', content)],
-        hasMore: false,
-      };
+      return [message(sessionId, '1', clientId, content)];
     });
 
     const contexts = await resolveMobileSessionReferences([
-      { sessionId: 's-tail', deviceId: 'dev-a' },
-      { sessionId: 's-payload', deviceId: 'dev-a' },
+      { sessionId: 's-tail', messageClientId: 'a-1', deviceId: 'dev-a' },
+      { sessionId: 's-payload', messageClientId: 'a-2', deviceId: 'dev-a' },
     ], invoke);
 
     const contents = contexts.flatMap((context) =>
@@ -728,32 +577,28 @@ describe('resolveMobileSessionReferences', () => {
       .toBeLessThanOrEqual(8_000 - 128);
   });
 
-  it('routes each reference to its own authorized source and shares the 20-message limit', async () => {
-    const calls: Array<{ deviceId: string; sessionId: string; limit: number }> = [];
+  it('routes each anchor reference to its own authorized source device', async () => {
+    const calls: Array<{ deviceId: string; sessionId: string; clientId: string }> = [];
     const invoke = asInvoke(async (deviceId, channel, args) => {
       if (channel === 'local-db:sessions:get') return { id: args[0], title: deviceId };
-      const request = args[0] as { sessionId: string; limit: number };
-      calls.push({ deviceId, sessionId: request.sessionId, limit: request.limit });
-      return {
-        items: Array.from({ length: request.limit }, (_, index) =>
-          message(request.sessionId, `${index}`, `c${index}`, `${deviceId}-${index}`, 'user', index)),
-        hasMore: true,
-      };
+      const sessionId = args[0] as string;
+      const clientId = args[1] as string;
+      calls.push({ deviceId, sessionId, clientId });
+      return [message(sessionId, '1', clientId, `${deviceId}-${clientId}`, 'user', 1_000)];
     });
     const refs: MobileSessionReference[] = [
-      { sessionId: 'on-b', deviceId: 'dev-b' },
-      { sessionId: 'on-c', deviceId: 'dev-c' },
+      { sessionId: 'on-b', messageClientId: 'm-b', deviceId: 'dev-b' },
+      { sessionId: 'on-c', messageClientId: 'm-c', deviceId: 'dev-c' },
     ];
 
     const contexts = await resolveMobileSessionReferences(refs, invoke);
 
     expect(calls).toEqual([
-      { deviceId: 'dev-b', sessionId: 'on-b', limit: 10 },
-      { deviceId: 'dev-c', sessionId: 'on-c', limit: 10 },
+      { deviceId: 'dev-b', sessionId: 'on-b', clientId: 'm-b' },
+      { deviceId: 'dev-c', sessionId: 'on-c', clientId: 'm-c' },
     ]);
-    expect(contexts.reduce((total, context) => total + context.messageCount, 0))
-      .toBe(MAX_MOBILE_REFERENCE_MESSAGES);
     expect(contexts.map((context) => context.deviceId)).toEqual(['dev-b', 'dev-c']);
+    expect(contexts.every((context) => context.messageCount === 1)).toBe(true);
   });
 
   it('always retains an oversized anchor and fits the exact serialized payload budget', async () => {
@@ -763,7 +608,7 @@ describe('resolveMobileSessionReferences', () => {
       if (channel === 'local-db:messages:around-client-id') {
         return [message('s1', '1', 'anchor', anchorBody, 'user', 1_000)];
       }
-      return { items: [], hasMore: false };
+      throw new Error(`unexpected channel ${channel}`);
     });
 
     const [context] = await resolveMobileSessionReferences([
@@ -788,101 +633,43 @@ describe('resolveMobileSessionReferences', () => {
     });
 
     await expect(resolveMobileSessionReferences([
-      { sessionId: 's1', deviceId: 'dev-a' },
+      { sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-a' },
     ], invoke)).rejects.toMatchObject({ code: referenceCode });
   });
 
   it('fails closed when the store cannot identify a source device', async () => {
     const invoke = asInvoke(async () => ({ id: 'should-not-run' }));
-    const error = await resolveMobileSessionReferences([{ sessionId: 'unknown' }], invoke)
-      .catch((caught: unknown) => caught);
+    const error = await resolveMobileSessionReferences(
+      [{ sessionId: 'unknown', messageClientId: 'anchor' }],
+      invoke,
+    ).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(MobileSessionReferenceError);
     expect(error).toMatchObject({ code: 'SESSION_REFERENCE_NOT_FOUND' });
   });
 
-  it('allows mirrored SSH history and still rejects more than eight references before reading history', async () => {
+  it('allows mirrored SSH anchor history and caps more than eight anchors to eight without throwing', async () => {
     const sshContext = await resolveMobileSessionReferences([
-      { sessionId: 'ssh', deviceId: 'dev-a' },
+      { sessionId: 'ssh', messageClientId: 'm-ssh', deviceId: 'dev-a' },
     ], asInvoke(async (_deviceId, channel) => {
       if (channel === 'local-db:sessions:get') return { id: 'ssh', remoteHostId: 'host-1' };
-      return { items: [{ sessionId: 'ssh', role: 'user', content: 'ssh history' }], hasMore: false };
+      return [message('ssh', '1', 'm-ssh', 'ssh history', 'user', 1_000)];
     }));
-    expect(sshContext[0]?.messages).toEqual([{ role: 'user', content: 'ssh history' }]);
+    expect(sshContext[0]?.messages).toEqual([{ role: 'user', content: 'ssh history', createdAt: 1_000 }]);
 
-    const neverInvoke = vi.fn();
-    await expect(resolveMobileSessionReferences(
-      Array.from({ length: 9 }, (_, index) => ({ sessionId: `s${index}`, deviceId: 'dev-a' })),
-      asInvoke(neverInvoke),
-    )).rejects.toMatchObject({ code: 'SESSION_REFERENCE_INVALID' });
-    expect(neverInvoke).not.toHaveBeenCalled();
-  });
-
-  it('attaches the validated first-page terminal without leaking the source error body', async () => {
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0], title: 'Source' };
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        return {
-          items: [message('s1', '1', 'c1', '半截回复', 'assistant')],
-          hasMore: false,
-          terminal: {
-            status: 'error',
-            createdAt: 103,
-            message: 'provider secret must not cross the quote boundary',
-            injected: 'junk',
-          },
-        };
-      }
-      throw new Error(`unexpected channel ${channel}`);
+    const invokeCount = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:sessions:get') return { id: args[0] };
+      return [message(args[0] as string, '1', args[1] as string, `body-${args[0]}`, 'user', 1_000)];
     });
-
-    const [context] = await resolveMobileSessionReferences([
-      { sessionId: 's1', deviceId: 'dev-a' },
-    ], invoke);
-
-    expect(context.terminal).toEqual({ status: 'error', createdAt: 103 });
-    const serialized = serializeMobileSessionReferencePayload([context]);
-    expect(serialized).not.toContain('provider secret');
-    expect(serialized).not.toContain('junk');
-  });
-
-  it('degrades to no terminal when the source page predates the terminal field', async () => {
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0], title: 'Source' };
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        return {
-          items: [message('s1', '1', 'c1', 'partial', 'assistant')],
-          hasMore: false,
-        };
-      }
-      throw new Error(`unexpected channel ${channel}`);
-    });
-
-    const [context] = await resolveMobileSessionReferences([
-      { sessionId: 's1', deviceId: 'dev-a' },
-    ], invoke);
-
-    expect(context.messages).toHaveLength(1);
-    expect(context.terminal).toBeUndefined();
-  });
-
-  it('ignores the page terminal for anchor quotes', async () => {
-    const invoke = asInvoke(async (_deviceId, channel, args) => {
-      if (channel === 'local-db:sessions:get') return { id: args[0], title: 'Anchored' };
-      if (channel === 'local-db:messages:around-client-id') {
-        return [message('s1', '1', 'anchor', 'anchor body', 'user', 1_000)];
-      }
-      if (channel === DL_HISTORY_MESSAGES_CHANNEL) {
-        return { items: [], hasMore: false, terminal: { status: 'error', createdAt: 9 } };
-      }
-      return null;
-    });
-
-    const [context] = await resolveMobileSessionReferences([
-      { sessionId: 's1', messageClientId: 'anchor', deviceId: 'dev-a' },
-    ], invoke);
-
-    expect(context.range).toBe('around-anchor');
-    expect(context.terminal).toBeUndefined();
+    const contexts = await resolveMobileSessionReferences(
+      Array.from({ length: 10 }, (_, index) => ({
+        sessionId: `s${index}`,
+        messageClientId: `m${index}`,
+        deviceId: 'dev-a',
+      })),
+      asInvoke(invokeCount),
+    );
+    expect(contexts).toHaveLength(MAX_MOBILE_SESSION_REFERENCES);
+    expect(invokeCount).toHaveBeenCalledTimes(MAX_MOBILE_SESSION_REFERENCES * 2);
   });
 });

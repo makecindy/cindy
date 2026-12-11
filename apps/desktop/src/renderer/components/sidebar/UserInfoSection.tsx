@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   Building2,
   Check,
   Flame,
@@ -28,10 +29,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { toast } from '@/lib/toast';
+import { extractIpcError, hostProfileHoldI18nKey } from '@/utils/ipcError';
 import type { DesktopSavedAccount } from '@/lib/authService';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { shouldLabelRegion } from '../../../shared/regionCode';
 import { MobileDownloadDialog } from './MobileDownloadDialog';
+import {
+  DeviceConnectionIndicator,
+  useRemoteDeviceSummary,
+} from '@/features/remote-device/DeviceConnectionIndicator';
+import { openDeviceStatusModal } from '@/features/remote-device/deviceStatusModalStore';
 
 interface UserInfoSectionProps {
   isCollapsed: boolean;
@@ -85,11 +92,8 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const { t } = useTranslation();
   const accountsOwnerKey = mode === 'cloud' ? dataOwnerId : null;
   const accountsReadyForOwner = savedAccountsOwnerKey === accountsOwnerKey;
+  const remoteDeviceSummary = useRemoteDeviceSummary();
 
-  // 火焰按钮双职责:
-  // - 正常情况(无 pending update 或 banner 未 dismiss)→ 弹更新历史 Dialog。
-  // - 有 pending update 且 banner 已被 dismiss → 涂黑 + 点击唤回 banner
-  //   (更新历史入口暂时让位,banner 再次出现后关掉才会回到"历史入口"模式)。
   const { status } = useUpdateStatus();
   const { dismissed, restore } = useUpdateBannerDismiss();
   const { state: betaChannelState } = useBetaChannelSettings();
@@ -97,8 +101,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const isFlameReopen = hasPendingUpdate && dismissed;
   const showBetaLabel = !betaChannelState.loading && betaChannelState.enableBeta;
 
-  // 头像地址变化(设置页改头像 / 服务端资料更新)时重置加载失败标记,
-  // 让新地址有机会渲染,而不是永远停在首字母兜底。
   const isLocal = mode === 'local';
   const displayName = user?.name ?? (isLocal ? t('settings.userProfile.local.name') : '');
   const moreLabel = t('sidebar.user.moreLabel', { name: displayName });
@@ -107,9 +109,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     setAvatarError(false);
   }, [avatarUrl]);
 
-  // Account snapshots belong to the active data owner. Invalidate them as
-  // soon as ownership changes so a reopened menu can never act on the prior
-  // account while the fresh list is loading.
   useEffect(() => {
     accountsLoadGenerationRef.current += 1;
     setSavedAccountsOwnerKey(null);
@@ -122,18 +121,9 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   if (!user && !isLocal) return null;
 
   const initial = displayName.charAt(0).toUpperCase();
-  // 未登录(跳过登录)态没有身份可展示:头像兜底用中性人形图标,而不是拿状态文案
-  // 取首字——那会渲染成「未」/「N」这类无意义字符,且四语各不相同。
   const showNotSignedInGlyph = !user && isLocal;
   const appDisplayVersion = window.electronAPI.appDisplayVersion;
   const appDisplayVersionDetail = window.electronAPI.appDisplayVersionDetail;
-  // 版本行的区域前缀。「哪些区域要标」只有 CINDY_REGION_CODE 一个事实源(issue
-  // 反馈链路同源),口径见 DESIGN.md §16.3 与 region-and-editions.md §2.3:
-  // cn → CN、dev → Dev、**global 不标**——Cindy 默认版本不给自己贴标签自证是全球版,
-  // global 构建这一行只剩版本号。展示文案走 i18n(同 login.regionPill.* 的做法),
-  // 便于日后改判为「中国大陆版」这类可译文案时不必回改组件;key 写成字面量分支而非
-  // 动态拼接,保证 pnpm check:i18n 的静态提取能看到全部 key。一致性由
-  // __tests__/regionCode.consistency.test.ts 逐区域逐语言断言。
   const appRegionLabel = !shouldLabelRegion(CURRENT_CINDY_REGION)
     ? null
     : CURRENT_CINDY_REGION === 'cn'
@@ -196,12 +186,7 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     }
   };
 
-  const confirmRunningTaskInterruption = async (): Promise<boolean> => {
-    const { makerChatStore } = await import('@/lib/makerChatStore');
-    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
-      (status) => status.isRunning,
-    );
-    if (!hasRunningTask) return true;
+  const promptRunningTaskInterruption = async (): Promise<boolean> => {
     if (!confirmDialog) return false;
     return confirmDialog.confirm({
       title: t('sidebar.accountSwitcher.runningTaskTitle'),
@@ -211,6 +196,18 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
       confirmVariant: 'destructive',
     });
   };
+
+  const checkLocalRunningTaskInterruption = async (): Promise<'none' | 'confirmed' | 'cancelled'> => {
+    const { makerChatStore } = await import('@/lib/makerChatStore');
+    const hasRunningTask = [...makerChatStore.getRunningSnapshot().values()].some(
+      (status) => status.isRunning,
+    );
+    if (!hasRunningTask) return 'none';
+    return (await promptRunningTaskInterruption()) ? 'confirmed' : 'cancelled';
+  };
+
+  const confirmRunningTaskInterruption = async (): Promise<boolean> =>
+    (await checkLocalRunningTaskInterruption()) !== 'cancelled';
 
   const switchSavedAccount = async (account: DesktopSavedAccount) => {
     if (
@@ -223,12 +220,25 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
     setSwitchingAccountKey(account.accountKey);
     let progressToast: string | undefined;
     try {
-      if (!(await confirmRunningTaskInterruption())) return;
-      // The menu closes on selection; keep progress visible outside it.
+      const localCheck = await checkLocalRunningTaskInterruption();
+      if (localCheck === 'cancelled') return;
       progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
-      await switchAccount(account.accountKey);
-    } catch {
-      toast.error(t('sidebar.accountSwitcher.switchFailed'));
+      try {
+        await switchAccount(account.accountKey);
+      } catch (error) {
+        if (extractIpcError(error)?.code !== 'RUNNING_TURNS_CONFIRMATION_REQUIRED') throw error;
+        if (progressToast) {
+          toast.dismiss(progressToast);
+          progressToast = undefined;
+        }
+        const confirmed = localCheck === 'confirmed' || (await promptRunningTaskInterruption());
+        if (!confirmed) return;
+        progressToast = toast.loading(t('sidebar.accountSwitcher.switching'));
+        await switchAccount(account.accountKey, { interruptConfirmed: true });
+      }
+    } catch (error) {
+      const holdKey = hostProfileHoldI18nKey(error);
+      toast.error(t(holdKey ?? 'sidebar.accountSwitcher.switchFailed'));
     } finally {
       if (progressToast) toast.dismiss(progressToast);
       setSwitchingAccountKey(null);
@@ -258,9 +268,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
                 account.isCurrent || switchingAccountKey !== null || !accountsMutationAllowed
               }
               onSelect={() => void switchSavedAccount(account)}
-              // Radix synthesizes a click when a press starts outside this item
-              // and releases over it. Async account rows can move under that
-              // release; require a normal click or keyboard selection instead.
               onPointerUp={(event) => event.preventDefault()}
               className="gap-2.5 py-2"
             >
@@ -320,6 +327,32 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               <UserPlus className="h-4 w-4" aria-hidden="true" />
             )}
             {addingAccount ? t('sidebar.accountSwitcher.adding') : t('login.signIn')}
+          </DropdownMenuItem>
+        ) : null}
+        {mode === 'cloud' ? (
+          <DropdownMenuItem
+            onSelect={() => openDeviceStatusModal({ tab: 'devices' })}
+            className="gap-2.5"
+          >
+            <Activity className="h-4 w-4" aria-hidden="true" />
+            <span>{t('remoteDevice.menu.devicesStatus')}</span>
+            <span
+              className={cn(
+                'ml-auto inline-flex min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5 text-11 font-medium tabular-nums',
+                remoteDeviceSummary.controlledBy.length > 0
+                  ? 'bg-[var(--warning-bg-soft)] text-[var(--warning-accent)]'
+                  : remoteDeviceSummary.onlineCount > 0
+                    ? 'text-[var(--status-success)]'
+                    : 'bg-[var(--surface-chip)] text-[var(--text-tertiary)]',
+              )}
+              style={
+                remoteDeviceSummary.controlledBy.length === 0 && remoteDeviceSummary.onlineCount > 0
+                  ? { backgroundColor: 'color-mix(in srgb, var(--status-success) 14%, transparent)' }
+                  : undefined
+              }
+            >
+              {remoteDeviceSummary.onlineCount}
+            </span>
           </DropdownMenuItem>
         ) : null}
         <DropdownMenuItem onSelect={openSettings} className="gap-2.5">
@@ -409,7 +442,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               </button>,
             )}
           </Tip>
-          {mobileDownloadEntry}
+          {remoteAvailable ? (
+            <DeviceConnectionIndicator variant="rail" />
+          ) : (
+            mobileDownloadEntry
+          )}
         </div>
         <MobileDownloadDialog
           open={mobileDownloadOpen}
@@ -425,14 +462,13 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
 
   return (
     <div className="mt-auto px-3 pb-3 pt-2">
-      {/* 胶囊整体承载 hover(方案 D):玻璃底色加深一档;悬停右侧操作按钮时用
-        :has() 把胶囊底色还原,只让当前按钮高亮,避免双层叠色。 */}
       <div
         className={cn(
-          'flex h-10 items-center rounded-full border border-[var(--sidebar-user-card-border)] bg-[var(--sidebar-user-card-bg)] px-[7px]',
+          'flex h-10 items-center rounded-full border border-[var(--sidebar-user-card-border)] bg-[var(--sidebar-user-card-bg)] px-1.5',
           'transition-colors hover:bg-[var(--sidebar-user-card-bg-hover)]',
           'has-[.flame-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
           'has-[.mobile-download-btn:hover]:bg-[var(--sidebar-user-card-bg)]',
+          'has-[.device-status-pill:hover]:bg-[var(--sidebar-user-card-bg)]',
         )}
       >
         {renderMoreMenu(
@@ -440,7 +476,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
             aria-label={moreLabel}
             className={cn('flex min-w-0 flex-1 items-center gap-2.5', 'text-left')}
           >
-            {/* Avatar — admin 用户加 1.5px 反色描边 + 右下角盾牌角标 */}
             <div
               className="relative h-[27px] w-[27px] shrink-0"
               title={isCanary ? t('sidebar.user.canaryBadge') : undefined}
@@ -467,7 +502,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
                 </div>
               )}
               {isCanary && (
-                // ring-2 ring-sidebar 用 sidebar 背景色作为分隔环，避免角标和头像糊在一起
                 <span
                   aria-label={t('sidebar.user.canaryBadge')}
                   className={cn(
@@ -481,9 +515,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               )}
             </div>
 
-            {/* Name & plan — fade in/out with collapse。
-            折叠 rail（64px）下必须整个移出布局（hidden）——flex-1 占位会把
-            头像挤出 64px 可视区（旧 w-0 折叠时代 opacity 即可，rail 时代不行）。 */}
             <div
               className={cn(
                 'flex min-w-0 flex-1 flex-col justify-center',
@@ -494,7 +525,6 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               <p className="truncate text-14 font-semibold leading-[1.286] text-[var(--sidebar-user-card-text)]">
                 {displayName}
               </p>
-              {/* 2px gap 与同栏 userNameContainer 保持一致。 */}
               <p
                 className="flex min-w-0 items-center gap-1 text-10 leading-[1.3] text-[var(--sidebar-user-card-text)]"
                 title={visibleVersionLabelDetail}
@@ -513,12 +543,12 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           </button>,
         )}
 
-        {mobileDownloadEntry}
+        {remoteAvailable ? (
+          <DeviceConnectionIndicator variant="sidebar" />
+        ) : (
+          mobileDownloadEntry
+        )}
 
-        {/* Flame icon button — 默认打开更新历史;banner 被 dismiss 且有 pending
-          update 时切换为「唤回 banner」入口,视觉涂黑(fill 实心 + foreground 主色)
-          告诉用户还有更新等待确认。rail 走上面的头像-only 分支,不会渲染这颗;
-          busy 让路时折叠火焰才是最小化提醒,展开态才用这颗涂黑入口。 */}
         {(onOpenUpdateNotice || isFlameReopen) && (
           <Tip
             text={

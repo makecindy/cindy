@@ -9,17 +9,18 @@ export function ComputerPermissionRow({
   icon,
   granted,
   pending,
+  disabled = pending,
   actionLabel,
   onAction,
   compact = false,
 }: {
   compact?: boolean;
   label: string;
-  /** System Settings artwork; `icon` is used when the pane has no extracted artwork. */
   iconSrc?: string;
   icon?: ReactNode;
   granted: boolean;
   pending: boolean;
+  disabled?: boolean;
   actionLabel: string;
   onAction: () => void;
 }) {
@@ -27,7 +28,7 @@ export function ComputerPermissionRow({
     <button data-settings-search-action="Grant or open the listed computer permission"
       type="button"
       onClick={onAction}
-      disabled={pending}
+      disabled={disabled}
       className={cn(
         'flex w-full min-w-0 items-center text-left',
         compact

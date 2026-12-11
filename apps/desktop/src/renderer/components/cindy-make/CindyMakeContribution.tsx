@@ -21,6 +21,7 @@ import {
   type CindyMakeContributionError,
   type CindyMakeContributionView,
 } from '../../../shared/cindyMakeContribution';
+import { Checkbox } from '@/components/ui/checkbox';
 
 const key = 'cindyMake.contribution';
 
@@ -33,7 +34,6 @@ function contributionError(error: unknown): CindyMakeContributionError {
     : 'failed';
 }
 
-/** Pull requests already opened for history entries; states come from GitHub through Main. */
 export function useCindyMakeContributions(active: boolean) {
   const [snapshot, setSnapshot] = useState<{
     owner: ReturnType<typeof getDataOwnerGeneration>;
@@ -50,7 +50,6 @@ export function useCindyMakeContributions(active: boolean) {
       if (generation === request.current && isDataOwnerGenerationCurrent(owner))
         setSnapshot({ owner, views: Object.fromEntries(views.map((view) => [view.runId, view])) });
     } catch {
-      // Without states the history still works; nothing is shown for the PR.
     }
   }, []);
   useEffect(() => {
@@ -71,7 +70,6 @@ export function useCindyMakeContributions(active: boolean) {
   return { views, refresh, record };
 }
 
-/** One line under the history entry: where its pull request stands. */
 export function CindyMakeContributionStatus({ view }: { view: CindyMakeContributionView }) {
   const { t } = useTranslation();
   return (
@@ -90,17 +88,12 @@ export function CindyMakeContributionStatus({ view }: { view: CindyMakeContribut
   );
 }
 
-/** The action-bar label for a history entry, given its existing pull request. */
 export function contributionActionKey(view?: CindyMakeContributionView): string | undefined {
   if (!view) return `${key}.action`;
   if (view.state === 'merged') return undefined;
   return view.state === 'closed' ? `${key}.resubmit` : `${key}.update`;
 }
 
-/**
- * Reviews the prefilled pull request before anything leaves this computer. The
- * author confirms the public title, body and DCO identity; Main validates again.
- */
 export function CindyMakeContributionDialog({
   runId,
   onOpenChange,
@@ -158,7 +151,6 @@ export function CindyMakeContributionDialog({
     !!name.trim() && name.length <= CONTRIBUTION_LIMITS.name && !/[<>\r\n]/.test(name);
   const emailValid = isContributionEmail(email.trim());
   const valid = !!draft && titleValid && nameValid && emailValid && signed;
-  // An open (or unconfirmed) pull request is updated; a closed or merged one stays as it is.
   const update =
     !!draft?.existing && draft.existing.state !== 'closed' && draft.existing.state !== 'merged';
 
@@ -303,7 +295,6 @@ export function CindyMakeContributionDialog({
                         value={name}
                         onChange={(value) => {
                           setName(value);
-                          // The sign-off was confirmed for the previous identity.
                           setSigned(false);
                         }}
                         maxLength={CONTRIBUTION_LIMITS.name}
@@ -355,12 +346,11 @@ export function CindyMakeContributionDialog({
                 {draft.touchesUi && <li>{t(`${key}.dialog.uiNote`)}</li>}
               </ul>
               <label className="flex min-h-8 cursor-pointer items-start gap-2 text-13 text-[var(--text-primary)]">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={signed}
                   disabled={submitting}
                   onChange={(event) => setSigned(event.target.checked)}
-                  className="mt-0.5 size-4 shrink-0 accent-[var(--confirm-btn-primary-bg)]"
+                  className="mt-0.5"
                 />
                 <span>{t(`${key}.dialog.dco`, { name: name.trim(), email: email.trim() })}</span>
               </label>

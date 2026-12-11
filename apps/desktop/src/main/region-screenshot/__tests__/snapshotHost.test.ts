@@ -1,18 +1,39 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
-vi.mock('electron', () => ({ app: { isPackaged: true } }));
+const mocks = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  execFileAsync: vi.fn(),
+  app: {
+    isPackaged: true,
+    getAppPath: vi.fn(() => '/app'),
+    getPath: vi.fn(() => '/user-data'),
+  },
+  fs: {
+    readFile: vi.fn(),
+    access: vi.fn(),
+    mkdir: vi.fn(),
+    copyFile: vi.fn(),
+    rename: vi.fn(),
+  },
+}));
+vi.mock('electron', () => ({ app: mocks.app }));
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   spawn: mocks.spawn,
+  execFile: Object.assign(vi.fn(), { [promisify.custom]: mocks.execFileAsync }),
 }));
+vi.mock('node:fs/promises', () => ({ default: mocks.fs }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
-import { SnapshotHelper } from '../snapshotHost';
+import {
+  isLinuxX11SnapshotSupported,
+  resetDevSnapshotBinaryCacheForTest,
+  resolveSnapshotBinary,
+  SnapshotHelper,
+} from '../snapshotHost';
 
-// 测试价值：真实 SnapshotHelper 请求入口在管道断开/超时时降级，不让 Cindy 崩溃。
-// 原先没有 helper 覆盖；最小失败输入是 stdin error 事件，unit 使用内存流和假时钟。
 describe('snapshot helper failure isolation', () => {
   let child: EventEmitter & {
     stdin: PassThrough;
@@ -24,8 +45,6 @@ describe('snapshot helper failure isolation', () => {
   let helper: SnapshotHelper;
   beforeEach(async () => {
     vi.useFakeTimers();
-    // This suite models a packaged Windows helper, independent of the CI host.
-    // Linux intentionally returns no helper; test that separate branch below.
     vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
       resourcesPath: { value: 'resources' },
       platform: { value: 'win32' },
@@ -64,10 +83,6 @@ describe('snapshot helper failure isolation', () => {
     await expect(helper.windows()).resolves.toEqual([]);
   });
 
-  // Region identification regression: rectangle z-order cannot identify a
-  // click-through overlay. Exercise the native protocol through the production
-  // host; an opaque unknown window must not expose windows behind it. Unit,
-  // in-memory child streams; existing tests cover failures, not target identity.
   it('resolves the native hit only against captured windows, without falling through an occluder', async () => {
     vi.stubGlobal('process', Object.create(process, { platform: { value: 'darwin' } }));
     const captured = [
@@ -105,7 +120,6 @@ describe('snapshot helper failure isolation', () => {
       JSON.stringify({
         id: 1,
         windows: [
-          // Captured child geometry is optional and must stay within its window.
           { hwnd: 5, pid: 9, rect: [0, 0, 20, 30], snapRects: [[0, 5, 20, 30], [-1, 0, 20, 30], [0, 0, -1, 2], null] },
           { hwnd: 7, rect: [0, 0, 20, 30] },
           { hwnd: 6, rect: [0, 0, -1, 2] },
@@ -118,9 +132,6 @@ describe('snapshot helper failure isolation', () => {
     ]);
   });
 
-  // Browser content regression: the native preferred rectangle must survive
-  // the production transport, while malformed/old replies remain usable.
-  // Existing tests only cover window geometry; unit, one in-memory response.
   it.each([
     { preferredRect: [10, 20, 190, 280], expected: { preferredRect: [10, 20, 190, 280] } },
     { preferredRect: [100, 100, 190, 280], expected: {} },
@@ -132,8 +143,6 @@ describe('snapshot helper failure isolation', () => {
     await expect(result).resolves.toEqual({ rects: [[20, 30, 60, 70]], ...expected });
   });
 
-  // Unit: resolving through a transparent overlay must not admit a new window
-  // or reused handle outside the original capture. Existing tests only read lists.
   it('resolves scrolling only to a captured window containing the selection center', async () => {
     const overlay = { handle: 4, pid: 8, rect: [0, 0, 100, 100] as [number, number, number, number] };
     const source = { handle: 5, pid: 9, rect: [0, 0, 20, 30] as [number, number, number, number] };
@@ -152,20 +161,94 @@ describe('snapshot helper failure isolation', () => {
     await expect(outside).resolves.toBeNull();
   });
 
-  // Unit: the production start entry on unsupported platforms must keep screen
-  // capture optional, without attempting to spawn the Windows helper binary.
-  it('does not start a native helper on an unsupported platform', async () => {
-    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+  it('does not start a native helper on an unsupported platform or Wayland', async () => {
+    expect(helper.isAvailable()).toBe(true);
+    vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' } },
+    }));
     mocks.spawn.mockClear();
     const unsupported = await SnapshotHelper.start();
     expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(unsupported.isAvailable()).toBe(false);
     await expect(unsupported.windows()).resolves.toEqual([]);
     await expect(unsupported.capture({ x: 0, y: 0, width: 2, height: 2 }, 960)).resolves.toBeNull();
     unsupported.dispose();
+    helper.dispose();
+    expect(helper.isAvailable()).toBe(false);
   });
 
-  // Native video now supplies bytes instead of geometry. A truncated or oversized
-  // frame must never reach canvas/IPC; exercise the actual child response path.
+  it('starts the Linux X11 snapshot helper only on pure local X11 and forwards exclusions', async () => {
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':0' })).toBe(true);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':97.0' })).toBe(true);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' })).toBe(false);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland' })).toBe(false);
+    expect(isLinuxX11SnapshotSupported('linux', { DISPLAY: '192.168.1.5:0' })).toBe(false);
+    expect(isLinuxX11SnapshotSupported('linux', {})).toBe(false);
+
+    vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
+      platform: { value: 'linux' },
+      resourcesPath: { value: 'resources' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    const linuxChild = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null,
+      kill: vi.fn(),
+    });
+    mocks.spawn.mockClear();
+    mocks.spawn.mockReturnValue(linuxChild);
+
+    const linuxHelper = await SnapshotHelper.start();
+    try {
+      expect(mocks.spawn).toHaveBeenCalledWith(
+        expect.stringContaining('cindy-linux-screenshot-snapshot'),
+        [],
+        expect.any(Object),
+      );
+      const captured = [
+        { handle: 101, pid: 2001, rect: [0, 0, 400, 300] as [number, number, number, number] },
+        { handle: 102, pid: 2002, rect: [20, 20, 200, 200] as [number, number, number, number] },
+      ];
+      const hitPromise = linuxHelper.windowAt(captured, 50, 50, [999]);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'window-at',
+        x: 50,
+        y: 50,
+        exclude: [999],
+      });
+      linuxChild.stdout.write(JSON.stringify({ id: 1, hwnd: 102 }) + '\n');
+      await expect(hitPromise).resolves.toBe(captured[1]);
+
+      const scrollTargetPromise = linuxHelper.scrollTarget(captured, 50, 50, [999]);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'scroll-target',
+        x: 50,
+        y: 50,
+        exclude: [999],
+      });
+      linuxChild.stdout.write(JSON.stringify({ id: 2, hwnd: 102, pid: 2002 }) + '\n');
+      await expect(scrollTargetPromise).resolves.toBe(captured[1]);
+
+      const scrollPromise = linuxHelper.scroll(captured[1], 50, 50, -80, [999]);
+      expect(JSON.parse(linuxChild.stdin.read().toString())).toMatchObject({
+        op: 'scroll',
+        hwnd: 102,
+        pid: 2002,
+        x: 50,
+        y: 50,
+        delta: -80,
+        exclude: [999],
+      });
+      linuxChild.stdout.write(JSON.stringify({ id: 3, ok: true }) + '\n');
+      await expect(scrollPromise).resolves.toBe(true);
+    } finally {
+      linuxHelper.dispose();
+    }
+  });
+
   it('accepts bounded native BGRA pixels and rejects inconsistent frame replies', async () => {
     const rect = { x: -100, y: 20, width: 2, height: 2 };
     const good = helper.capture(rect, 960);
@@ -179,10 +262,16 @@ describe('snapshot helper failure isolation', () => {
     await expect(oversized).resolves.toBeNull();
   });
 
-  // Binary transport contract: SnapshotHelper.capture must survive arbitrary
-  // pipe chunks, pixel bytes containing LF, and a following JSON reply. Existing
-  // coverage only exercises base64 lines. Minimal input: a split 2x2 BGRA frame;
-  // unit, in-memory streams and fake timers, through the production request API.
+  it.each([true, false])('requires a verified color path and drops the HDR monitor ICC (HDR marker: %s)', async marked => {
+    const capture = helper.capture({ x: 0, y: 0, width: 1, height: 1 }, 960, 'verify-sdr');
+    const header = { id: 1, encoding: 'bgra', width: 1, height: 1, byteLength: 4,
+      icc: 'AQID', sdrVerified: false, ...(marked && { sdrFromHdr: true }) };
+    const pixels = Buffer.from([32, 32, 32, 255]);
+    child.stdout.write(Buffer.concat([Buffer.from(JSON.stringify(header) + '\n'), pixels]));
+    await expect(capture).resolves.toEqual(marked
+      ? { width: 1, height: 1, data: new Uint8Array(pixels), sdrFromHdr: true } : null);
+  });
+
   it('reads split binary frames without consuming the next reply or sharing unrelated bytes', async () => {
     const rect = { x: 0, y: 0, width: 2, height: 2 };
     const frame = helper.capture(rect, 960);
@@ -197,7 +286,6 @@ describe('snapshot helper failure isolation', () => {
     await vi.advanceTimersByTimeAsync(1500);
     const result = await frame;
     expect(result).toEqual({ width: 2, height: 2, data: new Uint8Array(pixels) });
-    // IPC must not clone headers, pipe pool bytes or a neighbouring screenshot.
     expect(result?.data.buffer.byteLength).toBe(16);
     await expect(windows).resolves.toEqual([]);
     expect(child.kill).not.toHaveBeenCalled();
@@ -210,8 +298,6 @@ describe('snapshot helper failure isolation', () => {
     expect(result?.data).toEqual(new Uint8Array(pixels));
   });
 
-  // An invalid binary header cannot be skipped like a malformed JSON line:
-  // its body would shift every later reply. Reject before allocating pixels.
   it.each([
     { width: 961, height: 2, byteLength: 7688 },
     { width: 2, height: 2, byteLength: 15 },
@@ -236,5 +322,75 @@ describe('snapshot helper failure isolation', () => {
     await expect(frame).resolves.toBeNull();
     child.stdout.emit('data', Buffer.alloc(8, 255));
     await expect(helper.windows()).resolves.toEqual([]);
+  });
+
+  it('returns an already-cached dev binary on the first non-blocking resolve without rebuilding', async () => {
+    resetDevSnapshotBinaryCacheForTest();
+    mocks.app.isPackaged = false;
+    mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+    mocks.fs.access.mockResolvedValue(undefined);
+    mocks.execFileAsync.mockReset();
+    try {
+      const binary = await resolveSnapshotBinary(false);
+      expect(binary).toContain('region-screenshot');
+      expect(mocks.execFileAsync).not.toHaveBeenCalled();
+    } finally {
+      mocks.app.isPackaged = true;
+      resetDevSnapshotBinaryCacheForTest();
+    }
+  });
+
+  it('does not block on a cold dev build when waitForBuild is false, then serves the built binary', async () => {
+    resetDevSnapshotBinaryCacheForTest();
+    mocks.app.isPackaged = false;
+    mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+    mocks.fs.access.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mocks.fs.mkdir.mockResolvedValue(undefined);
+    mocks.fs.copyFile.mockResolvedValue(undefined);
+    mocks.fs.rename.mockResolvedValue(undefined);
+    let finishBuild!: () => void;
+    mocks.execFileAsync.mockReset().mockImplementation(
+      () => new Promise<void>((resolve) => { finishBuild = resolve; }),
+    );
+    try {
+      await expect(resolveSnapshotBinary(false)).resolves.toBeNull();
+      const pendingBuild = resolveSnapshotBinary(true);
+      finishBuild();
+      const built = await pendingBuild;
+      expect(built).toContain('region-screenshot');
+      await expect(resolveSnapshotBinary(false)).resolves.toBe(built);
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      mocks.app.isPackaged = true;
+      resetDevSnapshotBinaryCacheForTest();
+    }
+  });
+
+  it('runs the Linux X11 snapshot build script with node instead of Electron process.execPath', async () => {
+    resetDevSnapshotBinaryCacheForTest();
+    vi.stubGlobal('process', Object.defineProperties(Object.create(process), {
+      platform: { value: 'linux' },
+      arch: { value: 'x64' },
+      execPath: { value: '/opt/cindy/electron' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    mocks.app.isPackaged = false;
+    mocks.fs.readFile.mockResolvedValue(Buffer.from('source'));
+    mocks.fs.access.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mocks.fs.mkdir.mockResolvedValue(undefined);
+    mocks.execFileAsync.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
+    try {
+      const built = await resolveSnapshotBinary(true);
+      expect(built).toContain('cindy-linux-screenshot-snapshot');
+      expect(mocks.execFileAsync).toHaveBeenCalledTimes(1);
+      const [command, args] = mocks.execFileAsync.mock.calls[0] as [string, string[]];
+      expect(command).toBe('node');
+      expect(command).not.toBe('/opt/cindy/electron');
+      expect(args[0]).toMatch(/linux-x11-snapshot[\\/]build\.mjs$/);
+      expect(args[1]).toContain('region-screenshot');
+    } finally {
+      mocks.app.isPackaged = true;
+      resetDevSnapshotBinaryCacheForTest();
+    }
   });
 });

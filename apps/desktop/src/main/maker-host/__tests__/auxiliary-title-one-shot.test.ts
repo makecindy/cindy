@@ -89,10 +89,11 @@ describe('auxiliary task-title routing', () => {
   ])('保留正常标题并按 40 个 Unicode 字符截断: %s', async (text, expected) => {
     h.requestText.mockResolvedValue({ ok: true, text });
     await expect(generateTitleWithAuxiliaryModel(REQUEST, {}, runtimeDeps())).resolves.toBe(expected);
-    // AI regenerate consumes the result API; both routes retain historical truncation.
+    expect(h.requestText).toHaveBeenLastCalledWith(REQUEST.prompt, expect.objectContaining({ source: 'title', automaticTitle: true }));
     await expect(generateTitleWithAuxiliaryModelResult(REQUEST, {}, runtimeDeps())).resolves.toEqual({
       status: 'ok', title: expected,
     });
+    expect(h.requestText).toHaveBeenLastCalledWith(REQUEST.prompt, expect.objectContaining({ source: 'title', automaticTitle: false }));
   });
 
   it('uses the shared utility chain in automatic mode', async () => {
@@ -129,6 +130,14 @@ describe('auxiliary task-title routing', () => {
         responseInstructions: expect.stringContaining('Output only the short conversation title'),
       }),
     );
+  });
+
+  it('never falls back to another engine for a plugin-engine task', async () => {
+    h.requestText.mockResolvedValue({ ok: false, reason: 'all_candidates_failed', attempts: [] });
+    await expect(generateTitleWithAuxiliaryModel({ ...REQUEST, agentKind: null }, {}, runtimeDeps())).resolves.toBeNull();
+    expect(h.oneShot).not.toHaveBeenCalled();
+    h.requestText.mockResolvedValue({ ok: true, text: '插件引擎任务命名' });
+    await expect(generateTitleWithAuxiliaryModel({ ...REQUEST, agentKind: null }, {}, runtimeDeps())).resolves.toBe('插件引擎任务命名');
   });
 
   it('lets a latency-bound caller skip the session-agent fallback, while the default keeps it', async () => {

@@ -1,14 +1,6 @@
-/**
- * Owner-scoped private storage for direct third-party IM integrations.
- *
- * Legacy unscoped data is claimed by the first verified cloud owner that
- * reaches it. Local mode never scans or moves legacy data.
- */
 import { app, safeStorage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-
-import type { IMHost, IMSecretReadResult } from '@cindy/im';
 
 import {
   activeOwnerScopeKey,
@@ -18,20 +10,17 @@ import {
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { hasLegacyOwnerNamespaceClaim } from '../ownerNamespaceMigration.js';
+import { IM_LEGACY_OWNER_MARKER, readLegacyImOwnerKey } from '../legacyOwnerMarkersCore.js';
 import { createLogger } from '../logger.js';
+import { createOwnerScopedImSecretStore } from './ownerScopedSecretStore.js';
 
 const log = createLogger('im/owner-scoped-storage');
-const LEGACY_OWNER_MARKER = 'im-legacy-owner.json';
-const SAFE_SECRET_NAME = /^[A-Za-z0-9_-]+$/;
-
-type ImSecrets = IMHost['secrets'];
-
 function safeStorageDir(): string {
   return path.join(app.getPath('userData'), 'safe-storage');
 }
 
 function legacyOwnerMarkerPath(): string {
-  return path.join(app.getPath('userData'), LEGACY_OWNER_MARKER);
+  return path.join(app.getPath('userData'), IM_LEGACY_OWNER_MARKER);
 }
 
 function currentVerifiedCloudOwnerKey(): string | null {
@@ -40,13 +29,6 @@ function currentVerifiedCloudOwnerKey(): string | null {
   return dataOwnerStorageKey(session.dataOwnerId);
 }
 
-/**
- * 写 owner 域设置前的账号边界校验(PR #5155 review P1): 进入 handler 时快照的
- * owner scope 仍未变、且没有登出/切号 boundary 在途, 才允许把本次保存写进 owner
- * 域存储 —— boundary 在途时「当前 owner」处于 A→B 的过渡, 写入会落进登出命名空间
- * 或下一个账号; 不满足即抛错失败重试(与 botModelRouteReconciler / SUBAGENT 设置
- * 同口径: boundary 在途一律 fail-closed)。
- */
 export function assertOwnerScopeSettledForWrite(expectedScopeKey: string): void {
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== expectedScopeKey) {
     throw new Error('app session owner boundary active or changed; retry the save');
@@ -54,23 +36,12 @@ export function assertOwnerScopeSettledForWrite(expectedScopeKey: string): void 
 }
 
 function readLegacyOwnerKey(): string | null | undefined {
-  const marker = legacyOwnerMarkerPath();
-  if (!fs.existsSync(marker)) return undefined;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(marker, 'utf-8')) as { ownerKey?: unknown };
-    return typeof parsed.ownerKey === 'string' && parsed.ownerKey ? parsed.ownerKey : null;
-  } catch (err) {
-    log.warn('invalid IM legacy owner marker; refusing legacy migration', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  const ownerKey = readLegacyImOwnerKey(app.getPath('userData'));
+  if (ownerKey === null) log.warn('invalid IM legacy owner marker; refusing legacy migration');
+  return ownerKey;
 }
 
 function claimLegacyOwnership(ownerKey: string): boolean {
-  // The global claim is the source of truth for the first cloud owner. IM
-  // storage must not create an independent claim that lets a later owner
-  // reinterpret files left in the shared legacy root.
   const ownerId = getActiveAppSession().dataOwnerId;
   if (!ownerId || !hasLegacyOwnerNamespaceClaim(ownerId)) return false;
   const existing = readLegacyOwnerKey();
@@ -95,15 +66,8 @@ function claimLegacyOwnership(ownerKey: string): boolean {
   }
 }
 
-/**
- * Move one legacy file/directory into the current owner namespace.
- * Existing scoped data wins conflicts; non-conflicting directory entries are
- * merged before the legacy directory is removed.
- */
 export function claimLegacyImPath(legacyPath: string, scopedPath: string): boolean {
   const ownerKey = currentVerifiedCloudOwnerKey();
-  // Resolve the session before touching the legacy path. Local/signed-out
-  // sessions must not even probe whether old account data exists.
   if (!ownerKey) return false;
   if (!fs.existsSync(legacyPath) || !claimLegacyOwnership(ownerKey)) return false;
 
@@ -138,87 +102,33 @@ export function claimLegacyImPath(legacyPath: string, scopedPath: string): boole
   }
 }
 
-/** Resolve an IM-private path under the active data owner. */
 export function ownerScopedImUserDataPath(...parts: string[]): string {
   return ownerScopedUserDataPath(...parts);
 }
 
-function scopedSecretPath(name: string): string | null {
-  if (!SAFE_SECRET_NAME.test(name)) return null;
-  const session = getActiveAppSession();
-  if (!session.dataOwnerId) return null;
-  const ownerKey = dataOwnerStorageKey(session.dataOwnerId);
-  return path.join(safeStorageDir(), `im_owner_${ownerKey}_${name}.enc`);
-}
-
-/** Non-secret binding generation for durable IM output. Never reads or returns credential bytes. */
-export function ownerScopedImSecretRevision(name: string): string {
-  const target = scopedSecretPath(name);
-  if (!target) throw new Error('IM_ACCOUNT_SCOPE_UNAVAILABLE');
-  try {
-    const stat = fs.statSync(target, { bigint: true });
-    return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
-    throw error;
-  }
-}
-
-function prepareSecretPath(name: string): string | null {
-  const scoped = scopedSecretPath(name);
-  if (!scoped) return null;
-  claimLegacyImPath(path.join(safeStorageDir(), `${name}.enc`), scoped);
-  return scoped;
-}
-
-/** Read a secret without collapsing a missing file and an I/O/decryption failure. */
-function readSecretResult(name: string): IMSecretReadResult {
-  try {
-    if (!safeStorage.isEncryptionAvailable()) return { kind: 'error' };
-    const target = prepareSecretPath(name);
-    if (!target) return { kind: 'error' };
-    const encrypted = fs.readFileSync(target, 'utf-8');
-    return {
-      kind: 'value',
-      value: safeStorage.decryptString(Buffer.from(encrypted, 'base64')),
-    };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' };
-    return { kind: 'error' };
-  }
-}
-
-/** @cindy/im secret adapter whose logical keys follow the active data owner. */
-export const ownerScopedImSecrets: ImSecrets = {
-  isAvailable: () => safeStorage.isEncryptionAvailable() && scopedSecretPath('probe') !== null,
-  write(name, plaintext) {
-    try {
-      if (!safeStorage.isEncryptionAvailable()) return false;
-      const target = prepareSecretPath(name);
-      if (!target) return false;
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, safeStorage.encryptString(plaintext).toString('base64'), 'utf-8');
-      return true;
-    } catch {
-      return false;
-    }
+const secretStore = createOwnerScopedImSecretStore({
+  userDataDir: () => app.getPath('userData'),
+  ownerStorageKey: () => {
+    const { dataOwnerId } = getActiveAppSession();
+    return dataOwnerId ? dataOwnerStorageKey(dataOwnerId) : null;
   },
-  read(name) {
-    const result = readSecretResult(name);
-    return result.kind === 'value' ? result.value : null;
+  isAvailable: () => safeStorage.isEncryptionAvailable(),
+  encrypt: value => safeStorage.encryptString(value).toString('base64'),
+  decrypt: value => safeStorage.decryptString(Buffer.from(value, 'base64')),
+  claimLegacy: (name, target) => claimLegacyImPath(path.join(safeStorageDir(), `${name}.enc`), target),
+  legacyAbsent(name) {
+    const session = getActiveAppSession();
+    return session.mode !== 'cloud' || !session.dataOwnerId ||
+      !hasLegacyOwnerNamespaceClaim(session.dataOwnerId) ||
+      !fs.lstatSync(path.join(safeStorageDir(), `${name}.enc`), { throwIfNoEntry: false });
   },
-  readResult: readSecretResult,
-  remove(name) {
-    try {
-      const target = prepareSecretPath(name);
-      if (target) fs.unlinkSync(target);
-    } catch {
-      // Missing credentials are already removed.
-    }
-  },
-};
+});
+
+export const ownerScopedImSecrets = secretStore.secrets;
+export const ownerScopedImSecretRevision = secretStore.revision;
+export const removeOwnerScopedImSecretStrict = secretStore.removeStrict;
 
 export const __testing = {
   legacyOwnerMarkerPath,
-  scopedSecretPath,
+  scopedSecretPath: secretStore.scopedSecretPath,
 };
