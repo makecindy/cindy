@@ -8145,6 +8145,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         deferredFastMode: saved?.kind === 'route' ? saved.options.fastMode : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
+        readTaskAccount: (providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
       });
     } catch {

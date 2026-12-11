@@ -200,7 +200,9 @@ export function resolveProviderTaskNextTurn(
 
   const route = findModelGroupRoute(config, providerTaskAutoRouteSelection(session, index.selfDeviceId));
   if (!route?.parent || !isAutoModelGroupId(route.parent.id)) return undefined;
+  const currentAccountId = session.modelGroupBinding?.currentAccountId;
   const currentCandidates = route.candidates.filter(candidate => candidate.providerId === current.providerId
+    && (!currentAccountId || candidate.accountId === currentAccountId)
     && candidate.model === current.model && candidate.agentKind === normalizeDbEngineKind(current.agentKind)
     && providerTaskDeviceId(candidate.agentDeviceId, index) === currentDeviceId);
   if (currentCandidates.length > 0 && currentCandidates.every(candidate => candidate.off)

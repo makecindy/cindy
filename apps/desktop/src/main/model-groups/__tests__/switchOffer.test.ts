@@ -826,6 +826,24 @@ describe('model group session bindings', () => {
     expect(isModelGroupSessionDetached('s1')).toBe(false);
   });
 
+  it('projects the current local account for a managed automatic route, falling back to the recorded account', () => {
+    const current = { agentKind: 'codex' as const, providerId: 'acct-a', model: 'gpt' };
+    const selected = { ...route('order'), parent: { id: 'auto:openai', name: 'OpenAI' } };
+    const binding = {
+      selection: { type: 'route' as const, id: selected.id },
+      pickedKey: modelGroupCandidateKey({ ...current, accountId: 'recorded' }),
+      at: 5,
+    };
+    const params = { current, binding, config: { routes: [selected] } };
+    const readTaskAccount = vi.fn(() => 'active');
+    expect(projectModelGroupSessionBinding(params)?.currentAccountId).toBe('recorded');
+    expect(projectModelGroupSessionBinding({ ...params, readTaskAccount })?.currentAccountId).toBe('active');
+    expect(readTaskAccount).toHaveBeenCalledExactlyOnceWith('acct-a');
+    expect(projectModelGroupSessionBinding({
+      ...params, current: { ...current, providerId: 'outside' }, pending: current,
+    })?.currentAccountId).toBeUndefined();
+  });
+
   it('uses pending switch target to project managed state across ACP and smart-route transitions', () => {
     bindModelGroupSession('s-pending', { type: 'route', id: 'r1' }, CURRENT, 10);
     const stored = readModelGroupSessionBinding('s-pending');

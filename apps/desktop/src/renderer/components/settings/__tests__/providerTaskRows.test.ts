@@ -77,6 +77,23 @@ describe('provider tasks in use', () => {
       .toMatchObject({ kind: 'pendingSwitch' });
   });
 
+  it('only shows the route preview for the disabled account of a multi-account provider', () => {
+    const index = localProviderTaskIndex(providers, providerTaskKey(null, 'openai'), 'self');
+    const candidate = { agentKind: 'codex' as const, model: 'gpt-5.5', providerId: 'openai' };
+    const parent = { id: 'auto:openai', name: 'OpenAI' };
+    const route = {
+      id: 'src:accounts', name: 'GPT-5.5', parent, strategy: 'rotate' as const,
+      candidates: [{ ...candidate, accountId: 'disabled', off: true }, { ...candidate, accountId: 'enabled' }],
+    };
+    const resolved = (currentAccountId?: string) => resolveProviderTaskNextTurn(task('bound', { modelGroupBinding: {
+      selection: { type: 'route', id: route.id }, parentId: parent.id, routeName: route.name,
+      autoSwitch: false, currentAccountId,
+    } }), index, { routes: [route] }, null);
+    expect(resolved('disabled')).toEqual({ kind: 'sourceDisabled', modelName: route.name, routeId: route.id });
+    expect(resolved('enabled')).toBeUndefined();
+    expect(resolved()).toBeUndefined();
+  });
+
   it('includes only active local routes and folds aliases into the destination pool', () => {
     const sessions = [
       task('default', { providerId: null }), task('explicit'),

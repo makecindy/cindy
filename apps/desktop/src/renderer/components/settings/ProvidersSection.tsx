@@ -146,9 +146,6 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { providerShareIdOfAgentDeviceId, PROVIDER_SHARE_AGENT_DEVICE_PREFIX } from '../../../shared/providerShare';
-import { getCachedDeviceProviders, subscribeDeviceProviders } from '@/hooks/useDeviceProviders';
-import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
-import { useWindowShown } from '@/hooks/useWindowVisible';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { ProviderSharePasteButton } from '@/features/provider-share/ProviderSharePasteDialog';
@@ -3579,24 +3576,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const [railGroupOpen, setRailGroupOpen] = useState<{ hidden: boolean; suspended: boolean }>(
     { hidden: false, suspended: false },
   );
-  const tasksWindowShown = useWindowShown();
-  const watchedTaskShares = useMemo(() => tasksWindowShown ? receivedShares : [], [tasksWindowShown, receivedShares]);
-  const taskProviderShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => !pluginEngineKeyFromProviderId(share.providerId))
-    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
-  const taskEngineShareDeviceIds = useMemo(() => watchedTaskShares.filter(share => pluginEngineKeyFromProviderId(share.providerId))
-    .map(share => PROVIDER_SHARE_AGENT_DEVICE_PREFIX + share.shareId), [watchedTaskShares]);
-  const { catalogues: taskEngineShareCatalogues } = useDevicesPluginEngines(taskEngineShareDeviceIds);
-  const [taskShareCatalogRevision, setTaskShareCatalogRevision] = useState(0);
-  const taskShareProviderCatalogues = useMemo(() => new Map(taskProviderShareDeviceIds.map(deviceId =>
-    [deviceId, getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true })],
-  )), [taskProviderShareDeviceIds, taskShareCatalogRevision]);
-  useEffect(() => {
-    if (!taskProviderShareDeviceIds.length) return;
-    const stops = taskProviderShareDeviceIds.map(deviceId => subscribeDeviceProviders(deviceId,
-      () => setTaskShareCatalogRevision(revision => revision + 1)));
-    setTaskShareCatalogRevision(revision => revision + 1);
-    return () => { for (const stop of stops) stop(); };
-  }, [taskProviderShareDeviceIds]);
+  const { taskShareProviderCatalogues, taskEngineShareCatalogues } = pageHooks.useSharedTaskCatalogues(receivedShares);
 
   const railSelectedShareId = hideProviderSelection ? null : selectedShare?.shareId ?? null;
   const taskRouteIndex = useMemo<ProviderTaskRouteIndex>(() => {
