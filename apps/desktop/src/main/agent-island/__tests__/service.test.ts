@@ -2009,7 +2009,7 @@ describe('AgentIslandService native publishing', () => {
 
       expect(publish).not.toHaveBeenCalled();
 
-      await vi.advanceTimersByTimeAsync(49);
+      await vi.advanceTimersByTimeAsync(199);
       expect(publish).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);

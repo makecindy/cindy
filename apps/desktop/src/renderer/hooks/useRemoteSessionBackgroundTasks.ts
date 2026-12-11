@@ -11,7 +11,7 @@ import {
 import { listSessionBackgroundTasksFor, sessionBackgroundActivityFor } from '@/lib/makerTransport';
 
 import type { RunningBashTask } from './useBackgroundBashTasks';
-import { useDocumentVisible } from './useWindowVisible';
+import { useWindowShown } from './useWindowVisible';
 
 const POLL_MS = 15_000;
 
@@ -69,7 +69,7 @@ export function useRemoteSessionBackgroundTasks(
   const remoteDevices = useRemoteDevices();
   const connected =
     Boolean(deviceId) && remoteDevices.some((d) => d.deviceId === deviceId && d.connected);
-  const visible = useDocumentVisible(Boolean(deviceId));
+  const visible = useWindowShown();
   const enabled =
     Boolean(sessionId && canManageBackgroundTasks(sessionId)) &&
     connected &&

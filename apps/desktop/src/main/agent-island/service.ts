@@ -121,6 +121,8 @@ import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { confirmIslandArchive } from './archiveConfirmation.js';
 import { AgentIslandLiveActivity, agentIslandLiveActivityStateFromPill } from './liveActivity.js';
 import {
+  isAwayCoverActive,
+  onAwayCoverChange,
   isLocalPrivacyScreenActive,
   onLocalPrivacyScreenChange,
 } from '../remote-desktop/privacyScreenPresence.js';
@@ -237,7 +239,7 @@ const log = createLogger('agent-island');
 const HARDWARE_NOTCH_CENTER_TOLERANCE_PX = 2;
 const SILENCED_COMPLETION_CLEAR_MS = 2_000;
 const LAYOUT_PREFERENCE_WRITE_DEBOUNCE_MS = 150;
-const STREAMING_PREVIEW_PUBLISH_DEBOUNCE_MS = 50;
+const STREAMING_PREVIEW_PUBLISH_DEBOUNCE_MS = 200;
 const REMOTE_DAEMON_CLOSED_REASON = 'remote_daemon_closed';
 const REMOTE_AUTH_ERROR_FALLBACK_MS = 30_000;
 const ISLAND_ENTRY_ALERT_TTL_MS = 60_000;
@@ -324,6 +326,7 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
     playSoundWithoutHelper: deps.playSoundWithoutHelper ?? (liveActivity ? playAgentIslandSoundWithAfplay : undefined),
   });
   setAgentIslandService(service);
+  if (supportsNativeIsland) app.on('will-quit', onAwayCoverChange(() => service.refreshCoverVisibility()));
   if (liveActivity) {
     liveActivity.setSuppressed(isLocalPrivacyScreenActive());
     const stopPrivacyWatch = onLocalPrivacyScreenChange((active) => liveActivity.setSuppressed(active));
@@ -2417,6 +2420,10 @@ export class AgentIslandService {
     return activeSessionChanged;
   }
 
+  refreshCoverVisibility(): void {
+    this.publish();
+  }
+
   private publish(): void {
     this.publishState();
     if (resumeAgentIslandBackgroundWork(this.state, Date.now())) this.publishState();
@@ -2476,7 +2483,7 @@ export class AgentIslandService {
       chatDisplayState.sessions.find((session) => session.sessionId === pillSnapshot.priorityId)?.companion,
       taskUrl,
     ));
-    if (!this.enabled) {
+    if (!this.enabled || isAwayCoverActive()) {
       if (this.deps.liveActivity?.ownsAlerts()) {
         this.playSoundForDisplayTransition(this.lastSoundDisplayState, soundDisplayState, now);
       }

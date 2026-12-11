@@ -6,7 +6,7 @@ export default {
   real: 'SystemCard switch and rebuild dividers, including legacy and current handoff labels',
   notCovered: 'Actual device transport, Harness startup and native mobile rendering. Uses fixture history.',
   stubs: {
-    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => [];',
+    'src/renderer/features/bots/useRemoteBots': 'export const useRemoteBots = () => []; export const readRemoteBots = useRemoteBots;',
     'src/renderer/features/bots/BotCollaborationCard': 'export const BotTaskCard = () => null; export const BotSessionTaskCard = () => null; export const BotSessionTaskMessageTrace = () => null;',
     'src/renderer/features/learn/LearnStatusCard': 'export const LearnStatusCard = () => null;',
   },

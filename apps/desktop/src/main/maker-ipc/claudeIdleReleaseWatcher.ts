@@ -1,3 +1,4 @@
+import { createHostMemorySampler, evaluateMemoryPressure, resolveIdleResidentReclaimPolicy } from '../remote-agent/host/idleReclaimPolicy.js';
 import type { Maker, Session } from '@cindy/maker-core';
 import type { DbClient } from '../localDb/client/DbClient.js';
 
@@ -6,8 +7,7 @@ export type IdleClaudeSession = Pick<Session, 'id' | 'agentKind' | 'remoteHostId
   | 'countPendingWakeContinuations' | 'manageAsyncUserQuestions' | 'onEvent' | 'closeIfIdle' | 'close'>
   & Partial<Pick<Session, 'hasLiveBackgroundWork' | 'canResumeAfterClose'>>;
 export const DEFAULT_CODEX_IDLE_RELEASE_MINUTES = 30;
-export const DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES = 90;
-export const PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS = 60 * 60_000;
+export const DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES = 30;
 export const ASYNC_QUESTION_IDLE_RELEASE_MIN_MINUTES = 120;
 
 export function resolveAsyncQuestionIdleReleaseMinutes(baseMinutes: number): number {
@@ -19,6 +19,7 @@ export interface ClaudeIdleReleaseDeps {
   listSessions(): IdleClaudeSession[];
   getSession(id: string): IdleClaudeSession | undefined;
   readMinutes(): number;
+  memoryPressure?(): boolean;
   isOrdinaryTask(id: string, sdkSessionId: string): Promise<boolean>;
   hasPendingInput(id: string): Promise<boolean>;
   isHostBusy(id: string): boolean;
@@ -29,11 +30,9 @@ export interface ClaudeIdleReleaseDeps {
   warn(message: string): void;
 }
 
-const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp', hostOwnedLanes = false) => {
-  const status = hostOwnedLanes ? "s.status IN ('active', 'archived')" : "s.status = 'active'";
-  const source = hostOwnedLanes
-    ? "((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source = 'plugin')"
-    : "(s.source = 'desktop' AND s.hidden_at IS NULL)";
+const ordinaryTaskSql = (dbAgentKind: 'cc' | 'codex' | 'acp') => {
+  const status = "s.status IN ('active', 'archived')";
+  const source = "((s.source = 'desktop' AND s.hidden_at IS NULL) OR s.source = 'plugin')";
   return `SELECT id FROM sessions s
 WHERE s.id = ? AND ${status} AND ${source}
 AND s.agent_device_id IS NULL
@@ -44,20 +43,22 @@ AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
 AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
 };
-export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc', true);
-export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex', true);
-export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = `${ordinaryTaskSql('acp')}
-AND NOT EXISTS (
-  SELECT 1 FROM schedules sc
-  WHERE sc.target_session_id = s.id
-    AND sc.status = 'active'
-    AND sc.manual = 0
-    AND (
-      sc.pr_trigger IS NOT NULL
-      OR sc.webhook_trigger IS NOT NULL
-      OR (sc.interval_ms IS NOT NULL AND sc.interval_ms <= ${PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS})
-    )
-)`;
+export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
+export const ORDINARY_CODEX_TASK_SQL = ordinaryTaskSql('codex');
+export const ORDINARY_PLUGIN_ENGINE_TASK_SQL = ordinaryTaskSql('acp');
+
+const policy = resolveIdleResidentReclaimPolicy();
+const memory = createHostMemorySampler(undefined, {
+  now: Date.now, sampleIntervalMs: policy.memorySampleIntervalMs, maxAgeMs: policy.memorySampleMaxAgeMs,
+});
+let pressured = false;
+
+function underMemoryPressure(): boolean {
+  const sample = memory.sample(Date.now());
+  if (!sample) return false;
+  pressured = evaluateMemoryPressure(sample, pressured, policy).active;
+  return pressured;
+}
 
 export function createOrdinaryIdleReleaseTaskCheck(
   getDbClient: () => Pick<DbClient, 'queryOne'>,
@@ -115,13 +116,32 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       const sessions = deps.listSessions().filter(s => s.agentKind === agentKind && !s.remoteHostId && !s.agentDeviceId);
       const live = new Set(sessions);
       for (const session of tracked.keys()) if (!live.has(session)) forget(session);
+      const automatic = agentKind !== 'claude-code';
+      const pressure = automatic && sessions.length > 0 && (deps.memoryPressure ?? underMemoryPressure)();
+      const idleCount = automatic && sessions.length > policy.maxIdleResident
+        ? sessions.filter(session => {
+          const state = tracked.get(session);
+          return state && deps.now() - state.since >= policy.lruMinIdleMs
+            && state.generation === session.getTurnGeneration() && !busy(session, state.closeFailed);
+        }).length : 0;
+      const excess = idleCount > policy.maxIdleResident
+        ? Math.min(policy.lruMaxEvictPerSweep, idleCount - policy.targetIdleResident) : 0;
+      let budget = pressure ? policy.memoryPressureEvictBatch : excess;
+      if (budget) sessions.sort((a, b) => (tracked.get(a)?.since ?? Infinity) - (tracked.get(b)?.since ?? Infinity));
+      const threshold = (base: number, pending: boolean) => {
+        if (pending) return resolveAsyncQuestionIdleReleaseMinutes(base);
+        if (!budget) return base;
+        return Math.min(base, (pressure ? policy.memoryPressureMinIdleMs : policy.lruMinIdleMs) / 60_000);
+      };
       for (const session of sessions) {
         if (scanEpoch !== epoch) return;
         let state = tracked.get(session);
         if (!state) {
           state = { since: deps.now(), generation: session.getTurnGeneration(), closeFailed: false, unsubscribe: () => {} };
           const observed = state;
-          state.unsubscribe = session.onEvent(() => { observed.since = deps.now(); });
+          state.unsubscribe = session.onEvent(event => {
+            if (event.type !== 'account_usage') observed.since = deps.now();
+          });
           tracked.set(session, state);
         }
         try {
@@ -133,9 +153,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
               state.generation = session.getTurnGeneration();
               return;
             }
-            const thresholdMinutes = asyncQ.hasPending
-              ? resolveAsyncQuestionIdleReleaseMinutes(minutes)
-              : minutes;
+            const thresholdMinutes = threshold(minutes, asyncQ.hasPending);
             if (deps.now() - state.since < thresholdMinutes * 60_000) return;
             const sdkSessionId = session.sdkSessionId;
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId) || await deps.hasPendingInput(session.id)) {
@@ -152,9 +170,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
             }
             const currentMinutes = deps.readMinutes();
             const currentAsyncQ = inspectAsyncQuestions(session);
-            const currentThresholdMinutes = currentAsyncQ.hasPending
-              ? resolveAsyncQuestionIdleReleaseMinutes(currentMinutes)
-              : currentMinutes;
+            const currentThresholdMinutes = threshold(currentMinutes, currentAsyncQ.hasPending);
             if (scanEpoch !== epoch || deps.getSession(session.id) !== session
               || busy(session, state.closeFailed) || currentAsyncQ.hasAnswerInFlight
               || session.getTurnGeneration() !== state.generation || session.sdkSessionId !== sdkSessionId
@@ -162,6 +178,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
               || !Number.isFinite(currentMinutes) || deps.now() - state.since < currentThresholdMinutes * 60_000) return;
             try {
               if (await deps.close(session, state.closeFailed)) {
+                if (budget > 0) budget--;
                 forget(session);
                 deps.released(session.id, Math.max(0, deps.now() - state.since));
               }

@@ -6511,16 +6511,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   private func startReadingStdin() {
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let decoder = JSONDecoder()
       while let line = readLine(strippingNewline: true) {
-        self?.handle(line)
+        self?.handle(line, decoder: decoder)
       }
       DispatchQueue.main.async { NSApp.terminate(nil) }
     }
   }
 
-  nonisolated private func handle(_ line: String) {
+  nonisolated private func handle(_ line: String, decoder: JSONDecoder) {
     guard let data = line.data(using: .utf8) else { return }
-    let decoder = JSONDecoder()
     do {
       let message = try decoder.decode(MBIncoming.self, from: data)
       switch message.type {

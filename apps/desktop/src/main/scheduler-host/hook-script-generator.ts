@@ -239,7 +239,8 @@ async function withHookScript(
     existing = targetDir ? pinHookDirectory(targetDir) : undefined;
     const reusable = targetDir !== null && path.relative(generatedDir, targetDir) === '' &&
       generated.directoryIdentity !== null && generated.directoryIdentity === existing?.directoryIdentity;
-    const old = existing && target ? existing.access(path.basename(target), 'read') : null;
+    const old = existing && target ? await existing.access(path.basename(target), 'read') : null;
+    deps.assertCurrent?.();
     const startedAt = Date.now();
     const content = await stabilizeHookScriptContent(await produce(old?.slice(0, CURRENT_SCRIPT_CAP)));
     const bytes = content.endsWith('\n') ? content : content + '\n';
@@ -247,18 +248,19 @@ async function withHookScript(
     deps.assertCurrent?.();
     let replaced = false;
     if (reusable && existing && old !== null && target) {
-      existing.access(path.basename(target), 'replace', bytes);
+      await existing.access(path.basename(target), 'replace', bytes);
       filePath = target;
       replaced = true;
     } else {
       const slug = hookScriptSlug(input.scheduleName, input.description);
       let name = slug + '.mjs';
-      for (let n = 2; generated.access(name, 'create', bytes) === null; n++) {
+      for (let n = 2; await generated.access(name, 'create', bytes) === null; n++) {
         name = slug + '-' + n + '.mjs';
         deps.assertCurrent?.();
       }
       filePath = path.join(generatedDir, name);
     }
+    deps.assertCurrent?.();
     const command = buildHookCommand(filePath);
     deps.logger?.info?.(authored ? '[hook-script-generator] agent-authored script installed' : '[hook-script-generator] script written', {
       filePath, command, modified: replaced, ...(!authored && { elapsedMs: Date.now() - startedAt }),

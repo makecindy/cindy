@@ -212,6 +212,7 @@ async function startCodexHttpBridge(
   const threadContextStore = createCodexMcpThreadContextStore();
   const toolCancellation = new AppToolCancellation();
   const discoveryContexts = new Map<string, LiziMcpSessionContext>();
+  const retiredInstances = new Set<string>();
   const instanceHandshakes = new Map<string, { generation: number; pending: number }>();
   const sessionCtxById = new Map<string, LiziMcpSessionContext[]>();
   const sessionTokenBySessionId = new Map<string, Array<{ token: string; generation: number }>>();
@@ -419,6 +420,11 @@ async function startCodexHttpBridge(
       }
 
       const instanceQuery = url.searchParams.get('instance');
+      if (sessionQuery === null && instanceQuery && retiredInstances.has(instanceQuery)) {
+        res.statusCode = 410;
+        res.end();
+        return;
+      }
       let sessionTokenCtx: LiziMcpSessionContext | undefined;
       if (sessionQuery !== null) {
         const registeredCtx = activeSessionCtx(sessionQuery);
@@ -643,6 +649,8 @@ async function startCodexHttpBridge(
   };
 
   const closeSessionInstance = (sessionInstanceId: string): void => {
+    retiredInstances.add(sessionInstanceId);
+    if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.values().next().value!);
     const handshake = instanceHandshakes.get(sessionInstanceId);
     if (handshake) handshake.generation++;
     let closed = 0;
@@ -715,6 +723,7 @@ async function startCodexHttpBridge(
     withDiscoveryContext: async (ctx, run) => {
       const instance = ctx.sessionInstanceId;
       if (!instance) return run();
+      retiredInstances.delete(instance);
       const lease = { ...ctx };
       discoveryContexts.set(instance, lease);
       try { return await run(); }
@@ -727,7 +736,10 @@ async function startCodexHttpBridge(
         admitted !== undefined && current() === admitted && admitted.agentKind === 'codex' &&
         admitted.sessionId === identity.sessionId && admitted.sessionInstanceId === identity.sessionInstanceId);
     },
-    registerThreadContext: threadContextStore.registerThreadContext,
+    registerThreadContext: (threadId, ctx) => {
+      if (ctx.sessionInstanceId) retiredInstances.delete(ctx.sessionInstanceId);
+      threadContextStore.registerThreadContext(threadId, ctx);
+    },
     unregisterThreadContext: threadContextStore.unregisterThreadContext,
     registerSessionCtx: (sessionId, ctx) => {
       const stack = sessionCtxById.get(sessionId);

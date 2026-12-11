@@ -5,7 +5,7 @@ import { makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta, type SessionStorage, type StartSessionOptions } from '@cindy/maker-core';
 import { createRehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
+import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
 import { AgentInputCoordinator } from '../agent-input-coordinator';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput, hasScheduledIdleReleaseAutoResume } from '../idleReleaseInputGates';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
@@ -27,7 +27,7 @@ function fixture(agentKind: IdleReleaseAgentKind = 'claude-code') {
   };
   let live: IdleClaudeSession[] = [session];
   const deps = {
-    agentKind,
+    agentKind, memoryPressure: vi.fn(() => false),
     listSessions: () => live, getSession: (id: string) => live.find(s => s.id === id),
     readMinutes: vi.fn(() => 30), isOrdinaryTask: vi.fn(async (_id: string, _nativeId: string) => true),
     hasPendingInput: vi.fn(async () => false), isHostBusy: vi.fn(() => false),
@@ -50,6 +50,36 @@ async function aged(f: ReturnType<typeof fixture>) {
 afterEach(() => vi.useRealTimers());
 
 describe('ordinary Claude idle runtime release', () => {
+  it('excludes running sessions from the idle limit and releases the oldest idle batch first', async () => {
+    const f = fixture('acp');
+    let running = true;
+    for (let i = 0; i < 20; i++) {
+      f.deps.listSessions().push({ ...f.session, id: 'busy-' + i, isTurnRunning: () => running });
+    }
+    await f.watcher.scanNow();
+    f.advance(12);
+    await f.watcher.scanNow();
+    running = false;
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(10);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledTimes(4);
+    expect(f.deps.close.mock.calls[0]?.[0]).toBe(f.session);
+  });
+
+  it('ignores quota broadcasts and reclaims a resumable Codex runtime under pressure', async () => {
+    const f = fixture('codex');
+    f.deps.memoryPressure.mockReturnValue(true);
+    await f.watcher.scanNow();
+    f.advance(4);
+    vi.mocked(f.session.onEvent).mock.calls[0]![0]({ type: 'account_usage', source: 'codex', data: null });
+    await f.watcher.scanNow();
+    expect(f.deps.close).not.toHaveBeenCalled();
+    f.advance(1);
+    await f.watcher.scanNow();
+    expect(f.deps.close).toHaveBeenCalledOnce();
+  });
   it('closes once only after the threshold, and observes a replacement for a fresh full period', async () => {
     const f = fixture(); await f.watcher.scanNow(); f.advance(29);
     await f.watcher.scanNow(); expect(f.deps.close).not.toHaveBeenCalled();
@@ -277,8 +307,8 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(eligible.get('task', 'native-history')).toBeUndefined();
     } finally { db.close(); }
   });
-  it('keeps ACP tasks warm for 90 minutes by default and while bound to active frequent or event-triggered schedules', () => {
-    expect(DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES).toBe(90);
+  it('allows idle ACP release after 30 minutes even with a schedule', () => {
+    expect(DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES).toBe(30);
     const db = database();
     try {
       db.exec(`UPDATE sessions SET agent_kind = '${makerToDbEngineKind('acp')}'`);
@@ -286,7 +316,7 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
       db.exec(`INSERT INTO schedules VALUES ('s-short', 'task', 'active', 0, 300000, NULL, NULL)`);
-      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
       db.exec(`UPDATE schedules SET status = 'paused' WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
@@ -294,13 +324,13 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
       db.exec(`UPDATE schedules SET status = 'active', manual = 1 WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
-      db.exec(`UPDATE schedules SET manual = 0, interval_ms = ${PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS + 1} WHERE id = 's-short'`);
+      db.exec(`UPDATE schedules SET manual = 0, interval_ms = 3600001 WHERE id = 's-short'`);
       expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
 
       db.exec(`UPDATE schedules SET interval_ms = NULL, pr_trigger = '{"repo":"o/r","pr":1}' WHERE id = 's-short'`);
-      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
       db.exec(`UPDATE schedules SET pr_trigger = NULL, webhook_trigger = '{"enabled":true}' WHERE id = 's-short'`);
-      expect(eligible.get('task', 'native-history')).toBeUndefined();
+      expect(eligible.get('task', 'native-history')).toEqual({ id: 'task' });
     } finally { db.close(); }
   });
   it.each([

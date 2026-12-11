@@ -26,7 +26,7 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteDevices: () => mocks.devices,
 }));
 vi.mock('@/hooks/useWindowVisible', () => ({
-  useDocumentVisible: (enabled = true) => enabled && mocks.visible,
+  useWindowShown: () => mocks.visible,
 }));
 vi.mock('@/lib/makerTransport', () => ({
   sessionBackgroundActivityFor: mocks.activity,

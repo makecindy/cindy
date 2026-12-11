@@ -140,7 +140,7 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
     expect(broadcastSource).toContain(
       'const hidden = !win.isVisible() || win.isMinimized();',
     );
-    expect(broadcastSource).toContain('win.webContents.send(WINDOW_HIDDEN_CHANGE_CHANNEL, hidden);');
+    expect(broadcastSource).toContain('win.webContents.send(WINDOW_HIDDEN_CHANGE_CHANNEL, hidden || isAwayCoverActive(), hidden);');
     for (const event of ['hide', 'show', 'minimize', 'restore']) {
       expect(broadcastSource).toContain(`win.on('${event}', emit);`);
     }

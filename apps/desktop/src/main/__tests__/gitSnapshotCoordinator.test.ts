@@ -1165,7 +1165,7 @@ describe('per-repo snapshot timeout backoff', () => {
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(4);
   });
 
-  it('escalates backoff exponentially up to 10 minutes and resets after a successful savepoint', async () => {
+  it('escalates backoff exponentially up to 15 minutes and resets after a successful savepoint', async () => {
     vi.useFakeTimers();
     let shouldTimeout = true;
     const deps = makeDeps({
@@ -1206,7 +1206,7 @@ describe('per-repo snapshot timeout backoff', () => {
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);
 
-    await vi.advanceTimersByTimeAsync(10 * 60_000 - 1_000);
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 1_000);
     await coordinator.onTurnStart('s1');
     await coordinator.onTurnEnd('s1');
     expect(deps.createShadowSavepoint).toHaveBeenCalledTimes(5);

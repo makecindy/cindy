@@ -1502,6 +1502,24 @@ describe('CodexAgent spawn configuration', () => {
     },
   );
 
+  it('retires auxiliary hosts only after five minutes since their last operation', async () => {
+    vi.useFakeTimers();
+    const agent = new CodexAgent(createDeps());
+    try {
+      const host = installFakeHost(agent, method => method === Method.AccountRateLimitsRead ? {} : undefined);
+      await agent.readAccountRateLimits();
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      await agent.readAccountRateLimits();
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(host.retire).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(host.retire).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await agent.dispose();
+    }
+  });
+
   it('releases the control-plane lease when its RPC rejects', async () => {
     const agent = new CodexAgent(createDeps());
     installFakeHost(agent, (method) => {

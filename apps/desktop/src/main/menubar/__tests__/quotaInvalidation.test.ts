@@ -595,6 +595,24 @@ function activity(sessionId: string): AgentIslandSessionSnapshot {
   };
 }
 
+it('defers running previews while closed and refreshes them when the panel opens', async () => {
+  const service = new MenubarService({ openNewTask() {}, overview });
+  const running = { ...activity('stream'), phase: 'running' as const, attention: false };
+  mocks.activities = [running];
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  service.init();
+  await vi.advanceTimersByTimeAsync(0);
+  mocks.publish.mockClear();
+  mocks.activities = [{ ...running, lastActivityAt: 20, messagePreview: { id: 'next', kind: 'assistant', text: 'Fresh' } }];
+  for (const listener of mocks.attentionListeners) listener();
+  expect(mocks.publish).not.toHaveBeenCalled();
+  mocks.onHelperMessage?.({ type: 'panel', open: true });
+  expect(mocks.publish).toHaveBeenCalledWith(expect.objectContaining({
+    activities: [expect.objectContaining({ sessionId: 'stream', preview: 'Fresh' })],
+  }));
+  service.stop();
+});
+
 it('updates same-count unread content immediately and opens through the island handoff', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   mocks.activities = [activity('remote-companion')];

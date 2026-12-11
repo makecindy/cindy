@@ -39,7 +39,6 @@ export function createHostIdleRelease(deps: {
   clock?: { monotonic(): number; wall(): number };
 }) {
   const { coordinator } = deps;
-  const monotonic = deps.clock ? () => deps.clock!.monotonic() : () => performance.now();
   const wall = deps.clock ? () => deps.clock!.wall() : Date.now;
   const maker = () => {
     const current = deps.getMaker();
@@ -67,7 +66,7 @@ export function createHostIdleRelease(deps: {
       || pendingCredentialSwitch(id),
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('claudeIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -83,7 +82,7 @@ export function createHostIdleRelease(deps: {
       || pendingCredentialSwitch(id),
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('codexIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });
@@ -99,7 +98,7 @@ export function createHostIdleRelease(deps: {
       || pendingCredentialSwitch(id),
     withLock: withSendToSessionLock,
     close,
-    now: monotonic,
+    now: wall,
     released: (sessionId, idleMs) => log.info('pluginEngineIdleWatcher: released idle runtime', { sessionId, idleMs }),
     warn: (message) => log.warn(message),
   });

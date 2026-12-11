@@ -1,3 +1,4 @@
+import { useWindowShown } from './useWindowVisible';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCopilotUsageProvider } from '../../shared/copilotUsage';
@@ -106,6 +107,7 @@ export function useProviderAccountUsage(
   }) => Promise<ProviderAccountUsageResult>,
 ): ProviderAccountUsageState {
   const live = options.live === true;
+  const shown = useWindowShown();
   const active = options.active !== false;
   const refreshEpoch = live ? options.refreshEpoch : undefined;
   const fallbackAgents = options.credentialFallbackAgents ?? NO_FALLBACK_AGENTS;
@@ -269,7 +271,7 @@ export function useProviderAccountUsage(
   }, [watchProviderChanges, deviceId, lifecycle, owner, bailian, qianfan, provider?.id, bailianCoding]);
 
   useEffect(() => {
-    if (!supported || !active) return;
+    if (!supported || !active || !shown) return;
     const recovery = {};
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
@@ -282,7 +284,7 @@ export function useProviderAccountUsage(
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
       if (!live) requestId.current += 1;
     };
-  }, [supported, provider?.id, load, live, active, refreshEpoch, lifecycle]);
+  }, [supported, provider?.id, load, live, active, shown, refreshEpoch, lifecycle]);
 
   return {
     supported: supported && active,

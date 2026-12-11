@@ -1,3 +1,4 @@
+import { useWindowShown } from './useWindowVisible';
 import { useCallback, useEffect, useState } from 'react';
 
 import type { ModelAccessCreditUsage } from '../../shared/modelAccess';
@@ -42,6 +43,7 @@ function isCreditUsage(v: unknown): v is ModelAccessCreditUsage {
 
 export function useModelAccessCreditUsageResult(enabled: boolean) {
   const { dataOwnerId, mode, user } = useAuth();
+  const shown = useWindowShown();
   const creditEnabled = enabled && mode === 'cloud' && user?.membershipKind === 'personal';
   const [snapshot, setSnapshot] = useState<CreditUsageSnapshot | null>(() =>
     readCache(dataOwnerId),
@@ -51,7 +53,7 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const [request, setRequest] = useState<{ accountId: string; loading: boolean } | null>(null);
   useEffect(() => {
-    if (!creditEnabled || !dataOwnerId) return;
+    if (!shown || !creditEnabled || !dataOwnerId) return;
     const cached = readCache(dataOwnerId);
     if (cached) setSnapshot(cached);
     let cancelled = false;
@@ -80,7 +82,7 @@ export function useModelAccessCreditUsageResult(enabled: boolean) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [creditEnabled, dataOwnerId, revision]);
+  }, [shown, creditEnabled, dataOwnerId, revision]);
 
   const currentSnapshot = readCache(dataOwnerId) ?? snapshot;
   const usage =
