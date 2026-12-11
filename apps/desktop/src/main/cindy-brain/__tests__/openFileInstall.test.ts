@@ -99,7 +99,6 @@ describe('OS Cindy file install', () => {
     attachStartupCindyInstallWindow(mainWindow as never);
     expect(mainWindow.webContents.send).not.toHaveBeenCalled();
     mainWindow.webContents.emit('did-navigate');
-    notifyPendingCindyInstall();
     expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
     const pending = peekPendingCindyInstall(10)!;
     expect(pending.owner).toEqual(ownerA);
@@ -116,10 +115,26 @@ describe('OS Cindy file install', () => {
     expect(peekPendingCindyInstall(10)).toBeNull();
     navigate();
     mainWindow.webContents.emit('did-navigate');
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
     expect(peekPendingCindyInstall(10)).toMatchObject({ filePath: resolvedPath, owner: ownerA });
     navigate();
     expect(peekPendingCindyInstall(10)).toBeNull();
     mainWindow.webContents.emit('did-navigate');
+    expect(mainWindow.webContents.send).toHaveBeenCalledExactlyOnceWith('ghosts:install-requested');
+    expect(peekPendingCindyInstall(10)).toBeNull();
+  });
+
+  it('rejects a cold-start validation result that arrives after the initial document is replaced', async () => {
+    const mainWindow = makeWindow(10);
+    const { promise, resolve } = Promise.withResolvers<CindyPackageOpenResolution>();
+    const queued = queueOsCindyInstall(null, null, () => ownerA, () => promise);
+    attachStartupCindyInstallWindow(mainWindow as never);
+    mainWindow.webContents.emit('did-navigate');
+    mainWindow.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    mainWindow.webContents.emit('did-navigate');
+    resolve(resolvedPackage);
+    expect(await queued).toBe(false);
+    expect(mainWindow.webContents.send).not.toHaveBeenCalled();
     expect(peekPendingCindyInstall(10)).toBeNull();
   });
 

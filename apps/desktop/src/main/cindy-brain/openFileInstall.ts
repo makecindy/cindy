@@ -18,6 +18,6 @@ export const {
 } = queue;
 
 export function attachStartupCindyInstallWindow(window: BrowserWindow): void {
-  awaitFirstFileDocument(window.webContents);
+  awaitFirstFileDocument(window.webContents, queue.notifyPendingCindyInstall);
   queue.attachStartupCindyInstallWindow(window);
 }

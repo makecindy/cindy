@@ -18,8 +18,10 @@ function trackFileDocument(sender: WebContents, committed: boolean) {
   return tracked;
 }
 
-export function awaitFirstFileDocument(sender: WebContents): void {
-  if (!sender.isDestroyed()) trackFileDocument(sender, false);
+export function awaitFirstFileDocument(sender: WebContents, onCommit: () => void): void {
+  if (sender.isDestroyed() || documents.has(sender)) return;
+  trackFileDocument(sender, false);
+  sender.once('did-navigate', onCommit);
 }
 
 export function currentFileDocument(sender: WebContents): object | null {

@@ -45,7 +45,7 @@ it('binds the import to the selected file and document, and consumes it once', a
   expect(broadcastThemes).toHaveBeenCalledTimes(1);
 });
 
-it.skipIf(process.platform === 'win32')('follows a linked ancestor folder but refuses a linked package file', async () => {
+it('follows a linked ancestor folder but refuses a linked package file', async () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'device-file-link-')));
   roots.push(root);
   const zip = new JSZip();
@@ -54,8 +54,8 @@ it.skipIf(process.platform === 'win32')('follows a linked ancestor folder but re
   const real = path.join(root, 'real');
   fs.mkdirSync(real);
   fs.writeFileSync(path.join(real, 'chosen.cindy'), await zip.generateAsync({ type: 'nodebuffer' }));
-  fs.symlinkSync(real, path.join(root, 'alias'));
-  fs.symlinkSync(path.join(real, 'chosen.cindy'), path.join(real, 'link.cindy'));
+  fs.symlinkSync(real, path.join(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.symlinkSync(path.join(real, 'chosen.cindy'), path.join(real, 'link.cindy'), 'file');
   const installTheme = vi.fn(async () => ['mist']);
   const open = (file: string) => openCindyFile(file, 1, {
     claimPendingInstall: () => null, readOwnerScope: () => 'local-user', installTheme, broadcastThemes: async () => {}, reportFailure() {},
