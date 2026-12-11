@@ -35,7 +35,7 @@ export interface SetupTransferApplyDeps {
     host: SetupSnapshotSshHost,
     identityFile: string,
   ): Promise<{ outcome: 'done' } | { outcome: 'failed'; code: string; addedUnverified?: true }>;
-  importLocalSkill?(name: string, archive: Buffer): Promise<{ absolutePath: string }>;
+  importLocalSkill?(name: string, archive: Buffer, assertCurrent: () => void): Promise<{ absolutePath: string }>;
   setSkillEnabled?(absolutePath: string, enabled: boolean): Promise<void>;
 }
 
@@ -221,7 +221,7 @@ export async function prepareSetupTransferStep(
         try {
           const archive = await outcome.fetchSkillArchive(item.name);
           deps.assertCurrent();
-          const imported = await deps.importLocalSkill(item.name, archive);
+          const imported = await deps.importLocalSkill(item.name, archive, () => deps.assertCurrent());
           if (!item.enabledOnSource && deps.setSkillEnabled) {
             deps.assertCurrent();
             await deps.setSkillEnabled(imported.absolutePath, false);

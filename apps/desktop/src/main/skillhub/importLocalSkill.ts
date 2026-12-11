@@ -44,10 +44,17 @@ export interface InspectLocalParams {
   filePath: string;
 }
 
+export interface LocalSkillImportOwner {
+  userId: string | null;
+  dataOwnerId: string | null;
+  assertCurrent(): void;
+}
+
 export interface ImportLocalParams {
   filePath: string;
   installPath?: string;
   force?: boolean;
+  owner?: LocalSkillImportOwner;
 }
 
 export type InspectLocalResult =
@@ -433,6 +440,9 @@ export async function importLocalSkill(
     }
   }
 
+  const owner = params.owner;
+  owner?.assertCurrent();
+  const authorId = owner ? owner.userId : ports.getCurrentUserId();
   const releaseLock = tryAcquireSkillInstallLock(name, 'local-import');
   if (!releaseLock) {
     return { success: false, errorCode: 'BUSY', message: busyMessage(name) };
@@ -459,6 +469,23 @@ export async function importLocalSkill(
     }
     await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
   };
+  let ownerChange: unknown = null;
+  const assertOwner = () => {
+    try {
+      owner?.assertCurrent();
+    } catch (err) {
+      ownerChange ??= err;
+      throw err;
+    }
+  };
+  const assertOwnerOrRollback = async () => {
+    try {
+      assertOwner();
+    } catch (err) {
+      await rollback();
+      throw err;
+    }
+  };
 
   try {
     releaseShared = await acquireSharedSkillMutationLease([name]);
@@ -474,6 +501,7 @@ export async function importLocalSkill(
       };
     }
 
+    await assertOwnerOrRollback();
     try {
       if (await pathExists(finalDir)) {
         replaceDir = path.join(path.dirname(finalDir), `.xdt-replacing-${name}-${rand()}`);
@@ -501,18 +529,20 @@ export async function importLocalSkill(
       registryPath = path.normalize(await fs.promises.realpath(finalDir));
     } catch {
     }
+    await assertOwnerOrRollback();
     try {
       await registryService.addInstall(name, registryPath, {
         version,
-        authorId: ports.getCurrentUserId() ?? '',
+        authorId: authorId ?? '',
         folderHash,
         installedAt: nowSec,
         updatedAt: nowSec,
         origin: 'imported',
-      });
+      }, owner ? { check: assertOwner } : undefined);
     } catch (err) {
       log.error('[importLocal] registry.addInstall failed, rolling back:', err);
       await rollback();
+      if (ownerChange) throw ownerChange;
       return {
         success: false,
         errorCode: 'WRITE_FAILED',
@@ -529,6 +559,7 @@ export async function importLocalSkill(
       replaceDir = null;
     }
 
+    assertOwner();
     if (!params.installPath && await shouldProjectToClaudeSkills()) {
       const claudeLink = path.join(os.homedir(), '.claude', 'skills', name);
       try {
@@ -538,19 +569,24 @@ export async function importLocalSkill(
       }
     }
 
+    assertOwner();
     const projectWorkingDir = await releaseShared.run(() => reconcileProjectLinks(finalDir));
+    assertOwner();
     try {
-      const ownerId = ports.getCurrentDataOwnerId();
+      const ownerId = owner ? owner.dataOwnerId : ports.getCurrentDataOwnerId();
       const linkResult = await withSharedGlobalSkillProjectionMutation(ownerId, () =>
         releaseShared!.run(() => prepareSharedGlobalSkillLinks({
-          assertOwnerStable: () =>
-            assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
+          assertOwnerStable: () => {
+            assertGhostSkillProjectionBoundaryStableForOwner(ownerId);
+            assertOwner();
+          },
         })),
       );
       for (const warning of linkResult.warnings) {
         log.warn('[importLocal] shared global skill link warning:', warning);
       }
     } catch (err) {
+      if (ownerChange) throw ownerChange;
       log.warn('[importLocal] prepare shared global skill links failed:', err);
     }
 
