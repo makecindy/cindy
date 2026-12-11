@@ -110,6 +110,21 @@ describe('wireNoteMemory', () => {
     expect(memory.plan('two', remote).notes).toEqual({});
   });
 
+  it('announces the return to local once after native compaction retains a phone turn', async () => {
+    const memory = createWireNoteMemory();
+    const local = () => memory.reserve('same', {}, { confirmedLocal: true });
+    using phone = await memory.reserve('same', { 'client-environment': PHONE });
+    phone.commit();
+    memory.compact('same');
+    memory.plan('same', {}).commit();
+    using returning = await local();
+    expect(returning.notes['client-environment']).toContain('切回本机');
+    returning.commit();
+    memory.compact('same');
+    using unchanged = await local();
+    expect(unchanged.notes).toEqual({});
+  });
+
   it('keeps native compaction in the same FIFO and replans waiting inputs', async () => {
     const memory = createWireNoteMemory();
     const remote = { 'client-environment': PHONE };
