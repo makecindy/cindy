@@ -387,9 +387,11 @@ export function PeerFileTransport() {
       timeoutMs?: number,
       body?: string,
       signal?: AbortSignal,
+      beforeSend?: () => void,
     ): Promise<unknown> => {
       if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
       if (connection?.id !== id) throw new Error("FILE_PEER_UNAVAILABLE");
+      beforeSend?.();
       let slot = rpcSlots.get(id);
       if (!slot) {
         slot = { active: 0, waiters: [] };
@@ -415,6 +417,7 @@ export function PeerFileTransport() {
       try {
         if (signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
         if (connection?.id !== id) throw new Error("FILE_PEER_UNAVAILABLE");
+        beforeSend?.();
         const invokeArgs = body === undefined
           ? (timeoutMs === undefined ? [id, payload] : [id, payload, timeoutMs])
           : [id, payload, timeoutMs, body];
@@ -1108,18 +1111,33 @@ export function PeerFileTransport() {
               busy = true;
               handle = new File(uri).open();
               const transferStartedAt = Date.now();
-              const sendAttachment = (
-                request: Record<string, unknown>,
-                timeoutMs?: number,
-                body?: string,
-                rpcSignal?: AbortSignal,
-              ) => {
+              const ensureDirectDataAllowed = () => {
+                if (
+                  requireDirectStream &&
+                  (!streams.current.has(active.id) || !hasDirectStream(device))
+                ) {
+                  throw new Error("FILE_PEER_UNAVAILABLE");
+                }
+              };
+              const ensureStreamCancelAllowed = () => {
                 if (
                   requireDirectStream &&
                   (!streams.current.has(active.id) || !peerStreamTransport(device))
                 ) {
                   throw new Error("FILE_PEER_UNAVAILABLE");
                 }
+              };
+              const sendAttachment = (
+                request: Record<string, unknown>,
+                timeoutMs?: number,
+                body?: string,
+                rpcSignal?: AbortSignal,
+              ) => {
+                const beforeSend =
+                  request.op === "cancel"
+                    ? ensureStreamCancelAllowed
+                    : ensureDirectDataAllowed;
+                beforeSend();
                 const payload = JSON.stringify({
                   channel: FILE_PEER_CHANNEL,
                   args: [
@@ -1130,15 +1148,24 @@ export function PeerFileTransport() {
                     },
                   ],
                 });
-                return invokePeerRpc(active.id, payload, timeoutMs, body, rpcSignal);
+                return invokePeerRpc(
+                  active.id,
+                  payload,
+                  timeoutMs,
+                  body,
+                  rpcSignal,
+                  beforeSend,
+                );
               };
               const result = await uploadPeerAttachment(
                 metadata,
                 async (offset, length) => {
+                  ensureDirectDataAllowed();
                   handle!.offset = offset;
                   const bytes = await handle!.readBytes(length);
                   if (bytes.length !== length)
                     throw new Error("FILE_PEER_CHANGED");
+                  ensureDirectDataAllowed();
                   return encodePeerAttachmentChunkBase64(bytes);
                 },
                 async (request, timeoutMs, body) => {
@@ -1192,10 +1219,16 @@ export function PeerFileTransport() {
               return result;
             } catch {
               check();
-              if (!(requireDirectStream && !hasDirectStream(device))) {
+              const directPathLost = requireDirectStream && !hasDirectStream(device);
+              if (!directPathLost) {
                 cooldown.current.fail(device);
+                if (connection?.device === device) close();
+              } else if (
+                connection?.device === device &&
+                (!streams.current.has(connection.id) || !peerStreamTransport(device))
+              ) {
+                close();
               }
-              if (connection?.device === device) close();
               return null;
             } finally {
               try {
