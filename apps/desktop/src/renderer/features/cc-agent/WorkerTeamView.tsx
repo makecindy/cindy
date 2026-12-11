@@ -721,6 +721,9 @@ export function WorkerTeamView({
                   : favorites.failure === 'invalid-input' ? t('orca.teamView.favorites.invalid')
                     : t('orca.teamView.favorites.writeFailed')
               }</p>}
+              {favorites.readFailure && !favorites.failure && <p role="status" className="text-12 text-[var(--warning-fg)]">
+                {t('orca.teamView.favorites.unavailable')}{import.meta.env.DEV && ` (${favorites.readFailure})`}
+              </p>}
               {favorites.available && count > 0 && <FavoriteStar
                 text
                 saved={!!favorites.matched && !favorites.modified}

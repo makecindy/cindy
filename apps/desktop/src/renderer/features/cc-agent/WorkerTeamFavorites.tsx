@@ -11,6 +11,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import {
   listOrcaTeamFavorites,
+  readOrcaTeamFavoritesStatus,
   MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH,
   removeOrcaTeamFavorite,
   renameOrcaTeamFavorite,
@@ -85,6 +86,7 @@ export function useWorkerTeamFavorites({
   const [{ selection, unsavedDraft, favoriteDrafts }, updateMemory] = useWorkerTeamDraftMemory(memoryScope);
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [failure, setFailure] = useState<Failure>();
+  const [readFailure, setReadFailure] = useState<Failure>();
   const [pending, setPending] = useState(false);
   const operation = useRef<symbol | null>(null);
   const latest = useRef({ open, draftScope, scope, members });
@@ -108,9 +110,14 @@ export function useWorkerTeamFavorites({
     operation.current = null;
     setMarked(new Set());
     setFailure(undefined);
+    setReadFailure(undefined);
     setPending(false);
     if (!scope) return;
-    const read = () => setList({ scope, entries: listOrcaTeamFavorites(owner.dataOwnerId) });
+    const read = () => {
+      const status = readOrcaTeamFavoritesStatus(owner.dataOwnerId);
+      setReadFailure(status.error);
+      if (status.ready) setList({ scope, entries: listOrcaTeamFavorites(owner.dataOwnerId) });
+    };
     const unsubscribe = subscribeOrcaTeamFavorites(owner.dataOwnerId, read);
     read();
     return () => {
@@ -376,6 +383,7 @@ export function useWorkerTeamFavorites({
     enabled,
     available: !!scope,
     entries,
+    listReady: !!scope && list?.scope === scope,
     matched,
     changed,
     modified,
@@ -387,6 +395,7 @@ export function useWorkerTeamFavorites({
     unsavedSize: unsavedDraft?.length ?? 0,
     pending,
     failure,
+    readFailure,
     marked,
     isDraftCurrent,
     isCurrent,
@@ -413,13 +422,13 @@ export function TeamFavoriteRows({
 }) {
   const { t } = useTranslation();
   const warningId = useId();
-  const { available, entries, matched, pending, marked } = favorites;
+  const { available, entries, listReady, matched, pending, marked } = favorites;
   return (
     <section className="grid gap-1">
       <h2 className="px-1 text-12 font-medium text-[var(--text-secondary)]">{t('orca.teamView.favorites.title')}</h2>
       {!available ? <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.unavailable')}</p> : (
         <>
-          {!entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}
+          {listReady && !entries.length && <p className="px-1 text-12 text-[var(--text-secondary)]">{t('orca.teamView.favorites.empty')}</p>}
           {entries.map((favorite, index) => {
             const invalid = marked.has(favorite.id) || unavailable(favorite);
             const modified = favorites.isModified(favorite.id);
