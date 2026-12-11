@@ -150,7 +150,7 @@ import {
   type WorkerTeamLimits,
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
-import { clearWorkerTeamDraftMemory, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
+import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamDraftScope } from './workerTeamDraftMemory';
 import {
   buildWorkerRequest,
   canCreateWorker,
@@ -238,6 +238,7 @@ export interface CreateWorkerPopoverProps {
     leadName: string;
     editDraft?: WorkerTeamDraft;
     newTask?: {
+      draftKey?: string;
       seedDraft?: WorkerTeamDraft;
       recheckMembers?: ReadonlySet<string>;
       recheckPermissionDefaults?: boolean;
@@ -266,6 +267,7 @@ interface TeamEditorContext {
   permission: OrcaWorkerPermissionPreference | null;
   updatePermission: (value: OrcaWorkerPermissionPreference) => void;
   firstMemberId?: string;
+  localWorkerDialogueSupported?: boolean;
   recheckMembers?: ReadonlySet<string>;
   readBaseContext: () => Promise<WorkerProjectContext>;
   report: (id: string, prepared: PreparedTeamMember | null) => void;
@@ -363,8 +365,12 @@ function CreateWorkerPopoverForm({
   const visibleSingle = open && !showTeam && !teamMember;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const newTaskTeam = !!teamEnable?.newTask;
-  const teamDraftScope = useMemo(() => teamAvailable && !newTaskTeam ? workerTeamDraftScope(owner, leadSessionId) : null,
-    [teamAvailable, newTaskTeam, owner, leadSessionId]);
+  const newTaskDraftKey = teamEnable?.newTask?.draftKey;
+  const teamDraftScope = useMemo(() => {
+    if (!teamAvailable) return null;
+    if (!newTaskTeam) return workerTeamDraftScope(owner, leadSessionId);
+    return leadDeviceId ? null : newTaskWorkerTeamDraftScope(owner, newTaskDraftKey);
+  }, [teamAvailable, newTaskTeam, newTaskDraftKey, owner, leadSessionId, leadDeviceId]);
   const [teamMemory, updateTeamMemory] = useWorkerTeamDraftMemory(teamDraftScope);
   const teamDraft = teamMemory.draft ?? EMPTY_TEAM;
   const setTeamDraft = useCallback((action: SetStateAction<WorkerTeamDraft>) => {
@@ -412,9 +418,9 @@ function CreateWorkerPopoverForm({
   const editDraft = teamEnable?.editDraft;
   useEffect(() => {
     if (open && teamAvailable) {
-      if (editDraft) setTeamDraft(editDraft);
-      if (newTaskTeam && !editDraft) return;
       const restored = teamDraftScope && readWorkerTeamDraftMemory(teamDraftScope);
+      if (editDraft && (!newTaskTeam || !restored?.draft)) setTeamDraft(editDraft);
+      if (newTaskTeam && !editDraft) return;
       setTeamSelected(Boolean(editDraft || restored?.draft?.members.length || restored?.unsavedDraft?.length || restored?.favoriteDrafts?.size));
       setShowPermissionConflicts(false);
     } else {
@@ -1907,6 +1913,8 @@ function CreateWorkerPopoverForm({
       : submitEfforts.includes(effort)
         ? effort
         : (submitEffortMeta?.defaultEffort ?? undefined);
+    const newTaskWorkerDialogue = teamMember?.context.localWorkerDialogueSupported && !executionDeviceId
+      && draft.project.target && 'dialogue' in draft.project.target;
     return buildWorkerRequest(draft, {
       role: activeRole,
       botId: selectedCompanion?.id,
@@ -1914,7 +1922,7 @@ function CreateWorkerPopoverForm({
       submittedTask: effectiveInitialTask,
       workerPermissionMode: rememberedPermission,
       followingPermission,
-      project: projectEnabled ? project.fields : undefined,
+      project: projectEnabled ? project.fields : newTaskWorkerDialogue ? { workerDialogue: true } : undefined,
       executionDevice,
       remoteDirMode,
       agentLocationSelectable,
@@ -2310,6 +2318,7 @@ function CreateWorkerPopoverForm({
       }
     },
     firstMemberId: teamDraft.members[0]?.id,
+    localWorkerDialogueSupported: newTaskTeam && newLocalTeamCapabilities?.supportsOrcaWorkerDialogue === true,
     recheckMembers: teamEnable?.newTask?.recheckMembers,
     readBaseContext: readTeamBaseContext,
     report: reportPrepared,

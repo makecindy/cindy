@@ -93,7 +93,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, activeCreationDeviceIds, leadComputer }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, activeCreationDeviceIds, leadComputer, firstMemberValues, engineName }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -104,6 +104,8 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
   autoOpenAddMember?: boolean;
   activeCreationDeviceIds?: ReadonlySet<string | null>;
   leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
+  firstMemberValues?: Partial<WorkerMemberDraft['values']>;
+  engineName?: (id: string) => string | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>({
@@ -112,6 +114,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
         ...createWorkerDraft(false),
         selectedRole: 'developer',
         initialTask: 'Draft: ',
+        ...firstMemberValues,
         ...(directory && (directoryDeviceId
           ? { executionDeviceId: directoryDeviceId, remoteDirMode: 'path', remoteDir: directory }
           : { project: { target: { directory }, worktreeChecked, sourceBranch: '' } })),
@@ -141,6 +144,7 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], directory, 
         changeRole={(values) => values}
         validateMember={() => true}
         modelLabel={() => undefined}
+        engineName={engineName}
         Editor={Editor}
         onSubmit={onSubmit}
       />
@@ -258,6 +262,19 @@ describe('team planner device layout', () => {
     const mark = screen.getByRole('img', { name: 'Studio Engine' });
     expect(mark.getAttribute('title')).toBe('Studio Engine');
     expect(mark.querySelector('svg.lucide-puzzle')).toBeTruthy();
+  });
+
+  it('labels the member icon with the explicit plugin engine name even with a model source', () => {
+    render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+      firstMemberValues={{ pluginEngine: { providerId: 'acp-plugin:dsh', modelId: 'dsh-pro' }, modelGroup: 'dsh-source' }}
+      engineName={(id) => id === 'first' ? 'DSH' : undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+    const member = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+    const mark = within(member).getByRole('img', { name: 'DSH' });
+    expect(mark.getAttribute('title')).toBe('DSH');
+    expect(mark.querySelector('svg.lucide-puzzle')).toBeTruthy();
+    expect(member.getAttribute('aria-description')).toBe('DSH');
+    expect(within(member).getByText('dsh-pro')).toBeTruthy();
   });
 
   it('opens the local add popover on entry and keeps member settings empty until selection', async () => {

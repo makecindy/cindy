@@ -486,7 +486,7 @@ export function WorkerTeamView({
   const renderMember = (card: TeamMemberCard) => {
     const { values, id } = card.member;
     const kind = values.pluginEngine || values.modelGroup ? 'acp' : values.agent;
-    const name = values.modelGroup ? card.model : engineName?.(id);
+    const name = values.pluginEngine || !values.modelGroup ? engineName?.(id) : card.model;
     const followsCompanion = !!values.selectedBotKey && !values.modelSelectionChosen && !values.modelGroup && !values.pluginEngine;
     const effort = values.pluginEngine ? values.pluginEngine.effort : values.effort;
     const model = followsCompanion

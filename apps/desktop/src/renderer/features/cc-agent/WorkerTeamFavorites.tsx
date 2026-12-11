@@ -79,7 +79,7 @@ export function useWorkerTeamFavorites({
 }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const draftScope = context && owner.dataOwnerId !== null ? JSON.stringify([
-    context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId,
+    context.leadSessionId, context.leadHostDeviceId, owner.generation, owner.dataOwnerId, memoryScope?.key,
   ]) : null;
   const enabled = isOrcaTeamModeEnabled();
   const scope = enabled && open && canUseWorkerTeamFavorites(context) ? draftScope : null;
