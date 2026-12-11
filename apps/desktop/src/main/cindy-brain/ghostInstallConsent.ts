@@ -56,9 +56,8 @@ export type GhostInstallConsentPolicy = ByokDownloadUpdate & (
       runningEngineTurnCount?: number;
       allowDeferAfterEngineTurns?: true;
     }
-  | { mode: 'automatic' }
   | { mode: 'exempt'; reason: 'server-default-install' | 'byok-binding' }
-);
+) | { mode: 'automatic'; retainByokDownloadConfirmation?: never };
 
 type ByokDownloadUpdate = { retainByokDownloadConfirmation?: true };
 
@@ -252,21 +251,8 @@ function managedDownloadHosts(installed: InstalledGhost | null | undefined, next
 function updateConsentFacts(
   installed: InstalledGhost | null | undefined, manifest: GhostManifest, force: boolean, retainDownloads: boolean,
 ): GhostInstallConsentFacts | null {
-  const facts = evaluateGhostInstallConsent(installed, manifest, force);
-  if (!retainDownloads || facts?.kind !== 'update') return facts;
-  const deferred = new Set(managedDownloadHosts(installed, manifest));
-  const previous = new Set(installed?.deferredDownloadHosts);
-  let unchangedCount = facts.unchangedCount;
-  const added = facts.added.flatMap(item => {
-    const host = item.labelArgs?.host;
-    if (item.labelKey !== 'networkHost' || !host || !deferred.has(host)) return [item];
-    if (previous.has(host)) {
-      unchangedCount++;
-      return [];
-    }
-    return [{ ...item, key: `network:download:${host}`, labelKey: 'downloadHost', detailKey: 'downloadHostApproval' }];
-  });
-  return { ...facts, added, unchangedCount };
+  return evaluateGhostInstallConsent(installed, manifest, force,
+    retainDownloads ? managedDownloadHosts(installed, manifest) : undefined);
 }
 
 function assertByokBindingConsent(installed: InstalledGhost | null | undefined, manifest: GhostManifest, retainDownloads = false): void {

@@ -4259,7 +4259,7 @@ export class PluginMarketService {
                     ...(allowDeferAfterEngineTurns ? { allowDeferAfterEngineTurns: true as const } : {}),
                     ...(reviewSourceChanged ? { force: true, freshGrant: true, originSourceChanged: true as const } : {}),
                   }
-                : { ...options.consent, ...retainDownloads },
+                : options.consent.mode === 'exempt' ? { ...options.consent, ...retainDownloads } : options.consent,
               consentInstalled,
               inspected.manifest,
               inspected.packageSha256,

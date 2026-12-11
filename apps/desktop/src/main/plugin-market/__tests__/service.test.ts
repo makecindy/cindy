@@ -1330,7 +1330,18 @@ describe('PluginMarketService migration and defaultInstall', () => {
           expect(updated.manifest.version).toBe('0.1.1');
           expect(updated.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
           expect(updated.manifest.network).toBeUndefined();
-          expect(approve).toHaveBeenCalledWith(expect.objectContaining({ facts: expect.objectContaining({ kind: 'update', added: [] }) }));
+          expect(approve).not.toHaveBeenCalled();
+
+          await publishUpdate('0.1.2', ['downloads.factory.ai'], 'd');
+          const confirmRunning = vi.fn(async () => true);
+          const untrack = trackPluginEngineSession(installedGhostStoragePart(updated), { isTurnRunning: () => true });
+          try {
+            await manualUpdate(confirmRunning);
+            expect(confirmRunning).toHaveBeenCalledWith(expect.objectContaining({
+              runningEngineTurnCount: 1, facts: expect.objectContaining({ kind: 'update', added: [] }),
+            }));
+            expect(manager.list()[0]?.deferredDownloadHosts).toEqual(['downloads.factory.ai']);
+          } finally { untrack(); }
 
           setByokPluginInstallState([supplier], 'confirmation-required');
           await h.service.retryByokBinding(item.id, vi.fn(async () => false));
@@ -1342,9 +1353,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
           }) }));
           expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai']);
           expect(manager.list()[0]?.deferredDownloadHosts).toBeUndefined();
-          await publishUpdate('0.1.2', ['downloads.factory.ai'], 'f');
+          await publishUpdate('0.1.3', ['downloads.factory.ai'], 'f');
           await h.service.snapshot();
-          expect(manager.list()[0]?.manifest.version).toBe('0.1.2');
+          expect(manager.list()[0]?.manifest.version).toBe('0.1.3');
           expect(manager.list()[0]?.manifest.network?.hosts).toEqual(['downloads.factory.ai']);
         } else {
           await publishUpdate('0.1.1', ['downloads.factory.ai'], 'e');

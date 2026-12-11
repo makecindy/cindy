@@ -1490,7 +1490,7 @@ test('stage5 installs a reviewed server release and a pinned Git package without
   assert.equal(row?.sourceIdBinding?.approval, ghostInstallApprovalToken(result.ghost.approval));
 });
 
-async function enterpriseMarketFixture(t: TestContext) {
+async function enterpriseMarketFixture(t: TestContext, bridge = false) {
   const orgId = 'org-fixture', namespace = 'fixture-acme';
   const user: User = { id: 'fixture-enterprise-member', name: 'Fixture', avatar: null, email: null,
     defaultModel: '', defaultEffort: '', membershipKind: 'org', membershipRole: 'member', orgId,
@@ -1500,12 +1500,25 @@ async function enterpriseMarketFixture(t: TestContext) {
   const target = { ghostId, namespace };
   const ledger = new PluginMarketLedger(f.runtime.root('plugin-market', 'ledger.v1.json'));
   const management = { byokManaged: true as const, byokBindingId: 'c' + 'd'.repeat(24), byokBindingProviderIds: ['byok-fixture'] };
-  const install = async (version: string, releaseDigit: string, existing?: InstalledGhost) => {
+  type Prompt = Parameters<typeof domain.installMarket>[2];
+  const install = async (version: string, releaseDigit: string, existing?: InstalledGhost, options?: {
+    hosts?: string[];
+    prompt?: Prompt;
+  }) => {
     const releaseId = 'c' + releaseDigit.repeat(24);
-    const bytes = await fs.readFile(await f.writePackage(version, { id: ghostId }));
+    const extra = { id: ghostId, ...(bridge ? {
+      confirm: true, network: { hosts: options?.hosts ?? ['downloads.factory.ai'] },
+      node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'on-demand', entries: ['bridge.cjs'] },
+      harnesses: [{ id: 'bridge', name: 'Bridge', protocol: 'acp', entry: 'bridge.cjs',
+        byokModelRelay: { protocol: 'anthropic-messages' } }],
+    } : {}) };
+    const file = bridge ? await writeTestCindyPackage(path.join(f.profile, 'bridge-' + version + '.cindy'),
+      manifest(version, extra), { 'main.js': '', 'worker.cjs': worker(version), 'bridge.cjs': '' })
+      : await f.writePackage(version, extra);
+    const bytes = await fs.readFile(file);
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const detail = { id, ghostId, scope: 'organization', namespace, organizationId: orgId, defaultInstall: false,
-      currentRelease: { id: releaseId, sha256, sizeBytes: bytes.length, version, manifest: manifest(version, { id: ghostId }) } };
+      currentRelease: { id: releaseId, sha256, sizeBytes: bytes.length, version, manifest: manifest(version, extra) } };
     const access = {
       api: { resolve: async () => ({ results: [{ status: 'available', key: 'selected', plugin: detail }] }),
         detail: async () => detail, download: async () => ({ url: 'https://objects.invalid/byok-fixture',
@@ -1515,13 +1528,13 @@ async function enterpriseMarketFixture(t: TestContext) {
     } as unknown as Parameters<typeof domain.installMarket>[3];
     const { ghost } = await domain.installMarket(id, { expectedReleaseId: releaseId, allowSourceReplacement: false,
       expectedInstalledApproval: existing && ghostInstallApprovalToken(existing.approval) },
-    Object.assign(async () => true, { uiCapabilityApproval: true }), access);
+    options?.prompt ?? Object.assign(async () => true, { uiCapabilityApproval: true }), access);
     return ghost;
   };
   const ghost = await install('1.0.0', 'b');
   const ordinary = ledger.installationForPlugin(target);
   assert.ok(ordinary?.installed);
-  return { id, domain, ghost, install, ledger, target, ordinary, management };
+  return { id, domain, ghost, install, ledger, target, ordinary, management, manager: f.manager };
 }
 
 for (const route of ['local', 'market'] as const) {
@@ -1557,4 +1570,30 @@ test('stage5 market update retains BYOK management without marking ordinary inst
   assert.equal(row?.version, '1.2.0');
   assert.deepEqual([row?.byokManaged, row?.byokBindingId, row?.byokBindingProviderIds],
     [management.byokManaged, management.byokBindingId, management.byokBindingProviderIds]);
+});
+
+test('stage5 BYOK market update skips an empty review and still reviews new download hosts', bounded, async t => {
+  const { domain, ghost, install, ledger, target, ordinary, management, manager } = await enterpriseMarketFixture(t, true);
+  ledger.upsertInstallation({ ...ordinary, ...management });
+  const physicalId = installedGhostPhysicalRelId(ghost);
+  const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(ghost));
+  assert.ok(receipt?.manifest.network);
+  const { network, ...approvedManifest } = receipt.manifest;
+  const store = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
+  await store.write({ ...receipt, manifest: approvedManifest, declaredDownloadHosts: network.hosts }, { relId: physicalId });
+
+  const prompt = t.mock.fn(async (_request: Parameters<Parameters<typeof domain.installMarket>[2]>[0]) => true);
+  const unchanged = await install('1.1.0', 'c', ghost, { prompt });
+  assert.equal(unchanged.manifest.version, '1.1.0');
+  assert.equal(unchanged.manifest.network, undefined);
+  assert.deepEqual(unchanged.deferredDownloadHosts, ['downloads.factory.ai']);
+  assert.equal(prompt.mock.callCount(), 0);
+
+  const changed = await install('1.2.0', 'e', unchanged, { prompt, hosts: ['downloads.factory.ai', 'factory.ai'] });
+  assert.equal(prompt.mock.callCount(), 1);
+  const facts = prompt.mock.calls[0]?.arguments[0]?.facts;
+  assert.ok(facts?.kind === 'update');
+  assert.deepEqual(facts.added.map(item => [item.key, item.detailKey]), [['network:download:factory.ai', 'downloadHostApproval']]);
+  assert.equal(changed.manifest.network, undefined);
+  assert.deepEqual(changed.deferredDownloadHosts, ['downloads.factory.ai', 'factory.ai']);
 });

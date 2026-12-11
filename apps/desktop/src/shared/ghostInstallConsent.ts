@@ -190,6 +190,7 @@ export function evaluateGhostInstallConsent(
   installed: InstalledGhost | null | undefined,
   next: GhostManifest,
   force = false,
+  deferredDownloadHosts?: readonly string[],
 ): GhostInstallConsentFacts | null {
   if (!installed) {
     const permissions = ghostConsentPermissionItems(next);
@@ -204,7 +205,21 @@ export function evaluateGhostInstallConsent(
     };
   }
   const diff = diffInstalledGhostPermissionItems(installed, next);
-  const added = installConsentItems(diff.added, next);
+  let added = installConsentItems(diff.added, next);
+  let unchangedDownloads = 0;
+  if (deferredDownloadHosts?.length) {
+    const deferred = new Set(deferredDownloadHosts);
+    const previous = new Set(installed.deferredDownloadHosts);
+    added = added.flatMap(item => {
+      const host = item.labelArgs?.host;
+      if (item.labelKey !== 'networkHost' || !host || !deferred.has(host)) return [item];
+      if (previous.has(host)) {
+        unchangedDownloads++;
+        return [];
+      }
+      return [{ ...item, key: `network:download:${host}`, labelKey: 'downloadHost', detailKey: 'downloadHostApproval' }];
+    });
+  }
   if (!force && added.length === 0 && !diff.builtinOauthClientChanged) return null;
   const unchanged = installConsentItems(diff.unchanged, next);
   const unchangedPageBrowserFeatures = unchanged.find(item => item.key === 'ui:pages')?.pageBrowserFeatures;
@@ -217,7 +232,7 @@ export function evaluateGhostInstallConsent(
     previousVersion: installed.manifest.version,
     added,
     removed: installConsentItems(diff.removed, next),
-    unchangedCount: unchanged.length,
+    unchangedCount: unchanged.length + unchangedDownloads,
     ...(unchangedPageBrowserFeatures ? { unchangedPageBrowserFeatures } : {}),
     builtinOauthClientChanged: diff.builtinOauthClientChanged,
     ...(risks.length ? { risks } : {}),
