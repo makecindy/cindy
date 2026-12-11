@@ -99,5 +99,7 @@ it('does not adopt an active upgrade for a newer release while an earlier one is
   h.state.active = false;
   const next = randomUUID();
   expect(await h.operations.upgrade(h.caller, 'cloud-a', next)).toEqual(h.operation);
+  h.state.active = true;
+  expect(await h.operations.upgrade(h.caller, 'cloud-a', randomUUID())).toMatchObject({ operationId: 'other-operation', active: true });
   expect(h.state.posts).toEqual([{ requestId: original }, { requestId: next }]);
 });

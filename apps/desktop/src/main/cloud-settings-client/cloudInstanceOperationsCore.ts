@@ -98,13 +98,13 @@ export function createCloudInstanceOperations(deps: {
           throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
         const attempt = JSON.stringify([ownerKey, target.instanceId, requestId]);
         const release = JSON.stringify([ownerKey, target.instanceId, current.latestReleaseTag]);
-        const pending = [...unconfirmed.values()].filter((value) => {
+        const pending = [...unconfirmed].filter(([, value]) => {
           const [owner, instance] = JSON.parse(value) as [string, string];
           return owner === ownerKey && instance === target.instanceId;
         });
         if (
           unconfirmed.has(attempt) ||
-          pending.includes(release) ||
+          pending.some(([, value]) => value === release) ||
           (pending.length > 0 && current.operation?.active)
         )
           throw new CloudClientError('CLOUD_SETTINGS_SAVE_UNCONFIRMED');
@@ -124,6 +124,7 @@ export function createCloudInstanceOperations(deps: {
         try {
           const receipt = parse(cloudUpgradeReceiptSchema, await call(path, 'POST', { requestId }));
           unconfirmed.delete(attempt);
+          for (const [key] of pending) unconfirmed.delete(key);
           return receipt.operation;
         } catch (error) {
           if (
