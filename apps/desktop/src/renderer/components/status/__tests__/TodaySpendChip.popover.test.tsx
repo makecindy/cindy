@@ -79,6 +79,7 @@ vi.mock('react-i18next', () => ({
         'quotaCard.balanceLabel': '余额',
         'todaySpend.tooltip.sessionUsed': '本任务已用 {{cost}}',
         'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
+        'newChat.modelSelector.pricing.subscriptionEstimate': '价值估算，不代表实际账单',
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
@@ -1496,6 +1497,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
     };
 
     renderClaudeSubscriptionChip();
+    expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('价值估算，不代表实际账单');
     const { card } = openCardFromHover();
     const sessionSection = within(card).getByTestId('quota-session-usage');
 
@@ -1516,6 +1518,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
     const chip = screen.getByTestId('task-usage-trigger');
     expect(chip.textContent).toContain('本任务已用 ¥1.00');
     expect(chip.textContent).toContain('本任务价值 $0.50');
+    expect(chip.textContent).not.toContain('价值估算，不代表实际账单');
     const { card } = openCardFromHover();
     const section = within(card).getByTestId('quota-session-usage');
     expect(within(section).getByText('本任务已用 ¥1.00')).toBeTruthy();
@@ -1536,6 +1539,7 @@ describe('TodaySpendChip Claude subscription popover', () => {
     };
 
     renderClaudeSubscriptionChip();
+    expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('价值估算，不代表实际账单');
     const { card } = openCardFromHover();
     const sessionSection = within(card).getByTestId('quota-session-usage');
 
@@ -1553,13 +1557,30 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
     renderClaudeSubscriptionChip();
     expect(screen.getByTestId('task-usage-trigger').textContent).toContain(
-      '本任务价值 $0.50',
+      '本任务价值 $0.50 · 价值估算，不代表实际账单',
     );
     const { card } = openCardFromHover();
     const sessionSection = within(card).getByTestId('quota-session-usage');
 
     expect(within(sessionSection).getByText('本任务价值 $0.50')).toBeTruthy();
     expect(within(sessionSection).queryByText('本任务已用 $0.50')).toBeNull();
+  });
+
+  it('仅纯估值用量行允许换行显示说明', () => {
+    const estimatedValueMoney = usdMoney(0.68, 'value-estimate');
+    const actualMoney = { ...usdMoney(1.5), currency: 'CNY' as const };
+    mocks.sessionUsage = { actualMoney: null, estimatedValueMoney, totalMoney: estimatedValueMoney };
+    const props = { vendorKey: 'pi' as const, providerId: 'deepseek', sessionId: 'session-1' };
+    const view = render(<TodaySpendChip {...props} />);
+    expect(screen.getByTestId('task-usage-trigger').className).toContain('flex-wrap');
+
+    mocks.sessionUsage = { actualMoney, estimatedValueMoney: null, totalMoney: actualMoney };
+    view.rerender(<TodaySpendChip {...props} />);
+    expect(screen.getByTestId('task-usage-trigger').className).not.toContain('flex-wrap');
+
+    mocks.sessionUsage = { actualMoney, estimatedValueMoney, totalMoney: null };
+    view.rerender(<TodaySpendChip {...props} />);
+    expect(screen.getByTestId('task-usage-trigger').className).not.toContain('flex-wrap');
   });
 
   it('等额累计投影仍只展示一份用户轮明细', () => {

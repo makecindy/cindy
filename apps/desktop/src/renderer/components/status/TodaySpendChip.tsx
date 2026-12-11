@@ -1412,7 +1412,7 @@ export function TodaySpendChip({
     [clearQuotaPopoverCloseTimer, clearQuotaPopoverOpenTimer],
   );
 
-  const sessionSegment = sessionUsage.totalMoney?.amount
+  const sessionAmountSegment = sessionUsage.totalMoney?.amount
     ? t(
         sessionUsage.totalMoney.kind === 'value-estimate'
           ? 'todaySpend.codex.sessionValueLabel'
@@ -1433,6 +1433,14 @@ export function TodaySpendChip({
       ]
         .filter(Boolean)
         .join(' · ') || null;
+  const hasActualSessionCost = (sessionUsage.actualMoney?.amount ?? 0) > 0
+    || Boolean(sessionUsage.actualAmounts?.some((money) => money.amount > 0));
+  const hasSessionValueEstimate = (sessionUsage.estimatedValueMoney?.amount ?? 0) > 0
+    || Boolean(sessionUsage.estimatedAmounts?.some((money) => money.amount > 0));
+  const showSessionValueExplanation = Boolean(sessionAmountSegment && hasSessionValueEstimate && !hasActualSessionCost);
+  const sessionSegment = showSessionValueExplanation
+    ? `${sessionAmountSegment} · ${t('newChat.modelSelector.pricing.subscriptionEstimate')}`
+    : sessionAmountSegment;
   const usageDashboardUrl: string | null = isDeviceLinkRemote
     ? null
     : usesXaiQuotaForm
@@ -2082,10 +2090,11 @@ export function TodaySpendChip({
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
   const buttonClass = cn(
-    isClaudeSubscription
+    isClaudeSubscription || showSessionValueExplanation
       ? 'inline-flex min-h-5 min-w-0 max-w-full flex-wrap items-center justify-end gap-y-1'
       : 'inline-flex h-5 shrink-0 items-center',
-    'text-12 font-medium leading-none tabular-nums',
+    'text-12 font-medium tabular-nums',
+    showSessionValueExplanation ? 'leading-[1.4]' : 'leading-none',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'
       : 'text-[var(--msg-tool-card-chevron)] hover:text-foreground',
@@ -2097,7 +2106,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', isClaudeSubscription ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
+      className={cn('inline-flex items-center gap-3', isClaudeSubscription || showSessionValueExplanation ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();

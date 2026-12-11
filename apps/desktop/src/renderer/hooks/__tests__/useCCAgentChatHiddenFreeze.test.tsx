@@ -112,7 +112,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 }));
 
 import { useCCAgentChat } from '@/hooks/useCCAgentChat';
-import { useSessionEstimatedValue } from '@/hooks/useSessionEstimatedValue';
+import { useSessionEstimatedAmounts, useSessionEstimatedValue } from '@/hooks/useSessionEstimatedValue';
 import {
   ChatDisplaySnapshotProvider,
   type ChatDisplaySnapshot,
@@ -647,5 +647,54 @@ describe('useCCAgentChat hidden chat snapshot freeze', () => {
     });
 
     await waitFor(() => expect(screen.getByTestId('estimated-value').textContent).toBe('3.21'));
+  });
+
+  it('keeps estimate currency and ownership when A and B replies arrive in reverse order', async () => {
+    const sessionA = sid('estimate-a');
+    const sessionB = sid('estimate-b');
+    sessionIds.push(sessionA, sessionB);
+    const pending = new Map<string, Array<(value: EstimatedValueSnapshot) => void>>();
+    vi.mocked(messageService.estimatedSessionValue).mockImplementation((sessionId: string) =>
+      new Promise((resolveQuery) => {
+        const requests = pending.get(sessionId) ?? [];
+        requests.push(resolveQuery);
+        pending.set(sessionId, requests);
+      }),
+    );
+    window.electronAPI = {} as typeof window.electronAPI;
+    const cnyEstimate: RegionalMoney = { ...usdEstimate(2.15), currency: 'CNY' };
+    const response = (clientId: string, money: RegionalMoney): EstimatedValueSnapshot => ({
+      totalValueUsd: 0,
+      entries: [{ clientId, money }],
+    });
+    const snapshot = (sessionId: string) => displaySnapshot(sessionId, [], {
+      chatRealtime: true,
+      historyLoaded: false,
+      hasMoreMessages: true,
+    });
+    function Probe({ sessionId }: { sessionId: string }) {
+      const amounts = useSessionEstimatedAmounts(sessionId, true);
+      return <div data-testid="session-estimate">{amounts.map(({ currency, amount }) => `${currency} ${amount.toFixed(2)}`).join(', ')}</div>;
+    }
+    const tree = (sessionId: string) => (
+      <ChatDisplaySnapshotProvider value={snapshot(sessionId)}>
+        <Probe sessionId={sessionId} />
+      </ChatDisplaySnapshotProvider>
+    );
+    const { rerender } = render(tree(sessionA));
+    await waitFor(() => expect(pending.get(sessionA)).toHaveLength(1));
+    rerender(tree(sessionB));
+    await waitFor(() => expect(pending.get(sessionB)).toHaveLength(1));
+
+    await act(async () => pending.get(sessionB)![0](response('b', cnyEstimate)));
+    expect(screen.getByTestId('session-estimate').textContent).toBe('CNY 2.15');
+    await act(async () => pending.get(sessionA)![0](response('a-stale', usdEstimate(0.68))));
+    expect(screen.getByTestId('session-estimate').textContent).toBe('CNY 2.15');
+
+    rerender(tree(sessionA));
+    await waitFor(() => expect(pending.get(sessionA)).toHaveLength(2));
+    expect(screen.getByTestId('session-estimate').textContent).toBe('');
+    await act(async () => pending.get(sessionA)![1](response('a-current', usdEstimate(0.68))));
+    expect(screen.getByTestId('session-estimate').textContent).toBe('USD 0.68');
   });
 });
