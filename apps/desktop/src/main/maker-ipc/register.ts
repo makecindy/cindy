@@ -1565,6 +1565,7 @@ import {
   UI_ACTION_TRIGGER_PREFIX,
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
   REMOTE_RUN_ENDED_REASON,
+  isRemoteRunEndedContinuationPrompt,
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
@@ -24197,9 +24198,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const pin = readRemoteRunResume(createOpts);
         const continuationContent = typeof message === 'string' ? message : message.content;
         const isRemoteContinuation = typeof continuationContent === 'string'
-          ? continuationContent.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT)
+          ? isRemoteRunEndedContinuationPrompt(continuationContent)
           : continuationContent.some(part => part.type === 'text' && typeof part.text === 'string'
-            && part.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT));
+            && isRemoteRunEndedContinuationPrompt(part.text));
         if (isRemoteContinuation && !pin) {
           throw new Error('[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original remote conversation could not be verified.');
         }
