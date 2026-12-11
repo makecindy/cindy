@@ -2290,11 +2290,12 @@ export class AcpSession {
     const snapshot = 'stopReason' in outcome ? outcome.contextSnapshot : undefined;
     const correctLiveReading = snapshot && (snapshot.contextTokens !== this.usage.contextTokens
       || snapshot.contextWindow !== this.usage.contextWindow || snapshot.contextTokens === 0);
+    if (snapshot) this.usage = { ...this.usage, ...snapshot };
     if (publishFinalStatus || correctLiveReading) {
       const finalStatus: AgentEvent = {
         type: 'status',
         data: { status: 'running', ...this.generationTiming.statusData(this.usage, finishNow), isRunning: true,
-          ...(snapshot && { ...snapshot, contextSnapshotAuthoritative: true }) },
+          ...(snapshot && { contextSnapshotAuthoritative: true }) },
       };
       this.autoReviewAgentText.observe(finalStatus);
       this.queue.push(finalStatus);

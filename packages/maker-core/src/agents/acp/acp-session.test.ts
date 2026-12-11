@@ -1588,6 +1588,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
         const terminal = () => events.filter(event => event.type === 'done' || event.type === 'error');
         await vi.waitFor(() => expect(terminal()).toHaveLength(index + 1));
         if (index === 0) {
+          await expect(session.getContextUsage()).resolves.toMatchObject({ totalTokens: 0, maxTokens: AGY_WINDOW });
           expect(terminal().at(-1)?.data).toMatchObject({ contextSnapshot: { contextTokens: 0, contextWindow: AGY_WINDOW } });
           expect(events.filter(event => event.type === 'status').at(-1)?.data).toMatchObject({
             isRunning: true, contextSnapshotAuthoritative: true, contextTokens: 0, contextWindow: AGY_WINDOW,
