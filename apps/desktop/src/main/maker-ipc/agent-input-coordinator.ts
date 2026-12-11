@@ -12,7 +12,24 @@ import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError, UPSTREAM_OVERLOA
 import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
-import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
+import {
+  acceptTaskActionRecoveryCopy,
+  assertTaskActionCurrent,
+  bindTaskActionInput,
+  clearLocalTaskActionInputAuth,
+  combineInputGuards,
+  hasTaskActionAuthorization,
+  isLocalTaskActionRestorableItem,
+  isPersistedLocalTaskActionAuth,
+  LOCAL_TASK_ACTION_INPUT_AUTH,
+  localTaskActionAuthDigest,
+  readPersistedLocalTaskActionAuth,
+  taskActionRevocationCode,
+  taskActionInputGuard,
+  TASK_ACTION_INPUT_GUARD,
+  type PersistedLocalTaskActionAuth,
+  type TaskActionDeliveryGuard,
+} from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import {
@@ -34,7 +51,8 @@ import { decideProviderGroupFailure, ProviderGroupMemberBlockedError, ProviderGr
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
@@ -337,6 +355,7 @@ export interface AgentInputCoordinatorDeps {
   now?: () => number;
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
   sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
+  assertNewInputAccepted?: () => void;
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
@@ -549,6 +568,12 @@ export interface AgentInputCoordinatorDeps {
   getPersistedClientIds?: (sessionId: string, clientIds: string[], batchRecoveryIds?: ReadonlySet<string>) => Promise<Set<string>>;
   getQueueAttachmentReceipts?: (sessionId: string, clientId: string) => QueuedAttachmentReceipt[];
   restoreQueueAttachments?: (sessionId: string, clientId: string, receipts: QueuedAttachmentReceipt[]) => void;
+  restoreLocalTaskActionGuard?: (
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    auth: PersistedLocalTaskActionAuth,
+    loadedSnapshot?: unknown,
+  ) => TaskActionDeliveryGuard | undefined;
 }
 
 interface QueuedReplayBatch {
@@ -1370,11 +1395,15 @@ export class AgentInputCoordinator {
       retrySourceClientId: item.retrySourceClientId ?? item.supersedesUserClientId };
   }
 
-  getPhoneDiagnosticInputSource(sessionId: string) {
+  getActiveOwnerInputDevice(sessionId: string) {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    if (item?.sharedTaskAuthor) return { kind: 'guest' as const };
-    if (!this.inputHasOwnerAuthor(item, false) || !item?.sourceDevice || item.sourceDevice.platform !== 'mobile') return null;
-    return { kind: 'mobile' as const, device: item.sourceDevice };
+    return this.inputHasOwnerAuthor(item, false) ? item?.sourceDevice : undefined;
+  }
+
+  getPhoneDiagnosticInputSource(sessionId: string) {
+    if (this.states.get(sessionId)?.activeTurn?.item?.sharedTaskAuthor) return { kind: 'guest' as const };
+    const device = this.getActiveOwnerInputDevice(sessionId);
+    return device?.platform === 'mobile' ? { kind: 'mobile' as const, device } : null;
   }
 
   isActiveInputAccountScoped(sessionId: string): boolean {
@@ -1504,16 +1533,23 @@ export class AgentInputCoordinator {
     this.emitProjection(sessionId);
   }
 
-  private emitProjection(sessionId: string): void {
-    const projection = this.getProjection(sessionId);
+  private emitProjection(sessionId: string, projection = this.getProjection(sessionId)): void {
     this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
     this.deps.emitProjection(projection);
   }
 
+  private hasPotentialTailError(state: SessionInputState): boolean {
+    if (state.error !== null || state.detachedSteerPersistenceError !== null) return true;
+    const head = state.pendingQueue[0];
+    return state.queuePausedByRestore && !state.recovery && Boolean(head && this.queuedRemoteCompatRefusals.has(head));
+  }
+
   private republishTailRecoveryIfChanged(sessionId: string, state: SessionInputState): void {
     if (this.states.get(sessionId) !== state) return;
-    const tail = tailRecoveryKey(this.getProjection(sessionId).tailRecovery);
-    if (tail !== (this.emittedTailRecoveries.get(state) ?? '')) this.emitProjection(sessionId);
+    const previous = this.emittedTailRecoveries.get(state) ?? '';
+    if (!previous && !this.hasPotentialTailError(state)) return;
+    const projection = this.getProjection(sessionId);
+    if (tailRecoveryKey(projection.tailRecovery) !== previous) this.emitProjection(sessionId, projection);
   }
 
   retryQueueSnapshotPersistence(sessionId: string): void {
@@ -1650,14 +1686,15 @@ export class AgentInputCoordinator {
         throw err;
       }
     }
+    let loadedSnapshot: AgentInputQueuedMessage[] | AgentInputQueueSnapshotState;
     let items: SnapshotQueueItem[];
     let savedOrcaReportsStopped = false;
     let savedQueuePausedByUser = false;
     try {
-      const snapshot = await this.deps.loadQueueSnapshot!(sessionId);
-      savedOrcaReportsStopped = !Array.isArray(snapshot) && snapshot.orcaReportsStopped;
-      savedQueuePausedByUser = !Array.isArray(snapshot) && snapshot.queuePausedByUser === true;
-      items = (Array.isArray(snapshot) ? snapshot : snapshot.items)
+      loadedSnapshot = await this.deps.loadQueueSnapshot!(sessionId);
+      savedOrcaReportsStopped = !Array.isArray(loadedSnapshot) && loadedSnapshot.orcaReportsStopped;
+      savedQueuePausedByUser = !Array.isArray(loadedSnapshot) && loadedSnapshot.queuePausedByUser === true;
+      items = (Array.isArray(loadedSnapshot) ? loadedSnapshot : loadedSnapshot.items)
         .map(sanitizeQueuedMessageForPersistence)
         .map(normalizeRestoredSyntheticTrigger)
         .map(restoreTrustedDesktopQueuedOrigin);
@@ -1731,6 +1768,50 @@ export class AgentInputCoordinator {
       }
       return true;
     });
+    const staleLegacyItems: AgentInputQueuedMessage[] = [];
+    const restorable = boundaryFilteredItems.filter((item) => {
+      if (existingIds.has(item.clientId)) return false;
+      if (isUnrestorableLegacyBotQueueClientId(item.clientId) || isRemoteExecBackgroundWakeupClientId(item.clientId)) {
+        staleLegacyItems.push(item);
+        return false;
+      }
+      return true;
+    });
+    const staleSchedulerItems = restorable.filter(isSchedulerManagedInput);
+    const staleGroupItems = restorable.filter((item) => isBotGroupClientId(item.clientId));
+    const staleAppItems = restorable.filter((item) =>
+      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
+    const restored = restorable.filter((item) =>
+      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
+    const restoredTaskActionGuards = new Map<SnapshotQueueItem, TaskActionDeliveryGuard>();
+    if (this.deps.restoreLocalTaskActionGuard) {
+      try {
+        for (const entry of restored as SnapshotQueueItem[]) {
+          if (entry.unsentGeneration) continue;
+          const { localTaskActionAuth } = entry;
+          if (
+            localTaskActionAuth
+            && isPersistedLocalTaskActionAuth(localTaskActionAuth)
+            && isLocalTaskActionRestorableItem(entry)
+            && localTaskActionAuth.textDigest === localTaskActionAuthDigest(sessionId, entry, localTaskActionAuth)
+          ) {
+            const restoredGuard = this.deps.restoreLocalTaskActionGuard(
+              sessionId,
+              entry,
+              localTaskActionAuth,
+              loadedSnapshot,
+            );
+            if (restoredGuard) restoredTaskActionGuards.set(entry, restoredGuard);
+          }
+        }
+      } catch (err) {
+        log.warn('restoreLocalTaskActionGuard failed during restore; will retry on next entry', {
+          sessionId,
+          error: errorMessage(err),
+        });
+        throw err;
+      }
+    }
     if (staleClearItems.length > 0) {
       for (const item of staleClearItems) {
         this.deps.onDiscardedQueuedMessage?.(sessionId, item,
@@ -1747,30 +1828,21 @@ export class AgentInputCoordinator {
     } else {
       this.lastQueueSnapshotJson.delete(sessionId);
     }
-    const restorable = boundaryFilteredItems.filter((item) => {
-      if (existingIds.has(item.clientId)) return false;
-      if (isUnrestorableLegacyBotQueueClientId(item.clientId) || isRemoteExecBackgroundWakeupClientId(item.clientId)) {
-        this.deps.onDiscardedQueuedMessage?.(sessionId, item);
-        return false;
-      }
-      return true;
-    });
-    const staleSchedulerItems = restorable.filter(isSchedulerManagedInput);
-    const staleGroupItems = restorable.filter((item) => isBotGroupClientId(item.clientId));
-    const staleAppItems = restorable.filter((item) =>
-      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && isUnrestorableMcpAppMessage(item));
-    const restored = restorable.filter((item) =>
-      !isSchedulerManagedInput(item) && !isBotGroupClientId(item.clientId) && !isUnrestorableMcpAppMessage(item));
+    for (const item of staleLegacyItems) {
+      this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+    }
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
-      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, ...item } = entry;
+      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, localTaskActionAuth, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
         hasRestoredUnsent = true;
         this.keepUnsentInput(sessionId, state, { generation, item });
       } else {
-        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || localTaskActionAuth || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        const restoredGuard = restoredTaskActionGuards.get(entry);
+        if (restoredGuard) bindTaskActionInput(sessionId, queued, restoredGuard);
         if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
         if (acceptedReplay) this.acceptedHistoryReplays.add(queued);
         if (queued.origin?.kind === 'orca' && (orcaBatchDispatch === 'preparing' || orcaBatchDispatch === 'unconfirmed')) {
@@ -1858,6 +1930,10 @@ export class AgentInputCoordinator {
   }
 
   shouldQueueNewTurn(sessionId: string, orcaReport = false): boolean {
+    return this.hasExternalInputBlock(sessionId, orcaReport) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
+  }
+
+  hasExternalInputBlock(sessionId: string, orcaReport = false): boolean {
     if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return true;
     const state = this.getState(sessionId);
     return (
@@ -1868,9 +1944,13 @@ export class AgentInputCoordinator {
       state.queueInteractionLocks.length > 0 ||
       (state.queueEditLocks.length > 0 || state.pendingEdits.size > 0) ||
       state.recovery !== null ||
-      this.deps.hasPendingCredentialSwitch?.(sessionId) === true ||
-      this.isDispatchBoundaryBusy(sessionId, state)
+      this.deps.hasPendingCredentialSwitch?.(sessionId) === true
     );
+  }
+
+  hasClaimedWorkForMaintenance(sessionId: string): boolean {
+    const state = this.states.get(sessionId);
+    return !!state && (this.isDispatchBoundaryBusy(sessionId, state) || state.pendingCompacts.length > 0);
   }
 
   hasPendingQueuedWork(sessionId: string): boolean {
@@ -2063,7 +2143,7 @@ export class AgentInputCoordinator {
     }
   }
 
-  async enqueueDurably(sessionId: string, item: AgentInputQueuedMessage, ownerIsCurrent: () => boolean = () => true, onQueueOwned?: () => void): Promise<void> {
+  async enqueueDurably(sessionId: string, item: AgentInputQueuedMessage, ownerIsCurrent: () => boolean = () => true, onQueueOwned?: () => void, beforeNewInput?: () => void): Promise<void> {
     const state = this.getState(sessionId);
     const generation = state.generation;
     await this.ensureQueueRestored(sessionId);
@@ -2074,7 +2154,7 @@ export class AgentInputCoordinator {
     let admitted: AgentInputQueuedMessage | undefined;
     try {
       let duplicate = false;
-      this.enqueue(sessionId, item, { onDuplicate: () => { duplicate = true; } });
+      this.enqueue(sessionId, item, { beforeNewInput, onDuplicate: () => { duplicate = true; } });
       const queued = state.pendingQueue.find(entry => entry.clientId === item.clientId);
       if (queued) {
         if (!duplicate) admitted = queued;
@@ -2103,6 +2183,7 @@ export class AgentInputCoordinator {
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
       onDuplicate?: () => void;
+      beforeNewInput?: () => void;
       [startupInterruptedContinuation]?: true;
     },
     sharedReconnectTarget?: Session,
@@ -2119,6 +2200,8 @@ export class AgentInputCoordinator {
       opts?.onDuplicate?.();
       return this.getProjection(sessionId);
     }
+    opts?.beforeNewInput?.();
+    this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
       this.manualUiInputs.add(item);
@@ -2241,7 +2324,7 @@ export class AgentInputCoordinator {
   reserveNextInput(
     sessionId: string,
     item: AgentInputQueuedMessage,
-    opts?: { onDuplicate?: () => void; onReserved?: () => void },
+    opts?: { onDuplicate?: () => void; onReserved?: () => void; beforeNewInput?: () => void },
   ): { projection: AgentInputProjection; reserved: boolean } {
     const state = this.getState(sessionId);
     item = captureOriginalSyntheticTrigger(stripHostOwnedQueueMarkers(item));
@@ -2254,6 +2337,8 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), reserved: false };
     }
 
+    opts?.beforeNewInput?.();
+    this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     this.priorityInputs.add(item);
     this.rememberEnqueuedClientId(state, item.clientId);
@@ -2287,6 +2372,7 @@ export class AgentInputCoordinator {
     opts?: { userName?: string; beforeMutation?: () => Promise<void>; ownerConfirmed?: boolean },
   ): Promise<AgentInputProjection> {
     const state = this.getState(sessionId);
+    this.deps.assertNewInputAccepted?.();
     this.cancelPreparedAutoResume(sessionId, state);
     this.deps.onUserEnqueue?.(sessionId);
     this.abandonActiveTurnRecoveryForUserAction(
@@ -2787,6 +2873,7 @@ export class AgentInputCoordinator {
       const deliveryHint = item.toolsDisabled ? undefined : this.deps.sendToSessionHint?.(sessionId, 'live');
       const sendToSession = deliveryHint instanceof Promise ? await deliveryHint : deliveryHint;
       await assertSteerAuthority();
+      this.deps.assertNewInputAccepted?.();
       const current = this.getState(sessionId);
       const deliveryRuntimeCurrent = !(deliveryHint instanceof Promise)
         || ((steerVendorTurnGeneration === null || this.deps.getTurnGeneration?.(sessionId) === steerVendorTurnGeneration)
@@ -3880,6 +3967,7 @@ export class AgentInputCoordinator {
       } else if (usageWait?.recoveryOwner !== 'provider-group') {
         this.ownerManualCompanionFailoverItems.delete(head);
       }
+      if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
     }
     if (waitingQueueHead && automaticResumeInfo) {
       state.pendingQueue[0].autoResumeInfo = automaticResumeInfo;
@@ -3961,6 +4049,7 @@ export class AgentInputCoordinator {
       }
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
+      if (!automatic && isManualUiOrigin(item.origin)) this.manualUiInputs.add(item);
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
@@ -4195,7 +4284,10 @@ export class AgentInputCoordinator {
     sessionRefs?: AgentInputQueuedMessage['sessionRefs'],
     trustedSessionReferenceContexts?: AgentInputSessionReferenceContext[],
     requireTrustedSnapshot = false,
-    finalizeUpdatedMessage?: (updated: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+    finalizeUpdatedMessage?: (
+      updated: AgentInputQueuedMessage,
+      previous: AgentInputQueuedMessage,
+    ) => AgentInputQueuedMessage,
     sessionRefDevices?: AgentInputQueuedMessage['sessionRefDevices'],
   ): AgentInputProjection {
     const trimmed = newText.trim();
@@ -4216,8 +4308,12 @@ export class AgentInputCoordinator {
         delete updated.sessionReferencesRequireTrustedSnapshot;
         delete updated.trustedSessionReferenceContexts;
       }
-      const replacement = finalizeUpdatedMessage && newText !== entry.text
-        ? finalizeUpdatedMessage(updated)
+      const textOrRefsChanged = updated.text !== entry.text
+        || updated.persistedContent !== entry.persistedContent
+        || updated.sessionRefs !== entry.sessionRefs;
+      if (textOrRefsChanged) clearLocalTaskActionInputAuth(updated);
+      const replacement = finalizeUpdatedMessage && textOrRefsChanged
+        ? finalizeUpdatedMessage(updated, entry)
         : updated;
       this.deps.assertQueuedInputAdmissible?.(replacement);
       return this.preserveRestoredQueueProvenance(entry, replacement);
@@ -4261,7 +4357,10 @@ export class AgentInputCoordinator {
     sessionId: string,
     clientId: string,
     next: AgentInputQueuedMessage,
-    finalizeUpdatedMessage?: (updated: AgentInputQueuedMessage) => AgentInputQueuedMessage,
+    finalizeUpdatedMessage?: (
+      updated: AgentInputQueuedMessage,
+      previous: AgentInputQueuedMessage,
+    ) => AgentInputQueuedMessage,
   ): { projection: AgentInputProjection; updated: boolean } {
     if (!next.text.trim() && !(next.files && next.files.length > 0)) {
       return { projection: this.getProjection(sessionId), updated: false };
@@ -4281,9 +4380,10 @@ export class AgentInputCoordinator {
       || updated.mentions !== current.mentions
       || updated.sessionRefs !== current.sessionRefs
       || updated.agentReferences !== current.agentReferences;
+    if (authorizationContentChanged) clearLocalTaskActionInputAuth(updated);
     const nextQueue = [...state.pendingQueue];
     nextQueue[index] = this.preserveRestoredQueueProvenance(current, finalizeUpdatedMessage && authorizationContentChanged
-      ? finalizeUpdatedMessage(updated)
+      ? finalizeUpdatedMessage(updated, current)
       : updated);
     state.pendingQueue = nextQueue;
     this.emit(sessionId);
@@ -4425,13 +4525,29 @@ export class AgentInputCoordinator {
     return { merged: true, projection: this.getProjection(sessionId) };
   }
 
-  move(sessionId: string, clientId: string, targetIndex: number): AgentInputProjection {
+  move(sessionId: string, clientId: string, targetIndex: number, anchor?: QueueMoveAnchor): AgentInputProjection {
     const state = this.getState(sessionId);
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
+    if (anchor) {
+      const before = 'beforeClientId' in anchor;
+      const anchorId = before ? anchor.beforeClientId : anchor.afterClientId;
+      const anchorIndex = state.pendingQueue.findIndex((q) => q.clientId === anchorId);
+      if (anchorIndex === fromIndex) throwIpcError('INVALID_PARAMS', 'a queued input cannot be anchored to itself');
+      if (anchorIndex < 0) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: ${anchorId} is no longer queued`);
+      }
+      targetIndex = before ? anchorIndex : anchorIndex + 1;
+    }
     const stopIndex = state.pendingQueue.findIndex((q) => q.held === true);
     if (stopIndex >= 0) {
+      const crossesHold = fromIndex < stopIndex
+        ? targetIndex > stopIndex
+        : fromIndex > stopIndex && targetIndex <= stopIndex;
+      if (anchor && crossesHold) {
+        throwIpcError('PRECONDITION_FAILED', `${QUEUE_MOVE_ANCHOR_STALE}: a held input now sits between`);
+      }
       if (fromIndex < stopIndex) {
         targetIndex = Math.min(targetIndex, stopIndex);
       } else if (fromIndex > stopIndex) {
@@ -5365,7 +5481,7 @@ export class AgentInputCoordinator {
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
     const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
       const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
-        pendingEdit: _untrustedEdit, dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
+        pendingEdit: _untrustedEdit, dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, localTaskActionAuth: _untrustedAuth, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
       const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
         ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
         : undefined;
@@ -5382,6 +5498,8 @@ export class AgentInputCoordinator {
         if (sanitized.orcaReportDelivery && state.steeringQueueClientIds.includes(item.clientId)) {
           sanitized.orcaReportDelivery = { ...sanitized.orcaReportDelivery, steerUnconfirmed: true };
         }
+        const localTaskActionAuth = readPersistedLocalTaskActionAuth(sessionId, item);
+        if (localTaskActionAuth) sanitized.localTaskActionAuth = localTaskActionAuth;
         const acceptedReplay = this.acceptedHistoryReplays.has(item) ? { acceptedReplay: true as const } : {};
         return this.queuedRemoteCompatRefusals.has(item)
           ? { ...sanitized, ...acceptedReplay, dispatchRefusal: REMOTE_COMPAT_QUEUE_REFUSAL }
@@ -5568,8 +5686,10 @@ export class AgentInputCoordinator {
     delete (projected as SnapshotQueueItem).acceptedReplay;
     delete (projected as SnapshotQueueItem).pendingEdit;
     delete (projected as SnapshotQueueItem).orcaBatchDispatch;
+    delete (projected as SnapshotQueueItem).localTaskActionAuth;
     Reflect.deleteProperty(projected, MCP_APP_MESSAGE_GUARD);
     Reflect.deleteProperty(projected, TASK_ACTION_INPUT_GUARD);
+    Reflect.deleteProperty(projected, LOCAL_TASK_ACTION_INPUT_AUTH);
     Reflect.deleteProperty(projected, TELEGRAM_QUESTION_ORIGIN);
     Reflect.deleteProperty(projected, HOST_WAKE_ROUTE);
     delete projected[HOST_ONLY_AGENT_PREFIX];
@@ -6222,7 +6342,8 @@ export class AgentInputCoordinator {
       return true;
     };
     let sharedSessionReconnectUndispatched = false;
-    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume && !head.originalSyntheticTrigger
+    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume
+      && (!head.originalSyntheticTrigger || head.originalSyntheticTrigger === 'continue')
       ? this.captureLiveQuotaRecovery?.(sessionId) : undefined;
     const liveQuotaController = liveQuotaRecovery ? new AbortController() : undefined;
     active.reconnectRecovery = liveQuotaController;
@@ -6494,6 +6615,9 @@ export class AgentInputCoordinator {
       };
       const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
       this.localAcpRetryGenerations.delete(head);
+      const opts = head.createOpts;
+      const localCodexProviderId = opts?.agentKind === 'codex' && !opts.agentDeviceId && !opts.remoteHostId
+        ? opts.providerId : null;
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
@@ -6617,7 +6741,7 @@ export class AgentInputCoordinator {
         if (this.discardOnStaleActiveTurn(sessionId, active)) return;
         this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
-          routeAtSend === state.queuedRoute,
+          routeAtSend === state.queuedRoute, localCodexProviderId,
         );
         return;
       }
@@ -6969,6 +7093,7 @@ export class AgentInputCoordinator {
     rewoundScheduler = false,
     schedulerRunCancelled = false,
     routeUnchanged = false,
+    localCodexProviderId?: string | null,
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     this.discardDeferredResumableCandidate(sessionId, active);
@@ -7070,6 +7195,8 @@ export class AgentInputCoordinator {
       latest.recovery = {
         kind: 'queue-head',
         clientId: item.clientId,
+        ...(localCodexProviderId && message === 'LAZY_CREATE_FAILED: codex not authenticated: no_oauth'
+          ? { failedLocalCodexProviderId: localCodexProviderId } : {}),
         ...(result.kind === 'host-send' && result.code === 'WORKDIR_MISSING'
           ? { workdirFailureId: crypto.randomUUID() }
           : {}),

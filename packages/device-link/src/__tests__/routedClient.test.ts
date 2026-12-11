@@ -1491,4 +1491,90 @@ describe('RoutedDeviceLinkClient', () => {
     expect(frames.filter((f) => f.kind === 'link-open' && f.src === 'mac-peer')).toHaveLength(1);
     client.stop();
   });
+
+  it('replies on primary and clears stale legacy routing when a peer switches to primary even while useForPeer still returns true', async () => {
+    const sockets: FakeWs[] = [];
+    const options = (url: string): DeviceLinkClientOptions => ({
+      getWsUrl: () => url,
+      getToken: async () => 'unit-test-token',
+      getHello: () => ({ deviceName: 'unit', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false }),
+      createWebSocket: (address, headers) => { const socket = new FakeWs(address, headers); sockets.push(socket); return socket; },
+    });
+    const client = new RoutedDeviceLinkClient(options('ws://v2-node'), undefined, {
+      active: () => true,
+      useForPeer: (peer) => peer === 'phone-peer',
+      options: options('ws://v1-relay'),
+    });
+    client.onFrame((frame) => {
+      if (frame.kind === 'link-open' && frame.src && frame.id) {
+        client.sendLinkAccept(frame.src, frame.id, { appVersion: '1', allowlistHash: 'unit' });
+      }
+      if (frame.kind === 'invoke' && frame.src && frame.id) {
+        client.sendInvokeResult(frame.src, frame.id, { ok: true, result: { id: frame.id } });
+      }
+    });
+    client.start();
+    await vi.advanceTimersByTimeAsync(1);
+    const primary = sockets.find((s) => s.url === 'ws://v2-node')!;
+    const legacy = sockets.find((s) => s.url === 'ws://v1-relay')!;
+    primary.ack();
+    legacy.ack();
+    await vi.advanceTimersByTimeAsync(1);
+
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'legacy-open-1',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-1')).toBe(true);
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-1')).toBe(false);
+
+    primary.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'primary-open-1',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    primary.push({
+      v: PROTOCOL_VERSION,
+      kind: 'invoke',
+      src: 'phone-peer',
+      id: 'primary-invoke-1',
+      payload: { channel: 'local-db:sessions:list', args: [] },
+    });
+    client.sendPush('phone-peer', 'local-db:sessions:patched', { sessionId: 's1' });
+
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'primary-open-1')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'primary-open-1')).toBe(false);
+    expect(primary.sent.some((f) => f.kind === 'invoke-result' && f.id === 'primary-invoke-1')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'invoke-result' && f.id === 'primary-invoke-1')).toBe(false);
+    expect(primary.sent.some((f) => f.kind === 'push' && f.dst === 'phone-peer')).toBe(true);
+    expect(legacy.sent.some((f) => f.kind === 'push' && f.dst === 'phone-peer')).toBe(false);
+
+    const seenCloses: string[] = [];
+    client.onFrame((frame) => {
+      if (frame.kind === 'link-close' && frame.src) {
+        seenCloses.push(`${frame.src}:${(frame.payload as { reason?: string } | undefined)?.reason}`);
+      }
+    });
+    legacy.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'user' } });
+    legacy.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'transport-timeout' } });
+    expect(seenCloses).toEqual([]);
+    primary.push({ v: PROTOCOL_VERSION, kind: 'link-close', src: 'phone-peer', payload: { reason: 'user' } });
+    expect(seenCloses).toEqual(['phone-peer:user']);
+
+    legacy.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-open',
+      src: 'phone-peer',
+      id: 'legacy-open-2',
+      payload: { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' },
+    });
+    expect(legacy.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(true);
+    expect(primary.sent.some((f) => f.kind === 'link-accept' && f.id === 'legacy-open-2')).toBe(false);
+    client.stop();
+  });
 });
