@@ -270,13 +270,13 @@ export function sessionListOwnerTokensReady(): boolean {
     && typeof knownSessionListAccountCounter === 'number';
 }
 
-export async function readCachedSessionList(): Promise<CachedDeviceSessionsSnapshot[]> {
+export async function readCachedSessionList(isActive?: () => boolean): Promise<CachedDeviceSessionsSnapshot[]> {
   const api = bridge();
   if (!api) return [];
   const ownerAtStart = getDataOwnerGeneration();
   try {
     const result = await api.getSessionList();
-    if (!isDataOwnerGenerationCurrent(ownerAtStart)) return [];
+    if (!isDataOwnerGenerationCurrent(ownerAtStart) || isActive?.() === false) return [];
     if (typeof result?.ownerToken === 'string' && result.ownerToken.length > 0) {
       knownSessionListOwnerToken = result.ownerToken;
     }

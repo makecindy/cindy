@@ -457,6 +457,8 @@
     "connectionFailed": "不能连共享服务或东道之机，请察网络而后再试",
     "requestTimedOut": "请求逾时，请察网络与东道之机的连接，而后再试",
     "retry": "操作未竟，请稍后再试；若仍未成，请重启共事",
+    "hostRemoteControlOff": "东道之机已阖远程控制，此共享差事暂不可启。请于东道之机「规制 → 远程连接」启远程控制，而后再试。",
+    "hostControlOffHere": "此机已阖对东道之机之控制。请于「规制 → 远程连接」复许之，而后再试。",
     "upgrade": "共事须更新用户端与服务器。",
     "open": "启共享",
     "host": "东道",
@@ -505,7 +507,11 @@
     "managementIntro": "理君所发起与所入之共享。",
     "returnToTasks": "归差事录",
     "closeAllLabel": "尽罢共享",
-    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。"
+    "closeAllDescription": "诸宾皆不能再访问，差事纪录仍留。",
+    "guestDelegation": "许宾委事于他差事",
+    "guestDelegationHint": "启之，则处宾于共享差事所发之讯时，Agent 亦可于此机新立差事，或传讯于君此机及他机既有之差事。唯此机所发之共享从之；己所发之讯与定时差事不受其限。",
+    "guestDelegationSaveError": "存之未成，请再试。",
+    "guestDelegationLoadError": "此设未能读取，请再试。"
   },
   "providerShare": {
     "officialRelayNote": "Agent-Net 分享循邀请所定中转；旧版分享仍经 Cindy 官方中转。",
@@ -1201,7 +1207,7 @@
       "scrollHint": "于所选范围内上下卷动，亦可点「自卷」",
       "recordHint": "于先览上绘标注，标注将现于录像中。",
       "format": "式",
-      "videoFormat": "影 (WebM)",
+      "videoFormat": "影 (MP4)",
       "prepareHint": "点始之后倒数 3 秒。",
       "countdown": "{{count}} 秒后始录",
       "systemAudio": "扬声器",
@@ -1355,6 +1361,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "方重连…",
     "connectionTimeout": "连接逾时。请察网络及机是否在线，而后重连。",
+    "lockScreenServiceRequired": "目标 Windows 机今已锁屏，且「锁屏操控」未启（Cindy 更新或重启后须重授权）。请先于本机解锁，并于 Cindy「规制 → 远程连接 → 远程桌面 → 锁屏操控」中重授权后再连。",
     "connectionBusy": "已有他设备连此远程桌面。请先于彼设备退出远程桌面，再试连之。",
     "takeoverConnection": "接掌连接",
     "connectionBusyTakeover": "已有他设备连此远程桌面。接管之后，前一设备将断。",
@@ -1586,7 +1593,19 @@
     "description": "绘此界面时遇阻。君可重载一试；若屡见之，请将错误详情回报开发团队。",
     "reload": "重载",
     "backHome": "归主界面",
-    "details": "谬误详情"
+    "details": "谬误详情",
+    "diagnostics": {
+      "autoSending": "方自送错误诊断…",
+      "autoSent": "错误诊断已自送 #{{batchId}}",
+      "autoQueued": "错误诊断已录，联网则自送",
+      "summarySending": "方送错误摘要…",
+      "summarySent": "错误摘要已送，编号 {{code}}",
+      "summaryConsentRequired": "须先于设置中允《隐私政策》，方可送之",
+      "summaryUnavailable": "今不能送错误摘要，请稍后再试",
+      "summaryFailed": "错误摘要送之未成",
+      "sendSummaryHint": "可将脱敏之错误摘要送予吾等，以助速修",
+      "sendSummary": "送错误摘要"
+    }
   },
   "localDbFatal": {
     "runtimeCorrupt": {
@@ -3146,10 +3165,11 @@
       "openLogsDir": "启",
       "openLogsDirTooltip": "于系统文件管理器中启日志目录",
       "logUpload": {
-        "crashAutoLabel": "崩溃则自上日志",
-        "crashAutoDescription": "启之，则 Cindy 崩溃时，自将崩溃前后之运行记录送至吾等后台，君不必亲为上呈。预设为阖，随时可阖；阖之则已列队待上呈之崩溃记录即时清除。",
-        "crashAutoEnabledToast": "已启崩溃自上日志",
-        "crashAutoDisabledToast": "已阖崩溃自上日志",
+        "crashAutoLabel": "崩溃与异常则自送诊断",
+        "crashAutoDescription": "启之，则 Cindy 崩溃或遇异常时，自将崩溃前后之运行记录与脱敏之错误摘要（错误码、错误类型、出错之界面所在）送至吾等后台，君不必亲为上呈。不含对话、文件内容、提示词与路径。正式版预设为阖，随时可阖；阖之或登出，则列队之诊断即时清除。",
+        "crashAutoPrereleaseDefault": "君所用乃测试版，故预设为启：Cindy 崩溃或遇异常时，自将崩溃前后之运行记录与脱敏之错误摘要送至吾等后台，以助速修。不含对话、文件内容、提示词与路径。随时可阖；阖之或登出，则列队之诊断即时清除。",
+        "crashAutoEnabledToast": "已启崩溃与异常自送诊断",
+        "crashAutoDisabledToast": "已阖崩溃与异常自送诊断，列队之诊断已清",
         "saveFailed": "日志上呈之设未能存",
         "uploadLabel": "上呈日志",
         "uploadButton": "上呈",
@@ -3196,7 +3216,31 @@
           "filterWarn": "警 ({{count}})",
           "filterError": "误 ({{count}})",
           "noMatches": "无所合之记录。",
-          "showMore": "再览余者（尚余 {{count}} 条）"
+          "showMore": "再览余者（尚余 {{count}} 条）",
+          "tabLogs": "运行日志",
+          "tabEvents": "结构化事件",
+          "tabsAria": "择所先览",
+          "eventsDescription": "自动诊断将送之脱敏结构化事件（主题 {{topic}}），兼待送与近已送者。本机先览不发任何网络请求。",
+          "eventsContextNote": "每批上传，并附应用之版、系统之版与设备之识；登录之后，并附账号之识。",
+          "eventsEmpty": "今无结构化诊断事件。",
+          "eventsDisabledNotice": "崩溃与异常自送诊断已阖，不复记新结构化事件。",
+          "eventsLoadFailed": "结构化事件载入失败",
+          "eventSent": "已送",
+          "eventPending": "待送",
+          "eventRepeat": "重复 {{count}} 次"
+        },
+        "status": {
+          "pending": "待送 {{count}} 条",
+          "uploading": "送之中…",
+          "awaitingNetwork": "待网络复通而再试",
+          "lastUploaded": "前次送于 {{time}} #{{batchId}}",
+          "noUploads": "未尝送",
+          "snapshotButton": "送今时状态快照",
+          "snapshotTooltip": "唯送计数之状（待送之数、窗数、运行时长、网络之状、系统平台），不含内容",
+          "snapshotSent": "状态快照已送 #{{batchId}}",
+          "snapshotQueued": "暂不能连，快照已列队，联网则自送",
+          "snapshotUnavailable": "暂不能送状态快照",
+          "aria": "自动诊断送达之状"
         }
       },
       "openLogsDirError": "日志目录未能启",
@@ -4139,6 +4183,7 @@
         },
         "close": "阖",
         "title": "方用 {{provider}} 之差事",
+        "routeTitle": "此路由中方用 {{provider}} 之差事",
         "total_other": "凡 {{count}} 件",
         "menu": "在用之差事",
         "activeGroup_other": "方动 <qty>{{count}}</qty>",
@@ -4977,7 +5022,14 @@
           "writeFailed": "运处未能存，请再试。"
         },
         "sameAccountConnections": "此账号已存之连线",
-        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。"
+        "sameAccountConnectionsHint": "同一账号仅列一项。择连线则切换所管设定；既有任务仍循原连线。",
+        "googleAiPlan": {
+          "title": "Google AI Pro / Ultra 月度 API 筹",
+          "description": "个人订阅月可于 AI Studio 领 $10（Pro）或 $40–$100（Ultra）API 筹，余款可于 Google Cloud Billing 察看。",
+          "viewBilling": "察看账目与余款",
+          "openAntigravity": "察看 Antigravity",
+          "connectAntigravity": "通 Antigravity 订阅"
+        }
       },
       "detect": {
         "groupLabel": "察得此机 CLI",
@@ -5086,7 +5138,48 @@
           "signInWithGoogle": "以 Google 名籍登录",
           "addAnotherAccount": "登录他个 Google 名籍",
           "signingInHint": "请于所启浏览器视窗竟 Google 登录。",
-          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。"
+          "cliSetupHint": "于下安装本机 Antigravity CLI 后，将自进 Google 登录。",
+          "planSubtitle": "择合于君 Google AI Pro / Ultra 订阅之通途。",
+          "pathGroupLabel": "Google AI 订阅通途",
+          "recommendedBadge": "荐用",
+          "perMonth": "/ 月",
+          "pathAntigravity": {
+            "title": "Antigravity 法器",
+            "desc": "直用 Google AI 订阅周限额，兼持多籍调度。",
+            "point1": "周限额更丰 · 免七日复连",
+            "point2": "兼得联网检索与绘图"
+          },
+          "pathApiCredits": {
+            "title": "月度 API 筹",
+            "desc": "领 Pro / Ultra 所附月筹，系付费 API key 以直通内置引擎。",
+            "point1": "Pro $10 · Ultra $40 / $100 每月",
+            "point2": "无须装 CLI · 遍通诸内置引擎"
+          },
+          "setupSteps": {
+            "plugin": "安装官方法器",
+            "cli": "查验本机 CLI",
+            "signIn": "以 Google 名籍登录"
+          },
+          "creditsTier": {
+            "pro": "Google AI Pro",
+            "ultra5x": "AI Ultra (5x)",
+            "ultra20x": "AI Ultra (20x)"
+          },
+          "creditsSteps": {
+            "claimTitle": "赴 Google AI Studio 领月度 API 筹",
+            "claimDesc": "系以 Cloud Billing 计费之籍（Prepay 至少 $5 启之，每笔效期十二月且先抵）。",
+            "keyTitle": "立或录付费 Gemini API key",
+            "keyDesc": "取同一所系计费工程下之 API key。",
+            "connectTitle": "归 Cindy 填录 API key",
+            "connectDesc": "即可于 Pi、Claude Code、Codex 用 Gemini 4，兼行绘图与检索。"
+          },
+          "claimCreditsAction": "领取月筹",
+          "continueApiKey": "续填 API key"
+        },
+        "googleGeminiApi": {
+          "planHintTitle": "已有 Google AI Pro / Ultra 订阅乎？",
+          "planHintDesc": "个人 Pro 月含 $10、Ultra 月含 $40 / $100 Gemini API 筹（每笔效期十二月）；填付费 API key 即直通诸内置引擎。",
+          "switchToAntigravity": "改用 Antigravity 法器"
         }
       },
       "local": {
@@ -10175,6 +10268,8 @@
         "subscribeToolExecutionDetail": "收工具之名、输入、结果与过误；惟观之，不改其行。",
         "subscribeNativeRecovery": "原生复行之事",
         "subscribeNativeRecoveryDetail": "收重试、压缩上下文及任务止息之状态。",
+        "subscribeComposerState": "受输入之稿",
+        "subscribeComposerStateDetail": "收当前本机任务未发之稿、所附之目、待行之设与上下文 token 之数。",
         "subscribeTaskState": "差事状态",
         "subscribeTaskStateDetail": "收差事运行、候答、完毕、归档及隐显之变。",
         "subscribeActivity": "旁听 AI 何时思之、何时候君",
@@ -10310,6 +10405,7 @@
             "composer_toolbar": "输入框工具栏",
             "session_header": "任务标题栏",
             "statusbar": "状态栏",
+            "statusbar_trailing": "状态栏之右",
             "message_actions": "消息操作栏",
             "message_menu": "消息更多菜单",
             "turn_footer": "回复底部",
@@ -10503,7 +10599,9 @@
         "browserActivated": "已择此扩展",
         "browserActivationFailed": "未能择此扩展，请启扩展并确认切换。",
         "automationHostSelect": "以此机独掌「{{name}}」之自动事务乎？",
+        "automationHostSelectOther": "以「{{device}}」独掌「{{name}}」之自动事务乎？",
         "automationHostClear": "撤此机所掌「{{name}}」之自动事务乎？",
+        "automationHostClearCurrent": "撤「{{name}}」今之自动事务主机乎？",
         "browserSwitchTitle": "切换浏览器扩展连接？",
         "browserSwitchMessage": "以「{{name}}」承此连接？",
         "browserSwitchDetail": "实例：{{instance}}\n注册名：{{host}}\n将替今之注册，扩展转连此法器。",
@@ -14665,6 +14763,26 @@
           "topicPostPermissionAllHint": "合群皆可启新题。",
           "topicPostPermissionManagersHint": "唯群长与管事可启新题，余者仍可于既成之题内答议。",
           "replyModeTopicAllNote": "话题之制下，无 @ 自动应答唯施于新题首帖；题内续议仍须点名或引语。"
+        },
+        "edit": {
+          "bannerTitle": "改订此言",
+          "placeholder": "改订此言…",
+          "save": "存",
+          "cancel": "罢",
+          "edited": "已改",
+          "activeWorkWarning": "存改则止今务，复依新言重行",
+          "conflictNotice": "此言已于他器更易。",
+          "reloadLatest": "取新文",
+          "overwrite": "覆存",
+          "deleted": "原言已删，不可存改。",
+          "notEditable": "此言不可改订。",
+          "tooLong": "所改过长，请约之而后存。",
+          "empty": "言不可为空。",
+          "attachmentsUnsupported": "改言之际，暂不可易附件。",
+          "rerunPending": "改已存，然旧务未竟止，若未自复请少顷再试",
+          "activeWorkStopOnly": "存改则止今务，不自复行",
+          "rerunBlockedByPlan": "改已存，然群中尚有未竟之署，故未自复行",
+          "rerunFailed": "改已存，然旧务未能自复行。"
         }
       },
       "lifecycle": {
@@ -14699,12 +14817,7 @@
       },
       "failureHint": {
         "title": "复语未遂",
-        "one": "{{name}} 未克作复",
-        "oneAnonymous": "一语未复",
-        "many_one": "{{count}} 语未复",
-        "many_other": "{{count}} 语未复",
-        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复",
-        "dismissAll": "尽释"
+        "inlineMany": "{{names}} 等 {{count}} 同伴未克作复"
       },
       "topicCard": {
         "replyTopic": "续议此题",
@@ -16106,7 +16219,14 @@
           "earlierSteps_one": "… 前此 {{count}} 项未列",
           "earlierSteps_other": "… 前此 {{count}} 项未列",
           "recordTitle_one": "行迹 · {{count}} 项 · {{elapsed}}",
-          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}"
+          "recordTitle_other": "行迹 · {{count}} 项 · {{elapsed}}",
+          "planOmittedBefore_one": "… 前尚有 {{count}} 项",
+          "planOmittedBefore_other": "… 前尚有 {{count}} 项",
+          "planOmittedAfter_one": "… 后尚有 {{count}} 项",
+          "planOmittedAfter_other": "… 后尚有 {{count}} 项",
+          "planRecordTitle": "行迹 · {{completed}}/{{total}} · {{elapsed}}",
+          "recordTitleWithPlan_one": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}",
+          "recordTitleWithPlan_other": "行迹 · {{completed}}/{{total}} · {{count}} 项 · {{elapsed}}"
         },
         "images": {
           "notSent_one": "有 {{count}} 图未能附而遣之。",
@@ -17337,6 +17457,7 @@
       "inputNotSupported": "此机尚不能向此差事传此类之讯。",
       "taskClearedBeforeSend": "差事已清或方清，讯犹存于此机。",
       "invalidInput": "此讯有误，此机未收。",
+      "maintenanceRetry": "Cindy 后台服务将修，稿已留存，请稍后再试。",
       "profileInUseByDesktop": "此资料为独行之 Cindy 电脑端所用。先退其程，再传讯。",
       "other": "此操作未毕。请稍后再试。",
       "deleteConfirmTitle": "删此讯？",
@@ -17862,7 +17983,7 @@
       "guideLocalDesc": "欲续本机尚未上传之旧工，选此为宜。",
       "guideProHint": "素谙 Git 者，随时可展状态栏「术数详目」以察原委。",
       "worktreeOneOffDesc": "仅此差事另建副本，不改本案默认开关",
-      "worktreeExistingDesc": "此番径入已有 worktree，不另建副本",
+      "worktreeExistingDesc": "启则另建副本，不再入原目录",
       "oneOffBadge": "仅此番",
       "oneOffDefaultUnchanged": "默认未改",
       "setAsDefault": "设为默认",
@@ -17871,11 +17992,10 @@
       "compareExistingNote": "入旧副本续改，留未提交改动",
       "compareIsolatedNote": "另辟副本，诸差事互不干涉",
       "pillExisting": "已有 worktree",
-      "pillNew": "新建 worktree",
+      "pillNew": "worktree",
       "pillOneOff": "此番 worktree",
-      "exitExistingAria": "退出 worktree，归主目录",
-      "exitNewAria": "关新建 worktree，归主目录",
-      "exitOneOffAria": "撤此番 worktree，归主目录",
+      "existingActiveTitle": "今入已有 worktree",
+      "returnToMainAction": "归主目录",
       "tooltipExisting": "将径入已有 worktree（{{path}}）",
       "tooltipOneOff": "仅此差事新建 worktree，本案默认开关不变",
       "dirtySourceTitle": "该分支在已有 worktree 里有 {{count}} 个未提交改动",
@@ -18425,6 +18545,7 @@
       "credentialSwitchBusy": "Codex 方行于他差事，暂不能依此差事所择之模型来源而易（须重启共用之 Codex 后台进程）。俟其毕，点「再试」即可。",
       "accountBoundaryPending": "Cindy 方易名籍之态，暂不能始此差事。稍候片刻，点「再试」；若屡见之，请重启 Cindy。",
       "codexThreadStale": "Codex 鉴权之式已易，此差事不能续 —— 请新开差事，方生效。",
+      "codexStartupAuthBlocked": "模型所出未获授权，Codex 未能启动，原信未发。请于供此任务模型之电脑或服务复授权，再试。",
       "codexTaskLoginDisconnected": "此务所用 Codex 登录已断，请复登 ChatGPT 后重试。",
       "codexSharedAuthLinkUnavailable": "本机之 Codex 已登入，而此差事不能读其登入：指向其之链接建不出来（Windows 常权之下，通常建不了）。请确认此电脑之 {{appName}} 有权建立链接（Windows 上可以管理员之身执行一次，或开启开发人员模式），而后点「再试」。亦可点「重登 ChatGPT」，使 Cindy 以自有之一份登入行此差事。",
       "codexResumeNotReady": "Codex 暂不能复此差事，请稍后再试",
@@ -18698,6 +18819,24 @@
       "zoomOut": "小之",
       "zoomIn": "大之",
       "close": "阖"
+    },
+    "svg": {
+      "viewSource": "观原码",
+      "viewImage": "观图",
+      "copy": "录之",
+      "copied": "已录",
+      "viewOriginal": "观原图",
+      "lossyHint": "间有未显之效，可观原图",
+      "unsupported": "不能示为图",
+      "background": "底色",
+      "backgroundLight": "素",
+      "backgroundDark": "玄",
+      "backgroundChecker": "棋格",
+      "fit": "合于窗",
+      "actualSize": "1:1",
+      "download": "取之",
+      "zoomIn": "大之",
+      "zoomOut": "小之"
     },
     "lightbox": {
       "pathCopied": "路径已录",
@@ -19086,6 +19225,9 @@
         "directory": "目录：",
         "baseline": "基准分支：",
         "additionalDirectories": "兼有：",
+        "deliverySent": "审议之所得，已达原务。",
+        "deliveryNotSent": "审议之所得，未传原务。",
+        "deliveryUnknown": "未审其达否。重传之前，请先察原务。",
         "unverifiedResult": "以下之论已生，然未能验其是否仍有效。"
       }
     },
@@ -20176,6 +20318,7 @@
         "custom": "拖案列"
       },
       "filterCreatorsHeading": "同伴",
+      "showTeammateTasks": "示同伴之务",
       "filterCreatorsAny": "全",
       "hideHeading": "隐",
       "hideOptions": {
@@ -20534,7 +20677,15 @@
       "deepLink": {
         "copied": "链接已录",
         "copyFailed": "录之未成，请亲手录之",
-        "projectNotFound": "寻所对之案不得，或已封存，或不在此机"
+        "projectNotFound": "寻所对之案不得，或已封存，或不在此机",
+        "pluginNotFound": "未装法器「{{plugin}}」，请先往法器页装之",
+        "pluginAmbiguous": "同名法器「{{plugin}}」有数具，请往法器页择其一",
+        "pluginUnavailable": "法器「{{name}}」今不可用，请先往法器页察之",
+        "pluginNeedsSetup": "法器「{{name}}」尚未设妥，请先往法器页设之",
+        "replaceDraftTitle": "易今新差事之草稿乎？",
+        "replaceDraftDescription": "新差事输入框尚有未发之辞，欲以外部链接之问易之乎？",
+        "replaceDraftConfirm": "易之",
+        "replaceDraftCancel": "留原稿"
       },
       "railUnreadHint": "有新讯待答",
       "railNav": {
@@ -22406,6 +22557,9 @@
       "singlePrompt": "请为我查察下述受阻之自动差事，明其缘由与今可用之解法：\n\n自动差事：{{name}}\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。",
       "multiPrompt_other": "请为我查察下述 {{count}} 桩受阻之自动差事，综其共因与各况，并明今可用之解法：\n\n{{details}}\n\n请先以自动差事、订阅用量、供方与日志诸具核查实况及尚有余裕之替选；先陈明断语与建议，列简目待我一覆确认后，再易设定、换模型之源或重行。"
     },
+    "groupRunPending": "计划已执行成功；群投递待确认。请在执行电脑的自动化详情中查看。",
+    "groupRunHistory": "有一次运行的结果因等待群投递确认而保留在记录里。确认仅对今后的运行生效。",
+    "groupConfirmOnDevice": "请在「{{device}}」上打开此计划的自动化详情，核对群聊和发送身份。",
     "groupConfirm": "确认后，将此计划的结果发到群「{{name}}」",
     "groupUnavailable": "结果保留在这台电脑。请检查群聊连接、群内身份和成员状态。",
     "groupConfirmChanged": "计划或群聊绑定已变化，请重新打开详情确认。",
@@ -23678,6 +23832,7 @@
       "turnFailed": "差事行之未成（模型未报谬误详情），请再试。",
       "sessionInterrupted": "差事忽遭中断，此轮尚未可定，请先察已得之结果。",
       "sessionClosedMidTurn": "差事已闭，此轮尚未可定，请先察已得之结果。",
+      "orcaWorkerArchivedMidTurn": "此轮未竟，Orca Lead 已请归档此 Worker。请核已成之事。",
       "sendFailed": "遣之未成：{{message}}",
       "steerNoActiveTurn": "今无方行之差事，无从插话",
       "steerRequiresRestart": "插话须重启桌面端方生效；此讯未清",
@@ -23791,6 +23946,94 @@
     }
   },
   "orca": {
+    "teamMode": {
+      "label": "协同之式",
+      "single": "单人",
+      "team": "团队",
+      "newHint": "新用：一举布众员于数机"
+    },
+    "teamProgress": {
+      "title": "组队之进",
+      "summary": "共 {{total}} 员，已置 {{created}} 员",
+      "initialInstructionNotSent": "首务未发",
+      "initialInstructionUnconfirmed": "首务是否已发待核",
+      "rosterCandidate": "名册中有同名者：{{name}}",
+      "retry": "再试",
+      "retryFailed": "再试未置之员",
+      "reconcile": "核名册",
+      "edit": "修团队",
+      "background": "退居后台续办",
+      "done": "毕",
+      "softLimitExceeded": "员额已逾所荐。",
+      "rosterUnavailable": "暂不能核名册。",
+      "noCandidates": "名册无同名者。",
+      "status": {
+        "pending": "候办",
+        "creating": "正置",
+        "created": "已置",
+        "not-created": "未置",
+        "uncertain": "待核",
+        "not-started": "未始"
+      },
+      "reason": {
+        "owner-changed": "账号已易。",
+        "team-changed": "当前团队已易。",
+        "device-unavailable": "机器之访问权限已易。",
+        "stopped": "已停止组队。",
+        "state-unavailable": "团队或余额未能核明。",
+        "capacity": "员额已满。",
+        "first-member-failed": "首员未置。",
+        "first-member-uncertain": "首员之结果待核。"
+      }
+    },
+    "teamChatCard": {
+      "creating": "正筹团队",
+      "finished": "团队尽置",
+      "partial": "团队已置数员",
+      "incomplete": "团队未置毕",
+      "count": "{{ready}} / {{total}} 员已置",
+      "readyWaiting": "已置 · 候命",
+      "readyWorking": "已置 · 已任事",
+      "readyQueued": "已置 · 首务已列次",
+      "failed": "未置：{{reason}}",
+      "unconfirmed": "待核：{{reason}}",
+      "notStarted": "未始：{{reason}}",
+      "branchUnavailable": "分支不可用",
+      "companionModel": "同伴自备模型",
+      "leadMemberUpdates": "Lead 此后得悉成员之变，亦可阅全册",
+      "viewProgress": "观进度",
+      "retryFailed": "再试未置之员"
+    },
+    "teamView": {
+      "templates": "通用范式",
+      "developmentReview": "营造与审阅",
+      "developmentTest": "营造与试验",
+      "delivery": "全务交付",
+      "members": "协作诸员",
+      "memberCount_one": "{{count}} 员",
+      "memberCount_other": "{{count}} 员",
+      "computerCount_one": "{{count}} 机",
+      "computerCount_other": "{{count}} 机",
+      "addMember": "增员",
+      "addToComputer": "增员于 {{name}}",
+      "removeMember": "移除 {{name}}",
+      "removeComputer": "撤机 {{name}}",
+      "anotherComputer": "另择一机",
+      "memberSettings": "成员之设",
+      "selectMember": "择一员以设之",
+      "selectMemberHint": "于此改其任事、模型、权限、项目及所用之机。点空处，可释所选。",
+      "startsImmediately": "即行",
+      "companionUnavailable": "同伴暂不可用",
+      "invalidMember": "请察所标之成员设置。",
+      "permissionConflict": "此员权限或受同批他员所择影响，请明择其权限。",
+      "limitsUnavailable": "暂不可知人数之限。",
+      "hardLimit": "已至 {{count}} 员之限。",
+      "lead": "Lead · {{name}}",
+      "changeRole": "更 {{name}} 之职",
+      "start_one": "启协作 · {{count}} 员",
+      "start_other": "启协作 · {{count}} 员",
+      "close": "闭团队编排"
+    },
     "createWorker": {
       "title": "立新 Worker",
       "submit": "立 Worker",
@@ -24083,6 +24326,7 @@
     "toast": {
       "failed": "无从起审",
       "remoteUnsupported": "今版唯能审此机之差事",
+      "acceptanceUnconfirmed": "审阅始否未明。于此页再试，可察前议。",
       "agentDeviceUnsupported": "Agent 行于他机之差事，暂不可审"
     },
     "externalArtifactConfirm": {
@@ -26674,6 +26918,8 @@
     "refresh": "更新额度"
   },
   "subscriptionAccounts": {
+    "readingUsage": "正查余额…",
+    "usageTimedOut": "查余额逾时",
     "refreshUsage": "更新余额",
     "managementUnavailable": "此窗暂不可管理订阅之账号。",
     "pluginLoginTimeout": "登录逾时，请重试。",
@@ -26856,7 +27102,9 @@
     "invalid": "此 Cindy 卷无效或已损坏，请重新取得",
     "failed": "此卷未能纳入，请再试",
     "themeInstalled": "主题已入列，请于外观规制中选用",
-    "refreshFailed": "主题已装入，清单未能更新，请于外观规制中重新整理"
+    "refreshFailed": "主题已装入，清单未能更新，请于外观规制中重新整理",
+    "installInCindy": "纳于 Cindy",
+    "packageReadyHint": "Cindy 法器或主题卷，可径直纳之"
   },
   "modelGroups": {
     "title": "智能路由",
@@ -26876,7 +27124,7 @@
       },
       "rotate": {
         "title": "轮值",
-        "hint": "每一新差事易一源，均其劳。"
+        "hint": "每一差事易一源，均其劳。"
       },
       "cheapest": {
         "title": "最省",
@@ -26892,7 +27140,7 @@
       },
       "weighted": {
         "title": "按比例分",
-        "hint": "新差事依各源比例交错分派；不可用者此番不与。"
+        "hint": "差事依各源比例交错分派；不可用者此番不与。"
       }
     },
     "picker": {
@@ -26995,7 +27243,7 @@
       "billingRecovery": "余资不足，验连通乃复",
       "quotaResetOn": "额尽，{{time}} 复",
       "quotaResetTime": "额尽，{{time}} 复",
-      "weightHint": "按比例分时，数愈大得新差事愈多，一至一千。",
+      "weightHint": "按比例分时，数愈大得差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可纳不同模型 · 实用何者皆书于差事之中 · 于下增已连线之模型",
       "sourcesEmptyMerged": "尚无源。于下增已连线之供应者。",
@@ -27009,6 +27257,8 @@
       "notConnected": "未连线",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
+      "sourceOffHint": "闭之，则新差事不复用之；正用之差事不中辍，自下一言起自易他源。",
+      "sourceOffHintNoAlternative": "今无他源可代之。闭之，则正用之差事姑仍用之，待他源可用乃自易之；新差事用君初择之模型。",
       "try": {
         "title": "试之",
         "hint": "观今起新差事将用何者。不遣讯，不耗限额。",
@@ -27030,7 +27280,7 @@
       "exceptions": {
         "title": "例外",
         "hint": "依择法之前，先察此数事，自上而下。",
-        "empty": "尚无例外，每一新差事皆依上之择法。",
+        "empty": "尚无例外，每一差事皆依上之择法。",
         "imageRule": "讯中有图时，唯用能观图之源",
         "hoursRule": "{{from}}–{{to}} 改行「{{name}}」",
         "hoursRuleDays": "{{days}} {{from}}–{{to}} 改行「{{name}}」",
@@ -27151,6 +27401,7 @@
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暂不可用或额已满，发前自易他源",
+      "sourceDisabled": "君于智能路由闭 {{source}}，已自易他源",
       "imageInput": "此轮夹图，自易善观图之源",
       "cacheExpired": "久置复续，依路法重择其源"
     },

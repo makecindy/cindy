@@ -180,6 +180,17 @@ describe('group row', () => {
     expect(byId('botGroups.item.mac.g-ext')?.querySelector('[data-testid="botGroup.externalBadge"]')?.textContent).toBe('groupChat.externalBadge');
     expect(byId('botGroups.item.mac.g-int')?.querySelector('[data-testid="botGroup.externalBadge"]')).toBeNull();
   });
+
+  it('never shows an error dot on group rows even for legacy error phase while preserving awaiting status', async () => {
+    const errored = row('mac', 'g-err', { timestamp: 10, preview: 'hi', teammateActivity: { phase: 'error' } });
+    const awaiting = row('mac', 'g-wait', { timestamp: 9, preview: 'hi', teammateActivity: { phase: 'needs-interaction' } });
+    await act(async () => root.render(el('div', null,
+      el(BotGroupListRow, { key: errored.key, row: errored, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: awaiting.key, row: awaiting, online: true, last: true, onPress: () => {} }),
+    )));
+    expect(byId('botGroups.item.mac.g-err')?.querySelector('[data-testid="teammate.status.error"]')).toBeNull();
+    expect(byId('botGroups.item.mac.g-wait')?.querySelector('[data-testid="teammate.status.awaiting"]')).not.toBeNull();
+  });
 });
 
 describe('create from the home teammate section + menu', () => {

@@ -379,6 +379,9 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     showRemoteIcon,
     showTaskOriginMark,
   } = rowIdentity;
+  const visibleFollowers = showTeammate
+    ? followers
+    : followers.filter((bot) => bot.taskRelation === 'created' || bot.taskRelation === 'owned');
   const { registerPrConsumer } = usePrActions();
   const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
@@ -1047,12 +1050,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             {titleContent}
           </SidebarTitleMarquee>
           <TaskTagDots tags={session.tags} />
-          {showTeammate && <BotFollowMark followers={followers} />}
+          {visibleFollowers.length > 0 && <BotFollowMark followers={visibleFollowers} />}
           {showTaskOriginMark && (
             <SessionOriginMark
               session={session}
               isActive={isActive}
-              suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
+              suppressTaskOrigin={visibleFollowers.length > 0 && Boolean(session.createdBySession?.botId)}
             />
           )}
           {showRemoteIcon && remoteIconKind && (

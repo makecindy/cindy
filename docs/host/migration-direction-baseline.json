@@ -1,7 +1,13 @@
 {
   "_说明": "pnpm check:host-migration-direction 的配置。allowanceLines：每个 PR 允许 Host 待迁通道实现在桌面专属文件里净增的行数。exemptions：确需留在桌面的文件，写明 file、check（a-impl / sqlite / profile / *）和 reason。adoptable：绿灯通道，只读且数据已能由 Host 读到，可以整条迁到 Host。pending：已知卡在写权交接上的通道，先只抽 *Core.ts，满足 conditions 后再迁。不在表里的待迁通道一律按黄灯处理。",
   "allowanceLines": 20,
-  "exemptions": [],
+  "exemptions": [
+    {
+      "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
+      "check": "sqlite",
+      "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
+    }
+  ],
   "adoptable": [
     {
       "channel": "ghosts:task-archive-status",

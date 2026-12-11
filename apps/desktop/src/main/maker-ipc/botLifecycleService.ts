@@ -315,13 +315,14 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
         preparationWarnings = prepared.warnings;
       }
 
-      const { sessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
+      const { sessionIds, ownedSessionIds, projectSessionIds, projectDir } = await readBotDeletionSessions(
         getDbClient().drizzle, ownerRootAtEntry, request.botId,
       );
       const closed = await closeBotSessions(request.botId);
-      const projectClosed = await Promise.allSettled(projectSessionIds.map((sessionId) => deps.maker.closeSession(sessionId)));
+      const unlinkedProjectSessionIds = projectSessionIds.filter((id) => !sessionIds.includes(id));
+      const projectClosed = await Promise.allSettled(unlinkedProjectSessionIds.map((sessionId) => deps.maker.closeSession(sessionId)));
       closed.warnings.push(...projectClosed.flatMap((result, index) => result.status === 'rejected'
-        ? [`SESSION_CLOSE_FAILED:${projectSessionIds[index]}:${String(result.reason)}`] : []));
+        ? [`SESSION_CLOSE_FAILED:${unlinkedProjectSessionIds[index]}:${String(result.reason)}`] : []));
 
       assertOwnerUnchanged();
       await deps.onBeforeDelete?.(request.botId);
@@ -329,7 +330,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       try {
         await deleteProfileAndDetachSessions(
           request.botId,
-          sessionIds,
+          ownedSessionIds,
           request.keepTaskHistory === true,
           projectSessionIds,
         );
@@ -388,7 +389,7 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       }
 
       const result = lifecycleResult(request.botId, 'delete', 'deleted', {
-        sessions: sessionIds.length + projectSessionIds.length,
+        sessions: sessionIds.length + unlinkedProjectSessionIds.length,
       }, [...preparationWarnings, ...closed.warnings]);
       await notifyLifecycleChanged(request.botId, 'delete');
       return result;

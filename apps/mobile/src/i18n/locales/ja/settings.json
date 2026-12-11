@@ -191,7 +191,7 @@
     "checking": "確認中",
     "checkingAccessibility": "更新を確認しています",
     "testFlightCheckingAccessibility": "コンテンツ更新を確認しています",
-    "testFlightUpdateManaged": "新しいテスト版は TestFlight からインストールしてください。",
+    "testFlightUpdateManaged": "新しいテスト版は TestFlight からインストールしてください。TestFlight で自動アップデートを有効にするとバックグラウンドで更新されます。",
     "testFlightNoContentUpdate": "利用できるコンテンツ更新はありません。",
     "testFlightContentUpdateUnavailable": "このビルドではコンテンツ更新を確認できません。",
     "googlePlayUpdateManaged": "新しいバージョンは Google Play から更新してください。",

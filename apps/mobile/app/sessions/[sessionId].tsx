@@ -614,6 +614,7 @@ import {
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
+import { moveQueuedInput } from '@/session/queueMove';
 import {
   buildQueuedTextMessage,
   buildQueuedMessageForEngine,
@@ -650,6 +651,7 @@ import {
   type OptimisticUserMessage,
 } from '@/session/optimisticUserMessages';
 import { useWaitingComputerRecovery } from '@/session/useWaitingComputerRecovery';
+import { isMaintenanceDraft } from '@/session/maintenanceOutboxDraft';
 import { usePendingOutboxActions, usePendingSendActions } from '@/session/usePendingSendActions';
 import {
   acquireQueueEditLock,
@@ -5117,6 +5119,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, []);
 
   const syncedComposerDraft = useSyncedComposerDraft({
+    localDeviceId: auth.deviceId ?? undefined,
     deviceId: deviceId || undefined,
     sessionKey: sessionId || undefined,
     invoke,
@@ -6154,7 +6157,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   const retryOutboxItem = useCallback((clientId: string) => {
     const task = getNewSessionCreationTask(sessionId);
-    if (task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
+    const maintenanceRefused = getCurrentMobileOutboxRecords().some(record => record.deviceId === deviceId
+      && record.item.sessionId === sessionId && record.item.clientId === clientId && isMaintenanceDraft(record));
+    if (!maintenanceRefused && task?.enteredWithAttachments && task.deviceId === deviceId && task.firstMessageClientId === clientId) {
       retryNewSessionCreation(sessionId);
     } else retryStoredOutboxItem(clientId);
   }, [sessionId, deviceId, retryStoredOutboxItem]);
@@ -6164,7 +6169,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const entry = creationTask?.enteredWithAttachments && creationTask.deviceId === deviceId ? creationTask : null;
     const items = taskOutboxRecords.map((record, index) => {
       const item = outboxItems[index]!;
-      const first = entry?.firstMessageClientId === item.clientId;
+      const maintenanceDraft = isMaintenanceDraft(record);
+      const first = !maintenanceDraft && entry?.firstMessageClientId === item.clientId;
       const timelineAnchor = record.timelineAnchor
         ?? (record.creation ? { firstInSession: true as const } : undefined);
       const ownedByCreationNotice = first
@@ -6172,6 +6178,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : !entry && record.state === 'failed' && hasUncreatedHostSession(record);
       return { ...outboxDisplayItem(first ? { ...item,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
+        ...(maintenanceDraft && { maintenanceDraft: record }),
         sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
         deliveryAccepted: record.state === 'host-owned' && isDurableOutboxHandedOff(record),
         historyConfirmation: record.historyConfirmation,
@@ -8178,8 +8185,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       visibleQueue,
       action.targetIndex,
     );
+    const visibleTargetIndex = action.targetIndex;
     setQueueSelectedClientId(null);
-    void runQueueAction(() => maker.input.move(sessionId, clientId, targetIndex));
+    void runQueueAction(() => moveQueuedInput(maker.input, sessionId, clientId, {
+      rawTargetIndex: targetIndex,
+      visibleQueue,
+      visibleTargetIndex,
+    }));
   }, [maker, queueAvailabilityReason, queueBusy, runQueueAction, sessionId]);
 
   const setQueueEditLock = useCallback((clientId: string, locked: boolean) => {
@@ -8567,6 +8579,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ]);
   }, [maker, queueAvailabilityReason, runQueueAction, sessionId, t]);
   const pendingSendActions = usePendingSendActions({
+    deviceId,
     waitingComputerName: deviceName,
     reconnectComputer: waitingSend ? reconnectWaitingComputer : undefined,
     beginQueueEdit, moveQueueItem, queueBusy, queueSelectedClientId,

@@ -635,6 +635,7 @@
       "summarySeparator": "、",
       "filterEmptyCopy": "可在顯示設定的「篩選」中調整或重設。",
       "filterTeammatesHeading": "夥伴",
+      "showTeammateTasks": "顯示夥伴任務",
       "filterAnySource": "全部",
       "filterHideAutomations": "隱藏自動化任務",
       "filterHideAllTeammates": "都不顯示",
