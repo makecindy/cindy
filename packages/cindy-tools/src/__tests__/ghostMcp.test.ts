@@ -2188,7 +2188,32 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     expect(later.filter(row => row.brief !== undefined).map(row => row.id)).toEqual(["c", "d"]);
   });
 
-  it("retains pending full entries when possible and bounds the entire roster with an accurate omission count", async () => {
+  it.each([{ coldCount: 47, upgrade: true }, { coldCount: 48, upgrade: false }])(
+    "keeps all $coldCount cold plugins while upgrading pending entries only when they fit",
+    async ({ coldCount, upgrade }) => {
+      const { formatGhostRoster } = await import("../ghost/mcpServer");
+      const hot = Array.from({ length: 16 }, (_, i) => ({
+        id: `a-${String(i).padStart(2, "0")}`, name: "Hot", recall: "调用工具。",
+      }));
+      const cold = Array.from({ length: coldCount }, (_, i) => ({
+        id: `z-${String(i).padStart(2, "0")}`,
+        name: "n".repeat(64),
+        recall: "字".repeat(i === 0 ? GHOST_MANIFEST_SUMMARY_MAX_CHARS : 40),
+      }));
+      const text = formatGhostRoster([...hot, ...cold], {
+        readBrief: item => item.id === "z-00" ? undefined : "简".repeat(36),
+      });
+      const rows = rosterRows(text);
+      expect(text).not.toContain("另有");
+      expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
+      expect(rows.map(row => row.id)).toEqual([...hot, ...cold].map(item => item.id));
+      expect(rows.find(row => row.id === "z-00")).toMatchObject(
+        upgrade ? { recall: cold[0].recall } : { brief: "字".repeat(40) },
+      );
+    },
+  );
+
+  it("bounds the roster with an accurate omission count and keeps each group ordered", async () => {
     const { formatGhostRoster } = await import("../ghost/mcpServer");
     const items = Array.from({ length: 90 }, (_, i) => ({
       id: `plugin-${String(i).padStart(2, "0")}`,
@@ -2202,7 +2227,6 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     const full = rows.filter(row => row.recall !== undefined);
     const short = rows.filter(row => row.brief !== undefined);
     expect(text.length).toBeLessThanOrEqual(GHOST_ROSTER_CACHE_PREFIX_BUDGET_CHARS);
-    expect(full.length).toBeGreaterThan(16);
     expect(short.some(row => row.brief === "简明说明")).toBe(true);
     expect(short.some(row => row.brief === "<使用说明>。")).toBe(true);
     expect(text).toContain("\\u003c使用说明\\u003e");
@@ -2213,6 +2237,17 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     expect(full.map(row => row.id)).toEqual(full.map(row => row.id).sort());
     expect(short.map(row => row.id)).toEqual(short.map(row => row.id).sort());
     expect(formatGhostRoster([...items].reverse(), { readBrief: brief })).toBe(text);
+  });
+
+  it.each([
+    ["用户明确提到 TapTap Console、console.tapsvc.com 或 console-cli 时使用。", "用户明确提到 TapTap Console、console.tapsvc.com"],
+    [`使用 v1.2 查看服务状态${"字".repeat(40)}`, `使用 v1.2 查看服务状态${"字".repeat(26)}`],
+    [`${"可以查询。".padEnd(39, "字")}.com 后续`, "可以查询。"],
+    [`Find an issue!\nSearch related discussions ${"x".repeat(40)}`, "Find an issue!"],
+    [`先查询！？再修改${"字".repeat(40)}`, "先查询！？"],
+  ])("uses real sentence boundaries when truncating %s", async (recall, expected) => {
+    const { truncateGhostRosterBrief } = await import("../ghost/mcpServer");
+    expect(truncateGhostRosterBrief(recall)).toBe(expected);
   });
 
   it("只注入 ghost_list 描述;ghost_info / ghost_call 描述不带花名册", () => {

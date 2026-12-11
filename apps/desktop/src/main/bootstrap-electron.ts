@@ -1642,7 +1642,7 @@ configurePluginRosterBriefModel(async (prompt, signal) => {
   const maker = getMakerIfReady();
   if (!maker) return undefined;
   const result = await requestUtilityText(maker, prompt, {
-    source: 'plugin-roster-brief', maxTokens: 80, timeoutMs: 5000, disableReasoning: true, signal,
+    source: 'plugin-roster-brief', maxTokens: 80, timeoutMs: 15_000, disableReasoning: true, signal,
   });
   return result.ok ? result.text : undefined;
 });

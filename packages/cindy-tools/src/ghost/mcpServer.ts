@@ -327,10 +327,13 @@ function toHostSetupPlan(input: GhostSetupPlanInput): CindyGhostSetupPlan {
 const normalizeRosterText = (value: string): string => value.replace(/\s+/g, " ").trim();
 
 export function truncateGhostRosterBrief(recall: string): string {
-  const first = Array.from(normalizeRosterText(recall).replace(/\p{Cc}/gu, ""))
-    .slice(0, ROSTER_BRIEF_MAX_CHARS).join("");
-  const sentenceEnd = /[。！？.!?](?!.*[。！？.!?])/u.exec(first);
-  return sentenceEnd ? first.slice(0, sentenceEnd.index + 1) : first;
+  const characters = Array.from(normalizeRosterText(recall).replace(/\p{Cc}/gu, ""));
+  const first = characters.slice(0, ROSTER_BRIEF_MAX_CHARS);
+  const sentenceEnd = first.findLastIndex((character, index) => {
+    const next = characters[index + 1];
+    return /[。！？]/u.test(character) || (/[.!?]/u.test(character) && (next === undefined || /\s/u.test(next)));
+  });
+  return (sentenceEnd === -1 ? first : first.slice(0, sentenceEnd + 1)).join("");
 }
 
 function compareRosterIds(a: GhostRosterItem, b: GhostRosterItem): number {
@@ -389,31 +392,44 @@ export function formatGhostRoster(items: readonly GhostRosterItem[], options?: G
     hotLength += line.length + Number(full.length > 0);
     full.push({ item, line });
   }
-  const cold = ordered.slice(full.length).map(item => ({ item, brief: options?.readBrief?.(item) }));
+  const cold = ordered.slice(full.length).map(item => {
+    const brief = options?.readBrief?.(item);
+    return {
+      item,
+      line: serializeRosterItem(item, brief ?? truncateGhostRosterBrief(item.recall ?? "")),
+      pending: options?.readBrief !== undefined && brief === undefined,
+    };
+  });
   const prefix = [GHOST_ROSTER_PREFIX, GHOST_ROSTER_OPEN].join("\n");
   const suffix = [GHOST_ROSTER_CLOSE, GHOST_ROSTER_SUFFIX].join("\n");
   let totalLength = prefix.length + suffix.length + 1 + hotLength + Number(full.length > 0);
-  let omitted = cold.length;
-  for (const { item, brief } of cold) {
-    const notice = omittedLine(omitted - 1);
-    const room = ROSTER_CHAR_BUDGET - totalLength - (notice ? notice.length + 1 : 0) - 1;
-    if (options?.readBrief && brief === undefined) {
-      const line = serializeRosterItem(item);
-      if (line.length <= room) {
-        full.push({ item, line });
-        totalLength += line.length + 1;
-        omitted--;
+  let included = 0;
+  for (const { line } of cold) {
+    if (totalLength + line.length + 1 > ROSTER_CHAR_BUDGET) break;
+    totalLength += line.length + 1;
+    included++;
+  }
+  while (included > 0 && included < cold.length &&
+    totalLength + omittedLine(cold.length - included).length + 1 > ROSTER_CHAR_BUDGET) {
+    included--;
+    totalLength -= cold[included].line.length + 1;
+  }
+  const notice = omittedLine(cold.length - included);
+  if (notice) totalLength += notice.length + 1;
+  for (const { item, line, pending } of cold.slice(0, included)) {
+    if (pending) {
+      const fullLine = serializeRosterItem(item);
+      const extraLength = fullLine.length - line.length;
+      if (totalLength + extraLength <= ROSTER_CHAR_BUDGET) {
+        full.push({ item, line: fullLine });
+        totalLength += extraLength;
         continue;
       }
     }
-    const line = serializeRosterItem(item, brief ?? truncateGhostRosterBrief(item.recall ?? ""));
-    if (line.length > room) break;
     short.push({ item, line });
-    totalLength += line.length + 1;
-    omitted--;
   }
   const lines = (rows: typeof full) => rows.sort((a, b) => compareRosterIds(a.item, b.item)).map(row => row.line);
-  return [prefix, ...lines(full), ...lines(short), omittedLine(omitted), suffix].filter(Boolean).join("\n");
+  return [prefix, ...lines(full), ...lines(short), notice, suffix].filter(Boolean).join("\n");
 }
 
 export function buildGhostRosterPrompt(
