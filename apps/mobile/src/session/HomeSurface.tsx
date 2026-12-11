@@ -491,19 +491,31 @@ function estimateHomeSessionRowHeight(item: RemoteSessionListItem, textMode: boo
   return hasPreview ? HOME_SESSION_ROW_HEIGHT : HOME_SESSION_SINGLE_LINE_ROW_HEIGHT;
 }
 
+function resolveHomeAutomationPreview(group: RemoteAutomationSessionGroup, activeSessionId?: string) {
+  const preview = getRemoteSessionPreviewCollapse(group.items, {
+    limit: PROJECT_PREVIEW_LIMIT,
+    isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
+  });
+  if (!activeSessionId || preview.hiddenCount === 0 || preview.visibleItems.some((item) => item.session.id === activeSessionId)) {
+    return preview;
+  }
+  const hiddenActiveRun = group.items.find((item) => item.session.id === activeSessionId);
+  if (!hiddenActiveRun) return preview;
+  const includedRuns = new Set([...preview.visibleItems, hiddenActiveRun]);
+  return { ...preview, visibleItems: group.items.filter((item) => includedRuns.has(item)), hiddenCount: preview.hiddenCount - 1 };
+}
+
 function estimateHomeProjectChildHeight(
   item: RemoteSessionListItem,
   expandedAutomationGroups: ReadonlySet<string>,
   textMode: boolean,
   showAutomation: boolean,
+  activeAutomationSessionId?: string,
 ): number {
   const rowHeight = estimateHomeSessionRowHeight(item, textMode, showAutomation);
   const group = item.automationGroup;
   if (!group || !expandedAutomationGroups.has(group.key)) return rowHeight;
-  const { visibleItems, hiddenCount } = getRemoteSessionPreviewCollapse(group.items, {
-    limit: PROJECT_PREVIEW_LIMIT,
-    isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
-  });
+  const { visibleItems, hiddenCount } = resolveHomeAutomationPreview(group, activeAutomationSessionId);
   const childrenHeight = visibleItems.reduce(
     (height, child) => height + estimateHomeSessionRowHeight(child, textMode, showAutomation),
     0,
@@ -5800,10 +5812,12 @@ function ProjectRow({
   const prepareDisclosure = useDisclosurePrepare();
   const [windowAnchor, setWindowAnchor] = useState(0);
   const projectLayoutRevision = useSharedValue(0);
+  const { highlightSidebarSelection, sessionId: activeSessionId } = useHomeActiveSelection();
+  const activeAutomationSessionId = highlightSidebarSelection ? activeSessionId : undefined;
   const estimatedChildHeights = useMemo(() => {
     const expandedKeys = new Set(expandedAutomationGroups);
-    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation));
-  }, [expandedAutomationGroups, homeStatusVersion, showAutomation, textMode, visibleSessions]);
+    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation, activeAutomationSessionId));
+  }, [activeAutomationSessionId, expandedAutomationGroups, homeStatusVersion, showAutomation, textMode, visibleSessions]);
   const estimatedChildOffsets = useMemo(
     () => buildHomeProjectChildOffsets(estimatedChildHeights),
     [estimatedChildHeights],
@@ -6856,11 +6870,9 @@ function AutomationGroupChildren({
   const styles = useHomeStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const { highlightSidebarSelection, sessionId: activeSessionId } = useHomeActiveSelection();
   useRemoteHomeStatusVersion();
-  const { visibleItems, hiddenCount } = getRemoteSessionPreviewCollapse(group.items, {
-    limit: PROJECT_PREVIEW_LIMIT,
-    isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
-  });
+  const { visibleItems, hiddenCount } = resolveHomeAutomationPreview(group, highlightSidebarSelection ? activeSessionId : undefined);
   const hasViewAllRow = hiddenCount > 0 && !!onOpenGroup;
   const viewport = useContext(HomeListViewportContext);
   const childrenRef = useAnimatedRef<ViewInstance>();
