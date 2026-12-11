@@ -1545,6 +1545,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Model not switched: Cindy is already preparing this session’s context. Wait for it to finish, then try again.",
     "SESSION_RUNNING": "This session is still running. Try again after it finishes.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "Image input is not enabled for the current Pi model. Switch to a model that supports images. For a custom model, enable “Supports image input” in provider settings, then start a new Pi session.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "Image input is not enabled for the current model. Switch to a model that supports images, or enable “Supports image input” in model settings and retry.",
     "CREDENTIAL_SWITCH_BUSY": "Another Codex session is still running, so this provider switch was not applied (the session keeps its previous provider). Try again after those sessions finish.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Model catalog reload was not confirmed, so this session was stopped. Reopen the session and switch models again.",
     "REMOTE_WORKDIR_INVALID": "The remote project path is invalid. Choose the project directory again.",
@@ -2871,9 +2872,9 @@
           "hint": "The Touch ID button and ⌃⌘Q also open the privacy screen first. Press again to lock.",
           "change": "Change",
           "set": "Set shortcut",
-          "permissionMissing": "The privacy screen needs Accessibility permission.",
+          "permissionMissing": "The privacy screen needs Accessibility permission",
           "grant": "Grant access",
-          "inactive": "Works while “Use privacy screen instead of locking” is on."
+          "inactive": "Works while “Use privacy screen instead of locking” is on"
         }
       }
     },
@@ -4216,6 +4217,7 @@
     "providers": {
       "imagesOnly": "Images only",
       "tasksInUse": {
+        "nextTurnTarget": "Next turn → {{target}}",
         "count": {
           "running_one": "{{count}} running",
           "running_other": "{{count}} running",
@@ -9206,7 +9208,7 @@
       "items": {
         "away-guard": {
           "label": "Open privacy screen",
-          "description": "Cover every display right away. AI keeps working; a key press or click locks the Mac."
+          "description": "Cover every display right away while AI keeps working; a key press or click locks the Mac"
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -9741,7 +9743,7 @@
       },
       "openCompanion": {
         "label": "Open Buddy chat",
-        "description": "Open this Buddy’s main conversation and focus the message box."
+        "description": "Open this Buddy’s main conversation and focus the message box"
       },
       "quickSwitchRange": {
         "label": "Quick switch to visible sessions 1–9",
@@ -16358,6 +16360,7 @@
           "awaitingPlan": "Waiting for review · needs you to confirm the plan",
           "awaitingFallback": "Waiting for your confirmation",
           "cancelledBeforeRun": "The session was stopped by the user, so this message was not run.",
+          "sessionBusyUndelivered": "This session stayed busy with other work, so this message wasn't sent. Send it again in a moment.",
           "liveSessionDirUnmapped": "This session is running in a directory that no longer belongs to any project, so this message was not run. Add that directory as a project in the sidebar, or close this session in the desktop app and resend.",
           "interactionExpired": "The session has ended, so this interaction is no longer valid.",
           "telegramOfficialBot": "Telegram official bot"
@@ -19260,6 +19263,10 @@
         "labelNeutral": "Reconnect",
         "labelUsageReset": "Usage reset, continued automatically",
         "labelNetworkRecovered": "Network restored — continued automatically",
+        "labelStreamInterrupted": "Reply cut off mid-stream — continued automatically",
+        "labelNoResponse": "No response for a while — continued automatically",
+        "labelServerError": "Service error — continued automatically",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Interruption reason",
           "attempt": "Attempt {{attempt}}/{{total}}",
@@ -21557,6 +21564,8 @@
       "tipProjectTotal": "In-use worktrees: {{size}} ({{count}})",
       "tipReclaimable": "Reclaimable: {{size}} ({{count}})",
       "tipDiskLow": "Disk free: {{free}} ({{percent}}%)",
+      "footerReclaimable": "Reclaimable: {{size}}",
+      "footerDiskLow": "Disk free: {{free}}",
       "riskLinkedTask": "Linked to session {{title}}",
       "lockClickForceHint": "Click to force delete",
       "forceConfirmTitle": "Force delete · {{name}}",
@@ -24157,6 +24166,38 @@
       "retryFailed": "Retry failed members"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favorites",
+        "navigation": "Favorites and templates",
+        "new": "New favorite",
+        "empty": "No favorites yet.",
+        "unavailable": "This computer can’t save team favorites.",
+        "customized": "Customized",
+        "save": "Save team as a favorite",
+        "saved": "Saved to favorites",
+        "remove": "Remove team from favorites",
+        "removeNamed": "Remove {{name}} from favorites",
+        "rename": "Rename",
+        "renameNamed": "Rename {{name}}",
+        "name": "Favorite name",
+        "limit": "You can save up to 50 favorites. Remove one to save another.",
+        "invalid": "Some settings need attention.",
+        "writeFailed": "Could not save favorite changes.",
+        "fix": {
+          "executionDevice": "Check the computer that runs this member.",
+          "companion": "Check this member’s buddy.",
+          "model": "Check the model and permissions.",
+          "project": "Choose an available project directory.",
+          "directoryUnchecked": "This folder still needs to be checked. Apply the favorite again when the computer is online.",
+          "worktree": "Choose an available worktree branch."
+        },
+        "blank": "Blank setup",
+        "modified": "Modified",
+        "saveChanges": "Save changes",
+        "restore": "Restore saved version",
+        "removeModifiedWarning": "This favorite has unsaved changes. Removing it will discard those changes.",
+        "keepFavorite": "Keep it"
+      },
       "templates": "Templates",
       "developmentReview": "Develop + review",
       "developmentTest": "Develop + test",
@@ -27428,6 +27469,8 @@
       "coveredByMerged": "Already part of smart provider {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
+      "allowCredits": "Continue with credits when quota runs out",
+      "poolCreditsNote": "Account groups use credits according to their own rules. You can’t configure this here.",
       "useSource": "Let this route use {{name}}",
       "sourceOffHint": "When turned off, new sessions stop using it. Sessions already using it aren’t interrupted and switch to another source automatically from their next message.",
       "sourceOffHintNoAlternative": "No other source can take over right now. When turned off, sessions using it keep using it for now and switch away automatically once another source is available; new sessions use the model you originally chose.",
@@ -27506,6 +27549,8 @@
         "off": "Not in use",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits not enabled",
+        "creditsDisabledHint": "Smart routing won’t use these credits. Enable them in the route settings.",
         "creditsUnlimited": "{{left}}% · unlimited credits"
       },
       "recentTitle": "Recent choices",

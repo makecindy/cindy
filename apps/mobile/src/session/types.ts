@@ -268,7 +268,13 @@ export interface QueuedRemoteMessage {
 
 export type ContinuationInFlightProjectionCapability = 'unknown' | 'legacy' | 'supported';
 
+export interface QueueProjectionSource {
+  deviceId: string;
+  connectionEpoch: number;
+}
+
 export interface InputProjection {
+  queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
   unsentInputs?: UnsentInput<QueuedRemoteMessage>[];

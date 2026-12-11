@@ -1532,6 +1532,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "모델이 전환되지 않았습니다. 현재 작업의 컨텍스트를 정리하고 있습니다. 완료된 후 다시 시도하세요.",
     "SESSION_RUNNING": "이 작업은 현재 실행 중입니다. 잠시 후 다시 시도해 주세요.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "현재 Pi 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하세요. 사용자 지정 모델이라면 제공자 설정에서 ‘이미지 입력 지원’을 켠 다음 새 Pi 작업을 시작하세요.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "현재 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하거나 모델 설정에서 ‘이미지 입력 지원’을 켠 뒤 다시 시도하세요.",
     "CREDENTIAL_SWITCH_BUSY": "다른 Codex 작업이 실행 중이어서 이번 제공자 전환은 적용되지 않았습니다(작업은 기존 제공자를 유지합니다). 다른 작업이 끝난 후 다시 시도해 주세요.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "모델 카탈로그 다시 로드가 확인되지 않아 이 작업을 종료했습니다. 작업을 다시 연 뒤 모델을 전환하세요.",
     "REMOTE_WORKDIR_INVALID": "원격 프로젝트 경로가 올바르지 않습니다. 프로젝트 폴더를 다시 선택하세요.",
@@ -2833,9 +2834,9 @@
           "hint": "Touch ID 버튼이나 ⌃⌘Q를 눌러도 먼저 프라이버시 화면이 열립니다. 한 번 더 누르면 잠깁니다.",
           "change": "변경",
           "set": "단축키 설정",
-          "permissionMissing": "프라이버시 화면을 쓰려면 손쉬운 사용 권한이 필요합니다.",
+          "permissionMissing": "프라이버시 화면을 쓰려면 손쉬운 사용 권한이 필요합니다",
           "grant": "권한 허용",
-          "inactive": "‘잠금 대신 프라이버시 화면 사용’이 켜져 있을 때 작동합니다."
+          "inactive": "‘잠금 대신 프라이버시 화면 사용’이 켜져 있을 때 작동합니다"
         }
       }
     },
@@ -4167,6 +4168,7 @@
     "providers": {
       "imagesOnly": "이미지 전용",
       "tasksInUse": {
+        "nextTurnTarget": "다음 턴 → {{target}}",
         "count": {
           "running_other": "{{count}}개 실행 중",
           "awaiting_other": "{{count}}개 응답 대기",
@@ -9145,7 +9147,7 @@
       "items": {
         "away-guard": {
           "label": "프라이버시 화면 열기",
-          "description": "즉시 모든 화면을 가립니다. AI는 계속 작업하며, 키를 누르거나 클릭하면 Mac이 잠깁니다."
+          "description": "즉시 모든 화면을 가려 AI가 계속 작업하도록 하고, 키를 누르거나 클릭하면 Mac을 잠급니다"
         },
         "region-screenshot": {
           "label": "스크린샷",
@@ -9680,7 +9682,7 @@
       },
       "openCompanion": {
         "label": "동반자 대화 열기",
-        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다."
+        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다"
       },
       "quickSwitchRange": {
         "label": "표시된 작업 1–9로 빠르게 전환",
@@ -16274,6 +16276,7 @@
           "awaitingPlan": "검토 대기 중 · 계획 확인이 필요합니다",
           "awaitingFallback": "확인을 기다리는 중입니다",
           "cancelledBeforeRun": "사용자가 작업을 중지해 이 메시지는 실행되지 않았습니다.",
+          "sessionBusyUndelivered": "이 작업이 다른 일을 계속 처리하고 있어 이 메시지를 보내지 못했습니다. 잠시 후 다시 보내 주세요.",
           "liveSessionDirUnmapped": "이 작업은 더 이상 어떤 프로젝트에도 속하지 않는 디렉터리에서 실행 중이어서 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가하거나, 데스크톱에서 이 작업을 닫은 뒤 다시 보내세요.",
           "interactionExpired": "작업이 끝나 이 요청은 더 이상 유효하지 않습니다",
           "telegramOfficialBot": "Telegram 공식 bot"
@@ -19160,6 +19163,10 @@
         "labelNeutral": "다시 연결",
         "labelUsageReset": "사용량이 복구되어 자동으로 계속했습니다",
         "labelNetworkRecovered": "네트워크가 복구되어 자동으로 계속했습니다",
+        "labelStreamInterrupted": "응답이 도중에 끊겨 자동으로 계속했습니다",
+        "labelNoResponse": "한동안 응답이 없어 자동으로 계속했습니다",
+        "labelServerError": "서비스에 일시적인 오류가 있어 자동으로 계속했습니다",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "중단 원인",
           "attempt": "이번 재시도 {{attempt}}/{{total}}",
@@ -21423,6 +21430,8 @@
       "tipProjectTotal": "사용 중 worktree {{size}} ({{count}}개)",
       "tipReclaimable": "정리 가능: {{size}}({{count}}개)",
       "tipDiskLow": "디스크 여유 {{free}}({{percent}}%)",
+      "footerReclaimable": "정리 가능: {{size}}",
+      "footerDiskLow": "디스크 여유 {{free}}",
       "riskLinkedTask": "작업 {{title}}에 연결됨",
       "lockClickForceHint": "클릭하여 강제 삭제",
       "forceConfirmTitle": "강제 삭제 · {{name}}",
@@ -24020,6 +24029,38 @@
       "retryFailed": "생성에 실패한 멤버 다시 시도"
     },
     "teamView": {
+      "favorites": {
+        "title": "즐겨찾기",
+        "navigation": "즐겨찾기 및 템플릿",
+        "new": "새 즐겨찾기",
+        "empty": "아직 즐겨찾기가 없어요.",
+        "unavailable": "이 컴퓨터에서는 팀 즐겨찾기를 저장할 수 없어요.",
+        "customized": "맞춤 설정됨",
+        "save": "팀을 즐겨찾기에 저장",
+        "saved": "즐겨찾기에 저장됨",
+        "remove": "팀을 즐겨찾기에서 삭제",
+        "removeNamed": "즐겨찾기에서 {{name}} 삭제",
+        "rename": "이름 변경",
+        "renameNamed": "{{name}} 이름 변경",
+        "name": "즐겨찾기 이름",
+        "limit": "즐겨찾기는 최대 50개까지 저장할 수 있어요. 새로 저장하려면 하나를 삭제하세요.",
+        "invalid": "확인이 필요한 설정이 있어요.",
+        "writeFailed": "즐겨찾기 변경 사항을 저장하지 못했어요.",
+        "fix": {
+          "executionDevice": "이 멤버가 실행되는 컴퓨터를 확인하세요.",
+          "companion": "선택한 동반자를 확인하세요.",
+          "model": "모델과 권한을 확인하세요.",
+          "project": "사용할 수 있는 프로젝트 디렉터리를 선택하세요.",
+          "directoryUnchecked": "아직 폴더를 확인하지 않았습니다. 컴퓨터가 온라인 상태가 되면 즐겨찾기를 다시 적용하세요.",
+          "worktree": "사용할 수 있는 작업 트리 브랜치를 선택하세요."
+        },
+        "blank": "빈 구성",
+        "modified": "수정됨",
+        "saveChanges": "변경 사항 저장",
+        "restore": "즐겨찾기 원본으로 복원",
+        "removeModifiedWarning": "이 즐겨찾기에 저장하지 않은 변경 사항이 있습니다. 즐겨찾기를 해제하면 변경 사항도 사라집니다.",
+        "keepFavorite": "그대로 두기"
+      },
       "templates": "공통 템플릿",
       "developmentReview": "개발 + 검토",
       "developmentTest": "개발 + 테스트",
@@ -27273,6 +27314,8 @@
       "coveredByMerged": "스마트 제공자 {{name}}에 이미 포함되어 한 번만 계산됩니다",
       "notConnected": "연결되지 않음",
       "remove": "이 라우트에서 제외",
+      "allowCredits": "한도를 다 쓰면 credits로 계속 사용",
+      "poolCreditsNote": "계정 그룹은 그룹 내 규칙에 따라 credits를 사용해요. 여기서는 따로 설정할 수 없어요.",
       "useSource": "이 라우트에서 {{name}} 사용",
       "sourceOffHint": "끄면 새 작업에서는 더 이상 쓰지 않습니다. 이 소스를 쓰던 작업은 중단되지 않고 다음 메시지부터 자동으로 다른 소스로 바뀝니다.",
       "sourceOffHintNoAlternative": "지금은 이 소스를 대신할 다른 소스가 없습니다. 끄면 이 소스를 쓰던 작업은 우선 계속 쓰다가, 다른 소스를 쓸 수 있게 되면 자동으로 바뀝니다. 새 작업은 원래 선택한 모델을 사용합니다.",
@@ -27351,6 +27394,8 @@
         "off": "사용 안 함",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} credits",
+        "creditsDisabled": "{{left}}% · {{credits}} credits 사용 안 함",
+        "creditsDisabledHint": "스마트 라우팅은 이 credits를 사용하지 않아요. 경로 설정에서 사용을 켤 수 있어요.",
         "creditsUnlimited": "{{left}}% · credits 무제한"
       },
       "recentTitle": "최근 선택",
