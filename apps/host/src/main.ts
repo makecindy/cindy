@@ -273,6 +273,7 @@ import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostProfile } from './ipc-bindings/profile.js';
 import { assembleDatabaseSizeWarning } from './assembly/database-size-warning.js';
 import { assembleAtContext } from './assembly/maker-at-context.js';
+import { cloudDirectoryPorts } from './assembly/cloud-instance-directory.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { hostBackgroundTaskReadSources } from './assembly/maker-background-task-control.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
@@ -3279,6 +3280,8 @@ function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
 }
 
 const hostAssemblyContext = createHostAssemblyContext({
+  cloudDirectory: cloudDirectoryPorts(() => ({ authenticated: account.authenticated, realm: account.realm,
+    accountOwner: accountUser?.id ?? null, runtimeOwner: runtime.owner, token: currentSessionToken, device: currentDeviceId })),
   memberOrca: () => orca,
   groupMessageEditor: () => groupEntry,
   titlePrompt: hostAutoTitle,

@@ -350,18 +350,18 @@
 | `cloud-login-window:state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:cancel-authorizations` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-access` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-access` | invoke | contract | — | 0 | `cloud-settings-client/runtime.ts` 等 2 个文件 |
 | `cloud-settings-client:instance-capacity` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-claim` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-initialize` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-list` | invoke | contract | — | 0 | `cloud-settings-client/runtime.ts` 等 2 个文件 |
 | `cloud-settings-client:instance-login-close` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-login-dispatch` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-login-poll` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-login-start` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-policy` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:instance-power` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
-| `cloud-settings-client:instance-read` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
+| `cloud-settings-client:instance-read` | invoke | contract | — | 0 | `cloud-settings-client/runtime.ts` 等 2 个文件 |
 | `cloud-settings-client:instance-upgrade` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
 | `cloud-settings-client:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cloud-settings-client/runtime.ts` |
