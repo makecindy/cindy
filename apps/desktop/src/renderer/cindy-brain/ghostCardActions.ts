@@ -9,8 +9,16 @@ import {
 } from '@cindy/device-link';
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { toast } from '@/lib/toast';
 import type { GhostCardModelSelection } from '../../shared/ghost';
+import { parsePluginInstanceId } from '../../shared/pluginIdentity';
 import { getGhostCardEntry, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
+import {
+  __resetRemoteCardIdentityForTest,
+  getCachedRemoteCardIdentity,
+  readRemoteCardIdentity,
+  type RemoteCardIdentity,
+} from './useRemoteCardIdentity';
 
 export interface GhostCardActionInput {
   prompt?: string;
@@ -128,7 +136,7 @@ async function dispatchRemote(
     refreshRemoteCard(callId);
     return { ok: false };
   }
-  startPolling(key, lease, callId);
+  startPolling(key, lease, callId, remote.sessionId);
   return { ok: true };
 }
 
@@ -139,14 +147,60 @@ export type RemoteCardPrompt =
 interface Poller {
   lease: Lease;
   callId: string;
+  sessionId: string;
   until: number;
   timer?: ReturnType<typeof setTimeout>;
   prompt?: RemoteCardPrompt;
   answered: Set<string>;
+  seenNotices: Set<string>;
 }
 
 const pollers = new Map<string, Poller>();
 const promptListeners = new Set<() => void>();
+
+function currentDocumentLocale(): string {
+  return (typeof document !== 'undefined' && document.documentElement?.lang)
+    || (typeof navigator !== 'undefined' && navigator.language)
+    || 'en';
+}
+
+function showRemoteCardNoticeToasts(
+  pluginId: string,
+  identity: RemoteCardIdentity | null,
+  notices: ReadonlyArray<{ text: string; tone?: unknown }>,
+): void {
+  const source = identity
+    ? { name: identity.name, ...(identity.icon ? { iconDataUrl: identity.icon } : {}) }
+    : { name: parsePluginInstanceId(pluginId)?.ghostId ?? pluginId };
+  for (const notice of notices) {
+    const text = notice.text.trim();
+    if (!text) continue;
+    const tone =
+      notice.tone === 'success' || notice.tone === 'warning' || notice.tone === 'error'
+        ? notice.tone
+        : 'info';
+    toast[tone](text, {
+      ...(tone === 'error' ? {} : { duration: text.length <= 24 ? 3000 : 6000 }),
+      source,
+    });
+  }
+}
+
+function deliverRemoteCardNotices(
+  lease: Lease,
+  sessionId: string,
+  notices: ReadonlyArray<{ text: string; tone?: unknown }>,
+): void {
+  const cached = getCachedRemoteCardIdentity(lease.deviceId, lease.pluginId);
+  if (cached) {
+    showRemoteCardNoticeToasts(lease.pluginId, cached, notices);
+    return;
+  }
+  void readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, currentDocumentLocale()).then((identity) => {
+    if (!isDataOwnerGenerationCurrent(lease.owner)) return;
+    showRemoteCardNoticeToasts(lease.pluginId, identity, notices);
+  });
+}
 
 function notifyPrompts(): void {
   for (const listener of [...promptListeners]) listener();
@@ -160,15 +214,23 @@ function stopPolling(key: string): void {
   if (poller.prompt) notifyPrompts();
 }
 
-function startPolling(key: string, lease: Lease, callId: string): void {
+function startPolling(key: string, lease: Lease, callId: string, sessionId: string): void {
   const existing = pollers.get(key);
   if (existing && existing.lease === lease) {
     existing.callId = callId;
+    existing.sessionId = sessionId;
     existing.until = Date.now() + PROMPT_WINDOW_MS;
     return;
   }
   stopPolling(key);
-  const poller: Poller = { lease, callId, until: Date.now() + PROMPT_WINDOW_MS, answered: new Set() };
+  const poller: Poller = {
+    lease,
+    callId,
+    sessionId,
+    until: Date.now() + PROMPT_WINDOW_MS,
+    answered: new Set(),
+    seenNotices: new Set(),
+  };
   pollers.set(key, poller);
   const tick = async () => {
     if (pollers.get(key) !== poller) return;
@@ -182,6 +244,18 @@ function startPolling(key: string, lease: Lease, callId: string): void {
       return;
     }
     if (pollers.get(key) !== poller) return;
+    if (!isDataOwnerGenerationCurrent(lease.owner)) return stopPolling(key);
+    const notices = (result?.notifications ?? []).filter((item) => {
+      if (!item || typeof item.id !== 'string' || typeof item.text !== 'string') return false;
+      if (!item.text.trim() || poller.seenNotices.has(item.id)) return false;
+      if (poller.seenNotices.size >= 64) {
+        const oldest = poller.seenNotices.values().next().value;
+        if (oldest !== undefined) poller.seenNotices.delete(oldest);
+      }
+      poller.seenNotices.add(item.id);
+      return true;
+    });
+    if (notices.length) deliverRemoteCardNotices(lease, poller.sessionId, notices);
     const confirm = result?.confirms?.find((item) => !poller.answered.has(item.id));
     const request = result?.modelPickers?.find((item) => !poller.answered.has(item.requestId));
     const next: RemoteCardPrompt | undefined = confirm
@@ -270,4 +344,5 @@ export function __resetGhostCardActionsForTest(): void {
   for (const key of [...pollers.keys()]) stopPolling(key);
   leases.clear();
   promptListeners.clear();
+  __resetRemoteCardIdentityForTest();
 }

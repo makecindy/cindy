@@ -1488,3 +1488,34 @@ it.each([false, true])('opens a task link that matches the card title in app (st
   expect(Alert.alert).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
 });
+
+it('shows plugin notifications returned by interaction poll and clears them on revision change', async () => {
+  vi.useFakeTimers();
+  const noticeText = '这张 PR 卡片的本地状态已过期，请让 Agent 刷新卡片，或直接在 GitHub 操作';
+  let polls = 0;
+  h.invoke.mockImplementation(async (_device, _channel, [action]) => {
+    if (action.actionId === 'open-interaction') return { result: { pageId: 'pr-page' } };
+    if (action.actionId === 'poll') {
+      polls += 1;
+      return {
+        result: {
+          confirms: [],
+          notifications: polls === 1 ? [{ id: 'n1', text: noticeText }] : [],
+        },
+      };
+    }
+    return { effects: [] };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const render = (revision: string) => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's', callId: 'c',
+    data: { pluginId: 'cindy-github', revision, items: [{ id: 'pr:publish', label: '发 PR', disabled: false, primary: true }] },
+  }));
+  await act(async () => render('1'));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click());
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(container.textContent).toContain(noticeText);
+  await act(async () => render('2'));
+  expect(container.textContent).not.toContain(noticeText);
+});

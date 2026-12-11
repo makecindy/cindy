@@ -442,6 +442,7 @@ function CardControls({
   const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null),
     [unknown, setUnknown] = useState(false),
     [actionFailed, setActionFailed] = useState(false),
+    [pluginNotice, setPluginNotice] = useState(""),
     [answering, setAnswering] = useState(false);
   const inFlightClick = useRef<GhostCardLocalClick | null>(null);
   const pendingRef = useRef(pending);
@@ -477,6 +478,7 @@ function CardControls({
     unconfirmedChange.current = false;
     setUnknown(false);
     setActionFailed(false);
+    setPluginNotice("");
   }, [revision]);
   useEffect(() => {
     const token = { active: true, owner: getMobileAuthOwner() };
@@ -525,6 +527,8 @@ function CardControls({
             (intent): intent is Extract<NativeIntent, { kind: 'preview' }> =>
               intent.kind === 'preview' && !dismissedPreviews.current.has(intent.id),
           ));
+          const latestNotice = result.notifications?.map(item => typeof item?.text === "string" ? item.text.trim() : "").filter(Boolean).at(-1);
+          if (latestNotice) setPluginNotice(latestNotice);
         }
       } catch (error) {
         if (!disposed && current()) {
@@ -587,6 +591,7 @@ function CardControls({
       inFlightClick.current = click;
       setLocalClick(click);
       setActionFailed(false);
+      setPluginNotice("");
     }
     const endClick = () => {
       if (inFlightClick.current === click) inFlightClick.current = null;
@@ -1380,6 +1385,10 @@ function CardControls({
           {busyState?.slow ? t("plugins.actionSlow")
             : pendingNotice?.kind === "rejected" ? (pendingNotice.note ?? t("plugins.actionRejected"))
               : t("plugins.actionUnconfirmed")}
+        </Text>
+      ) : pluginNotice ? (
+        <Text accessibilityLiveRegion="polite" style={styles.note}>
+          {pluginNotice}
         </Text>
       ) : null}
       <Modal
