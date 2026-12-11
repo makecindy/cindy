@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
+import type { DeviceLinkDeviceView } from '../../../src/shared/deviceLinkIpc';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import {
   CreateWorkerPopover,
@@ -17,7 +18,7 @@ import { makerChatStore } from '../../../src/renderer/lib/makerChatStore';
 import { createOrcaEnableRequest } from '../../../src/renderer/features/cc-agent/orcaMemberCreation';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../../../src/renderer/features/cc-agent/orcaTeamEnableRun';
 import { createWorkerDraft } from '../../../src/renderer/features/cc-agent/workerFormDraft';
-import type { OrcaMemberCreationQueueSnapshot } from '../../../src/renderer/features/cc-agent/orcaMemberCreationQueue';
+import type { OrcaActiveTeamCreationState, OrcaMemberCreationQueueSnapshot } from '../../../src/renderer/features/cc-agent/orcaMemberCreationQueue';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../../../src/renderer/features/cc-agent/workerTeamDraft';
 import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../src/shared/orca-worker-project';
 import { startNewTaskTeam } from '../../../src/renderer/features/cc-agent/startNewTaskTeam';
@@ -129,6 +130,7 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
   const longTitle = scenario === 'v5-new-progress-long-title';
   const newTask = scenario === 'v5-new-progress' || longTitle;
   const summary = scenario === 'v5-summary';
+  const motion = scenario === 'progress-motion' || scenario === 'progress-motion-reduced';
   const title = longTitle
     ? '临时测试：先梳理团队收藏的使用流程，再列出交付前要核对的事项，以及每个成员应该等待的分派和各自负责的后续工作。'
     : newTask || summary ? '梳理团队收藏流程' : '发布前检查';
@@ -138,19 +140,24 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
     { id: 'win', name: '开发 2', role: 'developer', model: 'GPT-6.2-Sol', agent: 'codex', deviceId: 'win', deviceName: 'Windows 工作站', effort: 'high' },
     { id: 'writer', name: '写作伙伴', role: 'writer', model: '', agent: 'codex', deviceId: 'linux', deviceName: 'Linux 构建机', effort: '' },
   ] as const;
+  const lineup = motion
+    ? samples.map(sample => sample.id === 'writer'
+      ? { ...sample, deviceId: 'win', deviceName: 'Windows 工作站' } as const
+      : sample)
+    : samples;
   const draft: WorkerTeamDraft = {
     customRoles: [], pinnedDevices: [],
-    members: samples.map(({ id, role, model, agent, deviceId, effort }) => ({
+    members: lineup.map(({ id, role, model, agent, deviceId, effort }) => ({
       id,
       values: {
         ...createWorkerDraft(false), agent, model, effort, selectedRole: role, executionDeviceId: deviceId,
-        selectedBotKey: id === 'writer' ? 'linux:buddy-writer' : null,
+        selectedBotKey: id === 'writer' ? `${deviceId}:buddy-writer` : null,
         ...(id === 'dev' ? { project: { worktreeChecked: true, sourceBranch: 'feat/orca-team-favorites' } } : {}),
         ...(id === 'win' ? { remoteDirMode: 'path', remoteDir: 'C:/projects/cindy-desktop' } : {}),
       },
     })),
   };
-  const members: TeamEnableMember[] = samples.map(({ id, name, role, model, agent, deviceId, deviceName }) => ({
+  const members: TeamEnableMember[] = lineup.map(({ id, name, role, model, agent, deviceId, deviceName }) => ({
     id, displayName: name, modelLabel: model,
     form: {
       role, agent, providerId: null, model, initialTask: '', executionDeviceName: deviceName,
@@ -163,13 +170,33 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
     lead: { name: title, agent: 'codex', modelLabel: 'GPT-6.2-Sol', computer: { name: 'MacBook Pro', platform: 'darwin', isCurrent: true } },
     devices: [
       { deviceId: 'win', name: 'Windows 工作站', platform: 'win32', protocol: 'agent-net', online: true, supported: true },
-      { deviceId: 'linux', name: 'Linux 构建机', platform: 'linux', protocol: 'device-link', online: true, supported: true },
+      ...(!motion ? [{ deviceId: 'linux', name: 'Linux 构建机', platform: 'linux', protocol: 'device-link', online: true, supported: true } as const] : []),
     ],
-    members: Object.fromEntries(samples.map(({ id, name, model }) => [id, {
+    members: Object.fromEntries(lineup.map(({ id, name, model }) => [id, {
       name, model, followsCompanionModel: id === 'writer',
       ...(id === 'writer' ? { avatar: { name, avatarColor: 'teal' } } : {}),
     }])),
   };
+  if (motion) {
+    const workers: OrcaActiveTeamCreationState['workers'][number][] = [];
+    const showCreation = async ({ form, label }: { form: CreateWorkerForm; label: string }) => {
+      const index = members.findIndex(member => member.form.role === form.role
+        && member.form.executionDeviceId === form.executionDeviceId);
+      const duration = [1250, 1250, 2500, 3750][index];
+      await new Promise(resolve => setTimeout(resolve, duration));
+      const workerId = `worker-${members[index].id}`;
+      const workerSessionId = `task-${members[index].id}`;
+      workers.push({ workerId, sessionId: workerSessionId, label, status: 'idle' });
+      return { status: 'created', leadSessionId, label, workerId, workerSessionId, dispatched: false } as const;
+    };
+    const run = orcaTeamEnableRuns.start({
+      leadSessionId, members,
+      readActiveTeamState: async () => ({ teamId: workers.length ? 'motion-team' : null, workers, hardLimit: 8 }),
+      enableFirst: showCreation, append: showCreation,
+    }, draft, () => {}, { canvas, leadTitle: title, viewId });
+    if (!run) throw new Error('Could not open the motion comparison run');
+    return title;
+  }
   const pausedFixture = Promise.withResolvers<null>();
   const run = orcaTeamEnableRuns.start({
     leadSessionId, members, readActiveTeamState: () => pausedFixture.promise,
@@ -207,11 +234,17 @@ function makeV5ComparisonRun(scenario: string, viewId: string) {
 function V5ComparisonFixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const viewId = 'v5-comparison';
-  const [title] = useState(() => makeV5ComparisonRun(scenario, viewId));
+  const motion = scenario === 'progress-motion' || scenario === 'progress-motion-reduced';
+  const [title, setTitle] = useState(() => motion ? '' : makeV5ComparisonRun(scenario, viewId));
   const [enableFirst] = useState(createOrcaEnableRequest);
   const isSummary = scenario === 'v5-summary';
   return <div className="min-h-screen">
-    <span data-ui-page-control className="absolute size-px" />
+    {motion && !title ? (
+      <div className="grid min-h-screen place-items-center">
+        <button type="button" data-ui-page-control className="rounded-lg border border-[var(--border-default)] px-4 py-2"
+          onClick={() => setTitle(makeV5ComparisonRun(scenario, viewId))}>开始创建团队</button>
+      </div>
+    ) : <span data-ui-page-control className="absolute size-px" />}
     {isSummary && <div className="mx-auto grid w-full max-w-[880px] gap-3 px-5 pt-16">
       <h1 className="text-16 font-semibold">{title}</h1>
       <p className="ml-auto max-w-[85%] rounded-xl bg-[var(--surface-chip)] px-4 py-2 text-14">先梳理团队收藏的使用流程，再列出最容易出错的三个场景，分给开发和审查去做。</p>
@@ -499,7 +532,7 @@ void mountPage({
     };
   },
   render: (ctx) => {
-    if (ctx.page === 'orca-team-enable' && ['v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
+    if (ctx.page === 'orca-team-enable' && ['progress-motion', 'progress-motion-reduced', 'v5-progress', 'v5-new-progress', 'v5-new-progress-long-title', 'v5-summary'].includes(ctx.case)) {
       return <V5ComparisonFixture scenario={ctx.case} />;
     }
     if (ctx.case === 'saved-unavailable') {

@@ -13,6 +13,8 @@ export default {
     partial: { about: 'Show a partial result and retry only the failed member from the chat card' },
     'new-task': { about: 'Configure a team, save it to the Lead composer, then send and show its creation progress on the canvas' },
     'progress-focus': { about: 'Reopen creation progress with the pointer, then focus its close button from the keyboard' },
+    'progress-motion': { about: 'Follow four members being created across two computers with motion enabled' },
+    'progress-motion-reduced': { about: 'Keep creation states visible without animations when Cindy motion is reduced' },
     'v5-progress': { about: 'Ordinary team creation with the v5 comparison data' },
     'v5-new-progress': { about: 'New-task team creation with the v5 comparison data' },
     'v5-new-progress-long-title': { about: 'Truncate a long new task title while keeping the full creation count', viewport: { width: 760, height: 840 } },
@@ -23,6 +25,64 @@ export default {
     await page.locator('[data-ui-page-control]').waitFor();
   },
   async check(page, ui) {
+    if (['progress-motion', 'progress-motion-reduced'].includes(ui.case)) {
+      const reduced = ui.case === 'progress-motion-reduced';
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      if (reduced) await page.evaluate(() => { document.documentElement.dataset.cindyReducedMotion = 'true'; });
+      await page.evaluate(() => {
+        const getStyle = (element, property) => getComputedStyle(element)[property];
+        window.creationMotionSteps = [];
+        const observer = new MutationObserver(() => {
+          const bar = document.querySelector('[role="progressbar"]');
+          const wire = document.querySelector('.worker-team-lead-line');
+          if (!bar || !wire) return;
+          const count = Number(bar.getAttribute('aria-valuenow'));
+          if (count === 4 && wire.hasAttribute('data-team-creating')) return;
+          const devices = [...document.querySelectorAll('.worker-team-device')];
+          const creating = devices.filter(device => device.dataset.creating === 'true');
+          const statuses = [...document.querySelectorAll('.worker-team-member-status[data-just-created]')];
+          window.creationMotionSteps[count] = {
+            count,
+            devices: devices.length,
+            creating: creating.length,
+            glow: devices.filter(device => getStyle(device, 'boxShadow') !== 'none').length,
+            breath: creating.map(device => getStyle(device, 'animationDuration')),
+            blueOutline: creating.every(device => getStyle(device, 'borderTopColor') === getStyle(wire, 'stroke')),
+            wire: getStyle(wire, 'animationDuration'),
+            dashed: getStyle(wire, 'strokeDasharray') !== 'none',
+            spinners: [...document.querySelectorAll('.worker-team-creation-spinner')].map(spinner => getStyle(spinner, 'animationDuration')),
+            ready: statuses.map(status => getStyle(status, 'animationName')),
+            bar: getStyle(bar.firstElementChild, 'transitionDuration'),
+          };
+          if (count === 4) observer.disconnect();
+        });
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-valuenow', 'data-creating', 'data-team-creating'] });
+      });
+      await page.locator('button[data-ui-page-control]').click();
+      await page.waitForFunction(() => window.creationMotionSteps.at(-1)?.count === 4);
+      const steps = await page.evaluate(() => window.creationMotionSteps);
+      assert.deepEqual(steps.map(step => step?.count), [0, 1, 2, 3, 4]);
+      for (const step of steps) {
+        const running = step.count < 4;
+        assert.equal(step.devices, 2);
+        assert.equal(step.dashed, running);
+        assert.equal(step.wire, !reduced && running ? '1.2s' : '0s');
+        assert.equal(step.glow, reduced ? 0 : step.creating);
+        assert.ok(step.blueOutline);
+        assert.ok(step.breath.every(duration => duration === (reduced ? '0s' : '1.8s')));
+        assert.ok(step.spinners.every(duration => duration === (reduced ? '0s' : '1s')));
+        assert.equal(step.bar, reduced ? '0s' : '0.3s');
+        if (step.count > 0) {
+          assert.ok(step.ready.length >= 2);
+          assert.ok(step.ready.every(name => name === (reduced ? 'none' : 'worker-team-member-ready')));
+        }
+      }
+      assert.deepEqual(steps.map(step => step.creating), [1, 2, 1, 1, 0], JSON.stringify(steps));
+      assert.ok(steps[1].spinners.length >= 9);
+      assert.equal(steps[4].spinners.length, 0);
+      await ui.capture('all-members-ready');
+      return;
+    }
     if (ui.case === 'progress-focus') {
       const title = await ui.t('orca.createWorker.enableCollabTitle');
       const dialog = page.getByRole('dialog', { name: title, exact: true });
@@ -102,6 +162,9 @@ export default {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       assert.equal(await device.evaluate(element => getComputedStyle(element).boxShadow), 'none');
       assert.equal(await wire.evaluate(element => getComputedStyle(element).animationName), 'none');
+      assert.equal(await device.locator('.worker-team-creation-spinner').first()
+        .evaluate(element => getComputedStyle(element).animationName), 'none');
+      assert.equal(await page.locator('.worker-team-progress-fill').evaluate(element => getComputedStyle(element).transitionDuration), '0s');
       return;
     }
     if (ui.case === 'v5-summary') {

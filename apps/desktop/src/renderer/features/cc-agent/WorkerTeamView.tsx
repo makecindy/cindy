@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Bot, ChevronDown, Circle, Clock3, Folder, GitBranch, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
+import { Bot, ChevronDown, Clock3, Folder, GitBranch, Monitor, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { selfDeviceName } from '@/components/settings/deviceLabels';
@@ -17,7 +17,7 @@ import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { pathBasename } from './sidebar/sessionWorktreeInfo';
 import './worker-team-view.css';
 import { cn } from '@/lib/utils';
-import type { WorkerTeamCreationProgress } from './OrcaTeamEnableProgress';
+import { TeamCreationSpinner, type WorkerTeamCreationProgress } from './OrcaTeamEnableProgress';
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
 import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
@@ -601,7 +601,6 @@ export function WorkerTeamView({
         aria-label={name}
         data-online={device?.online || undefined}
         data-creating={creating || undefined}
-        data-ready={progress?.readyDeviceIds.has(deviceId) || undefined}
         className="worker-team-device grid min-w-0 content-start gap-2 rounded-xl border border-[var(--border-default)] p-3"
       >
         <div className="flex min-w-0 items-center gap-2.5 pb-1">
@@ -613,7 +612,7 @@ export function WorkerTeamView({
             <h3 title={name} className="truncate text-13 font-semibold">{name}</h3>
             {creating ? (
               <span className="flex items-center gap-1 text-12 text-[var(--status-info)]">
-                <Circle size={10} className="shrink-0" aria-hidden />
+                <TeamCreationSpinner size={10} />
                 <span className="truncate">{[t('orca.teamProgress.status.creating'), creationContext].filter(Boolean).join(' · ')}</span>
               </span>
             ) : device ? <DeviceStatus status={status} protocol={device.protocol} /> : (
@@ -806,7 +805,7 @@ export function WorkerTeamView({
                         </span>
                         {creatingTeam && (
                           <span className="ml-auto flex items-center gap-1 text-[var(--status-info)]">
-                            <Circle size={10} aria-hidden />{t('orca.teamProgress.creatingTeam')}
+                            <TeamCreationSpinner size={10} />{t('orca.teamProgress.creatingTeam')}
                           </span>
                         )}
                       </div>

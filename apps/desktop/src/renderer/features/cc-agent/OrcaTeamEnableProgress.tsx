@@ -1,7 +1,8 @@
-import { Check, Circle, Clock3, Minus, TriangleAlert } from 'lucide-react';
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Check, Clock3, Minus, TriangleAlert } from 'lucide-react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage } from './collaborationErrors';
@@ -17,7 +18,6 @@ export interface WorkerTeamCreationProgress {
   headingStatus: string;
   running: boolean;
   activeCreationDeviceIds: ReadonlySet<string | null>;
-  readyDeviceIds: ReadonlySet<string | null>;
   memberStatus: ReadonlyMap<string, ReactNode>;
   details: ReactNode;
   actions: ReactNode;
@@ -30,7 +30,6 @@ const subscribeEmpty = () => () => {};
 const readEmpty = () => undefined;
 
 const statusStyle = {
-  creating: [Circle, 'text-[var(--status-info)]'],
   pending: [Clock3, 'text-[var(--text-secondary)]'],
   created: [Check, 'text-[var(--status-success)]'],
   'not-created': [TriangleAlert, 'text-[var(--error-fg)]'],
@@ -38,10 +37,22 @@ const statusStyle = {
   'not-started': [Minus, 'text-[var(--text-secondary)]'],
 } as const;
 
+export function TeamCreationSpinner({ size = 12 }: { size?: number }) {
+  return <Spinner size={size} className="worker-team-creation-spinner" aria-hidden />;
+}
+
 function MemberCreationStatus({ status }: { status: OrcaQueuedMemberProgress['progress']['status'] }) {
   const { t } = useTranslation();
-  const [Icon, color] = statusStyle[status];
-  return <span className={cn('inline-flex items-center gap-1', color)}>
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const previousStatus = useRef(status);
+  useLayoutEffect(() => {
+    statusRef.current?.toggleAttribute('data-just-created', previousStatus.current === 'creating' && status === 'created');
+    previousStatus.current = status;
+  }, [status]);
+  const [Icon, color] = status === 'creating'
+    ? [TeamCreationSpinner, 'text-[var(--status-info)]'] as const
+    : statusStyle[status];
+  return <span ref={statusRef} className={cn('worker-team-member-status inline-flex items-center gap-1', color)}>
     <Icon size={12} className="shrink-0" aria-hidden />{t(`orca.teamProgress.status.${status}`)}
   </span>;
 }
@@ -85,15 +96,6 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   const title = leadTitle || run.leadTitle || canvas?.lead.name || t('ccAgent.common.unnamedSession');
   const summary = t('orca.teamProgress.summary', counts);
   const headingStatus = running ? t('orca.teamProgress.headingCreating', counts) : summary;
-  const deviceStates = new Map<string | null, boolean>();
-  if (running) {
-    snapshot.members.forEach(({ progress }, index) => {
-      const deviceId = members[index].form.executionDeviceId ?? null;
-      deviceStates.set(deviceId, deviceStates.get(deviceId) !== false && progress.status === 'created');
-    });
-  }
-  const readyDeviceIds = new Set([...deviceStates].flatMap(([deviceId, ready]) => ready ? [deviceId] : []));
-
   const details = <>
     <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
     <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
@@ -202,5 +204,5 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
       {t(running ? 'orca.teamProgress.background' : 'orca.teamProgress.done')}
     </Button>
   </>;
-  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, readyDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
+  return { draft, canvas, leadTitle: title, headingStatus, running, activeCreationDeviceIds, memberStatus, details, actions, onClose, onEscape, onSwitchToSingle };
 }
