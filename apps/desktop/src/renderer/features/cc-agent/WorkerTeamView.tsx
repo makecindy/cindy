@@ -110,8 +110,10 @@ export function WorkerTeamView({
   const [favoritesMenuOpen, setFavoritesMenuOpen] = useState(false);
   const [favoriteRemoval, setFavoriteRemoval] = useState<{
     id: string;
+    name: string;
     isCurrent: () => boolean;
   } | null>(null);
+  const confirmingFavoriteRemoval = useRef(false);
   const favoriteRemovalTrigger = useRef<HTMLButtonElement | null>(null);
   const settlingVoiceRef = useRef(false);
   const settlingDraftScope = useRef<(() => boolean) | undefined>(undefined);
@@ -367,10 +369,11 @@ export function WorkerTeamView({
     const request = (stopped?: StoppedTask) => {
       const latest = latestView.current;
       const currentFavorites = latest.favorites;
-      if (!currentFavorites.isCurrent() || currentFavorites.pending) return;
+      const favorite = currentFavorites.entries.find((entry) => entry.id === id);
+      if (!favorite || !currentFavorites.isCurrent() || currentFavorites.pending) return;
       if (currentFavorites.hasUnsavedChanges(id, updateStoppedTask(latest.draft.members, stopped))) {
         favoriteRemovalTrigger.current = trigger;
-        setFavoriteRemoval({ id, isCurrent: currentFavorites.isCurrent });
+        setFavoriteRemoval({ id, name: favorite.name, isCurrent: currentFavorites.isCurrent });
       } else {
         void currentFavorites.remove(id);
       }
@@ -378,8 +381,8 @@ export function WorkerTeamView({
     if (favorites.matched?.id === id) void afterVoiceSettles(request, favorites);
     else request();
   };
-  const removalTarget = favoriteRemoval?.isCurrent()
-    ? favorites.entries.find(({ id }) => id === favoriteRemoval.id) : undefined;
+  const removalOpen = favoriteRemoval?.isCurrent()
+    && (confirmingFavoriteRemoval.current || favorites.entries.some(({ id }) => id === favoriteRemoval.id));
 
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
@@ -744,9 +747,9 @@ export function WorkerTeamView({
         </Dialog.Overlay>
       </Dialog.Portal>
       <ConfirmDialog
-        open={!!removalTarget}
-        onOpenChange={(next) => { if (!next) setFavoriteRemoval(null); }}
-        title={removalTarget ? t('orca.teamView.favorites.removeNamed', { name: removalTarget.name }) : t('orca.teamView.favorites.remove')}
+        open={!!removalOpen}
+        onOpenChange={(next) => { if (!next && !confirmingFavoriteRemoval.current) setFavoriteRemoval(null); }}
+        title={favoriteRemoval ? t('orca.teamView.favorites.removeNamed', { name: favoriteRemoval.name }) : t('orca.teamView.favorites.remove')}
         description={t('orca.teamView.favorites.removeModifiedWarning')}
         confirmText={t('orca.teamView.favorites.remove')}
         cancelText={t('orca.teamView.favorites.keepFavorite')}
@@ -754,8 +757,10 @@ export function WorkerTeamView({
         loading={favorites.pending}
         restoreFocusTarget={() => favoriteRemovalTrigger.current}
         onConfirm={() => {
-          if (!removalTarget || !favoriteRemoval?.isCurrent()) return;
-          void favorites.remove(removalTarget.id, true).finally(() => {
+          if (!removalOpen || !favoriteRemoval || confirmingFavoriteRemoval.current) return;
+          confirmingFavoriteRemoval.current = true;
+          void favorites.remove(favoriteRemoval.id, true).finally(() => {
+            confirmingFavoriteRemoval.current = false;
             setFavoriteRemoval((current) => current === favoriteRemoval ? null : current);
           });
         }}

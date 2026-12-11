@@ -921,6 +921,36 @@ describe('team favorites', () => {
     expect(screen.getByDisplayValue('Check the patch.')).toBeTruthy();
   });
 
+  it('holds the removal confirmation while another window holds the favorites lock', async () => {
+    setUpFavoriteStorage();
+    await makeFavorite('Release review', undefined, { role: 'tester' });
+    openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    await act(async () => fireEvent.click(nav.getByRole('button', { name: 'Release review' })));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Check the test log.' } });
+    const releaseLock = Promise.withResolvers<void>();
+    vi.stubGlobal('navigator', { locks: {
+      request: async <T,>(_key: string, callback: () => T) => {
+        await releaseLock.promise;
+        return callback();
+      },
+    } });
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.removeNamed' }));
+    const confirm = within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.favorites.remove' });
+    try {
+      fireEvent.click(confirm);
+      expect(screen.getByRole('alertdialog')).toBeTruthy();
+      expect(confirm.disabled).toBe(true);
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(listOrcaTeamFavorites(ownerId)).toHaveLength(1);
+    } finally {
+      await act(async () => releaseLock.resolve());
+    }
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(listOrcaTeamFavorites(ownerId)).toHaveLength(0);
+  });
+
   it('keeps the current team editable after removing a favorite with no parked setup', async () => {
     setUpFavoriteStorage();
     await makeFavorite('Release review', undefined, { role: 'tester' });
