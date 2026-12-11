@@ -323,7 +323,11 @@ export async function obtainGhostInstallConsent(
       ...(policy.origin === 'custom-market' && policy.originSource ? { originSource: policy.originSource } : {}),
       ...((policy.origin === 'custom-market' || policy.origin === 'market') && policy.originSourceChanged
         ? { originSourceChanged: true as const } : {}),
-      ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
+      // A personal-identity Forge copy (public scope) gets the debug identity instead, so the "no enterprise identity"
+      // note would contradict the debug confirmation that follows; every other local copy keeps main's note.
+      ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local'
+        && !(policy.origin === 'forge' && policy.pluginScope === 'public')
+        && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
       ...(runningEngineTurnCount > 0 ? { runningEngineTurnCount } : {}),
       ...(canDefer ? { allowDeferAfterEngineTurns: true as const } : {}),
       facts: {

@@ -879,6 +879,18 @@ it('explains that local OIDC declarations do not receive enterprise identity', a
   expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ organizationIdentityUnavailable: true }) }));
 });
 
+it('does not show the "no enterprise identity" note for a personal-identity Forge debug copy', async () => {
+  const next = manifest(['api.example.test']);
+  next.network!.secrets = [{ key: 'identity', label: 'Cindy identity', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.test'] } }];
+  const prompt = vi.fn(async () => true);
+  const target = { namespace: 'local', sourceChanged: false, otherCopies: 1 } as const;
+  await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', pluginScope: 'public', target }, null, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: expect.not.objectContaining({ organizationIdentityUnavailable: true }) }));
+  prompt.mockClear();
+  await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'agent', origin: 'forge', pluginScope: 'organization', target }, null, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ target: expect.objectContaining({ organizationIdentityUnavailable: true }) }));
+});
+
 it('records companions consent only when that capability was shown', async () => {
   const previous = { ...manifest(['api.weather.test']), agent: { observe: true } };
   const next = { ...previous, agent: { observe: true, companions: true } };
