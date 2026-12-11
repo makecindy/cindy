@@ -1,5 +1,6 @@
-import { useCallback, useState, type SetStateAction } from 'react';
+import { useCallback, useRef, useState, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { OrcaSavedTeam, OrcaSavedTeamsMutation } from '@cindy/maker-shared/orca-saved-teams';
 import type { ProviderView } from '@cindy/model-providers';
 import { ctx, mountPage, forbid, subscription, type UiPageContext } from '../../ui-page/harness';
 import { Button } from '../../../src/renderer/components/ui/button';
@@ -201,7 +202,7 @@ function Fixture({ scenario }: { scenario: string }) {
         roles={roleChoices}
         companions={companions}
         limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: 5, hardLimit: 8 }}
-        favoritesContext={scenario === 'favorites-local'
+        favoritesContext={scenario.startsWith('favorites-')
           ? { leadSessionId: 'fixture-lead', leadIsOnCurrentComputer: true, capabilities }
           : undefined}
         restoreMember={restoreMember}
@@ -259,11 +260,13 @@ function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeam
   const local = values.executionDeviceId === null;
   const devices = fixtureDevices(ctx.case);
   const device = devices.find(({ deviceId }) => deviceId === values.executionDeviceId);
+  const currentOnChange = useRef(onChange);
+  currentOnChange.current = onChange;
   const setProject = useCallback((next: SetStateAction<WorkerProjectDraft>) => {
-    onChange((current) => ({
+    currentOnChange.current((current) => ({
       ...current, project: typeof next === 'function' ? next(current.project) : next,
     }));
-  }, [onChange]);
+  }, []);
   const project = useWorkerProjectSelection(true, 'fixture-lead', local, {
     active: local,
     draft: { value: values.project, onChange: setProject },
@@ -357,9 +360,35 @@ const capabilities = {
   ],
 };
 
+function fixtureFavorites(scenario: string) {
+  if (!scenario.startsWith('favorites-')) return {};
+  let favorites: OrcaSavedTeam[] = [];
+  let revision = 0;
+  const snapshot = () => ({ revision, favorites, legacyImport: { importedCount: 0 } });
+  return { orcaSavedTeams: {
+    get: async () => scenario === 'favorites-storage-unavailable'
+      ? { ok: false, reason: 'storage-unavailable' } : { ok: true, snapshot: snapshot(), canImport: false },
+    apply: async (_owner: unknown, operation: OrcaSavedTeamsMutation) => {
+      if (operation.kind === 'add') {
+        const id = 'fixture-release-review-' + ++revision;
+        favorites = [{ id, createdAt: 100, name: operation.name, members: operation.members, revision }, ...favorites];
+        return { ok: true, snapshot: snapshot(), valueId: id };
+      }
+      if (operation.kind === 'rename') {
+        revision++;
+        favorites = favorites.map(team => team.id === operation.id ? { ...team, revision, name: operation.name } : team);
+        return { ok: true, snapshot: snapshot(), valueId: operation.id };
+      }
+      return { ok: false, reason: 'invalid-input' };
+    },
+    onChanged: () => () => {},
+  } };
+}
+
 void mountPage({
   route: '/',
   host: (_ctx: UiPageContext) => ({
+    ...fixtureFavorites(_ctx.case),
     workerPrefsOwnerScopeKey: () => '0123456789abcdef0123',
     maker: {
       getCapabilities: async () => capabilities,
@@ -381,16 +410,7 @@ void mountPage({
     showOpenDirectoryDialog: async () => ({ canceled: false, path: _ctx.case === 'favorites-local' ? favoriteDirectory : '/projects/design-system' }),
   }),
   render: (ctx) => {
-    if (ctx.case === 'favorites-local') {
-      setDataOwnerGeneration('fixture-favorites');
-      if (!navigator.locks) Object.defineProperty(navigator, 'locks', {
-        value: { request: async <T,>(_name: string, callback: () => T) => callback() },
-      });
-      if (!crypto.randomUUID) {
-        let nextFavoriteId = 0;
-        Object.defineProperty(crypto, 'randomUUID', { value: () => `fixture-favorite-${++nextFavoriteId}` });
-      }
-    }
+    if (ctx.case.startsWith('favorites-')) setDataOwnerGeneration('fixture-favorites');
     const owner = getDataOwnerGeneration();
     commitProvidersSnapshot(beginProvidersRefresh(), {
       dataOwnerId: owner.dataOwnerId,

@@ -56,7 +56,7 @@ import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText, requiresAgentErrorConfigurationChange } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -132,8 +132,16 @@ import {
   updateQueuedMessageText,
   USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
 } from '../../shared/agentInputQueue.js';
-import { CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
-import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, REMOTE_RUN_ENDED_REASON, canContinueFailedTurn, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, syntheticTriggerKind } from '../../shared/interruptedTurn.js';
+import {
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+  INTERRUPTED_TOOL_RESULT_GUIDANCE,
+  REMOTE_RUN_ENDED_REASON,
+  canContinueFailedTurn,
+  isRemoteExecBackgroundWakeupClientId,
+  isRemoteRunEndedContinuationPrompt,
+  isSyntheticTriggerText,
+} from '@cindy/maker-shared/synthetic-trigger';
 import { attachSessionReferenceMetadata } from '../../shared/sessionReferenceMetadata.js';
 import type {
   AgentInputTailRecovery,
@@ -649,7 +657,7 @@ interface SessionInputState {
   lastUserActionAt: number | null;
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
   pendingQueue: AgentInputQueuedMessage[];
-  unsentInputs: Map<string, UnsentInput<AgentInputQueuedMessage>>;
+  unsentInputs: Map<string, RetainedUnsentInput>;
   pendingCompacts: PendingCompactRequest[];
   steeringQueueClientIds: string[];
   steeringRequestTokens: Map<string, symbol>;
@@ -1140,6 +1148,8 @@ function sendFailureMessage(result: AgentInputSendFailure): string {
 
 const REMOTE_COMPAT_QUEUE_REFUSAL = 'REMOTE_COMPAT_MODE_UNSUPPORTED';
 const MAX_UNSENT_INPUTS = 4;
+type RetainedUnsentInput = UnsentInput<AgentInputQueuedMessage> & { byokBindingRemoved?: true };
+
 type SnapshotQueueItem = AgentInputQueueSnapshotItem & { dispatchRefusal?: unknown };
 
 function sendFailureLogFields(result: AgentInputSendFailure): Record<string, unknown> {
@@ -2173,6 +2183,7 @@ export class AgentInputCoordinator {
       sendAtMs?: number;
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
+      deferDrain?: boolean;
       onDuplicate?: () => void;
       beforeNewInput?: () => void;
       [startupInterruptedContinuation]?: true;
@@ -2300,10 +2311,15 @@ export class AgentInputCoordinator {
       } else this.touchUserSend(sessionId, opts?.sendAtMs);
     }
     if (this.getDrainableHead(sessionId, state) === item) {
-      if (!automaticOrigin && !uiContinuation && item.silent !== true) {
-        this.deps.previewQueuedUserTurn?.(sessionId, item);
+      if (opts?.deferDrain === true) {
+        this.emit(sessionId);
+        this.scheduleDrain(sessionId, 'enqueue-deferred');
+      } else {
+        if (!automaticOrigin && !uiContinuation && item.silent !== true) {
+          this.deps.previewQueuedUserTurn?.(sessionId, item);
+        }
+        void this.drain(sessionId, 'enqueue-immediate');
       }
-      void this.drain(sessionId, 'enqueue-immediate');
     } else {
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'enqueue');
@@ -4137,7 +4153,7 @@ export class AgentInputCoordinator {
     this.clearErrorUnlessQueueHeadBlocked(state, clientId);
   }
 
-  private keepUnsentInput(sessionId: string, state: SessionInputState, entry: UnsentInput<AgentInputQueuedMessage>): void {
+  private keepUnsentInput(sessionId: string, state: SessionInputState, entry: RetainedUnsentInput): void {
     state.unsentInputs.set(entry.item.clientId, entry);
     if (state.unsentInputs.size <= MAX_UNSENT_INPUTS) return;
     const oldest = state.unsentInputs.values().next().value;
@@ -5573,8 +5589,12 @@ export class AgentInputCoordinator {
       sessionId,
       pendingQueue,
       ...(state.unsentInputs.size ? {
-        unsentInputs: [...state.unsentInputs.values()].map(({ item, generation }) => ({
+        unsentInputs: [...state.unsentInputs.values()].map(({ item, generation, byokBindingRemoved }) => ({
           item: this.toProjectedItem(item), generation, receivedAt: item.hostAcceptedAtMs,
+          ...(byokBindingRemoved && (!state.queuedRoute
+            || (state.queuedRoute.model === item.createOpts.model
+              && (state.queuedRoute.providerId ?? null) === (item.createOpts.providerId ?? null)))
+            ? { retryBlockedByByokBinding: true as const } : {}),
         })),
       } : {}),
       turnInProgress,
@@ -6486,8 +6506,11 @@ export class AgentInputCoordinator {
         : head;
       const recoveryNote = this.reconnectRecoveryNotes.get(head);
       const queueNote = this.describeQueueBehindDispatch(sessionId, noteHead);
-      const withQueueNotes = (message: AgentInputMakerMessage) => appendNoteToMakerUserMessage(
-        appendNoteToMakerUserMessage(message, recoveryNote), queueNote);
+      const appExitGuidance = head.text === CONTINUE_AFTER_APP_EXIT_PROMPT ? INTERRUPTED_TOOL_RESULT_GUIDANCE : undefined;
+      const withQueueNotes = (message: AgentInputMakerMessage) => {
+        const withAppExitGuidance = appendNoteToMakerUserMessage(message, appExitGuidance);
+        return appendNoteToMakerUserMessage(appendNoteToMakerUserMessage(withAppExitGuidance, recoveryNote), queueNote);
+      };
       const wireUserMessage = withQueueNotes(combinedMessage);
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
@@ -7102,7 +7125,8 @@ export class AgentInputCoordinator {
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
-    if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_BYOK_MODEL_RELAY_REVOKED_REASON) {
+    const startupRevocation = result.kind === 'host-send' ? result[HOST_STARTUP_ERROR_REASON] : undefined;
+    if (result.kind === 'host-send' && startupRevocation) {
       const originalRecovery = this.byokManualRetryRecoveries.get(item);
       this.byokManualRetryRecoveries.delete(item);
       latest.activeTurn = null;
@@ -7116,7 +7140,11 @@ export class AgentInputCoordinator {
         latest.pendingQueue = latest.pendingQueue.filter(q => q.clientId !== item.clientId);
         this.removePendingCompactWaitClientId(latest, item.clientId);
         if (canKeepUnsentInput(item)) {
-          this.keepUnsentInput(sessionId, latest, { generation: crypto.randomUUID(), item });
+          this.keepUnsentInput(sessionId, latest, {
+            generation: crypto.randomUUID(), item,
+            ...(routeUnchanged && startupRevocation === ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON
+              ? { byokBindingRemoved: true as const } : {}),
+          });
         } else {
           this.deps.onDiscardedQueuedMessage?.(sessionId, item);
           this.discardReplayFollowers(sessionId, item);
@@ -7126,7 +7154,7 @@ export class AgentInputCoordinator {
       latest.error = result.message;
       latest.stickyError = null;
       clearErrorProjectionSignals(latest);
-      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
+      setErrorProjectionSignals(latest, { reason: startupRevocation });
       if (active.persisted) {
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
         this.persistTerminalSendError(sessionId, result.message);
@@ -8991,7 +9019,7 @@ export class AgentInputCoordinator {
       return null;
     }
     const reason = active.item.sharedTaskAuthor ? 'inbound-shared-turn'
-      : active.item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT) ? 'continuation-already-used'
+      : isRemoteRunEndedContinuationPrompt(active.item.text) ? 'continuation-already-used'
         : state?.pendingQueue.some(item => !isAutomaticOriginItem(item) && !item.originalSyntheticTrigger) ? 'pending-user-input'
           : undefined;
     if (reason) {
@@ -9218,7 +9246,7 @@ export class AgentInputCoordinator {
     signals?: Omit<NetworkRecoveryErrorSignals, 'message'>,
   ): boolean {
     if (signals?.reason !== REMOTE_RUN_ENDED_REASON || this.isExecutionPaused(sessionId)
-        || item.text.startsWith(CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT)) return false;
+        || isRemoteRunEndedContinuationPrompt(item.text)) return false;
     state.error = message ?? state.error ?? signals.reason;
     this.notifyNetworkRecoverableError(sessionId, item, message, signals);
     if (!isNetworkRecoveryCandidateCurrent(state)) return false;
@@ -9759,7 +9787,15 @@ export class AgentInputCoordinator {
     this.emit(sessionId);
   }
 
-  discardRemoteReadRecovery(sessionId: string, token: number, completed: boolean): void {
+  restoreStoppedRemoteReadError(sessionId: string, generation: number, error: string): void {
+    const state = this.getState(sessionId);
+    if (state.generation !== generation || state.lastUserActionAt !== null || state.error || state.recovery
+      || state.pendingQueue.length || this.isDispatchBoundaryBusy(sessionId, state)) return;
+    state.error = error;
+    this.emit(sessionId);
+  }
+
+  discardRemoteReadRecovery(sessionId: string, token: number, completedOrError: boolean | string): void {
     const state = this.getState(sessionId);
     if (!isNetworkRecoveryCandidateCurrent(state, token)) return;
     if (state.recovery?.kind === 'queue-head' && state.pendingQueue[0]?.clientId === state.recovery.clientId) {
@@ -9768,7 +9804,8 @@ export class AgentInputCoordinator {
     }
     state.recovery = null;
     state.networkRecoveryWait = null;
-    if (completed) state.error = null;
+    if (typeof completedOrError === 'string') state.error = completedOrError;
+    else if (completedOrError) state.error = null;
     this.emit(sessionId);
   }
 

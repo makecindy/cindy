@@ -199,6 +199,7 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
+import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { memberWriter, type MemberAccess } from './memberWriteFence.js';
 import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
@@ -774,6 +775,7 @@ const REMOTE_PUSH_TRUNCATED_TEXT = '[device-link truncated]';
 
 const PATH_GUARDED_CHANNELS: ReadonlyMap<string, 'workingDir' | 'baseRepo'> = new Map([
   ['maker:create-session', 'workingDir'],
+  ['maker:session:create-and-enqueue', 'workingDir'],
   [ORCA_REMOTE_WORKER_OPEN_CHANNEL, 'workingDir'],
   ['worktree:create', 'baseRepo'],
   ['worktree:sync-branch', 'baseRepo'],
@@ -6658,7 +6660,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
 
   if (payload.channel === DL_MEDIA_FETCH_CHANNEL) {
     try {
-      const result = await fetchLocalMediaToOss((payload.args ?? [])[0]);
+      const result = await withAgentNetMediaTarget(src, () => fetchLocalMediaToOss(payload.args?.[0]));
       return { ok: true, result };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -6922,7 +6924,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         };
       }
       if (guardResult !== true && guardResult.allowed) {
-        if (guardResult.source === 'ssh' && payload.channel === 'maker:create-session') {
+        if (guardResult.source === 'ssh' && (payload.channel === 'maker:create-session' || payload.channel === 'maker:session:create-and-enqueue')) {
           args = [{ ...options, remoteHostId: guardResult.remoteHostId, workingDir: guardResult.workingDir }, ...args.slice(1)];
         } else if (guardResult.source === 'filesystem' && guardResult.workingDir) {
           args = [{ ...options, [guardedField]: guardResult.workingDir }, ...args.slice(1)];

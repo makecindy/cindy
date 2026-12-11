@@ -6758,9 +6758,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     let reservedClientId: string | undefined;
-    if (resourceRefAtSend && finishHandoff && canUseComposer && currentSession && deviceId
-      && status === 'online' && holdBackgroundConnection && !queueEditingRef.current
-      && !attachmentsRef.current.length && !getPendingUploadCount() && !hasPastePlaceholders()) {
+    if (finishHandoff && canUseComposer && currentSession && deviceId
+      && status !== 'stopped' && holdBackgroundConnection && !queueEditingRef.current) {
       reservedClientId = createOutboxClientId();
       releaseEarlyBackgroundSend = beginOutboxBackgroundSend({
         accountId: ownerAtSend.accountKey, deviceId, item: { sessionId, clientId: reservedClientId },
@@ -7189,7 +7188,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           noteLocalSend(record.item.clientId);
           const activeEarlyBackgroundSend = releaseEarlyBackgroundSend && hasOutboxBackgroundSend(record)
             ? releaseEarlyBackgroundSend : undefined;
-          const finishBackgroundSend = status === 'online' && holdBackgroundConnection && isPendingPlainText(record)
+          const finishBackgroundSend = status !== 'stopped' && holdBackgroundConnection && isPendingPlainText(record)
             ? activeEarlyBackgroundSend ?? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
           if (releaseEarlyBackgroundSend !== finishBackgroundSend) releaseEarlyBackgroundSend?.();
           releaseEarlyBackgroundSend = undefined;
@@ -14243,7 +14242,7 @@ function SessionComposerPalette({
         canUseSideChats ? mergeMobileSideChatCommand(slashCommands, t('session.sideChat.commandDescription'))
           : slashCommands.filter(
                       (command) => command.kind !== 'desktop' || command.name !== 'side'),
-        t('session.common.goalMode'))), composerTrigger.query, 5)
+        t('session.common.goalMode'))), composerTrigger.query, 'all')
       : [],
     [canUseComposer, canUseSideChats, composerTrigger, slashCommands, t],
   );
@@ -14452,6 +14451,7 @@ function SessionComposerPalette({
               errorText={slashPaletteError}
               loading={slashPaletteLoading}
               maxHeight={nativeShellLayout.paletteMaxHeight}
+              scrollable
               testID="session.slashPalette"
             >
               {visibleSlashCommands.map((command) => (
@@ -15694,6 +15694,7 @@ function ComposerPaletteFrame({
   errorText,
   loading,
   maxHeight,
+  scrollable = false,
   testID,
 }: {
   children: ReactNode;
@@ -15701,6 +15702,7 @@ function ComposerPaletteFrame({
   errorText: string | null;
   loading: boolean;
   maxHeight: number;
+  scrollable?: boolean;
   testID: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -15716,6 +15718,10 @@ function ComposerPaletteFrame({
         </View>
       ) : errorText ? (
         <Text style={styles.paletteStatusText}>{errorText}</Text>
+      ) : hasRows && scrollable ? (
+        <ScrollView contentContainerStyle={styles.paletteRows} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+          {children}
+        </ScrollView>
       ) : hasRows ? (
         children
       ) : (
@@ -16282,6 +16288,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     maxHeight: 260,
     padding: spacing.sm,
   },
+  paletteRows: { gap: spacing.xs },
   paletteRow: {
     alignItems: 'center',
     borderRadius: radius.container,

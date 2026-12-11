@@ -4276,6 +4276,9 @@
     "providers": {
       "imagesOnly": "Solo imágenes",
       "tasksInUse": {
+        "modelFilter": "Filtrar por modelo",
+        "modelFilterAll": "Todos los modelos",
+        "modelFilterTotal": "{{shown}} / {{total}}",
         "nextTurnTarget": "Próximo turno → {{target}}",
         "count": {
           "running_many": "{{count}} en ejecución",
@@ -10497,6 +10500,8 @@
         "libraryPersist": "Puede utilizar una biblioteca duradera (archivos y bases de datos grandes)",
         "libraryPersistDetail": "Obtiene un área de almacenamiento administrada por Cindy para tu trabajo (lienzos, imágenes, bases de datos) sin la cuota normal de datos de complementos. Todas las operaciones de archivos y bases de datos las ejecuta el host; el complemento solo usa rutas relativas dentro de su propia biblioteca y no puede tocar tus otros archivos. También puede pedirle a Cindy que muestre un archivo de la biblioteca en Finder o Explorer, o abrir el cuadro de diálogo Guardar como del sistema para que elijas dónde va una copia; cancelar Guardar como no copia nada. También puede escribir un mapa de bits PNG en el portapapeles del sistema sin ningún cuadro de diálogo de confirmación; esto sobrescribe el portapapeles actual. Desinstalar el complemento no elimina estos datos; la eliminación requiere una confirmación por separado en la configuración de Cindy.",
         "networkHost": "Accede al destino de red {{host}}",
+        "downloadHost": "Descargar desde {{host}}",
+        "downloadHostApproval": "Cindy te preguntará antes de descargar.",
         "networkHosts": "Destinos de red",
         "networkSecret": "Necesita que proporciones una credencial: “{{name}}”",
         "networkSecretGhostInputDetail": "Se recopila mediante la interfaz de configuración propia de este complemento: la página del complemento ve el valor en el momento de introducirlo. Luego se entrega al host en un solo paso para almacenarlo cifrado; una vez almacenado, el complemento nunca podrá volver a leerlo y el host lo inyecta solo para los dominios que declara.",
@@ -10966,6 +10971,16 @@
         "incomplete": "Faltan campos obligatorios",
         "itemTitle": "{{label}} {{index}}",
         "srDescription": "El complemento “{{name}}” te pide que rellenes este formulario"
+      },
+      "downloadConsent": {
+        "unavailable": "No se puede abrir la confirmación de descarga. Abre una ventana de Cindy y vuelve a intentarlo.",
+        "title": "¿Permitir esta descarga?",
+        "host": "Origen: {{host}}",
+        "filename": "Archivo: {{filename}}",
+        "size": "Tamaño: {{size}}",
+        "unknown": "Desconocido",
+        "pluginNote": "Nota del complemento: {{note}}",
+        "download": "Descargar"
       },
       "confirm": {
         "dialogTitle": "El complemento “{{name}}” necesita tu confirmación"
@@ -13382,6 +13397,7 @@
       "hintWork": "Al terminar, {{appName}} continuará la tarea automáticamente",
       "hintService": "Los servicios siguen activos y no terminan por sí solos",
       "hintEnded": "{{appName}} ya recibió este resultado",
+      "outputMissingRecord": "No hay un registro de tarea disponible para leer la salida de este comando.",
       "outputUnavailableTitle": "Salida no disponible"
     },
     "resourceUsage": {
@@ -14963,7 +14979,14 @@
           "topicPostPermissionManagers": "Solo propietario y administradores",
           "topicPostPermissionAllHint": "Todos los miembros del grupo pueden crear nuevos temas.",
           "topicPostPermissionManagersHint": "Solo el propietario y los administradores pueden crear nuevos temas; los demás miembros pueden responder en los temas existentes.",
-          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita."
+          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita.",
+          "leaveAndDissolveHint": "No quedan otros miembros; disuelve y quita de tu lista",
+          "transferLeaveTitle": "Transferir propiedad y salir",
+          "transferLeaveDescription": "Elige una persona para tomar la propiedad antes de salir. Tus amigos también dejarán este grupo.",
+          "transferLeaveLabel": "Nuevo propietario del grupo",
+          "transferLeaveConfirm": "Transferir y salir",
+          "transferLeaveRowHint": "Elige nuevo propietario y sal en un paso",
+          "hideQuiet": "Solo ocultar de mi lista"
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -14991,7 +15014,7 @@
       },
       "lifecycle": {
         "dissolve": "Disolver grupo",
-        "dissolveNote": "Esto no se puede deshacer. Los mensajes se detendrán para todos, el trabajo activo se detendrá y las invitaciones caducarán. Los miembros mantienen el acceso al historial que ya pueden leer.",
+        "dissolveNote": "Esta acción no se puede deshacer. Se detendrán los mensajes y el trabajo en curso para todos, caducarán las invitaciones y el grupo saldrá de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda.",
         "hide": "Quitar de mi lista",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
@@ -15004,7 +15027,9 @@
         "unavailable": "El servidor o computadora actual aún no admite esta acción.",
         "dissolved": "Este grupo ha sido disuelto. Aún puedes leer el historial disponible.",
         "failed": "No se pudo completar esta acción. Inténtalo de nuevo.",
-        "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir."
+        "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir.",
+        "leaveAndDissolve": "Dejar y disolver grupo",
+        "leaveAndDissolveNote": "No quedan otros miembros en este grupo. Al salir se disolverá y se quitará de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda."
       },
       "memberCount_many": "Miembros de {{count}}",
       "externalBadge": "Externo",
@@ -18182,6 +18207,18 @@
       "switchToQueue": "Poner en cola por defecto"
     },
     "pluginEngines": {
+      "byokManaged": "Gestionado por el proveedor BYOK {{name}}",
+      "byokManagedInstallation": "Instalado por tu organización",
+      "byokPermissionsBlocked": "No disponible: este complemento solicita permisos adicionales.",
+      "byokEnterpriseManaged": "Gestionado por la empresa",
+      "byokBindingRequired": "Esta cuenta no tiene ninguna vinculación BYOK disponible. Pide al administrador de tu empresa que revise la vinculación del proveedor y tu acceso a los modelos.",
+      "byokInstalling": "Instalando",
+      "byokInstallFailed": "Error de instalación",
+      "byokUnsupported": "No compatible con este dispositivo",
+      "byokBindingUnconfirmed": "No se pudo confirmar la vinculación con el proveedor. Vuelve a intentarlo más tarde.",
+      "byokConfirmationRequired": "La instalación requiere aprobación",
+      "byokReviewInstall": "Revisar e instalar",
+      "byokRetryInstall": "Reintentar instalación",
       "group": "Motores de complementos",
       "genericName": "Motor de complemento",
       "defaultModel": "Modelo predeterminado",
@@ -18789,6 +18826,8 @@
       "sharedTurnStopped": "Tu mensaje no se envió. La computadora que ejecuta el Agent lo detuvo antes de enviarlo.",
       "acpPluginUpdateInterrupted": "El complemento del motor se detuvo para actualizarse e interrumpió esta respuesta. Puedes continuar en esta tarea cuando se reinicie.",
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
+      "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
+      "chooseAnotherModel": "Elegir otro modelo",
       "replyFailed": "No se pudo completar la respuesta",
       "queuedSendRecovery": "Tu mensaje no se envió. Selecciona «Reintentar» para enviarlo tal cual. Si envías un mensaje nuevo, reemplazará al anterior.",
       "retryTitle": "Reenviar el último mensaje",
@@ -19786,6 +19825,7 @@
       "REMOTE_AGENT_UNSUPPORTED": "Este Agent no está disponible en la otra computadora. Instálalo o inicia sesión allí, o elige otro Agent.",
       "REMOTE_AGENT_INVALID": "Se produjo un error al comunicarse con la computadora que ejecuta el Agent. Vuelve a intentarlo; si sigue ocurriendo, actualiza Cindy en ambas computadoras.",
       "PLUGIN_ENGINE_RESUME_UNAVAILABLE": "El motor del complemento no ha podido restaurar la conversación anterior. Tus mensajes se conservan. Elige otro motor o inicia una tarea nueva.",
+      "PLUGIN_ENGINE_RESUME_TIMEOUT": "El motor del complemento no respondió a tiempo. Comprueba la configuración de red o del proxy y vuelve a intentarlo en esta tarea.",
       "PLUGIN_ENGINE_REMOTE_TOOLS_UNSUPPORTED": "Este motor de complemento no puede usar las herramientas de la computadora donde está la tarea, así que por ahora no puede ejecutarla desde otra computadora. Elige otro motor o modelo.",
       "PLUGIN_ENGINE_REMOTE_USE_UNSUPPORTED": "Este motor de complemento solo puede ejecutar tareas de esta computadora. Otras computadoras todavía no pueden usarlo.",
       "REMOTE_AGENT_RESUME_REJECTED": "El ordenador que ejecuta el modelo no puede reanudar esta tarea. Crea una nueva tarea desde la lista de tareas y copia el contenido que necesites para continuar. La tarea original y los mensajes en cola se conservan.",
@@ -24462,6 +24502,7 @@
         "name": "Nombre del favorito",
         "limit": "Puedes guardar hasta 50 favoritos. Quita uno para guardar otro.",
         "invalid": "Hay ajustes que requieren atención.",
+        "conflict": "Este equipo guardado se actualizó en otro lugar.",
         "writeFailed": "No se pudieron guardar los cambios en los favoritos.",
         "fix": {
           "executionDevice": "Revisa el equipo donde se ejecuta este miembro.",
