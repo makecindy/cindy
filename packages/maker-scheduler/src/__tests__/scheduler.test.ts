@@ -11268,6 +11268,39 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.tick();
   };
 
+  const observePreDispatchAbort = (h: Harness, failedWrites: number) => {
+    const failed = vi.fn();
+    const fired = vi.fn();
+    const completed = vi.fn();
+    h.scheduler.on('failed', failed);
+    h.scheduler.on('fired', fired);
+    h.scheduler.on('completed', completed);
+    const realUpdate = h.storage.updateRun.bind(h.storage);
+    let writes = 0;
+    vi.spyOn(h.storage, 'updateRun').mockImplementation(async (id, patch) => {
+      if (patch.status === 'aborted' && ++writes <= failedWrites) throw new Error('storage unavailable');
+      return realUpdate(id, patch);
+    });
+    return (run: ScheduleRun, reason: string, sessionId?: string) => {
+      expect(writes).toBe(failedWrites === 0 ? 1 : 2);
+      if (failedWrites === 2) {
+        expect(run.status).toBe('running');
+      } else {
+        expect(run).toMatchObject({
+          status: 'aborted', errorMsg: reason, finishedAt: expect.any(Number), readAt: run.finishedAt,
+          ...(sessionId ? { sessionId } : {}),
+        });
+      }
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveBeenCalledWith({
+        type: 'failed', scheduleId: run.scheduleId, runId: run.id, error: 'aborted', silenced: true,
+        ...(sessionId ? { sessionId } : {}),
+      });
+      expect(fired).not.toHaveBeenCalled();
+      expect(completed).not.toHaveBeenCalled();
+    };
+  };
+
   it('创建持续运行自动化时立即拉起执行体；拉起失败不阻断创建', async () => {
     const clock = new FakeClock();
     let calls = 0;
@@ -12553,7 +12586,7 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
-  it('r4 守卫：claim 阶段 attempt 打标并纳入拆除等待，超时放行后迟到管线按合并守卫收尾', async () => {
+  it.each([0, 1, 2])('r4 守卫：claim 阶段拆除超时后迟到运行交付取消终态（写入失败次数=%i）', async (failedWrites) => {
     const clock = new FakeClock();
     let ensureCalls = 0;
     const h = makeHarness({
@@ -12569,6 +12602,7 @@ describe('resident lifecycle (持续运行)', () => {
     await tickOnce(h, clock);
     expect(h.fireCalls.length).toBe(1);
     ensureCalls = 0;
+    const expectAbort = observePreDispatchAbort(h, failedWrites);
     let releaseInsert!: () => void;
     const insertGate = new Promise<void>((r) => {
       releaseInsert = r;
@@ -12595,9 +12629,7 @@ describe('resident lifecycle (持续运行)', () => {
     expect(h.fireCalls.length).toBe(1);
     expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
-    expect(runs[0]).toEqual(
-      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule teardown in progress' }),
-    );
+    expectAbort(runs[0]!, 'schedule teardown in progress');
     const fences = (h.scheduler as unknown as {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;
@@ -12605,7 +12637,7 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
-  it('r4 守卫：拆除进行中（栅栏在场）手工 runNow 落 aborted run，不投递', async () => {
+  it.each([0, 1, 2])('r4 守卫：拆除进行中手工 runNow 交付取消终态，不投递（写入失败次数=%i）', async (failedWrites) => {
     const clock = new FakeClock();
     let ensureCalls = 0;
     let releasePause!: () => void;
@@ -12625,18 +12657,21 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
     ensureCalls = 0;
+    const expectAbort = observePreDispatchAbort(h, failedWrites);
     const pausing = h.scheduler.pause(s.id);
     await new Promise((r) => setTimeout(r, 0));
-    const run = await h.scheduler.runNow(s.id);
+    let run: Awaited<ReturnType<Scheduler['runNow']>>;
+    try {
+      run = await h.scheduler.runNow(s.id);
+    } finally {
+      releasePause();
+      await pausing;
+    }
     expect(run.runId).toBeTruthy();
     expect(h.fireCalls.length).toBe(0);
     expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
-    expect(runs[0]).toEqual(
-      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule torn down before dispatch' }),
-    );
-    releasePause();
-    await pausing;
+    expectAbort(runs[0]!, 'schedule torn down before dispatch');
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
     const fences = (h.scheduler as unknown as {
       residentTeardownFences: Map<string, number>;
@@ -12644,7 +12679,49 @@ describe('resident lifecycle (持续运行)', () => {
     expect(fences.size).toBe(0);
     await h.scheduler.stop();
   });
-  it('r4 守卫：栅栏在场时迟到管线以栅栏子句收尾，收尾释放拆除等待', async () => {
+
+  it.each([0, 1, 2])('已交接的 webhook 在清退时仍交付取消终态（写入失败次数=%i）', async (failedWrites) => {
+    let releasePause!: () => void;
+    let releaseEntered!: () => void;
+    const pauseGate = new Promise<void>((resolve) => { releasePause = resolve; });
+    const releasing = new Promise<void>((resolve) => { releaseEntered = resolve; });
+    const h = makeHarness({
+      ensureResidentExecutor: async () => {},
+      releaseResidentExecutor: async () => {
+        releaseEntered();
+        await pauseGate;
+      },
+    });
+    await h.scheduler.start();
+    let pausing: Promise<Schedule> | undefined;
+    try {
+      const s = await h.scheduler.create({ ...residentInput, targetSessionId: 'sess-target', webhookTrigger: {} });
+      const expectAbort = observePreDispatchAbort(h, failedWrites);
+      const onRunCreated = vi.fn(async () => {
+        expect(await h.storage.listRuns(s.id)).toEqual([expect.objectContaining({ status: 'running' })]);
+        pausing = h.scheduler.pause(s.id);
+        await releasing;
+      });
+      const result = await h.scheduler.dispatchEvent(s.id, {
+        kind: 'webhook',
+        webhook: { events: [{ deliveryId: 'accepted', event: 'issues', receivedAt: 1 }], omitted: 0 },
+        onRunCreated,
+      });
+      expect(onRunCreated).toHaveBeenCalledTimes(1);
+      expect(result.deferred).not.toBe(true);
+      const runs = await h.storage.listRuns(s.id);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]!.id).toBe(result.runId);
+      expectAbort(runs[0]!, 'schedule torn down before dispatch', 'sess-target');
+      expect(h.fireCalls).toHaveLength(0);
+    } finally {
+      releasePause();
+      await pausing;
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each([0, 1, 2])('r4 守卫：拆除栅栏在场时迟到运行交付取消终态并释放等待（写入失败次数=%i）', async (failedWrites) => {
     const clock = new FakeClock();
     let ensureCalls = 0;
     let releaseInsert!: () => void;
@@ -12662,6 +12739,7 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.start();
     const s = await h.scheduler.create(residentInput);
     ensureCalls = 0;
+    const expectAbort = observePreDispatchAbort(h, failedWrites);
     const origInsert = h.storage.insertRun.bind(h.storage);
     let insertEntered = false;
     vi.spyOn(h.storage, 'insertRun').mockImplementation(async (...args) => {
@@ -12682,9 +12760,7 @@ describe('resident lifecycle (持续运行)', () => {
     expect(h.fireCalls.length).toBe(0);
     expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
-    expect(runs[0]).toEqual(
-      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule torn down before dispatch' }),
-    );
+    expectAbort(runs[0]!, 'schedule torn down before dispatch');
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
     const fences = (h.scheduler as unknown as {
       residentTeardownFences: Map<string, number>;
@@ -12785,7 +12861,7 @@ describe('resident lifecycle (持续运行)', () => {
     await h.scheduler.stop();
   });
 
-  it('r5 守卫：lastFiredAt 落库窗口内完成暂停，迟到管线按离册复查丢弃', async () => {
+  it.each([0, 1, 2])('r5 守卫：lastFiredAt 落库期间暂停，迟到运行交付取消终态（写入失败次数=%i）', async (failedWrites) => {
     const clock = new FakeClock();
     let ensureCalls = 0;
     let runsStarted = 0;
@@ -12804,6 +12880,7 @@ describe('resident lifecycle (持续运行)', () => {
     const s = await h.scheduler.create(residentInput);
     await tickOnce(h, clock);
     ensureCalls = 0;
+    const expectAbort = observePreDispatchAbort(h, failedWrites);
     let releaseUpdate!: () => void;
     let updateEntered = false;
     const updateGate = new Promise<void>((r) => {
@@ -12822,14 +12899,12 @@ describe('resident lifecycle (持续运行)', () => {
     const pausing = h.scheduler.pause(s.id);
     await pausing;
     releaseUpdate();
-    await running;
+    const result = await running;
     expect((await h.scheduler.get(s.id))?.status).toBe('paused');
     expect(ensureCalls).toBe(0);
     const runs = await h.storage.listRuns(s.id);
     expect(runs).toHaveLength(2);
-    expect(runs[runs.length - 1]).toEqual(
-      expect.objectContaining({ status: 'aborted', errorMsg: 'schedule no longer active before dispatch' }),
-    );
+    expectAbort(runs.find((run) => run.id === result.runId)!, 'schedule no longer active before dispatch');
     const fences = (h.scheduler as unknown as {
       residentTeardownFences: Map<string, number>;
     }).residentTeardownFences;

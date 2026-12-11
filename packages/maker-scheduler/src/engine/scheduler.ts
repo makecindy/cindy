@@ -1677,16 +1677,7 @@ export class Scheduler extends EventEmitter {
       return;
     }
     if (this.residentTeardownFences.has(schedule.id)) {
-      try {
-        await this.storage.updateRun(runId, {
-          status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
-          errorMsg: 'schedule torn down before dispatch',
-        });
-      } catch (err) {
-        this.logger?.warn?.('scheduler: failed to mark pre-dispatch run aborted', {
-          runId, error: String(err),
-        });
-      }
+      await this.finishAbortedBeforeDispatch(schedule, runId, 'schedule torn down before dispatch');
       this.logger?.info?.('scheduler: due fire dropped, schedule torn down during claim->persist', {
         scheduleId: schedule.id,
         runId,
@@ -1703,12 +1694,11 @@ export class Scheduler extends EventEmitter {
     const recovery = timed ? undefined : dispatch.recovery;
     const claimTeardownAborted = timed && this.claimTeardownAbortedRunIds.delete(runId);
     if (!this.inflightAttempts.has(runId) || claimTeardownAborted) {
-      if (!this.consumeAbandonedRun(runId)) {
-        await this.storage.updateRun(runId, {
-          status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
-          errorMsg: claimTeardownAborted ? 'schedule teardown in progress' : 'scheduler stopped before dispatch',
-        });
-      }
+      await this.finishAbortedBeforeDispatch(
+        schedule, runId,
+        claimTeardownAborted ? 'schedule teardown in progress' : 'scheduler stopped before dispatch',
+        recovery?.sessionId ?? undefined,
+      );
       this.logger?.info?.(`scheduler: attempt released during pre-register await (stopped); dropping ${timed ? 'fire' : 'runNow'}`, {
         schedulerInstanceId: this.schedulerInstanceId,
         processId: this.processId,
@@ -1723,20 +1713,11 @@ export class Scheduler extends EventEmitter {
       const leftRegistry = dispatch.dispatchableAtEntry && !this.isScheduleDispatchableInMemory(schedule.id);
       const deletedMidWindow = dispatch.deletedMidWindow;
       if (fenceHeld || leftRegistry || deletedMidWindow) {
-        try {
-          await this.storage.updateRun(runId, {
-            status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
-            errorMsg: fenceHeld
-              ? 'schedule torn down before dispatch'
-              : deletedMidWindow
-                ? 'schedule deleted before dispatch'
-                : 'schedule no longer active before dispatch',
-          });
-        } catch (err) {
-          this.logger?.warn?.('scheduler: failed to mark runNow dropped after teardown window', {
-            runId, error: String(err),
-          });
-        }
+        await this.finishAbortedBeforeDispatch(
+          schedule, runId,
+          fenceHeld ? 'schedule torn down before dispatch'
+            : deletedMidWindow ? 'schedule deleted before dispatch' : 'schedule no longer active before dispatch',
+        );
         this.logger?.info?.('scheduler: manual run dropped, schedule torn down before dispatch', {
           scheduleId: schedule.id,
           runId,
@@ -2081,6 +2062,26 @@ export class Scheduler extends EventEmitter {
       this.logger?.warn?.('scheduler: retrying failed run terminal persistence', { runId, error: String(error) });
       await this.storage.updateRun(runId, patch);
     }
+  }
+
+  private async finishAbortedBeforeDispatch(
+    schedule: Schedule, runId: string, errorMsg: string, recoverySessionId?: string,
+  ): Promise<void> {
+    if (this.consumeAbandonedRun(runId)) return;
+    this.updateInflightAttempt(runId, 'finalizing');
+    const finishedAt = this.clock.now();
+    const sessionId = this.resolveTerminalSessionId(runId, recoverySessionId, schedule.targetSessionId);
+    try {
+      await this.persistFailedRun(runId, {
+        status: 'aborted', finishedAt, readAt: finishedAt, errorMsg,
+        ...(sessionId ? { sessionId } : {}),
+      });
+    } catch (err) {
+      this.logger?.error?.('scheduler: pre-dispatch abort terminal persistence failed', {
+        scheduleId: schedule.id, runId, reason: errorMsg, error: String(err),
+      });
+    }
+    this.emitFailed(schedule.id, runId, 'aborted', sessionId, true);
   }
 
   private async finishSkippedRun(
@@ -2506,16 +2507,7 @@ export class Scheduler extends EventEmitter {
       }
     }
     if (!recovery && this.residentTeardownFences.has(schedule.id)) {
-      try {
-        await this.storage.updateRun(runId, {
-          status: 'aborted', finishedAt: this.clock.now(), readAt: this.clock.now(),
-          errorMsg: 'schedule torn down before dispatch',
-        });
-      } catch (err) {
-        this.logger?.warn?.('scheduler: failed to mark pre-dispatch runNow aborted', {
-          runId, error: String(err),
-        });
-      }
+      await this.finishAbortedBeforeDispatch(schedule, runId, 'schedule torn down before dispatch');
       this.logger?.info?.('scheduler: manual run dropped, schedule teardown in progress', {
         scheduleId: schedule.id,
         runId,
