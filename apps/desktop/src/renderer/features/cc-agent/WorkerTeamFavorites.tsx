@@ -110,8 +110,11 @@ export function useWorkerTeamFavorites({
     : entries.find(({ members: saved }) => teamSignature(saved.map((item, index) => ({
       id: String(index), values: restoreWorkerTeamFavoriteMember(item),
     }))) === signature);
-  const changed = !!scope && baseline?.scope === scope && members.length > 0 && !matched && !matchesSelection
-    && (scratch?.editing === true || draftSignature(members) !== baseline.signature);
+  const changedFromTemplate = (draft: Members) => selection?.templateDraftSignature !== undefined
+    && draftSignature(draft) !== selection.templateDraftSignature;
+  const changed = !!scope && baseline?.scope === scope && members.length > 0 && !matched
+    && (matchesSelection ? changedFromTemplate(members)
+      : scratch?.editing === true || draftSignature(members) !== baseline.signature);
   const preserveRemovedFavorite = useCallback((members: Members, signature: string) => {
     if (scratch && !scratch.editing) {
       setSelection({ favoriteId: null, signature });
@@ -163,12 +166,14 @@ export function useWorkerTeamFavorites({
 
   const keepScratch = (members: Members) => {
     const validated = members.every(validateMember);
-    setScratch((previous) => previous?.editing ? { members, editing: false, validated } : previous);
+    const editedTemplate = changedFromTemplate(members);
+    setScratch((previous) => previous?.editing || (!previous && editedTemplate)
+      ? { members, editing: false, validated } : previous);
   };
 
   const markTemplate = (next: Members, settledMembers: Members) => {
     keepScratch(settledMembers);
-    setSelection({ favoriteId: null, signature: teamSignature(next) });
+    setSelection({ favoriteId: null, signature: teamSignature(next), templateDraftSignature: draftSignature(next) });
   };
 
   const getIssues = ({ values, favoriteProjectIssues }: WorkerMemberDraft, includeSaveFailures = true): FavoriteMemberField[] =>

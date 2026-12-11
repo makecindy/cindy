@@ -626,6 +626,28 @@ describe('team favorites', () => {
     expect(tasksSubmitted(submit)).toEqual([['second', 'Check the patch.']]);
   });
 
+  it.each(['template', 'favorite'])('restores task-only changes to an unsaved template after choosing a %s', async (next) => {
+    setUpFavoriteStorage();
+    await makeFavorite('Release review', undefined, { role: 'tester' });
+    const { submit } = openFavorites();
+    const nav = within(screen.getByRole('navigation'));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.developmentReview' }));
+    expect(nav.queryByRole('button', { name: 'orca.teamView.favorites.new' })).toBeNull();
+    fireEvent.click(canvas.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'orca.createWorker.initialTaskLabel' }), {
+      target: { value: 'Review the third change, too.' },
+    });
+    await act(async () => fireEvent.click(nav.getByRole('button', {
+      name: next === 'template' ? 'orca.teamView.developmentTest' : 'Release review',
+    })));
+    fireEvent.click(nav.getByRole('button', { name: 'orca.teamView.favorites.new' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.start 2' }));
+    expect(submit.mock.calls[0][0].map(({ values }) => [values.selectedRole, values.initialTask]))
+      .toEqual([['developer', ''], ['reviewer', 'Review the third change, too.']]);
+  });
+
   it('restores the parked setup and its task after editing the applied favorite', async () => {
     setUpFavoriteStorage();
     await makeFavorite('Release review');

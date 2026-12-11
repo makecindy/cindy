@@ -21,7 +21,7 @@ export interface WorkerTeamFavoriteScratch {
 interface WorkerTeamDraftMemory {
   draft?: WorkerTeamDraft;
   scratch?: WorkerTeamFavoriteScratch;
-  selection?: { favoriteId: string | null; signature: string };
+  selection?: { favoriteId: string | null; signature: string; templateDraftSignature?: string };
 }
 
 const empty: WorkerTeamDraftMemory = {};
