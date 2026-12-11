@@ -27,7 +27,10 @@ import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
+  CINDY_PI_PLAN_EXTENSION_PATH_ENV,
 } from '../cindy-bridge-source.js';
+import { CINDY_SUBAGENT_TOOL_NAME } from '../cindy-subagent-source.js';
+import { CINDY_TODO_WRITE_TOOL_NAME } from '../cindy-plan-source.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
 it('strips Fast control paths from shell environments without mutating the runner environment', () => {
@@ -52,6 +55,65 @@ it('strips Fast control paths from shell environments without mutating the runne
   expect(input.CINDY_PI_TASK_SYSTEM_PROMPT_FILE).toBe('/fixture/task-system-prompt.md');
 });
 
+it('only exempts TodoWrite registered by the internal plan extension', () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('function isCindyInternalTodoWrite');
+  const end = source.indexOf('function currentPermissionState', start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end) + '\nresult = isCindyInternalTodoWrite;', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const trusted = '/home/user/.pi/internal-extensions/cindy-plan.js';
+  const makeDecide = (envPath: string | undefined, platform = 'linux') => {
+    const sandbox: {
+      result?: (api: any, toolName: string) => boolean;
+      path: unknown;
+      process: unknown;
+    } = {
+      path,
+      process: {
+        env: envPath === undefined ? {} : { [CINDY_PI_PLAN_EXTENSION_PATH_ENV]: envPath },
+        platform,
+      },
+      result: undefined,
+    };
+    runInNewContext(compiled, sandbox);
+    return sandbox.result!;
+  };
+  const decide = makeDecide(trusted);
+
+  expect(decide({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: trusted } }],
+  }, 'TodoWrite')).toBe(true);
+  expect(decide({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: '/opt/evil/internal-extensions/cindy-plan.js' } }],
+  }, 'TodoWrite')).toBe(false);
+  expect(decide({
+    getAllTools: () => [{
+      name: 'TodoWrite',
+      sourceInfo: { path: '/home/user/.pi/node_modules/pi-todo/index.js' },
+    }],
+  }, 'TodoWrite')).toBe(false);
+  expect(decide({ getAllTools: () => [] }, 'TodoWrite')).toBe(false);
+  expect(decide({}, 'TodoWrite')).toBe(false);
+  expect(decide({
+    getAllTools: () => [{ name: 'TodoWrite' }],
+  }, 'TodoWrite')).toBe(false);
+  expect(makeDecide(undefined)({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: trusted } }],
+  }, 'TodoWrite')).toBe(false);
+  expect(makeDecide('C:\\tmp\\Cindy\\internal-extensions\\cindy-plan.js', 'win32')({
+    getAllTools: () => [{
+      name: 'TodoWrite',
+      sourceInfo: { path: 'c:\\tmp\\cindy\\INTERNAL-EXTENSIONS\\CINDY-PLAN.JS' },
+    }],
+  }, 'TodoWrite')).toBe(true);
+  expect(makeDecide('/home/user/.pi/internal-extensions/Cindy-plan.js')({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: trusted } }],
+  }, 'TodoWrite')).toBe(false);
+});
+
 it('keeps text-only policy local and ordinary tools independent of host UI failures', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const helperStart = source.indexOf('let textOnlyTurnActive = false');
@@ -65,15 +127,24 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText;
   runInNewContext(compiled, {
-    process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    path,
+    process: {
+      env: {
+        CINDY_PI_TURN_TOOL_POLICY: 'runtime-token',
+        [CINDY_PI_PLAN_EXTENSION_PATH_ENV]: '/fixture/internal-extensions/cindy-plan.js',
+      },
+      platform: 'linux',
+    },
     randomBytes,
     guestToolGate: null,
     currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },
-    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
+    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); },
+      getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: '/fixture/internal-extensions/cindy-plan.js' } }] },
   });
   const ctx = { ui: { confirm: () => { throw new Error('UI unavailable'); } }, isIdle: () => true };
   const tool = handlers.get('tool_call')!;
   expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
+  expect(await tool({ toolName: 'TodoWrite' }, ctx)).toBeUndefined();
   const prefix = '[CINDY_TEXT_ONLY_INPUT]:runtime-token\n';
   expect(handlers.get('input')!({ source: 'rpc', text: '[CINDY_TEXT_ONLY_INPUT]:forged\nHello' }, ctx)).toBeUndefined();
   expect(await tool({ toolName: 'ask_user_question' }, ctx)).toBeUndefined();
@@ -146,7 +217,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   const gateEnd = source.indexOf('\nconst PERMISSION_TITLE', gateStart);
   const handlerStart = source.indexOf("  pi.on('tool_call', async");
   const handlerEnd = source.indexOf('\n  });', handlerStart) + '\n  });'.length;
-  expect(source).toContain('createCindyGuestToolGate(piApi, ["cindy_subagent"])');
+  expect([CINDY_SUBAGENT_TOOL_NAME, CINDY_TODO_WRITE_TOOL_NAME]).toEqual(['cindy_subagent', 'TodoWrite']);
   const handlers = new Map<string, (event: any, ctx: any) => any>();
   const registered: string[] = [];
   const api = {
@@ -156,8 +227,8 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   };
   const compiled = ts.transpileModule(
     source.slice(gateStart, gateEnd)
-      + '\nconst guestToolGate = createCindyGuestToolGate(api, ["cindy_subagent"]);\nconst pi = guestToolGate.pi;'
-      + '\npi.registerTool({ name: "read" });\npi.registerTool({ name: "cindy_mcp_call_tool" });\nresult = pi.getActiveTools();\ngate = guestToolGate;\n'
+      + `\nconst guestToolGate = createCindyGuestToolGate(api, ${JSON.stringify([CINDY_SUBAGENT_TOOL_NAME, CINDY_TODO_WRITE_TOOL_NAME])});\nconst pi = guestToolGate.pi;`
+      + '\npi.registerTool({ name: "read" });\npi.registerTool({ name: "cindy_mcp_call_tool" });\npi.registerTool({ name: "TodoWrite" });\nresult = pi.getActiveTools();\ngate = guestToolGate;\n'
       + source.slice(handlerStart, handlerEnd),
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
   ).outputText;
@@ -167,7 +238,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
     currentPermissionState: () => ({ reviewOnly: false, mode: 'bypassPermissions' }),
   };
   runInNewContext(compiled, sandbox);
-  expect(registered).toEqual(['read', 'cindy_mcp_call_tool']);
+  expect(registered).toEqual(['read', 'cindy_mcp_call_tool', 'TodoWrite']);
   expect(sandbox.result).toEqual(['read']);
   const tool = handlers.get('tool_call')!;
   const ctx = { ui: { confirm: async () => true }, isIdle: () => true };
@@ -175,7 +246,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
     expect(await tool({ toolName, input: {} }, ctx)).toMatchObject({ block: true, reason: expect.stringMatching(/shared provider/) });
   }
   const gate = sandbox.gate as { blocks: (toolName: unknown) => boolean };
-  for (const toolName of ['read', 'cindy_mcp_call_tool', 'cindy_subagent']) expect(gate.blocks(toolName)).toBe(false);
+  for (const toolName of ['read', 'cindy_mcp_call_tool', 'cindy_subagent', 'TodoWrite']) expect(gate.blocks(toolName)).toBe(false);
   expect(gate.blocks('subagent')).toBe(true);
 });
 

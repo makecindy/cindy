@@ -24,6 +24,7 @@ import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } fro
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
+import { CINDY_TODO_WRITE_TOOL_NAME } from "./cindy-plan-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
@@ -49,6 +50,7 @@ export const CINDY_PI_TEXT_ONLY_READY_PREFIX = 'cindy:text-only-ready:';
 export const CINDY_PI_TEXT_ONLY_CLOSED_PREFIX = 'cindy:text-only-unavailable:';
 export const CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX = 'cindy:provider-request:';
 export const CINDY_PI_RESPONSES_COMPLETION_PREFIX = 'cindy:responses-completed:';
+export const CINDY_PI_PLAN_EXTENSION_PATH_ENV = 'CINDY_PI_PLAN_EXTENSION_PATH';
 
 export function projectPiRequestDiagnostics(value: unknown): Record<string, number | string | null> {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -2096,6 +2098,27 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
     return { ...result, request: rehydrateModelRequest(result.request, (token: string) => keptTexts!.get(token)) };
   }
   return result;
+}
+
+function isCindyInternalTodoWrite(piApi: any, toolName: string): boolean {
+  if (toolName !== ${JSON.stringify(CINDY_TODO_WRITE_TOOL_NAME)}) return false;
+  try {
+    // 可信锚点在宿主:startSession 把本会话 configHome 下实际写入的 cindy-plan.js
+    // 确切路径放进 spawn env。比对 sourceInfo.path 必须与它逐字符一致(Windows 上
+    // 仅大小写漂移放宽),任何「同目录同名/同后缀」的第三方扩展文件都过不了;
+    // env 缺失(plan 扩展未挂载/老宿主)时整体不豁免,fail-closed。
+    const trustedPath = process.env[${JSON.stringify(CINDY_PI_PLAN_EXTENSION_PATH_ENV)}] || '';
+    if (!trustedPath) return false;
+    const tool = piApi.getAllTools?.().find((entry: any) => entry?.name === toolName);
+    const sourcePath = tool?.sourceInfo?.path;
+    if (typeof sourcePath !== 'string' || sourcePath.length === 0) return false;
+    const trusted = path.resolve(trustedPath);
+    const loaded = path.resolve(sourcePath);
+    const fold = process.platform === 'win32';
+    return (fold ? trusted.toLowerCase() : trusted) === (fold ? loaded.toLowerCase() : loaded);
+  } catch {
+    return false;
+  }
 }
 
 function currentPermissionState(): {
@@ -5075,7 +5098,7 @@ export default async function cindyBridge(piApi: any) {
   const localHostToolsOnly = process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1';
   // 受邀者：只放行 Cindy 扩展注册的工具(本扩展经下面的 pi 注册的，加上子代理扩展的工具)。
   const guestToolGate = (CINDY_HOSTED && CINDY_HOSTED.guest) || process.env.CINDY_LOCAL_HOST_TOOLS_ONLY === '1'
-    ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
+    ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}, ${JSON.stringify(CINDY_TODO_WRITE_TOOL_NAME)}])
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
@@ -5629,6 +5652,9 @@ export default async function cindyBridge(piApi: any) {
       };
     }
     if (event.toolName === 'ask_user_question') return;
+    // 计划清单只写会话内状态，不碰文件/命令/网络；Ask/Auto/Full access 均不弹框。
+    // 仅放行本扩展注册的实例，避免同名原生/第三方工具借用这项豁免。
+    if (isCindyInternalTodoWrite(pi, event.toolName)) return;
     if (FILE_WRITE_BUILTINS.has(event.toolName)) {
       try {
         // Internal synchronization point: the host snapshots only the target file for

@@ -27,6 +27,7 @@ export {
   type ClaudeToolResultPathMatch,
 } from './agents/claude-code/claude-projects-fs.js';
 export * from './agents/pi/managed-command.js';
+export { isCindyTodoWriteEnabled } from './agents/pi/cindy-plan-source.js';
 export { verifyPiResponsesCompletion } from './agents/pi/responses-completion.js';
 export { evaluatePiProjectTrust, piProjectKey } from './agents/pi/project-trust.js';
 export {

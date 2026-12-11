@@ -2884,6 +2884,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(args).not.toContain('--skill');
     expect(repeatedArgValues(args, '--extension')).toEqual([
       path.posix.join(configHome, 'internal-extensions', 'cindy-bridge.ts'),
+      path.posix.join(configHome, 'internal-extensions', 'cindy-plan.js'),
       path.posix.join(configHome, 'internal-extensions', 'cindy-subagent.ts'),
     ]);
     await vi.waitFor(() => {
@@ -2917,6 +2918,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     ]);
     expect(repeatedArgValues(args, '--extension')).toEqual([
       path.posix.join(configHome, 'internal-extensions', 'cindy-bridge.ts'),
+      path.posix.join(configHome, 'internal-extensions', 'cindy-plan.js'),
       path.posix.join(configHome, 'internal-extensions', 'cindy-subagent.ts'),
       realpathSync(path.join(cwd, '.pi', 'extensions', 'hook.ts')),
     ]);
@@ -3469,6 +3471,7 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(repeatedArgValues(knobs.spawnedArgs[reviewIndex]!, '--skill')).toEqual([]);
     expect(repeatedArgValues(knobs.spawnedArgs[approvedIndex]!, '--extension')).toEqual([
       path.posix.join(approvedHome, 'internal-extensions', 'cindy-bridge.ts'),
+      path.posix.join(approvedHome, 'internal-extensions', 'cindy-plan.js'),
       path.posix.join(approvedHome, 'internal-extensions', 'cindy-subagent.ts'),
     ]);
     expect(repeatedArgValues(knobs.spawnedArgs[reviewIndex]!, '--extension')).toEqual([
