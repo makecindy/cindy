@@ -517,7 +517,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [visit, restoringLocalRead, user?.id, deviceId, groupId]);
   const waitingForRead = mainGroupTimeline && (serverGroup && chat.online && chat.verified === false
     || restoringLocalRead);
-  if (mainGroupTimeline && group && visit.boundary === undefined) {
+  if (mainGroupTimeline && group && (visit.boundary === undefined
+    || serverGroup && visit.throughSequence === undefined && chat.verified !== false)) {
     if (chat.verified !== false) visit.throughSequence ??= BigInt(latestSequence);
     if (!waitingForRead) {
       const throughSequence = visit.throughSequence ?? BigInt(latestSequence);

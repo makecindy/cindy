@@ -17,6 +17,7 @@ import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSessionRouteLock, withSessionRouteLocks } from './sessionRouteLock.js';
 import { cleanupSessionRuntimeForTerminalStatus } from './sessionRuntimeCleanup.js';
+import { noteSessionHidden } from './sessionFlagRegistry.js';
 
 const log = createLogger('orca-team-store');
 
@@ -953,12 +954,14 @@ export async function addRemoteWorker(input: {
   deviceId: string; remoteSessionId: string; label: string; role: string;
   proxySession?: OrcaRemoteWorkerProxySessionSeed;
 }): Promise<void> {
-  await getDbClient().tx('orca.upsertWorker', {
+  const client = getDbClient();
+  await client.tx('orca.upsertWorker', {
     id: input.workerId, teamId: input.teamId, sessionId: input.proxySessionId,
     label: input.label, role: input.role, status: 'idle', focused: false,
     remoteExecution: { deviceId: input.deviceId, remoteSessionId: input.remoteSessionId, proxySession: input.proxySession },
     now: Date.now(),
   });
+  if (input.proxySession?.hiddenAt != null) noteSessionHidden(input.proxySessionId, true, client);
 }
 
 export async function setWorkerRemoteExecution(

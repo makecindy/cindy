@@ -132,7 +132,12 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
       };
       await migrateHostBotSkillHomeExclusively({
         ownerRoot: scope.root, profileRoot: ports.profileDir, ownerId: scope.database.userId, botId: bot.botId,
-        projectMode: bot.projectMode, workspace: bot.workspace, assertWritable: check,
+        async readProjectMode() {
+          const mode = await readTeammateProjectMode(bot.botId, scope.database.client);
+          if (mode !== bot.projectMode) throwIpcError('PRECONDITION_FAILED', 'Buddy project mode changed; retry');
+          return mode;
+        },
+        assertWritable: check,
         async verifyBot() {
           const [row] = await scope.database.client.drizzle.select({ status: botProfiles.status })
             .from(botProfiles).where(eq(botProfiles.id, bot.botId)).limit(1);
