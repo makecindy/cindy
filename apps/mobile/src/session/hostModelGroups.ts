@@ -25,6 +25,7 @@ interface CacheEntry {
   unsupported: boolean;
   readAt: number | null;
   generation: number;
+  lastReconnectEpoch?: number;
   pending?: { generation: number; promise: Promise<boolean> };
   readers: Map<() => void, ModelGroupsTransport>;
 }
@@ -187,7 +188,10 @@ export function useHostModelGroupsState(
       && connectionEpoch !== undefined
       && prev.epoch !== connectionEpoch;
     lastFetchedConnectionRef.current = { deviceId, epoch: connectionEpoch };
-    if (reconnected) markStale(entry);
+    if (reconnected && entry.lastReconnectEpoch !== connectionEpoch) {
+      entry.lastReconnectEpoch = connectionEpoch;
+      markStale(entry);
+    }
     const notify = () => setVersion((value) => value + 1);
     entry.readers.set(notify, maker);
     void readHostModelGroups(deviceId, maker, () => entry.readers.has(notify));

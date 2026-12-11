@@ -19,6 +19,7 @@ import {
   normalizePluginEngines,
   setMobileAppForegroundForPluginEngines,
   usePluginEngines,
+  type MobilePluginEngine,
   type PluginEngineReader,
 } from '@/session/pluginEngines';
 import {
@@ -253,6 +254,53 @@ describe('catalog hooks reconnect recovery', () => {
       root!.render(createElement(Probe, { epoch: 3, visible: true }));
     });
     expect(listPluginEngines).toHaveBeenCalledTimes(3);
+  });
+
+  it('schedules a trailing plugin engine reload when reconnect happens while an old request is still in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectFirst!: (reason?: unknown) => void;
+      const firstRequest = new Promise<MobilePluginEngine[]>((_resolve, reject) => {
+        rejectFirst = reject;
+      });
+      const firstReader: PluginEngineReader = {
+        listPluginEngines: vi.fn(() => firstRequest),
+        refreshPluginEngines: vi.fn(async () => undefined),
+      };
+      const secondReader: PluginEngineReader = {
+        listPluginEngines: vi.fn(async () => samplePluginEngines),
+        refreshPluginEngines: vi.fn(async () => undefined),
+      };
+      let latestEngines: readonly unknown[] = [];
+      function Probe({ epoch, reader }: { epoch: number; reader: PluginEngineReader }) {
+        const result = usePluginEngines(reader, 'dev-host', true, true, epoch);
+        latestEngines = result.engines;
+        return null;
+      }
+
+      await act(async () => {
+        root!.render(createElement(Probe, { epoch: 1, reader: firstReader }));
+      });
+      expect(firstReader.listPluginEngines).toHaveBeenCalledTimes(1);
+      expect(latestEngines).toEqual([]);
+
+      await act(async () => {
+        root!.render(createElement(Probe, { epoch: 2, reader: secondReader }));
+      });
+      expect(secondReader.listPluginEngines).toHaveBeenCalledTimes(0);
+
+      await act(async () => {
+        rejectFirst(new Error('LINK_TIMEOUT'));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(secondReader.listPluginEngines).toHaveBeenCalledTimes(1);
+      expect(latestEngines).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reloads host model groups when connectionEpoch changes after an initial failure or reconnect', async () => {

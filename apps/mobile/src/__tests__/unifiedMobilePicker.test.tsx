@@ -2686,3 +2686,31 @@ it('enables model rows and retries failed agent capabilities when capabilities a
   await act(async () => test.view.onSelect(test.view.groups[0].rows[0]));
   expect(onSelect).toHaveBeenCalledTimes(1);
 });
+
+it('updates already-cached primary capabilities when refreshed capabilities arrive while open', async () => {
+  const onSelect = vi.fn(async () => true);
+  const loadCapabilities = vi.fn(async () => ({ hasFastMode: false }));
+  const renderSheet = async (capabilities: { hasFastMode: boolean }) => {
+    await act(async () => root.render(createElement(UnifiedModelPickerSheet, {
+      visible: true,
+      onClose: vi.fn(),
+      providers: [{ id: 'account', name: 'Provider', models: {}, connected: true }],
+      agentKind: 'codex',
+      capabilities,
+      activeModelId: 'codex/model',
+      selectedProviderId: 'account',
+      selectedEffort: 'medium',
+      selectedFastMode: false,
+      modelMemory: { getEffort: () => undefined, getFast: () => undefined, setEffort: vi.fn(), setFast: vi.fn() },
+      unified: { scope: 'user-device', agents: ['codex'], loadCapabilities, onSelect },
+    } as any)));
+  };
+
+  await renderSheet({ hasFastMode: false });
+  const row = test.view.groups[0].rows[0];
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.fastCapable).toBe(false);
+
+  await renderSheet({ hasFastMode: true });
+  expect(test.view.options.fastCapable).toBe(true);
+});
