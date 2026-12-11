@@ -84,6 +84,37 @@ const PLUGIN_UPDATE: HostIpcSchema = {
   },
 };
 
+const transferRead = { nativeOnly: true, contractVersion: 1, sender: 'trusted-app-renderer', access: 'read',
+  audience: ['local'], params: [RESOURCE_ID] } as const;
+const subject = object({ authority: text, membershipId: text });
+const revision = object({ releaseId: text, sha256: text, displayUpdatedAt: text });
+const draftTarget = object({ pluginId: nullable(text), ghostId: text, version: text, expectedRelease: nullable(revision) });
+const submission = object({ submissionId: nullable(text), releaseId: text, version: text, submittedAt: nullable(text),
+  approvedAt: optional(nullable(text)), cancelledAt: optional(nullable(text)), actions: optional(object({ canCancelReview: boolean })),
+  publishSource: text, source: nullable(text), revision, revisionState: text, reviewStatus: nullable(reviewStatus),
+  decidedAt: nullable(text), reason: nullable(text) });
+const contribution = object({
+  localId: text, stage: enumText('prepared', 'uploading', 'processing', 'complete'), errorCode: nullable(text),
+  prepared: object({ preparedId: text, instanceId: text, pluginId: nullable(text), ghostId: text, name: text, description: text,
+    version: text, sha256: text, sizeBytes: number, releaseNotes: optional(text), permissionLabels: optional(array(text)),
+    preflight: optional(object({ subject, queriedAt: text, policyVersion: number, target: draftTarget,
+      pendingRelease: nullable(object({ releaseId: text, version: text })), blockers: array(object({ code: text, message: text })),
+      actions: object({ canSubmit: boolean }) })), expiresAt: text }),
+  operation: nullable(object({ subject, operationId: text, status: text, createdAt: text, updatedAt: text, expiresAt: text,
+    receipt: nullable(object({ submissionId: text, operationId: text, pluginId: text, releaseId: text, ghostId: text,
+      version: text, source: text, submittedAt: text, uploadedPackage: object({ sha256: text, sizeBytes: number }),
+      releaseRevision: revision, outcome: text })), submission: nullable(submission),
+    failure: nullable(object({ code: text, message: text })) })),
+});
+const publishing = object({ progress: nullable(object({ transferId: text, uploadId: nullable(text),
+  stage: enumText('confirming', 'hashing', 'preparing', 'uploading', 'committing', 'processing', 'succeeded', 'failed', 'expired', 'cancelled'),
+  bytesHashed: optional(number), bytesSent: optional(number), totalBytes: optional(number), status: optional(text),
+  reviewStatus: optional(nullable(text)), ghostId: optional(nullable(text)), version: optional(nullable(text)),
+  pluginName: optional(nullable(text)), orgSlug: optional(nullable(text)),
+  failure: optional(nullable(object({ code: text, knownCode: nullable(text), message: text }))),
+  errorCode: optional(nullable(text)), message: optional(nullable(text)),
+})) });
+
 export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'plugin-author:add-maintainer',
@@ -234,4 +265,6 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     ],
     result: pluginDetail,
   },
+  { ...transferRead, channel: 'plugin-contributions:status', result: contribution },
+  { ...transferRead, channel: 'plugin-publisher:status', result: publishing },
 ];

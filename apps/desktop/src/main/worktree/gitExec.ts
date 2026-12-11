@@ -74,6 +74,7 @@ export class GitExecError extends Error {
 export interface GitExecOpts {
   disableAutoMaintenance?: boolean;
   disableFsMonitor?: boolean;
+  reuseBuiltinFsMonitor?: boolean;
   repairSafeDirectory?: boolean;
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
@@ -692,6 +693,8 @@ export async function gitExec(
   }
   if (opts?.disableFsMonitor) {
     prefixArgs.push('-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false');
+  } else if (opts?.reuseBuiltinFsMonitor) {
+    prefixArgs.push('-c', 'core.fsmonitor=true');
   }
   const command = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
   const execute = () => execFileOnce(command, cwd, opts);

@@ -93,7 +93,7 @@ import { registerBackgroundCacheFlusher } from '@/session/backgroundCacheFlushRe
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
-import type { InputProjection, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
+import type { InputProjection, QueueProjectionSource, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
@@ -1913,7 +1913,13 @@ function settleInputProjectionClientIds(
   );
   const projectionChanged = Boolean(current && pendingQueue?.length !== current.pendingQueue.length);
   if (!projectionChanged || !current || !pendingQueue) return false;
-  inputProjections.set(sessionId, { ...current, pendingQueue });
+  const { queueReceipt, ...rest } = current;
+  const next: InputProjection = { ...rest, pendingQueue };
+  if (queueReceipt) {
+    const clientIds = queueReceipt.clientIds.filter(id => !settledClientIds.has(id));
+    if (clientIds.length) next.queueReceipt = { ...queueReceipt, clientIds };
+  }
+  inputProjections.set(sessionId, next);
   bumpInputProjectionAuthorityEpoch(sessionId);
   return true;
 }
@@ -1935,7 +1941,18 @@ function invalidateInputProjectionForOffline(sessionId: string): boolean {
   return inputProjections.delete(sessionId);
 }
 
-function commitInputProjection(sessionId: string, next: InputProjection): boolean {
+function commitInputProjection(sessionId: string, next: InputProjection, source?: QueueProjectionSource): boolean {
+  const previous = inputProjections.get(sessionId);
+  if (next.sessionId === sessionId && next.pendingQueue.length) {
+    const ids = next.pendingQueue.map(item => item.clientId);
+    if (source) {
+      next.queueReceipt = { ...source, clientIds: ids };
+    } else if (previous?.queueReceipt) {
+      const retained = new Set(previous.queueReceipt.clientIds);
+      const clientIds = ids.filter(id => retained.has(id));
+      if (clientIds.length) next.queueReceipt = { ...previous.queueReceipt, clientIds };
+    }
+  }
   if (deepValueEqual(inputProjections.get(sessionId) ?? EMPTY_INPUT_PROJECTION, next)) {
     if (next.pendingQueue.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     return false;
@@ -4706,11 +4723,11 @@ export const remoteSessionStore = {
     emit();
   },
 
-  setInputProjection(sessionId: string, projection: unknown): void {
+  setInputProjection(sessionId: string, projection: unknown, source?: QueueProjectionSource): void {
     const next = normalizeInputProjection(projection, sessionId);
     bumpInputProjectionAuthorityEpoch(sessionId);
     recordInputProjectionRemoteEvidence(sessionId, next.pendingQueue.map((item) => item.clientId));
-    commitInputProjection(sessionId, next);
+    commitInputProjection(sessionId, next, source);
   },
 
   setInputProjectionOptimistically(sessionId: string, projection: unknown): void {
@@ -4736,9 +4753,9 @@ export const remoteSessionStore = {
     sessionId: string,
     projection: unknown,
     expectedEpoch: number,
-    expectedRemoteEpoch?: number,
-    acceptedClientId?: string,
+    options: { expectedRemoteEpoch?: number; acceptedClientId?: string; source?: QueueProjectionSource } = {},
   ): boolean {
+    const { expectedRemoteEpoch, acceptedClientId, source } = options;
     const remoteEpoch = inputProjectionRemoteEpochs.get(sessionId) ?? inputProjectionRemoteEpochFloor;
     const currentEpoch = inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
     const authorityStale = currentEpoch !== expectedEpoch;
@@ -4754,7 +4771,7 @@ export const remoteSessionStore = {
     if (acceptedClientId) queuedClientIds.add(acceptedClientId);
     recordInputProjectionRemoteEvidence(sessionId, queuedClientIds);
     bumpInputProjectionAuthorityEpoch(sessionId);
-    commitInputProjection(sessionId, next);
+    commitInputProjection(sessionId, next, source);
     return true;
   },
 
@@ -5060,7 +5077,7 @@ export const remoteSessionStore = {
     if (sessionId && event) this.applyMakerEvent(sessionId, event, persistId, deviceId, fromList);
   },
 
-  applyRemotePush(deviceId: string, channel: string, payload: unknown): void {
+  applyRemotePush(deviceId: string, channel: string, payload: unknown, connectionEpoch?: number): void {
     if (channel === SESSION_SYNC_CHANNEL) {
       consumeRemoteSessionSync(payload, {
         applyEvent: (event) => this.applyRemotePush(deviceId, 'maker:event', {
@@ -5343,7 +5360,8 @@ export const remoteSessionStore = {
     }
     if (channel === 'maker:input:projection' && isRecord(payload)) {
       const sessionId = readString(payload, 'sessionId');
-      if (sessionId) this.setInputProjection(sessionId, payload);
+      if (sessionId) this.setInputProjection(sessionId, payload,
+        connectionEpoch === undefined ? undefined : { deviceId, connectionEpoch });
       return;
     }
     if (channel === 'maker:goal:status-changed' && isRecord(payload)) {

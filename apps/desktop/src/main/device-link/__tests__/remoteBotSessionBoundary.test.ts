@@ -315,3 +315,27 @@ it('keeps the highest ranked task PR references within the remote reply budget',
   expect(result).toEqual(refs.slice(0, result.length));
   expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(1024 * 1024);
 });
+
+it('rejects list_tasks history results when any task or recentInView item becomes hidden', async () => {
+  let hiddenId: string | null = null;
+  setRemoteBotSessionLookup(async (id) => (id === hiddenId ? 'hidden' : 'ordinary'));
+  const payload = {
+    ok: true,
+    view: 'inbox',
+    totalMatching: 1,
+    counts: { inbox: 1, working: 0, needsAttention: 0, snoozed: 0 },
+    tasks: [{ id: 'visible-task', title: 'Visible' }],
+    recentInView: [{ id: 'fallback-task', title: 'Fallback' }],
+  };
+  expect(await projectRemoteSessionResult('local-db:history:query', payload)).toEqual(payload);
+
+  hiddenId = 'visible-task';
+  await expect(projectRemoteSessionResult('local-db:history:query', payload)).rejects.toThrow(
+    '[NOT_FOUND] History page is no longer available',
+  );
+
+  hiddenId = 'fallback-task';
+  await expect(projectRemoteSessionResult('local-db:history:query', payload)).rejects.toThrow(
+    '[NOT_FOUND] History page is no longer available',
+  );
+});

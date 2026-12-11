@@ -81,7 +81,7 @@
       "connect": "Bailian verbinden",
       "disconnect": "Bailian trennen",
       "cliMissing": "Installiere zum Verbinden die offizielle Bailian-CLI (bl).",
-      "note": "Zeigt das Kontingent des angemeldeten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Die Autorisierung gilt nur für diese App-Sitzung.",
+      "note": "Zeigt das Kontingent des für diese Verbindung autorisierten Bailian-Kontos. Die Zuordnung zum Modellschlüssel wird nicht geprüft. Nach dem Beenden der App ist eine erneute Autorisierung nötig.",
       "error": {
         "no-credentials": "Verbinde ein Bailian-Konto, um sein Kontingent anzuzeigen.",
         "auth": "Bailian konnte die offizielle CLI-Sitzung nicht autorisieren. Verbinde das Konto erneut.",
@@ -1545,6 +1545,7 @@
     "MODEL_WINDOW_PREPARATION_IN_PROGRESS": "Modell nicht gewechselt: Cindy bereitet den Kontext dieser Aufgabe bereits vor. Warte, bis dies abgeschlossen ist, und versuch es dann erneut.",
     "SESSION_RUNNING": "Diese Aufgabe läuft noch. Versuch es in Kürze erneut.",
     "PI_IMAGE_INPUT_UNSUPPORTED": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
+    "MODEL_IMAGE_INPUT_UNSUPPORTED": "Bildeingaben sind für das aktuelle Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt, oder aktiviere „Unterstützt Bildeingaben“ in den Modelleinstellungen und versuche es erneut.",
     "CREDENTIAL_SWITCH_BUSY": "Eine andere Codex-Aufgabe läuft noch, daher wurde dieser Anbieterwechsel nicht angewendet (die Aufgabe behält ihren bisherigen Anbieter). Versuch es erneut, sobald diese Aufgaben abgeschlossen sind.",
     "PI_CATALOG_RELOAD_UNCONFIRMED": "Das Neuladen des Modellkatalogs wurde nicht bestätigt, daher wurde diese Aufgabe gestoppt. Öffne die Aufgabe erneut und wechsle das Modell noch einmal.",
     "REMOTE_WORKDIR_INVALID": "Der entfernte Projektpfad ist ungültig. Wähle das Projektverzeichnis erneut aus.",
@@ -2871,9 +2872,9 @@
           "hint": "Die Touch ID-Taste und ⌃⌘Q öffnen ebenfalls zuerst den Sichtschutz. Drücke erneut, um zu sperren.",
           "change": "Ändern",
           "set": "Tastenkürzel festlegen",
-          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen.",
+          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen",
           "grant": "Zugriff erlauben",
-          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist."
+          "inactive": "Aktiv, solange „Sichtschutz statt Sperren verwenden“ eingeschaltet ist"
         }
       }
     },
@@ -4216,6 +4217,7 @@
     "providers": {
       "imagesOnly": "Nur Bilder",
       "tasksInUse": {
+        "nextTurnTarget": "Nächster Zug → {{target}}",
         "count": {
           "running_one": "{{count}} aktiv",
           "running_other": "{{count}} aktiv",
@@ -9207,7 +9209,7 @@
       "items": {
         "away-guard": {
           "label": "Sichtschutz öffnen",
-          "description": "Verdeckt sofort alle Bildschirme. Die KI arbeitet weiter; ein Tastendruck oder Klick sperrt den Mac."
+          "description": "Verdeckt sofort alle Bildschirme, während die KI weiterarbeitet; ein Tastendruck oder Klick sperrt den Mac"
         },
         "region-screenshot": {
           "label": "Screenshot",
@@ -9742,7 +9744,7 @@
       },
       "openCompanion": {
         "label": "Chat mit dem Freund öffnen",
-        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld."
+        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld"
       },
       "quickSwitchRange": {
         "label": "Schnellwechsel zu sichtbaren Aufgaben 1–9",
@@ -16359,6 +16361,7 @@
           "awaitingPlan": "Wartet auf Prüfung · du musst den Plan bestätigen",
           "awaitingFallback": "Wartet auf deine Bestätigung",
           "cancelledBeforeRun": "Die Aufgabe wurde vom Benutzer gestoppt, daher wurde diese Nachricht nicht ausgeführt.",
+          "sessionBusyUndelivered": "Die Aufgabe war weiterhin mit anderer Arbeit beschäftigt, daher wurde diese Nachricht nicht gesendet. Bitte sende sie gleich noch einmal.",
           "liveSessionDirUnmapped": "Diese Aufgabe läuft in einem Verzeichnis, das zu keinem Projekt mehr gehört, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu oder schließe diese Aufgabe in der Desktop-App und sende die Nachricht erneut.",
           "interactionExpired": "Die Aufgabe ist beendet, diese Interaktion ist nicht mehr gültig.",
           "telegramOfficialBot": "offizieller Telegram-Bot"
@@ -19225,6 +19228,10 @@
         "labelNeutral": "Erneut verbinden",
         "labelUsageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
         "labelNetworkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
+        "labelStreamInterrupted": "Antwort mittendrin abgebrochen — automatisch fortgesetzt",
+        "labelNoResponse": "Längere Zeit keine Antwort — automatisch fortgesetzt",
+        "labelServerError": "Vorübergehender Dienstfehler — automatisch fortgesetzt",
+        "labelWithAttempt": "{{label}} ({{attempt}}/{{total}})",
         "detail": {
           "reason": "Unterbrechungsgrund",
           "attempt": "Versuch {{attempt}}/{{total}}",
@@ -20561,7 +20568,6 @@
         "dirtyWorktreeWarning": "Diese Aufgabe enthält noch nicht committete Dateiänderungen. Beim Archivieren werden sie standardmäßig gespeichert. Du kannst sie später in der Aufgabe wiederherstellen.",
         "unmergedWorktreeWarning": "Diese Aufgabe enthält ungelöste Git-Merge-Konflikte. Beim Archivieren wird das Worktree-Verzeichnis beibehalten, damit du sie später lösen kannst, oder wähle unten aus, nicht committete Änderungen zu verwerfen.",
         "gitOperationWorktreeWarning": "Diese Aufgabe enthält eine laufende Git-Operation oder ungelöste Konflikte. Beim Archivieren wird dieser Zustand standardmäßig gespeichert, damit du ihn später in der Aufgabe wiederherstellen kannst.",
-        "timedOutWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht rechtzeitig geprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
         "unknownWorktreeWarning": "Der Worktree-Status dieser Aufgabe konnte nicht überprüft werden. Beim Archivieren bleibt das Worktree standardmäßig geschützt und kann später wiederhergestellt werden.",
         "discardChanges": "Nicht committete Änderungen verwerfen",
         "discardWarning": "Nicht committete Änderungen und neue Dateien gehen verloren.",
@@ -21560,6 +21566,8 @@
       "tipProjectTotal": "In Verwendung: {{size}} ({{count}})",
       "tipReclaimable": "Bereinigbar: {{size}} ({{count}})",
       "tipDiskLow": "Freier Speicher: {{free}} ({{percent}} %)",
+      "footerReclaimable": "Bereinigbar: {{size}}",
+      "footerDiskLow": "Freier Speicher: {{free}}",
       "riskLinkedTask": "Mit Aufgabe {{title}} verknüpft",
       "lockClickForceHint": "Zum erzwungenen Löschen klicken",
       "forceConfirmTitle": "Zwangsweise löschen · {{name}}",
@@ -24160,6 +24168,38 @@
       "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
     },
     "teamView": {
+      "favorites": {
+        "title": "Favoriten",
+        "navigation": "Favoriten und Vorlagen",
+        "new": "Neuer Favorit",
+        "empty": "Noch keine Favoriten.",
+        "unavailable": "Auf diesem Computer lassen sich keine Teamfavoriten speichern.",
+        "customized": "Angepasst",
+        "save": "Team als Favorit speichern",
+        "saved": "Als Favorit gespeichert",
+        "remove": "Team aus den Favoriten entfernen",
+        "removeNamed": "{{name}} aus den Favoriten entfernen",
+        "rename": "Umbenennen",
+        "renameNamed": "{{name}} umbenennen",
+        "name": "Name des Favoriten",
+        "limit": "Bis zu 50 Favoriten sind möglich. Entferne einen, um einen neuen zu speichern.",
+        "invalid": "Einige Einstellungen müssen geprüft werden.",
+        "writeFailed": "Änderungen an den Favoriten konnten nicht gespeichert werden.",
+        "fix": {
+          "executionDevice": "Prüfe den Computer für dieses Mitglied.",
+          "companion": "Prüfe den gewählten Freund.",
+          "model": "Prüfe Modell und Berechtigungen.",
+          "project": "Wähle einen verfügbaren Projektordner.",
+          "directoryUnchecked": "Der Ordner wurde noch nicht geprüft. Wende den Favoriten erneut an, sobald der Computer online ist.",
+          "worktree": "Wähle einen verfügbaren Worktree-Branch."
+        },
+        "blank": "Leere Zusammenstellung",
+        "modified": "Geändert",
+        "saveChanges": "Änderungen speichern",
+        "restore": "Gespeicherte Version wiederherstellen",
+        "removeModifiedWarning": "Dieser Favorit enthält ungespeicherte Änderungen. Beim Entfernen gehen die Änderungen verloren.",
+        "keepFavorite": "Behalten"
+      },
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
       "developmentTest": "Entwicklung + Tests",
@@ -27431,6 +27471,8 @@
       "coveredByMerged": "Bereits Teil des smarten Anbieters {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
+      "allowCredits": "Nach Verbrauch des Kontingents mit Credits fortfahren",
+      "poolCreditsNote": "Kontogruppen nutzen credits nach ihren eigenen Regeln. Das lässt sich hier nicht separat einstellen.",
       "useSource": "Diese Route {{name}} verwenden lassen",
       "sourceOffHint": "Wenn ausgeschaltet, nutzen neue Aufgaben sie nicht mehr. Aufgaben, die sie gerade nutzen, werden nicht unterbrochen und wechseln ab ihrer nächsten Nachricht automatisch zu einer anderen Quelle.",
       "sourceOffHintNoAlternative": "Gerade kann keine andere Quelle übernehmen. Wenn ausgeschaltet, nutzen Aufgaben, die sie verwenden, sie vorerst weiter und wechseln automatisch, sobald eine andere Quelle verfügbar ist; neue Aufgaben nutzen das Modell, das du ursprünglich gewählt hast.",
@@ -27509,6 +27551,8 @@
         "off": "Nicht in Verwendung",
         "memberNote": "{{name}}: {{note}}",
         "creditsLeft": "{{left}}% · {{credits}} Credits",
+        "creditsDisabled": "{{left}} % · {{credits}} credits nicht aktiviert",
+        "creditsDisabledHint": "Das intelligente Routing nutzt diese credits nicht. Du kannst sie in der Route aktivieren.",
         "creditsUnlimited": "{{left}}% · Credits unbegrenzt"
       },
       "recentTitle": "Letzte Auswahl",

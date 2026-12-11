@@ -21,6 +21,7 @@ import {
   selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
   type CodexCapacitySource,
+  type GoogleCapacityPlan,
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   isXaiWeeklyUsageCurrent,
@@ -799,15 +800,36 @@ export function clearCodexProviderCapacityQuota(
   if (accountId) clearCodexAccountCapacity(accountId, store);
 }
 
+export function reconcilePluginCapacityPlan(
+  engineKey: string, accountId: string, email: string, label: string, atMs: number,
+): GoogleCapacityPlan | undefined {
+  if (!isAntigravityProviderId(`acp-plugin:${engineKey}`) || isAppSessionBoundaryPending()) return;
+  const tier = /^(?:google\s+(?:ai\s+)?)?(pro|ultra)$/i.exec(label.trim())?.[1]?.toLowerCase();
+  if (!tier) return;
+  const scope = pluginCapacityAccountKey(engineKey, accountId);
+  const previous = defaultStore.googlePlan(scope);
+  const plan = defaultStore.reconcileGooglePlan(scope, email, tier, atMs);
+  if (previous && previous !== plan) {
+    ensurePluginWindowsOwner();
+    latestPluginWindowsByAccount.delete(scope);
+  }
+  return plan;
+}
+
 export function observePluginEngineCapacityQuota(
   baseEngineKey: string,
   accountId: string,
   usage: GhostHarnessUsage | null | undefined,
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
+  observedPlan?: GoogleCapacityPlan,
 ): void {
   if (isAppSessionBoundaryPending() || !usage) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
+  if (isAntigravityProviderId(`acp-plugin:${baseEngineKey}`)) {
+    const plan = store.googlePlan(scopeKey);
+    if (plan !== observedPlan || (plan && !(usage.updatedAt > plan.changedAtMs && usage.updatedAt <= nowMs))) return;
+  }
   ensurePluginWindowsOwner();
   if (usage.windows?.length) {
     latestPluginWindowsByAccount.set(scopeKey, usage.windows);
@@ -815,7 +837,7 @@ export function observePluginEngineCapacityQuota(
   observeLiveWindows(
     scopeKey,
     extractPluginCapacityWindows(usage, nowMs, { includeShort: true }),
-    pluginUsageObservedAtMs(usage, nowMs),
+    observedPlan ? usage.updatedAt : pluginUsageObservedAtMs(usage, nowMs),
     store,
     `plugin:${baseEngineKey}`,
   );

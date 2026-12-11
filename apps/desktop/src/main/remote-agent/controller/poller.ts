@@ -38,6 +38,14 @@ export interface PolledRun {
   walkApproval?(): RemoteAgentWalkApproval | undefined;
   recoverAuthorization?(options?: { force?: boolean }): Promise<void>;
   canRecoverAuthorization?(): boolean;
+  onReadInterrupted?(cursor: number): boolean;
+  onReadRestored?(): void;
+}
+
+interface RemoteReadSleepGate {
+  now(): number;
+  hold(): boolean;
+  subscribeAwake(listener: () => void): () => void;
 }
 
 interface RemoteReadSleepGate {
@@ -49,6 +57,7 @@ interface RemoteReadSleepGate {
 interface Entry {
   run: PolledRun;
   cursor: number;
+  interruptedAt?: number;
 }
 
 export function isRetryableLinkError(error: unknown): boolean {
@@ -104,6 +113,7 @@ function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
 }
 
 const MAX_COMPLETED_FORCED_REAUTH_PER_OUTAGE = 2;
+export const MAX_REMOTE_READ_RECOVERY_MS = 24 * 60 * 60_000;
 
 export class RemoteAgentPoller {
   private readonly entries = new Map<string, Entry>();
@@ -262,6 +272,13 @@ export class RemoteAgentPoller {
       }
       this.onPollSucceeded?.();
       const delivered = this.apply(wanted, result);
+      for (const { runId } of wanted) {
+        const entry = this.entries.get(runId);
+        if (entry?.interruptedAt !== undefined) {
+          delete entry.interruptedAt;
+          entry.run.onReadRestored?.();
+        }
+      }
       if (!delivered && this.now() - startedAt < EMPTY_FAST_MS) this.emptyFastStreak += 1;
       else this.emptyFastStreak = 0;
       if (this.emptyFastStreak >= EMPTY_FAST_STREAK) {
@@ -408,9 +425,18 @@ export class RemoteAgentPoller {
         unreachableMs,
         congestedMs,
       });
+      let waiting = false;
       for (const entry of affected) {
+        if (!shareRefused && (entry.interruptedAt !== undefined
+          ? this.now() - entry.interruptedAt < MAX_REMOTE_READ_RECOVERY_MS
+          : entry.run.onReadInterrupted?.(entry.cursor))) {
+          entry.interruptedAt ??= this.now();
+          waiting = true;
+          continue;
+        }
         this.lose(entry, 'unreachable', info);
       }
+      if (waiting) this.retryLater(RETRY_MAX_MS);
       return;
     }
     if (shareRefused) {
