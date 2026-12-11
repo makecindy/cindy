@@ -46,7 +46,7 @@ function identity(file: string) {
 function directoryId(dir: string) {
   const stat = inode(dir);
   if (!stat?.isDirectory() || fs.realpathSync(dir) !== dir) throw new Error('Invalid credential directory');
-  return [stat.dev, stat.ino].join(':');
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
 }
 
 function replace(file: string, bytes: Buffer | null) {
@@ -61,6 +61,7 @@ function replace(file: string, bytes: Buffer | null) {
 
 export function createCredentialFiles(ports: CredentialFilePorts) {
   const writers = new Map<string, { users: number; version?: symbol }>();
+  let directoryInitialization: { id: string } | undefined;
   async function change(lease: CredentialLease, key: string, value: string | null) {
     const check = () => checkCredentialLease(lease);
     check();
@@ -85,6 +86,7 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
     const state = writers.get(file) ?? { users: 0, version: undefined };
     const originalVersion = state.version;
     const originalDirectory = inode(dir) ? directoryId(dir) : null;
+    const originalInitialization = directoryInitialization;
     const originalFile = identity(file);
     state.users++;
     writers.set(file, state);
@@ -92,10 +94,16 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       if (!(await ports.prepare(key, assertRoot)).ok) return { success: false, error: 'codex_restart_failed' };
       const write = await ports.withWriter(file, () => {
         assertRoot();
-        if (state.version !== originalVersion || (inode(dir) ? directoryId(dir) : null) !== originalDirectory ||
+        let directory = inode(dir) ? directoryId(dir) : null;
+        const initializedByPeer = originalDirectory === null && directoryInitialization !== originalInitialization &&
+          directory === directoryInitialization?.id;
+        if (state.version !== originalVersion || (directory !== originalDirectory && !initializedByPeer) ||
           identity(file) !== originalFile) throw new Error('Credential target changed');
-        if (!inode(dir) && bytes !== null) fs.mkdirSync(dir, { mode: 0o700 });
-        const directory = inode(dir) ? directoryId(dir) : null;
+        if (directory === null && bytes !== null) {
+          fs.mkdirSync(dir, { mode: 0o700 });
+          directory = directoryId(dir);
+          directoryInitialization = { id: directory };
+        }
         const before = identity(file);
         let previous: Buffer | null = null;
         if (before !== null) {

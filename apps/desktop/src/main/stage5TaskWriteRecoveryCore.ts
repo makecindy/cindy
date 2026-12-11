@@ -1,9 +1,11 @@
 import type { Session } from '@cindy/maker-core';
+import { createLogger } from './logger.js';
 import type { PluginWriteAccessGate } from './maker-ipc/pluginWriteAccessGate.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 type Permission = Parameters<Session['setPermissionMode']>[0];
 type WriteMode = NonNullable<ReturnType<PluginWriteAccessGate['recoverable']>>;
+const log = createLogger('task-write-recovery');
 interface TaskView {
   status: string;
   revision: number;
@@ -101,19 +103,26 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
           if (config !== null && !ports.permissionAllowed(mode, config.mode)) ports.updateConfiguration(plugin, mode);
           check();
         } catch (error) {
+          let revertedGeneration: number | undefined;
           try {
             if (live && applied && ports.live(taskId) === live) {
-              await live.setPermissionModeIfUnchanged(applied, original.permissionMode);
+              const reverted = await live.setPermissionModeIfUnchanged(applied, original.permissionMode, () => {
+                if (ports.live(taskId) !== live) deny();
+              });
+              if (reverted) revertedGeneration = applied.generation + 1;
             }
           } catch {}
-          if (saved) {
+          if (saved && (!live || revertedGeneration !== undefined)) {
             try {
-              await db.tx('bots.persistSessionPermission', { sessionId: taskId, mode: original.permissionMode });
+              await db.tx('bots.persistSessionPermission', { sessionId: taskId, mode: original.permissionMode }, undefined, () => {
+                if (ports.live(taskId) !== live || (live && live.permissionModeState.generation !== revertedGeneration)) deny();
+              });
             } catch {}
           }
           throw error;
         }
-        ports.publish(taskId, mode);
+        try { ports.publish(taskId, mode); }
+        catch { log.warn('Failed to publish a committed task permission recovery'); }
         return { granted: true };
       });
     });

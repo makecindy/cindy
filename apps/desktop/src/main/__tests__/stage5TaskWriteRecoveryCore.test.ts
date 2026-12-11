@@ -118,6 +118,34 @@ it('compensates the original live generation and SQLite transaction on configura
   expect(f.publish).not.toHaveBeenCalled();
 });
 
+it.each(['superseded', 'failed'])('does not revert SQLite when live permission compensation is %s', async scenario => {
+  const persisted = deferred(), resume = deferred();
+  const f = await fixture(async step => {
+    if (step === 'persist') { persisted.release(); await resume.promise; }
+  });
+  f.active.fail = true;
+  const compensation = vi.spyOn(f.session, 'setPermissionModeIfUnchanged');
+  const result = f.run(true);
+  await persisted.promise;
+  if (scenario === 'superseded') await f.session.setPermissionMode('acceptEdits');
+  else compensation.mockRejectedValueOnce(new Error('runtime unavailable'));
+  resume.release();
+  await expect(result).rejects.toThrow('config failure');
+  expect(compensation).toHaveBeenCalledOnce();
+  expect(f.session.permissionModeState.mode).toBe('acceptEdits');
+  expect(f.saved()).toBe('acceptEdits');
+  expect(f.publish).not.toHaveBeenCalled();
+});
+
+it('preserves the committed grant if publishing the notification fails', async () => {
+  const f = await fixture();
+  f.publish.mockImplementationOnce(() => { throw new Error('notification failure'); });
+  await expect(f.run(true)).resolves.toMatchObject({ granted: true });
+  expect(f.session.permissionModeState.mode).toBe('acceptEdits');
+  expect(f.saved()).toBe('acceptEdits');
+  expect(f.publish).toHaveBeenCalledOnce();
+});
+
 it.each([true, false])('conditional recovery rechecks the original lease inside the Session queue, revoked=%s', async revoked => {
   const f = await fixture();
   f.active.hold = true;
