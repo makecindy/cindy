@@ -1,5 +1,6 @@
 import { BILLING_IPC } from './hostIpcEntries/billing.js';
 import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
+import { BOT_DIRECT_MESSAGES_IPC } from './hostIpcEntries/botDirectMessages.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { BOT_PROFILES_IPC } from './hostIpcEntries/botProfiles.js';
 import { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
@@ -58,6 +59,7 @@ import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
 import { MEDIA_PLAN_IPC } from './hostIpcEntries/mediaPlan.js';
 import { MODEL_ACCESS_BYOK_IPC } from './hostIpcEntries/modelAccessByok.js';
+import { NEW_MAKER_PREFERENCES_IPC } from './hostIpcEntries/newMakerPreferences.js';
 import { ORCA_MEMBERS_IPC } from './hostIpcEntries/orcaMembers.js';
 import { ORCA_WORKER_INDEX_IPC } from './hostIpcEntries/orcaWorkerIndex.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
@@ -214,6 +216,7 @@ export interface HostIpcManifest {
 
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
   'billing': BILLING_IPC,
+  'bot-direct-messages': BOT_DIRECT_MESSAGES_IPC,
   'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'bot-profiles': BOT_PROFILES_IPC,
@@ -273,6 +276,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
   'media-plan': MEDIA_PLAN_IPC,
   'model-access-byok': MODEL_ACCESS_BYOK_IPC,
+  'new-maker-preferences': NEW_MAKER_PREFERENCES_IPC,
   'orca-members': ORCA_MEMBERS_IPC,
   'orca-worker-index': ORCA_WORKER_INDEX_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,

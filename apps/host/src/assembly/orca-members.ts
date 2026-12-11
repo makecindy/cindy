@@ -1,4 +1,5 @@
-import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readMemberProjectLabel } from '../../../desktop/src/main/maker-ipc/orcaMemberProjectsCore.js';
 import { throwOrcaServiceFailure } from '../../../desktop/src/main/maker-ipc/orcaServiceFailure.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostOrca } from '../agent/orca.js';
@@ -10,7 +11,10 @@ declare module './family-ports.js' {
   interface HostFamilySources { readonly memberOrca?: () => HostOrca | null; }
 }
 
-function bind(ctx: HostAssemblyContext, run: (orca: HostOrca, args: readonly unknown[], request: Parameters<HostIpcBinding>[1]) => Promise<unknown>): HostIpcBinding {
+type MemberRead = (orca: HostOrca, args: readonly unknown[], request: Parameters<HostIpcBinding>[1],
+  check: () => void, db: CurrentDbClientSnapshot) => Promise<unknown>;
+
+function bind(ctx: HostAssemblyContext, run: MemberRead): HostIpcBinding {
   return (args, request) => {
     const orca = ctx.memberOrca?.();
     const db = getCurrentDbClientSnapshot();
@@ -27,7 +31,7 @@ function bind(ctx: HostAssemblyContext, run: (orca: HostOrca, args: readonly unk
     check();
     if (!orca) throwIpcError('PRECONDITION_FAILED', 'Collaboration is unavailable');
     request.registerReplyCheck?.(current);
-    return orca.controllerInvoke(check, () => run(orca, args, request));
+    return orca.controllerInvoke(check, () => run(orca, args, request, check, db!));
   };
 }
 const PROBE_RESULT_FIELDS = {
@@ -38,7 +42,8 @@ const PROJECT_RESULT_FIELDS = { path: 'required', name: 'required', description:
 
 export const orcaMembersAssembly = {
   family: 'orca-members', ports: { memberOrca: 'lazy' },
-  replyChannels: ['maker:mark-orca-role', 'maker:worker:project-context', 'maker:worker:switch-focus', 'maker:worker:update'],
+  replyChannels: ['maker:mark-orca-role', 'maker:worker:project-context', 'maker:worker:project-label', 'maker:worker:switch-focus',
+    'maker:worker:update'],
   replyScope: ctx => captureReplyIdentity(() => ctx.memberOrca?.()),
   resultFields: {
     'maker:worker:project-context': {
@@ -48,12 +53,15 @@ export const orcaMembersAssembly = {
       'result|1.selected': PROBE_RESULT_FIELDS,
       'result|1.projects[]': PROJECT_RESULT_FIELDS,
     },
+    'maker:worker:project-label': { result: { name: 'required', path: 'required' } },
     'maker:worker:switch-focus': { result: { ok: 'required', workerId: 'required' } },
     'maker:worker:update': { result: { ok: 'required', workerId: 'required', role: 'required', label: 'required' } },
   },
   bind: ctx => ({
     'maker:mark-orca-role': bind(ctx, (orca, [id, role]) => orca.markMemberRole(id, role)),
     'maker:worker:project-context': bind(ctx, (orca, [id, directory], request) => orca.projectContext(id, directory, request)),
+    'maker:worker:project-label': bind(ctx, (_orca, [id], request, check, db) =>
+      readMemberProjectLabel(db, id, check, request.checkBeforeReply)),
     'maker:worker:switch-focus': bind(ctx, async (orca, [raw]) => {
       const body = raw as { leadSessionId: string; workerIdOrLabel: string };
       const result = await orca.switchFocus(body.leadSessionId, body.workerIdOrLabel);

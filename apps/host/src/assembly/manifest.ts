@@ -4,6 +4,7 @@ import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.
 import { MAKER_SCHEDULE_READ_REPLY_SCOPE } from '../ipc-bindings/maker-schedule.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
 import { billingFamily } from './billing.js';
+import { botDirectMessagesAssembly } from './bot-direct-messages.js';
 import { botResourcesFamily } from './bot-resources.js';
 import { companionCloudAssembly } from './companion-cloud.js';
 import { companionProfileFamily } from './companion-profile.js';
@@ -33,6 +34,7 @@ import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { makerTitlePromptAssembly } from './maker-title-prompt.js';
 import { mediaPlanAssembly } from './media-plan.js';
 import { modelAccessByokFamily } from './model-access-byok.js';
+import { newMakerPreferencesAssembly } from './new-maker-preferences.js';
 import { orcaMembersAssembly } from './orca-members.js';
 import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
@@ -48,6 +50,7 @@ import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
 const families = [
   billingFamily,
+  botDirectMessagesAssembly,
   botResourcesFamily,
   companionCloudAssembly,
   companionProfileFamily,
@@ -76,6 +79,7 @@ const families = [
   makerTitlePromptAssembly,
   mediaPlanAssembly,
   modelAccessByokFamily,
+  newMakerPreferencesAssembly,
   orcaMembersAssembly,
   orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,

@@ -1339,8 +1339,35 @@ test('device ownership requires the production factory port, shared handler and 
     assert.ok(text.includes(edit[0]), edit[0]);
     return text.replace(edit[0], edit[1]);
   });
-  assert.deepEqual([...connected].sort(), ['local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
+  assert.deepEqual([...connected].sort(), ['local-db:history:messages', 'local-db:messages:view-intent',
+    'local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
+    'maker:apply-new-maker-draft-pref', 'maker:apply-new-maker-worktree-pref', 'maker:get-new-maker-defaults',
+    'maker:remote-resources:get', 'maker:remote-resources:invoke', 'maker:remote-resources:list', 'maker:remote-resources:manifest',
     'maker:worker:idle', 'maker:worker:list']);
+});
+
+test('each device-link read or draft route loses ownership when its own guard or implementation goes', () => {
+  const intact = readConnectedDeviceInvokes();
+  for (const [key, file, from, to] of [
+    ['maker:remote-resources:list', 'apps/host/src/device-link.ts', 'resources.list(context, request)', 'resources.get(context, request)'],
+    ['maker:remote-resources:invoke', 'apps/host/src/device-link.ts', 'remoteResourceContext(REMOTE_RESOURCE_INVOKE_CHANNEL)', 'remoteResourceContext(REMOTE_RESOURCE_GET_CHANNEL)'],
+    ['local-db:history:messages', 'apps/host/src/device-link.ts', 'assertSameAccountHistoryAccess();\n    return readRemoteHistory', 'return readRemoteHistory'],
+    ['local-db:messages:view-intent', 'apps/host/src/device-link.ts', '?.historyView?.setExpanded(keys)', '?.historyView?.toString()'],
+    ['maker:get-new-maker-defaults', 'apps/host/src/device-link.ts', 'await getHostNewMakerDefaults(kind)', 'await Promise.resolve(kind)'],
+    ['maker:apply-new-maker-draft-pref', 'apps/host/src/device-link.ts', 'refuseWhileHeld();\n    const result = await applyHostNewMakerDraftPref', 'const result = await applyHostNewMakerDraftPref'],
+    ['maker:orca:remote-worker:archive', 'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts', '    async archive(raw', '    async archived(raw'],
+    ['maker:orca:remote-worker:models', 'apps/desktop/src/main/maker-ipc/orcaRemoteWorkerHost.ts', '    models: createRemoteWorkerModelsHandler', '    model: createRemoteWorkerModelsHandler'],
+  ]) {
+    assert.ok(intact.has(key), key);
+    const remaining = readConnectedDeviceInvokes((path, text) => {
+      if (path !== file) return text;
+      assert.ok(text.includes(from), `${key}: ${from}`);
+      return text.replace(from, to);
+    });
+    const expected = new Set(intact);
+    expected.delete(key);
+    assert.deepEqual([...remaining].sort(), [...expected].sort(), key);
+  }
 });
 
 test('removing only the production worker bridge binding invalidates its device ownership', () => {
