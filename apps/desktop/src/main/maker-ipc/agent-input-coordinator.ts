@@ -32,6 +32,7 @@ import {
 } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
+import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import {
   attachStartupRecoveryRemainingMs,
   clearStartupRecoveryRemainingMs,
@@ -3995,13 +3996,7 @@ export class AgentInputCoordinator {
         this.ownerManualCompanionFailoverItems.delete(head);
       }
       if (isSafetyRefusalRetry) {
-        const retryClientId = head.originalSyntheticTrigger === 'continue'
-          ? head.clientId
-          : (head.retrySourceClientId ?? head.clientId);
-        this.safetyRefusalRetryMeta.set(head, {
-          retryClientId,
-          refusedTurnClientId: head.clientId,
-        });
+        this.safetyRefusalRetryMeta.set(head, deriveSafetyRefusalRetryIds(head));
       }
       if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
     }
@@ -4090,13 +4085,7 @@ export class AgentInputCoordinator {
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
       if (isSafetyRefusalRetry) {
-        const retryClientId = item.originalSyntheticTrigger === 'continue'
-          ? (item.supersedesUserClientId ?? recovery.item.clientId)
-          : (item.retrySourceClientId ?? item.supersedesUserClientId);
-        this.safetyRefusalRetryMeta.set(item, {
-          ...(retryClientId ? { retryClientId } : {}),
-          refusedTurnClientId: recovery.item.clientId,
-        });
+        this.safetyRefusalRetryMeta.set(item, deriveSafetyRefusalRetryIds(item, recovery.item.clientId));
       }
       state.pendingQueue.unshift(item, ...replayFollowers);
       for (const queued of [item, ...replayFollowers].reverse()) this.prependPendingCompactWaitClientId(state, queued.clientId);

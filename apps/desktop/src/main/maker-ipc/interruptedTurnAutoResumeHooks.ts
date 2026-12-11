@@ -31,6 +31,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
 import { sanitizeRouteChangeReason } from './sessionRuntimeControl.js';
+import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import type { ObserveSleepDecision, SleepWorkGate } from '../sleepAware.js';
 
 type Hook<K extends keyof AgentInputCoordinatorDeps> = NonNullable<AgentInputCoordinatorDeps[K]>;
@@ -321,10 +322,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                     accountUnavailable: groupScope === 'connection',
                     ...(groupScope === 'safety-refusal' ? {
                       excludeCurrentModel: true as const,
-                      retryClientId: item.originalSyntheticTrigger === 'continue'
-                        ? item.clientId
-                        : (item.retrySourceClientId ?? item.clientId),
-                      refusedTurnClientId: item.clientId,
+                      ...deriveSafetyRefusalRetryIds(item),
                     } : {}),
                     ...(signals.providerGroupUsageLimit ? { providerGroupExhausted: true as const } : {}),
                     ...(signals.providerGroupMemberBlocked ? { providerGroupMemberBlocked: true as const } : {}),

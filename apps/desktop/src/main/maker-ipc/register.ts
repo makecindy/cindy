@@ -1770,6 +1770,7 @@ import {
 import { desktopModelGroupHandlers, registerModelGroupPendingSelection, registerModelGroupSwitchOfferApplier } from '../model-groups/ipc.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { isModelGroupRecoverySource } from '../model-groups/switchOffer.js';
+import { applyModelGroupSwitchOfferCore } from '../model-groups/switchApplyCore.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import {
   bindModelGroupSession,
@@ -20590,47 +20591,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   });
 
-  registerModelGroupSwitchOfferApplier(async (sessionId, expected, hint) => {
-    const latest = await readModelGroupRecoveryOffer(sessionId, undefined, hint).catch(() => null);
-    const sameOffer = (offer: typeof latest) => !!offer && offer.agentKind === expected.agentKind
-      && offer.providerId === expected.providerId && offer.model === expected.model
-      && (offer.agentDeviceId ?? null) === (expected.agentDeviceId ?? null)
-      && (offer.accountId ?? null) === (expected.accountId ?? null)
-      && offer.selection.type === expected.selection.type && offer.selection.id === expected.selection.id;
-    if (!sameOffer(latest)) return 'stale';
-    const recoveryState = hint.excludeCurrentModel
-      ? agentInputCoordinatorHolder?.getProjection(sessionId).recovery
-      : undefined;
-    const retryClientId = recoveryState?.kind === 'active-turn'
-      ? (recoveryState.item.originalSyntheticTrigger === 'continue'
-        ? recoveryState.item.clientId
-        : (recoveryState.item.retrySourceClientId ?? recoveryState.item.clientId))
-      : recoveryState?.kind === 'queue-head'
-        ? recoveryState.clientId
-        : undefined;
-    const refusedTurnClientId = recoveryState?.kind === 'active-turn'
-      ? recoveryState.item.clientId
-      : undefined;
-    const fallback = await maybeApplySessionRuntimeFallback(sessionId, 1, Date.now(), true, () => true, {
-      retrySameSource: false,
-      accountUnavailable: !hint.excludeCurrentModel,
-      hasImages: false,
-      manual: true,
-      manualOffer: latest!,
-      ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
-      ...(hint.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
-      ...(retryClientId ? { retryClientId } : {}),
-      ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
-    }, hint.excludeCurrentModel ? 'provider_safety_refusal' : undefined).catch((error: unknown) => {
-      log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
-      return null;
-    });
-    if (fallback?.outcome !== 'switched') {
-      log.warn('model group switch offer not applied', { sessionId, outcome: fallback?.outcome ?? 'error' });
-      return 'failed';
-    }
-    return 'switched';
-  });
+  registerModelGroupSwitchOfferApplier((sessionId, expected, hint) => applyModelGroupSwitchOfferCore({
+    readOffer: (id, offerHint) => readModelGroupRecoveryOffer(id, undefined, offerHint),
+    readRecovery: (id) => agentInputCoordinatorHolder?.getProjection(id).recovery,
+    applyFallback: (id, plan) => maybeApplySessionRuntimeFallback(
+      id, 1, Date.now(), true, () => true, plan.recovery, plan.fallbackReason,
+    ),
+    logWarn: (message, details) => log.warn(message, details),
+  }, sessionId, expected, hint));
 
   tryGoalModelGroupRecoveryHolder = async (sessionId, signals) => {
     const row = await getSessionRowSnapshot(sessionId);
