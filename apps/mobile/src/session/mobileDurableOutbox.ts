@@ -8,6 +8,8 @@ import {
   type DurableOutboxStore,
 } from "./durableOutbox";
 import { durableOutboxUploadUri, removeOutboxFiles } from "./durableOutboxFiles";
+import { cancelAdoptedInFlightUploads } from "./inFlightUploadAdoption";
+import { cancelNativeBackgroundUpload } from "./nativeBackgroundUpload";
 import { outboxItemAttachments, type MobileOutboxItem } from "./sessionOutbox";
 import { discardMobileUploadedAttachment } from "./mobileAttachmentUpload";
 import type { RemoteSerializedAttachment } from "./types";
@@ -102,6 +104,14 @@ export async function cleanupOutboxResources(
   getToken: () => Promise<string | null>,
   cancelled: boolean,
 ): Promise<void> {
+  if (cancelled) {
+    cancelAdoptedInFlightUploads(record);
+    for (const upload of record.uploads) {
+      if (upload.pendingTransfer?.transferId) {
+        void cancelNativeBackgroundUpload(upload.pendingTransfer.transferId).catch(() => undefined);
+      }
+    }
+  }
   try {
     await removeOutboxFiles(record);
   } finally {

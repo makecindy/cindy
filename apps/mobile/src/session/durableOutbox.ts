@@ -8,6 +8,17 @@ import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSerializedAttachment } from "./types";
 
+export interface DurableUploadPendingTransfer {
+  transferId: string;
+  kind: 'oss' | 'chat';
+  key?: string;
+  sha256?: string;
+  mediaId?: string;
+  roomId?: string;
+  mimeType: string;
+  expiresAt?: string;
+}
+
 export interface DurableUpload {
   slot: number;
   fileName: string;
@@ -17,6 +28,7 @@ export interface DurableUpload {
   size: number;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  pendingTransfer?: DurableUploadPendingTransfer;
 }
 
 export type OutboxHistoryConfirmation = 'unconfirmed' | 'requested';
