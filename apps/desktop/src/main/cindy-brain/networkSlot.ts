@@ -1234,7 +1234,7 @@ export class GhostNetworkSlot {
               error: null,
               usedExchange: false,
               oauthInjected: new Map<string, string>(),
-              connectionInjected: new Map<string, { membershipId: string; audience: string; hostname: string }>(),
+              connectionInjected: new Map<string, ConnectionInjectedKey>(),
               ghCliToken: null,
             };
           })()

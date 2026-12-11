@@ -342,6 +342,15 @@ describe('networkSlot Cindy public and debug identity', () => {
     });
   });
 
+  it('never requests or attaches the Cindy identity when the plugin asks for no managed credentials', async () => {
+    const h = publicSlot();
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL, auth: 'none' });
+    expect(result.ok).toBe(true);
+    expect(h.getToken).not.toHaveBeenCalled();
+    const headers = h.fetchImpl.mock.calls[0]?.[1].headers as Record<string, string>;
+    expect(Object.keys(headers).map((name) => name.toLowerCase())).not.toContain('authorization');
+  });
+
   it('requests a debug token without a release id', async () => {
     const h = makeSlot();
     h.resolve.mockReturnValue({
