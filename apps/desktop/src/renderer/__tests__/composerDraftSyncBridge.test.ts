@@ -267,8 +267,8 @@ describe('composerDraftSyncBridge', () => {
     );
   });
 
-  function connectableHostBridge() {
-    const bridge = createBridge();
+  function connectableHostBridge(overrides?: Partial<DraftSyncAdapter>) {
+    const bridge = createBridge(overrides);
     let notify!: (state: { status: string; connection: number }) => void;
     Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
       onStateChanged(cb: typeof notify) { notify = cb; return () => {}; },
@@ -281,6 +281,51 @@ describe('composerDraftSyncBridge', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
     }, connect: () => notify({ status: 'connected', connection: 1 }) };
   }
+
+  it.each([
+    { generation: 1, baseRevision: 3, cleanText: null },
+    { generation: 2, baseRevision: 1, cleanText: 'confirmed' },
+  ])('reconciles a delayed reconnect list only within its owner generation ($generation)', async ({ generation, baseRevision, cleanText }) => {
+    setDataOwnerGeneration(ownerId, 1);
+    const edits = plainTextToComposerDocument('editor-only input');
+    let editorHasNewInput = false;
+    const flushEditor = vi.fn((localKey: string) => {
+      if (!editorHasNewInput || localKey !== 'editing') return;
+      activeText.set(localKey, edits);
+      pendingLocalTimerKeys.add(localKey);
+    });
+    const { bridge, connect, reconnect } = connectableHostBridge({ flushEditor });
+    const record = (sessionKey: string, revision: number, text: string) => ({ sessionKey, revision, text, attachments: [], updatedAt: revision });
+    localList.mockResolvedValueOnce({ revision: 2, drafts: [record('editing', 1, 'confirmed'), record('clean', 2, 'confirmed')] });
+    const reply = Promise.withResolvers<unknown>();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    connect();
+    flushEditor.mockClear();
+    const priorApplications = appliedCalls.length;
+    localList.mockReturnValueOnce(reply.promise);
+    await reconnect(2);
+    editorHasNewInput = true;
+    setDataOwnerGeneration(ownerId, generation);
+    reply.resolve({ revision: 4, drafts: [record('editing', 3, 'from host')], clearedBySessionKey: { clean: 4 } });
+    await reply.promise;
+
+    const text = (key: string) => activeText.get(key) ? composerDocumentToPlainText(activeText.get(key) ?? null) : null;
+    if (generation === 1) {
+      expect(flushEditor).toHaveBeenCalledWith('editing');
+      expect(text('editing')).toBe('editor-only input');
+    } else {
+      expect(flushEditor).not.toHaveBeenCalled();
+      expect(appliedCalls).toHaveLength(priorApplications);
+      expect(text('editing')).toBe('confirmed');
+    }
+    expect(text('clean')).toBe(cleanText);
+    expect(localMutate).not.toHaveBeenCalled();
+    await bridge.pushText('editing', edits);
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ op: 'setText', text: 'editor-only input', baseRevision }),
+      { dataOwnerId: ownerId, ownerGeneration: generation },
+    );
+  });
 
   it('keeps a newer consumed Host clear when an older local clear reply arrives late', async () => {
     setDataOwnerGeneration(ownerId, 1);
