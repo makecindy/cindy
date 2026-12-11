@@ -320,7 +320,7 @@ import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
 import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
-import { createRequire } from 'node:module';
+import { readHostMachineId } from './auth/read-machine-id.js';
 import { createModelMarketEndpointReader, readAuthEndpoints } from './auth/endpoints.mjs';
 import { HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
 import { logoutHostSession } from './auth/logout.mjs';
@@ -3844,11 +3844,10 @@ const serverDeps = {
             userDataDir: resolveHostDataDir(),
             keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined,
           });
-          const { machineIdSync } = createRequire(import.meta.url)('node-machine-id');
           const client = new CindyAuthClient({
             baseUrl: endpoints.authApiBaseUrl,
             region: realm,
-            deviceId: resolveSessionDevice(store.read(AUTH_SESSION_KEY), () => resolveRuntimeDeviceId(machineIdSync, '', resolveHostDataDir())),
+            deviceId: resolveSessionDevice(store.read(AUTH_SESSION_KEY), () => resolveRuntimeDeviceId(readHostMachineId, '', resolveHostDataDir())),
             clientType: 'desktop',
             fetch: (input, init) => hostAuthFetch(input, init),
           });

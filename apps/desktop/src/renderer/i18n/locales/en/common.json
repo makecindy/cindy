@@ -15782,6 +15782,7 @@
     }
   },
   "common": {
+    "windowsMachineIdUnavailable": "Cindy could not read the Windows device identifier. Check read access to MachineGuid and restart Cindy.",
     "dismiss": "Dismiss"
   },
   "commonUi": {

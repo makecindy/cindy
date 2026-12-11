@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import { readHostMachineId } from './read-machine-id.js';
 import { CindyAuthClient } from '@cindy/auth-client';
 import { AUTH_SESSION_KEY } from '../../../desktop/src/main/authCredentialKeys.js';
 import { decodeAccessTokenOrgSlug } from '../../../desktop/src/main/authTokenClaims.js';
@@ -12,7 +12,7 @@ import { assertHostSessionRegion, type HostRegion } from './region-policy.js';
 
 const accountRuntime = {
   createCredentialStore, CindyAuthClient, refreshHostSession, hostAccountVaultLock,
-  machineId: (): (() => string) => createRequire(import.meta.url)('node-machine-id').machineIdSync,
+  machineId: () => readHostMachineId,
 };
 
 export async function resolveAccountUser(options: {
