@@ -7475,6 +7475,7 @@
       },
       "toast": {
         "revoked": "Akses perangkat itu sudah dicabut",
+        "databasePending": "Pengaturan tersimpan, menunggu konfirmasi basis data",
         "revokeFailed": "Gagal mencabut akses",
         "restored": "Akses perangkat itu sudah dipulihkan",
         "restoreFailed": "Gagal memulihkan akses"
@@ -19314,6 +19315,9 @@
         "directory": "Direktori: ",
         "baseline": "Branch dasar: ",
         "additionalDirectories": "Juga: ",
+        "deliverySent": "Hasil tinjauan telah diterima oleh tugas asal.",
+        "deliveryNotSent": "Hasil tinjauan tidak dikirim ke tugas asal.",
+        "deliveryUnknown": "Pengiriman belum terkonfirmasi. Periksa tugas asal sebelum mengirim ulang.",
         "unverifiedResult": "Temuan berikut sudah dihasilkan, tetapi tidak dapat diverifikasi apakah masih berlaku."
       }
     },
@@ -24134,6 +24138,24 @@
         "first-member-uncertain": "Hasil pembuatan anggota pertama belum pasti."
       }
     },
+    "teamChatCard": {
+      "creating": "Sedang membuat tim",
+      "finished": "Tim siap",
+      "partial": "Sebagian tim sudah siap",
+      "incomplete": "Pembuatan tim belum selesai",
+      "count": "{{ready}} / {{total}} siap",
+      "readyWaiting": "Siap · Menunggu",
+      "readyWorking": "Siap · Mulai bekerja",
+      "readyQueued": "Siap · Tugas pertama masuk antrean",
+      "failed": "Gagal dibuat: {{reason}}",
+      "unconfirmed": "Belum dikonfirmasi: {{reason}}",
+      "notStarted": "Belum dimulai: {{reason}}",
+      "branchUnavailable": "Cabang tidak tersedia",
+      "companionModel": "Model bawaan rekan",
+      "leadMemberUpdates": "Lead akan menerima pemberitahuan tentang perubahan anggota dan dapat melihat daftar lengkapnya",
+      "viewProgress": "Lihat progres",
+      "retryFailed": "Coba lagi untuk anggota yang gagal dibuat"
+    },
     "teamView": {
       "templates": "Templat tim",
       "developmentReview": "Pengembangan + tinjauan",
@@ -24457,6 +24479,7 @@
     "toast": {
       "failed": "Tidak dapat memulai tinjauan",
       "remoteUnsupported": "Versi ini hanya mendukung tinjauan untuk tugas lokal",
+      "acceptanceUnconfirmed": "Belum diketahui apakah tinjauan sudah dimulai. Coba lagi di halaman ini untuk memeriksa tinjauan yang sama.",
       "agentDeviceUnsupported": "Tinjauan belum tersedia untuk tugas yang Agent-nya berjalan di komputer lain"
     },
     "externalArtifactConfirm": {

@@ -1202,6 +1202,8 @@ ipcRenderer.on(
 const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
 const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
+let reviewActionSequence = 0;
+const reviewActions = new Map<string, Promise<string | null>>();
 const remoteReads = createRemoteReadBridge(ipcRenderer);
 let authStartupHints: DesktopAuthStartupHints | null | undefined;
 function readAuthStartupHints(): DesktopAuthStartupHints | null {
@@ -5438,7 +5440,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       unresponsiveDeviceIds: string[];
       untrustedTransportDeviceIds?: string[];
     }> => ipcRenderer.invoke('device-link:get-state'),
-    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean }> =>
+    confirmMemberSettings: (id: string): Promise<{ pending: boolean }> => ipcRenderer.invoke('device-link:set-enabled', 'confirm-published', id),
+    setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean; pending?: true; confirmationId?: string }> =>
       ipcRenderer.invoke('device-link:set-enabled', enabled),
     setRemoteTerminalEnabled: (enabled: boolean): Promise<{ remoteTerminalEnabled: boolean }> =>
       ipcRenderer.invoke('device-link:set-remote-terminal-enabled', enabled),
@@ -5521,9 +5524,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     unsubscribe: (deviceId: string, topics: string[]): Promise<{ ok: true }> =>
       ipcRenderer.invoke('device-link:topic-unsubscribe', { deviceId, topics }),
     disconnectAll: (): Promise<{ ok: true }> => ipcRenderer.invoke('device-link:disconnect-all'),
-    revoke: (deviceId: string): Promise<{ ok: true }> =>
+    revoke: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:revoke', { deviceId }),
-    restore: (deviceId: string): Promise<{ ok: true }> =>
+    restore: (deviceId: string): Promise<{ ok: true } | { ok: false; pending: true; confirmationId: string }> =>
       ipcRenderer.invoke('device-link:restore', { deviceId }),
     onPresenceChanged: fanOutDeviceLinkPresenceChanged,
     onStatusChanged: fanOutDeviceLinkStatusChanged,
@@ -7638,7 +7641,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       doctorReport?: import('../shared/cindyMakeDoctor').MakeDoctorReport;
     }> => ipcRenderer.invoke('maker:execute-desktop-command', name, ctx),
 
+    captureReviewAction: (sourceId: string, dataOwnerId: string, generation: number) => {
+      const id = crypto.randomUUID();
+      if (reviewActions.size >= 128) reviewActions.delete(reviewActions.keys().next().value!);
+      reviewActions.set(id, ipcRenderer.invoke('maker:review:start', { capture: true, clientActionId: id, sequence: ++reviewActionSequence, sourceId, dataOwnerId, generation }).catch(() => null));
+      return id;
+    },
     startReview: (input: {
+      reviewActionId?: string;
       sourceSessionId: string;
       focus?: string;
       attachments?: Array<{
@@ -7654,7 +7664,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         base64?: string;
       }>;
     }): Promise<{ ok: true; runId: string; reviewerSessionId: string }> =>
-      ipcRenderer.invoke('maker:review:start', input),
+      process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
+        ? Promise.resolve(input.reviewActionId && reviewActions.get(input.reviewActionId)).then(ticket => {
+            if (!ticket) throw new Error('[PRECONDITION_FAILED] Review action expired');
+            return ipcRenderer.invoke('maker:review:start', { ticket, request: input });
+          })
+        : ipcRenderer.invoke('maker:review:start', input),
     listAgentCommands: (
       agentKind: 'claude-code' | 'codex' | 'pi',
       params: { sessionId?: string; allowManagedPiPackagePreview?: boolean } = {},

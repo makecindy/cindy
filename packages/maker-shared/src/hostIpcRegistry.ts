@@ -58,6 +58,7 @@ import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
 import { MEDIA_PLAN_IPC } from './hostIpcEntries/mediaPlan.js';
 import { MODEL_ACCESS_BYOK_IPC } from './hostIpcEntries/modelAccessByok.js';
+import { ORCA_MEMBERS_IPC } from './hostIpcEntries/orcaMembers.js';
 import { ORCA_WORKER_INDEX_IPC } from './hostIpcEntries/orcaWorkerIndex.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
@@ -86,6 +87,7 @@ export type HostIpcAccess = 'read' | 'write';
 export interface HostIpcHandlerContext {
   readonly caller: HostIpcAudience;
   readonly callerDocument?: string;
+  readonly pickedProject?: { path: string; canonical: string; ancestors: string[] };
   readonly nativeHostInstance?: string;
   readonly focus?: HostIpcFocusRequest;
   readonly assertCallerAuthorized?: () => void;
@@ -271,6 +273,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
   'media-plan': MEDIA_PLAN_IPC,
   'model-access-byok': MODEL_ACCESS_BYOK_IPC,
+  'orca-members': ORCA_MEMBERS_IPC,
   'orca-worker-index': ORCA_WORKER_INDEX_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,

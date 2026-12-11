@@ -7490,6 +7490,7 @@
       },
       "toast": {
         "revoked": "Zugriff für dieses Gerät widerrufen",
+        "databasePending": "Einstellungen gespeichert, Datenbankbestätigung ausstehend",
         "revokeFailed": "Zugriff konnte nicht widerrufen werden",
         "restored": "Zugriff für dieses Gerät wiederhergestellt",
         "restoreFailed": "Zugriff konnte nicht wiederhergestellt werden"
@@ -19295,6 +19296,9 @@
         "directory": "Verzeichnis: ",
         "baseline": "Basis-Branch: ",
         "additionalDirectories": "Außerdem: ",
+        "deliverySent": "Die Ergebnisse wurden der ursprünglichen Aufgabe zugestellt.",
+        "deliveryNotSent": "Die Ergebnisse wurden nicht an die ursprüngliche Aufgabe gesendet.",
+        "deliveryUnknown": "Die Zustellung ist ungewiss. Prüfe vor erneutem Senden die ursprüngliche Aufgabe.",
         "unverifiedResult": "Die Überprüfung ergab diese Befunde, deren Gültigkeit jedoch nicht bestätigt werden konnte."
       }
     },
@@ -24172,6 +24176,24 @@
         "first-member-uncertain": "Das Ergebnis für das erste Mitglied ist ungewiss."
       }
     },
+    "teamChatCard": {
+      "creating": "Team wird erstellt",
+      "finished": "Team ist bereit",
+      "partial": "Ein Teil des Teams ist bereit",
+      "incomplete": "Teamerstellung unvollständig",
+      "count": "{{ready}} / {{total}} bereit",
+      "readyWaiting": "Bereit · Wartet",
+      "readyWorking": "Bereit · Arbeit begonnen",
+      "readyQueued": "Bereit · Erste Aufgabe in der Warteschlange",
+      "failed": "Nicht erstellt: {{reason}}",
+      "unconfirmed": "Nicht bestätigt: {{reason}}",
+      "notStarted": "Nicht gestartet: {{reason}}",
+      "branchUnavailable": "Branch nicht verfügbar",
+      "companionModel": "Eigenes Modell des Freundes",
+      "leadMemberUpdates": "Der Lead wird über Änderungen im Team informiert und kann die vollständige Mitgliederliste einsehen",
+      "viewProgress": "Fortschritt ansehen",
+      "retryFailed": "Fehlgeschlagene Mitglieder erneut erstellen"
+    },
     "teamView": {
       "templates": "Vorlagen",
       "developmentReview": "Entwicklung + Prüfung",
@@ -24495,6 +24517,7 @@
     "toast": {
       "failed": "Review konnte nicht gestartet werden",
       "remoteUnsupported": "Diese Version kann nur lokale Aufgaben prüfen",
+      "acceptanceUnconfirmed": "Es ist unklar, ob die Prüfung begonnen hat. Versuche es hier erneut, um dieselbe Prüfung abzufragen.",
       "agentDeviceUnsupported": "Für Aufgaben, deren Agent auf einem anderen Computer läuft, ist noch kein Review verfügbar"
     },
     "externalArtifactConfirm": {

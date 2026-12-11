@@ -7574,6 +7574,7 @@
       },
       "toast": {
         "revoked": "Acceso revocado para este dispositivo",
+        "databasePending": "Configuración guardada, pendiente de confirmación de la base de datos",
         "revokeFailed": "No se pudo revocar el acceso",
         "restored": "Acceso restaurado para este dispositivo",
         "restoreFailed": "No se pudo restaurar el acceso"
@@ -19498,6 +19499,9 @@
         "directory": "Directorio: ",
         "baseline": "Rama base: ",
         "additionalDirectories": "Además: ",
+        "deliverySent": "Resultados entregados a la tarea de origen.",
+        "deliveryNotSent": "Los resultados no se enviaron a la tarea de origen.",
+        "deliveryUnknown": "La entrega es incierta. Revisa la tarea de origen antes de volver a enviarlos.",
         "unverifiedResult": "El revisor produjo estos hallazgos, pero no se pudo verificar su validez."
       }
     },
@@ -24447,6 +24451,24 @@
         "first-member-uncertain": "El resultado del primer miembro es incierto."
       }
     },
+    "teamChatCard": {
+      "creating": "Creando el equipo",
+      "finished": "Equipo listo",
+      "partial": "Parte del equipo está lista",
+      "incomplete": "Creación del equipo incompleta",
+      "count": "{{ready}} / {{total}} listos",
+      "readyWaiting": "Listo · En espera",
+      "readyWorking": "Listo · Ya está trabajando",
+      "readyQueued": "Listo · Primera tarea en cola",
+      "failed": "No se creó: {{reason}}",
+      "unconfirmed": "Sin confirmar: {{reason}}",
+      "notStarted": "No iniciado: {{reason}}",
+      "branchUnavailable": "Rama no disponible",
+      "companionModel": "Modelo propio del amigo",
+      "leadMemberUpdates": "El Lead recibirá avisos sobre los cambios en el equipo y podrá consultar la lista completa de miembros",
+      "viewProgress": "Ver progreso",
+      "retryFailed": "Reintentar con los miembros que no se crearon"
+    },
     "teamView": {
       "templates": "Plantillas",
       "developmentReview": "Desarrollo + revisión",
@@ -24774,6 +24796,7 @@
     "toast": {
       "failed": "No se pudo iniciar la revisión",
       "remoteUnsupported": "Esta versión solo puede revisar tareas locales",
+      "acceptanceUnconfirmed": "Aún no se sabe si se inició la revisión. Vuelve a intentarlo aquí para consultar esa misma revisión.",
       "agentDeviceUnsupported": "La revisión aún no está disponible para tareas cuyo Agent se ejecuta en otra computadora"
     },
     "externalArtifactConfirm": {

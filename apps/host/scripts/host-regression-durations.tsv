@@ -69,7 +69,7 @@ src/agent/provider-share-received.test.ts	1085
 src/agent/provider-sync.test.ts	3947
 src/agent/queue-edit-restart.test.ts	14703
 src/agent/remote-draft-preferences.test.mjs	1009
-src/agent/review-live-delivery.test.ts	12709
+src/agent/review-live-delivery.test.ts	60000
 src/agent/same-account-catalog.test.ts	17367
 src/agent/scheduler-call-context.test.mjs	2440
 src/agent/scheduler-missing-workdir.test.ts	7233
