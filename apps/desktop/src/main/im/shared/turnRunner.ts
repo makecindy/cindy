@@ -261,6 +261,7 @@ interface TurnState {
   revalidateNotificationReply?: () => Promise<void>;
   streamingHandle: StreamingTextHandle | null;
   streamingHandlePromise: Promise<StreamingTextHandle | null> | null;
+  streamingStartToken?: symbol;
   interactionFinalizationPromise?: Promise<void>;
   terminalFinalizationStarted?: boolean;
   streamingStartFailed: boolean;
@@ -2216,7 +2217,7 @@ export function createTurnRunner(
             presentQuestion: async (question: Extract<InteractionRequest, { kind: 'ask_user_question' }>, controls: import('../../maker-ipc/interactionRouter').QuestionControls) => {
               const respondent = item.turn.questionRespondentId;
               if (!respondent) throw new Error('IM_QUESTION_RESPONDENT_MISSING');
-              if (question.delivery !== 'async') await finalizeActiveStream(rowId);
+              if (question.delivery !== 'async' && !await finalizeActiveStream(rowId)) throw new Error('IM_QUESTION_SESSION_RETIRED');
               await presentImQuestion({ output, lane: userId, respondent,
                 scope: noticeScope, request: question, controls,
                 current: () => sessionStates.get(rowId)?.makerSession === noticeSession,
@@ -3763,7 +3764,7 @@ export function createTurnRunner(
     handle: StreamingTextHandle | null | undefined,
     turn: TurnState,
   ): void {
-    if (!handle) return;
+    if (!handle || turn.streamingHandle !== handle) return;
     if (usesStructuredPlanPanel(turn)) {
       const plan = turn.presenter.planSnapshot();
       if (plan) {
@@ -4792,24 +4793,27 @@ export function createTurnRunner(
     if (turn.streamingHandle) return Promise.resolve(turn.streamingHandle);
     if (turn.streamingStartFailed) return Promise.resolve(null);
     if (turn.streamingHandlePromise) return turn.streamingHandlePromise;
+    const token = Symbol();
+    turn.streamingStartToken = token;
     turn.streamingHandlePromise = (async () => {
       try {
-        const handle =
-          output.kind === 'chunked-text'
-            ? chunkedTextHandle(turn)
-            : turn.outputCardMessageId
-              ? patchedCardHandle(turn.outputCardMessageId)
-              : await output.im.startStreamingText(turn.userId, undefined, {
-                  threadTs: turn.scopeKey,
-                  ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
-                });
-        turn.streamingHandle = handle;
+        const handle = output.kind === 'chunked-text'
+          ? chunkedTextHandle(turn)
+          : turn.outputCardMessageId
+            ? patchedCardHandle(turn.outputCardMessageId)
+            : await output.im.startStreamingText(turn.userId, undefined, {
+                threadTs: turn.scopeKey,
+                ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
+              });
+        if (turn.streamingStartToken === token) turn.streamingHandle = handle;
         return handle;
       } catch (err) {
-        turn.streamingStartFailed = true;
-        turn.streamingOutputInvalidated =
-          typeof err === 'object' && err !== null &&
+        const invalidated = typeof err === 'object' && err !== null &&
           'code' in err && err.code === 'IM_OUTPUT_INVALIDATED';
+        if (turn.streamingStartToken === token) {
+          turn.streamingStartFailed = true;
+        }
+        if (invalidated) turn.streamingOutputInvalidated = true;
         log.warn(
           `[${channel}/turn] initial streaming output start failed (phase=initial_stream_start): ${
             err instanceof Error ? err.message : String(err)
@@ -5768,7 +5772,7 @@ export function createTurnRunner(
           permission: sharedPermission,
           send: async () => {
             if (!cardLeavesChat) {
-              await finalizeActiveStream(localSessionId);
+              if (!await finalizeActiveStream(localSessionId)) throw new Error('IM_PERMISSION_SESSION_RETIRED');
             }
             const sent = await output.im.sendInteractiveCard(userId, permissionSpec, {
               threadTs: scopeKey,
@@ -5793,7 +5797,11 @@ export function createTurnRunner(
       }
 
       if (!cardLeavesChat) {
-        await finalizeActiveStream(localSessionId);
+        if (!await finalizeActiveStream(localSessionId)) {
+          return req.kind === 'ask_user_question'
+            ? { kind: 'ask_user_question', answers: {} }
+            : { kind: req.kind, behavior: 'deny', reason: 'session_disposed' };
+        }
       } else if (sessionState && activeTurn && !activeTurn.done) {
         beginPendingInteractionNotice(
           sessionState,
@@ -5869,77 +5877,83 @@ export function createTurnRunner(
     };
   }
 
-  async function finalizeActiveStream(localSessionId: string): Promise<void> {
-    if (output.kind !== 'rich-card') return;
+  async function finalizeActiveStream(localSessionId: string): Promise<boolean> {
+    if (output.kind !== 'rich-card') return true;
     const state = sessionStates.get(localSessionId);
     const turn = state?.queue[0];
-    if (!state || !turn) return;
-    if (turn.interactionFinalizationPromise) {
-      await turn.interactionFinalizationPromise;
-      if (state.queue[0] === turn && !turn.done && !turn.terminalFinalizationStarted) await finalizeActiveStream(localSessionId);
-      return;
-    }
-    const pending = finalizeTurnActiveStream(state, turn);
-    turn.interactionFinalizationPromise = pending;
-    try {
-      await pending;
-    } finally {
-      if (turn.interactionFinalizationPromise === pending) delete turn.interactionFinalizationPromise;
-    }
-  }
-
-  async function finalizeTurnActiveStream(state: SessionState, turn: TurnState): Promise<void> {
-    if (!turn.streamingHandle && turn.streamingHandlePromise) {
-      try {
-        await turn.streamingHandlePromise;
-      } catch {
-      }
-    }
-    if (turn.done) return;
+    if (!state || !turn || turn.done || turn.terminalFinalizationStarted) return false;
+    const isCurrent = () => sessionStates.get(localSessionId) === state && turn.resolveTerminal !== null &&
+      !turn.streamingOutputInvalidated;
     const handle = turn.streamingHandle;
-    if (!handle) return;
+    const handlePromise = turn.streamingHandlePromise;
+    if (!handle && !handlePromise) {
+      if (turn.interactionFinalizationPromise) await turn.interactionFinalizationPromise;
+      return isCurrent();
+    }
     const rawBody = turn.outputCardPrefix
       ? turn.outputCardPrefix + turn.presenter.wholeText()
       : turn.presenter.wholeText();
     const explicitOutputCard = turn.outputCardMessageId !== null;
     turn.streamingHandle = null;
     turn.streamingHandlePromise = null;
+    delete turn.streamingStartToken;
     turn.presenter.replaceBody('');
     if (composeOutboundBody(rawBody, true).trim().length > 0) {
       turn.outputCardPrefix = '';
       turn.outputCardMessageId = null;
     }
-    const materializedBody = await materializeTurnLocalImages(state, turn, rawBody);
-    const outboundBody = composeOutboundBody(materializedBody ?? rawBody, true, true);
-    const cleanBody = turn.mediaAbsPaths.length === 0 ? outboundBody : transformXdtRefs(outboundBody, {
-      image: (ref) => {
-        const original = outboundBody.slice(ref.start, ref.end);
+    const previous = turn.interactionFinalizationPromise;
+    const deliver = async (): Promise<void> => {
+      const snapshotHandle = handle ?? await handlePromise;
+      if (!isCurrent()) {
+        snapshotHandle?.close();
+        return;
+      }
+      const materializedBody = await materializeTurnLocalImages(state, turn, rawBody);
+      if (!isCurrent()) {
+        snapshotHandle?.close();
+        return;
+      }
+      const outboundBody = composeOutboundBody(materializedBody ?? rawBody, true, true);
+      const cleanBody = turn.mediaAbsPaths.length === 0 ? outboundBody : transformXdtRefs(outboundBody, {
+        image: (ref) => {
+          const original = outboundBody.slice(ref.start, ref.end);
+          try {
+            return turn.mediaAbsPaths.includes(resolveImageUrl(ref.url)) ? '' : original;
+          } catch {
+            return original;
+          }
+        },
+      });
+      const hasCleanBody = cleanBody.trim().length > 0;
+      if (hasCleanBody) {
         try {
-          return turn.mediaAbsPaths.includes(resolveImageUrl(ref.url)) ? '' : original;
-        } catch {
-          return original;
+          if (snapshotHandle) await snapshotHandle.finalize(cleanBody);
+          else await output.im.sendText(turn.userId, cleanBody, { threadTs: turn.scopeKey });
+        } catch (err) {
+          log.warn(
+            `finalizeActiveStream: finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
-      },
-    });
-    const hasCleanBody = cleanBody.trim().length > 0;
-    if (hasCleanBody) {
-      try {
-        await handle.finalize(cleanBody);
-      } catch (err) {
-        log.warn(
-          `finalizeActiveStream: finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
-        );
+      } else if (!explicitOutputCard) {
+        try {
+          await snapshotHandle?.finalize('');
+        } catch (err) {
+          log.warn(
+            `finalizeActiveStream: empty finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      } else {
+        snapshotHandle?.close();
       }
-    } else if (!explicitOutputCard) {
-      try {
-        await handle.finalize('');
-      } catch (err) {
-        log.warn(
-          `finalizeActiveStream: empty finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    } else {
-      handle.close();
+    };
+    const pending = previous ? previous.then(deliver, deliver) : deliver();
+    turn.interactionFinalizationPromise = pending;
+    try {
+      await pending;
+      return isCurrent();
+    } finally {
+      if (turn.interactionFinalizationPromise === pending) delete turn.interactionFinalizationPromise;
     }
   }
 

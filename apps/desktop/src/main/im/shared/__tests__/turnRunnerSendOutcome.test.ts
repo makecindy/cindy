@@ -8806,7 +8806,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
-    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error'] as const)(
+    it.each(['allowed', 'unconverted', 'failed', 'remote', 'overlap', 'continued', 'continued-claude', 'continued-pi', 'continued-done', 'continued-error', 'disposed'] as const)(
       'protects local image paths before an in-chat permission (%s)', async (mode) => {
         const h = setupSession(async () => ({ accepted: true }));
         const continued = mode.startsWith('continued');
@@ -8824,7 +8824,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         const conversion = deferred<string>();
         const materialize = vi.fn(async () => {
           if (mode === 'failed') throw new Error('conversion unavailable');
-          if (mode === 'overlap' || continued) return conversion.promise;
+          if (mode === 'overlap' || continued || mode === 'disposed') return conversion.promise;
           return mode === 'allowed' ? managed : source;
         });
         const previousPorts = readImRuntimePorts();
@@ -8854,6 +8854,17 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           const permission = h.dispatchInteraction({
             kind: 'permission', requestId: 'private-image-permission', toolName: 'Read', input: { path: 'report.txt' },
           });
+          if (mode === 'disposed') {
+            await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
+            await localRunner.disposeOneSession('feishu-session');
+            await expect(dispatched.terminal).resolves.toMatchObject({ kind: 'aborted' });
+            conversion.resolve(managed);
+            await permission;
+            await waitForAssertion(() => expect(stream.close).toHaveBeenCalled());
+            expect(stream.finalize).not.toHaveBeenCalled();
+            expect(dmIm.sendInteractiveCard).not.toHaveBeenCalled();
+            return;
+          }
           let overlapping: Promise<InteractionDecision> | undefined;
           if (continued) {
             await waitForAssertion(() => expect(materialize).toHaveBeenCalledOnce());
@@ -8923,6 +8934,73 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         }
       },
     );
+
+    it.each(['claude-code', 'pi', 'pending-start', 'failed-start'] as const)('captures overlapping permission text before queued delivery (%s)', async (mode) => {
+      const source = mode === 'pi' ? 'pi' : 'claude-code';
+      const h = setupSession(async () => ({ accepted: true }));
+      const desktopDecision = deferred<InteractionDecision>();
+      installDesktopInteractionHandler(h.session, () => desktopDecision.promise);
+      const firstDelivery = deferred<void>();
+      const firstStream = makeStreamHandle('first-snapshot');
+      firstStream.finalize.mockImplementation(async () => {
+        await firstDelivery.promise;
+        return undefined;
+      });
+      const secondStream = makeStreamHandle('second-snapshot');
+      const secondStart = deferred<void>();
+      const lastStream = makeStreamHandle('last-answer');
+      const dmIm = {
+        ...mocks.feishuIm,
+        startStreamingText: vi.fn(async () => lastStream).mockResolvedValueOnce(firstStream).mockImplementationOnce(async () => {
+          if (mode === 'pending-start' || mode === 'failed-start') await secondStart.promise;
+          if (mode === 'failed-start') throw new Error('stream unavailable');
+          return secondStream;
+        }),
+        sendInteractiveCard: vi.fn(async () => ({ messageId: 'overlap-card' })),
+      };
+      mocks.buildPermissionCard.mockReturnValue({ title: 'Allow Read?', body: 'Read file', buttons: [{ id: 'allow', label: '允许' }] });
+      const localRunner = createTurnRunner({
+        ...fakeAdapter, channel: 'telegram', im: dmIm as unknown as ChannelIM,
+        output: { kind: 'rich-card', im: dmIm as unknown as ChannelIM },
+      }, fakeRepo, fakeCards);
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: 'tg-bot', userId: '111', userMessageId: '111:12', text: 'preview', attachments: [],
+        });
+        h.emit({ type: 'text', source, data: { text: 'First preview', isFinal: true } });
+        await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledOnce());
+        const firstPermission = h.dispatchInteraction({
+          kind: 'permission', requestId: 'first-preview-permission', toolName: 'Read', input: { path: 'first.txt' },
+        });
+        await waitForAssertion(() => expect(firstStream.finalize).toHaveBeenCalledWith('First preview'));
+        desktopDecision.resolve({ kind: 'permission', behavior: 'allow' });
+        await firstPermission;
+        h.emit({ type: 'text', source, data: { text: 'Second preview', isFinal: true } });
+        await waitForAssertion(() => expect(dmIm.startStreamingText).toHaveBeenCalledTimes(2));
+        const secondPermission = h.dispatchInteraction({
+          kind: 'permission', requestId: 'second-preview-permission', toolName: 'Read', input: { path: 'second.txt' },
+        });
+        await secondPermission;
+        h.emit({ type: 'text', source, data: { text: 'After both approvals', isFinal: true } });
+        secondStart.resolve();
+        firstDelivery.resolve();
+        await waitForAssertion(() => expect(dmIm.sendInteractiveCard).toHaveBeenCalledTimes(2));
+        if (mode === 'failed-start') {
+          expect(dmIm.sendText).toHaveBeenCalledWith('111', 'Second preview', { threadTs: undefined });
+        } else expect(secondStream.finalize).toHaveBeenCalledExactlyOnceWith('Second preview');
+        h.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(lastStream.finalize).toHaveBeenCalledExactlyOnceWith('After both approvals'));
+        if (mode !== 'failed-start') {
+          expect(firstStream.finalize).toHaveBeenCalledBefore(secondStream.finalize);
+          expect(secondStream.finalize).toHaveBeenCalledBefore(lastStream.finalize);
+          expect(secondStream.replace).not.toHaveBeenCalledWith(expect.stringContaining('After both approvals'));
+        }
+      } finally {
+        secondStart.resolve();
+        firstDelivery.resolve();
+        await localRunner.disposeAllSessions();
+      }
+    });
 
     it('keeps a single group stream across consecutive and overlapping owner-DM permissions without splitting', async () => {
       const h = setupSession(async () => ({ accepted: true }));
