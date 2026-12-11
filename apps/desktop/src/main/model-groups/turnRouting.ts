@@ -1,5 +1,7 @@
 import {
   DEFAULT_PROMPT_CACHE_TTL_MS,
+  findModelGroupRoute,
+  isAutoModelGroupId,
   MODEL_GROUP_REVISIT_CONTEXT_SHARE,
   MODEL_GROUP_REVISIT_IDLE_MS,
   modelGroupAutoSwitchFor,
@@ -8,21 +10,33 @@ import {
   modelGroupCandidateKey,
   promptCacheTtlMsForProvider,
   type ModelGroupAgentKind,
+  type ModelGroupAppliedException,
   type ModelGroupCandidate,
   type ModelGroupResolveRequest,
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
-import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupCandidateFactsOptions } from './pick.js';
+import {
+  pickModelGroupCandidate,
+  type ModelGroupCandidateFacts,
+  type ModelGroupCandidateFactsOptions,
+  type ModelGroupPick,
+} from './pick.js';
 import { modelGroupRouteFor } from './routeFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
 import { isModelGroupRecoverySource } from './switchOffer.js';
 
 export type ModelGroupTurnSwitchCause =
   | 'preflight-unavailable'
+  | 'source-disabled'
   | 'image-input'
   | 'cache-expired';
+
+export interface ModelGroupTurnSwitchNoteDetail {
+  source: string;
+  usesCredits?: true;
+}
 
 export interface ModelGroupTurnCurrentRoute {
   source?: string | null;
@@ -60,6 +74,9 @@ export interface ModelGroupTurnDecisionSwitch {
   groupName: string;
   fromLabel: string;
   toLabel: string;
+  fromSource?: string;
+  usesCredits?: true;
+  decisionId?: string;
   target: {
     agentKind: ModelGroupAgentKind;
     providerId: string;
@@ -75,7 +92,23 @@ export interface ModelGroupTurnDecisionSwitch {
   requiresHandoffForWindow?: boolean;
 }
 
-export type ModelGroupTurnDecision = ModelGroupTurnDecisionKeep | ModelGroupTurnDecisionSwitch;
+export type ModelGroupTurnDecision =
+  | ModelGroupTurnDecisionKeep
+  | ModelGroupTurnDecisionSwitch;
+
+export interface ModelGroupStatefulPickInput {
+  selection: ModelGroupSelection;
+  groupName: string;
+  via: readonly ModelGroupAppliedException[];
+  route: ModelGroupRoute;
+  facts: readonly ModelGroupCandidateFacts[];
+  needsImage: boolean;
+}
+
+export interface ModelGroupStatefulPick {
+  pick: ModelGroupPick;
+  decisionId?: string;
+}
 
 export interface ModelGroupTurnRoutingDeps {
   readBinding(sessionId: string): Promise<ModelGroupSessionBinding | null> | ModelGroupSessionBinding | null;
@@ -86,6 +119,7 @@ export interface ModelGroupTurnRoutingDeps {
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]>;
+  pickWithRouteState?(input: ModelGroupStatefulPickInput): Promise<ModelGroupStatefulPick>;
   now(): number;
 }
 
@@ -219,16 +253,6 @@ export async function evaluateModelGroupBeforeSend(
     && knownContextTokens >= currentWindow * MODEL_GROUP_REVISIT_CONTEXT_SHARE;
   const cacheExpired = staleAndHeavy || (leftByHours && idleMs !== null && idleMs >= cacheTtlMs);
 
-  if (!triggerUnavailable && !triggerImage && !cacheExpired) {
-    return { action: 'keep', reason: !autoSwitchOn && currentUnavailable ? 'auto-switch-off' : 'cache-warm' };
-  }
-
-  const cause: ModelGroupTurnSwitchCause = triggerUnavailable
-    ? 'preflight-unavailable'
-    : triggerImage
-      ? 'image-input'
-      : 'cache-expired';
-
   const contextTokens = typeof current.contextTokens === 'number' && Number.isFinite(current.contextTokens) && current.contextTokens > 0
     ? current.contextTokens
     : 0;
@@ -253,6 +277,103 @@ export async function evaluateModelGroupBeforeSend(
   ) => a.agentKind === b.agentKind && (a.agentKind !== 'acp' || a.providerId === b.providerId);
 
   const excludedCandidateKeys = turn.excludedCandidateKeys;
+  const fromLabel = currentTrace
+    ? `${currentTrace.modelName} · ${currentTrace.sourceName}`
+    : `${current.model} · ${current.providerId}`;
+
+  const switchTo = (
+    cause: ModelGroupTurnSwitchCause,
+    picked: ReturnType<typeof pickModelGroupCandidate>,
+    extra: Pick<ModelGroupTurnDecisionSwitch, 'fromSource' | 'decisionId'> = {},
+  ): ModelGroupTurnDecision => {
+    if (picked.index === null) return { action: 'keep', reason: 'no-alternative' };
+    const chosen = route.candidates[picked.index];
+    if (modelGroupCandidateKey(chosen) === currentKey) {
+      return { action: 'keep', reason: 'current-optimal' };
+    }
+    const chosenFact = facts[picked.index];
+    const chosenTrace = picked.trace[picked.index];
+    const crossLocation = (chosen.agentDeviceId || undefined) !== currentLocation;
+    const crossAccount = !crossLocation && chosen.providerId === current.providerId
+      && (chosen.accountId ?? null) !== (currentAccountId ?? null)
+      && Boolean(chosen.accountId || currentAccountId);
+    const requiresHandoffForWindow = !fitsContext(picked.index);
+    return {
+      action: 'switch',
+      cause,
+      selection,
+      groupName: target.groupName,
+      fromLabel,
+      toLabel: `${chosenTrace.modelName} · ${chosenTrace.sourceName}`,
+      ...(extra.fromSource ? { fromSource: extra.fromSource } : {}),
+      ...(chosenTrace.why === 'creditsFallback' ? { usesCredits: true } : {}),
+      ...(extra.decisionId ? { decisionId: extra.decisionId } : {}),
+      target: {
+        agentKind: chosen.agentKind,
+        providerId: chosen.providerId,
+        model: chosen.model,
+        agentDeviceId: chosen.agentDeviceId ?? null,
+        ...(chosen.accountId ? { accountId: chosen.accountId } : {}),
+        ...(chosenFact?.effort ? { effort: chosenFact.effort } : {}),
+        ...(chosenFact?.fastMode ? { fastMode: chosenFact.fastMode } : {}),
+      },
+      crossEngine: !isSameEngine(chosen, current),
+      crossLocation,
+      ...(crossAccount ? { crossAccount: true } : {}),
+      ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
+    };
+  };
+
+  const boundRoute = !currentInRoute && hoursRedirected ? findModelGroupRoute(config, selection) : null;
+  const disabledInAutoRoute = currentInRoute
+    ? isAutoModelGroupId(target.route.parent?.id ?? '') && target.route.candidates[currentIdx]?.off === true
+    : !!boundRoute && isAutoModelGroupId(boundRoute.parent?.id ?? '')
+      && boundRoute.candidates.some((c) => c.off === true && modelGroupCandidateKey(c) === currentKey);
+  if (disabledInAutoRoute) {
+    const eligibleFacts = facts.map((fact, idx): ModelGroupCandidateFacts => {
+      const key = modelGroupCandidateKey(route.candidates[idx]);
+      const eligible = key !== currentKey && !excludedCandidateKeys?.has(key);
+      return eligible ? fact : { ...fact, available: false };
+    });
+    const hasUsableVisionAlternative = eligibleFacts.some((fact, idx) =>
+      !route.candidates[idx].off
+      && fact.available
+      && fact.acceptsImage === true
+      && (fact.credits === true || !isLimitedInTrace(fullPick.trace[idx])),
+    );
+    const pickInput: ModelGroupStatefulPickInput = {
+      selection,
+      groupName: target.groupName,
+      via: target.via,
+      route,
+      facts: eligibleFacts,
+      needsImage: turn.hasImages === true && hasUsableVisionAlternative,
+    };
+    const stateful = eligibleFacts.some((fact, idx) => fact.available && !route.candidates[idx].off)
+      ? (deps.pickWithRouteState
+        ? await deps.pickWithRouteState(pickInput)
+        : { pick: pickModelGroupCandidate(route, eligibleFacts, { now, needsImage: pickInput.needsImage }) })
+      : null;
+    const selected = stateful && stateful.pick.index !== null ? stateful.pick.trace[stateful.pick.index] : undefined;
+    if (!stateful || !selected || ('limitedUntilMs' in selected && selected.why !== 'creditsFallback')) {
+      return { action: 'keep', reason: 'no-alternative' };
+    }
+    const traceSourceName = currentTrace?.sourceName;
+    return switchTo('source-disabled', stateful.pick, {
+      fromSource: traceSourceName && traceSourceName !== current.providerId ? traceSourceName : target.groupName,
+      ...(stateful.decisionId ? { decisionId: stateful.decisionId } : {}),
+    });
+  }
+
+  if (!triggerUnavailable && !triggerImage && !cacheExpired) {
+    return { action: 'keep', reason: !autoSwitchOn && currentUnavailable ? 'auto-switch-off' : 'cache-warm' };
+  }
+
+  const cause: ModelGroupTurnSwitchCause = triggerUnavailable
+    ? 'preflight-unavailable'
+    : triggerImage
+      ? 'image-input'
+      : 'cache-expired';
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause === 'preflight-unavailable') {
     const sameExhaustedSource = isLimitedInTrace(currentTrace)
@@ -310,44 +431,5 @@ export async function evaluateModelGroupBeforeSend(
   if (!picked || picked.index === null) {
     return { action: 'keep', reason: 'no-alternative' };
   }
-  const chosen = route.candidates[picked.index];
-  const chosenKey = modelGroupCandidateKey(chosen);
-  if (chosenKey === currentKey) {
-    return { action: 'keep', reason: 'current-optimal' };
-  }
-
-  const chosenFact = facts[picked.index];
-  const chosenTrace = picked.trace[picked.index];
-  const fromLabel = currentTrace
-    ? `${currentTrace.modelName} · ${currentTrace.sourceName}`
-    : `${current.model} · ${current.providerId}`;
-  const toLabel = `${chosenTrace.modelName} · ${chosenTrace.sourceName}`;
-  const crossEngine = !isSameEngine(chosen, current);
-  const crossLocation = (chosen.agentDeviceId || undefined) !== currentLocation;
-  const crossAccount = !crossLocation && chosen.providerId === current.providerId
-    && (chosen.accountId ?? null) !== (currentAccountId ?? null)
-    && Boolean(chosen.accountId || currentAccountId);
-  const requiresHandoffForWindow = !fitsContext(picked.index);
-
-  return {
-    action: 'switch',
-    cause,
-    selection,
-    groupName: target.groupName,
-    fromLabel,
-    toLabel,
-    target: {
-      agentKind: chosen.agentKind,
-      providerId: chosen.providerId,
-      model: chosen.model,
-      agentDeviceId: chosen.agentDeviceId ?? null,
-      ...(chosen.accountId ? { accountId: chosen.accountId } : {}),
-      ...(chosenFact?.effort ? { effort: chosenFact.effort } : {}),
-      ...(chosenFact?.fastMode ? { fastMode: chosenFact.fastMode } : {}),
-    },
-    crossEngine,
-    crossLocation,
-    ...(crossAccount ? { crossAccount: true } : {}),
-    ...(requiresHandoffForWindow ? { requiresHandoffForWindow: true } : {}),
-  };
+  return switchTo(cause, picked);
 }

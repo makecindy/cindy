@@ -1,3 +1,4 @@
+import { diagnosticOperation } from '../stallDiagnostics.js';
 import { createHash } from 'node:crypto';
 import { PROVIDER_SHARE_DIRECT_SIGNAL_CAPABILITY } from '@cindy/device-link-protocol';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -296,6 +297,15 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it.each([
+    ['list', { collectionId: 'teammates' }, 'teammates'],
+    ['get', { ref: { collectionId: 'plugins' } }, 'plugins'],
+    ['get', { collectionId: 'plugins', ref: { collectionId: 'private@example.com' } }, 'other'],
+  ] as const)('projects resource %s to a static collection', (op, input, collection) => {
+    const channel = `maker:remote-resources:${op}`;
+    expect(diagnosticOperation({ channel, args: [input] })).toBe(`${channel}:${collection}`);
+  });
+
   it.each(['management:snapshot', 'management:ui-consent', 'PRIVATE_ACTION'])(
     'classifies parsed remote resource actionId %s in slow request diagnostics', async actionId => {
       vi.useFakeTimers();
@@ -318,7 +328,7 @@ describe('outbound invoke admission', () => {
         const records = info.mock.calls.filter(([s]) => s.startsWith('device-link diagnostic '))
           .map(([s]) => JSON.parse(s.slice('device-link diagnostic '.length)));
         expect(records).toContainEqual(expect.objectContaining({ stage: 'request', channel: 'maker:remote-resources:invoke',
-          operation: actionId === 'PRIVATE_ACTION' ? 'other-resource-action' : actionId }));
+          operation: `maker:remote-resources:invoke:plugins:${actionId === 'PRIVATE_ACTION' ? 'other' : actionId}` }));
         expect(JSON.stringify(info.mock.calls)).not.toContain('PRIVATE_');
       } finally { h.client.stop(); vi.useRealTimers(); }
     },
@@ -16082,6 +16092,84 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         async () => ({ ok: true, result: {} }),
       );
       expect(scopedRun).toBeNull();
+
+      const resourceWireCalls: Array<{ channel: string; args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];
+      const runResource = (channel: string, args: unknown[]) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel, args },
+          'background',
+          5_000,
+          undefined,
+          (_p, _b, exec) => exec(),
+          (ctx) => new Promise((resolve) => {
+            resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+          }),
+        )!;
+      const composer1 = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['b', 'a'] }]);
+      const composer2 = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+      expect(resourceWireCalls).toHaveLength(1);
+      coalescer.onSourcePush('desktop', 'maker:remote-resources:changed');
+      const composerAfterPush = runResource('ghosts:composer-list', ['/repo-a', { iconRefs: 1, knownIcons: ['a', 'b'] }]);
+      expect(resourceWireCalls).toHaveLength(2);
+      resourceWireCalls[0]!.resolve({ ok: true, result: [{ id: 'old' }] });
+      resourceWireCalls[1]!.resolve({ ok: true, result: [{ id: 'new' }] });
+      expect(await composer1).toEqual({ ok: true, result: [{ id: 'old' }] });
+      expect(await composer2).toEqual({ ok: true, result: [{ id: 'old' }] });
+      expect(await composerAfterPush).toEqual({ ok: true, result: [{ id: 'new' }] });
+
+      for (const pushChannel of ['maker:plugin-engines:changed', 'maker:controlled-plugin-engines:changed'] as const) {
+        const before = resourceWireCalls.length;
+        const engineRead1 = runResource('maker:list-plugin-engines', []);
+        const engineRead2 = runResource('maker:list-plugin-engines', []);
+        expect(resourceWireCalls).toHaveLength(before + 1);
+        coalescer.onSourcePush('desktop', pushChannel);
+        const engineReadAfter = runResource('maker:list-plugin-engines', []);
+        expect(resourceWireCalls).toHaveLength(before + 2);
+        resourceWireCalls[before]!.resolve({ ok: true, result: [{ id: 'old-engine' }] });
+        resourceWireCalls[before + 1]!.resolve({ ok: true, result: [{ id: 'fresh-engine' }] });
+        expect(await engineRead1).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
+        expect(await engineRead2).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
+        expect(await engineReadAfter).toEqual({ ok: true, result: [{ id: 'fresh-engine' }] });
+      }
+
+      const skillGate: Array<() => void> = [];
+      const skillWireCalls: Array<{ args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];
+      const runSkills = (args: unknown[]) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel: 'maker:list-agent-skills', args },
+          'foreground',
+          5_000,
+          undefined,
+          (_p, _b, exec) => new Promise((resolve, reject) => {
+            skillGate.push(() => void exec().then(resolve, reject));
+          }),
+          (ctx) => new Promise((resolve) => {
+            skillWireCalls.push({ args: ctx.payload.args, resolve });
+          }),
+        )!;
+      const skillQueued = runSkills(['claude-code', { workingDir: '/repo' }]);
+      const skillReloadQueued = runSkills(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      expect(skillGate).toHaveLength(1);
+      skillGate.shift()!();
+      await Promise.resolve();
+      expect(skillWireCalls).toHaveLength(1);
+      expect(skillWireCalls[0]!.args).toEqual(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      const skillReloadInFlight = runSkills(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      skillWireCalls[0]!.resolve({ ok: true, result: { skills: ['v1'] } });
+      expect(await skillQueued).toEqual({ ok: true, result: { skills: ['v1'] } });
+      expect(await skillReloadQueued).toEqual({ ok: true, result: { skills: ['v1'] } });
+      await Promise.resolve();
+      expect(skillGate).toHaveLength(1);
+      skillGate.shift()!();
+      await Promise.resolve();
+      expect(skillWireCalls).toHaveLength(2);
+      expect(skillWireCalls[1]!.args).toEqual(['claude-code', { workingDir: '/repo', forceReload: true }]);
+      skillWireCalls[1]!.resolve({ ok: true, result: { skills: ['v2'] } });
+      expect(await skillReloadInFlight).toEqual({ ok: true, result: { skills: ['v2'] } });
     } finally {
       controller.stop();
       host.stop();

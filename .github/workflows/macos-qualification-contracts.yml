@@ -1,0 +1,65 @@
+name: macOS package contracts
+on:
+  pull_request:
+    paths:
+      - 'apps/host/app.cindy.host.plist'
+      - 'apps/host/scripts/build.mjs'
+      - 'apps/host/src/runtime-layout.mjs'
+      - 'apps/host/src/agent/profile-*.ts'
+      - 'apps/host/src/agent/input-queue.mjs'
+      - 'apps/host/src/runtime-lock.ts'
+      - 'apps/host/src/server.mjs'
+      - 'apps/host/src/control.mjs'
+      - 'apps/host/src/auth-fetch.mjs'
+      - 'apps/host/src/outbound-proxy.ts'
+      - 'apps/desktop/src/main/localDb/**'
+      - 'apps/desktop/src/main/host-delegation.ts'
+      - 'apps/desktop/src/main/host-client-mode.ts'
+      - 'apps/desktop/native/sqlite-vec/**'
+      - 'apps/host/src/credentials/**'
+      - 'apps/host/src/auth/**'
+      - 'apps/host/src/agent/claude-auth.mjs'
+      - 'apps/host/src/plugins/chromium-readiness.ts'
+      - 'apps/host/src/browser-open.mjs'
+      - 'apps/host/src/platform/power.mjs'
+      - 'apps/host/src/chromium-proxy.ts'
+      - 'apps/desktop/src/main/auth*.ts'
+      - 'apps/desktop/src/main/userDataPath.ts'
+      - 'apps/desktop/src/main/serverApiClient.ts'
+      - 'apps/desktop/src/main/deviceId.ts'
+      - 'scripts/macos-qualification/**'
+      - 'apps/desktop/src/main/utils/atomicWriteFile.ts'
+      - 'apps/desktop/src/main/device-link/crossProcessLock*'
+      - 'apps/desktop/src/main/appSessionState.ts'
+      - 'apps/host/src/main.ts'
+      - 'apps/host/src/auth-state.ts'
+      - 'apps/host/src/agent/owner-boundary.ts'
+      - 'apps/host/src/server-api.ts'
+      - 'apps/host/src/ipc-route.mjs'
+      - 'apps/host/src/loaders/test-slow-fs.ts'
+      - 'packages/auth-client/**'
+      - 'packages/maker-shared/src/hostIpc*'
+      - 'packages/maker-shared/src/hostIpcEntries/**'
+      - 'pnpm-lock.yaml'
+      - 'package.json'
+      - '.github/workflows/macos-qualification-contracts.yml'
+      - '.github/workflows/macos-package-qualification.yml'
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          lfs: true
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: env -u LC_ALL -u LC_CTYPE -u SSH_AUTH_SOCK -u XDT_OFFICIAL_SHARED_PROFILE HOME="$(mktemp -d)" LANG=zh_CN.UTF-8 TSX_DISABLE_CACHE=1 pnpm test:macos-qualification:contracts

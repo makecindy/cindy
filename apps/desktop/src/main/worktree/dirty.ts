@@ -35,6 +35,7 @@ export async function inspectWorktreeStatus(
   try {
     const { stdout } = await exec(['status', '--porcelain'], worktreePath, {
       ...opts,
+      disableFsMonitor: true,
       extraEnv: { GIT_OPTIONAL_LOCKS: '0' },
     });
     if (stdout.trim().length === 0) return { status: 'clean' };
@@ -86,7 +87,7 @@ async function hasInitializedSubmodule(
   const { stdout: stageEntries } = await gitExec(
     ['ls-files', '--stage', '-z'],
     worktreePath,
-    { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER },
+    { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true },
   );
   const worktreeRoot = path.resolve(worktreePath);
   for (const entry of stageEntries.split('\0')) {
@@ -117,7 +118,7 @@ export async function isIncompleteCheckoutWorktreeDirty(
     const cached = await gitExec(
       ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--diff-filter=AMCRTU', '--name-only'],
       worktreePath,
-      { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } },
+      { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, disableFsMonitor: true },
     );
     if (cached.stdout.trim().length > 0) return true;
 
@@ -131,11 +132,11 @@ export async function isIncompleteCheckoutWorktreeDirty(
       GIT_TERMINAL_PROMPT: '0',
       GIT_INDEX_FILE: tmpIndex,
     };
-    await gitExec(['read-tree', 'HEAD'], worktreePath, { extraEnv: indexEnv });
+    await gitExec(['read-tree', 'HEAD'], worktreePath, { extraEnv: indexEnv, disableFsMonitor: true });
     if (await hasInitializedSubmodule(worktreePath, indexEnv)) return true;
     const args = statusArgs ? [...statusArgs, '--porcelain=v1', '-z', '--untracked-files=all']
       : ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=none'];
-    const listing = { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER };
+    const listing = { extraEnv: indexEnv, maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true };
     const { stdout } = budget ? await readOnlyGitExec(args, worktreePath, budget, listing)
       : await gitExec(args, worktreePath, listing);
     for (const entry of stdout.split('\0')) {
@@ -200,7 +201,7 @@ export async function listNonReproducibleIgnoredFiles(
   const { stdout } = await gitExec(
     ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
     worktreePath,
-    { maxBuffer: GIT_LISTING_MAX_BUFFER },
+    { maxBuffer: GIT_LISTING_MAX_BUFFER, disableFsMonitor: true },
   );
   const ignored = stdout.split('\0').filter(Boolean);
   const nonReproducible: string[] = [];

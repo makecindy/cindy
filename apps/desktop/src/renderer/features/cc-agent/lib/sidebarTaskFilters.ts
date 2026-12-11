@@ -20,6 +20,7 @@ import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import {
   DIALOGUE_FILTER_KEY,
   harnessFilterPredicate,
@@ -84,7 +85,7 @@ export interface SidebarVisibilityContext {
   pinnedProjectKeys: ReadonlySet<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
   teammatesElsewhere?: readonly string[];
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   now?: number;
   attention?: SidebarTaskAttentionSignals;
 }
@@ -177,7 +178,7 @@ interface PreparedSidebarVisibility {
   pinnedProjectComparisonKeys: Set<string>;
   demotedFolders: Set<string>;
   taskCreatorIndex: ReadonlyMap<string, ReadonlySet<string>>;
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   attention?: SidebarTaskAttentionSignals;
 }
 

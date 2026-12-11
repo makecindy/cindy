@@ -70,9 +70,6 @@ const h = vi.hoisted(() => ({
   speakerDisclosure: false,
   scrollToEnd: vi.fn(),
   markRead: vi.fn(),
-  resolveFailureBaseline: vi.fn((_userId: string, _deviceId: string, _groupId: string, lastAt?: number) => (lastAt ? Math.floor(lastAt) - 1 : 0)),
-  dismissFailureKeys: vi.fn(),
-  dismissAllFailures: vi.fn(),
   localReadAt: vi.fn(async (): Promise<number | null> => null),
   push: vi.fn(), replace: vi.fn(), back: vi.fn(), scrollTo: vi.fn(),
   navigation: { index: 0, routes: [{ params: {} }] } as any,
@@ -266,9 +263,6 @@ vi.mock('@/device-link/remoteResourceCache', () => ({
   markRemoteResourceRead: h.markRead,
   peekRemoteResourceReadAt: () => undefined,
   readRemoteResourceReadAt: h.localReadAt,
-  resolveRemoteGroupFailureBaseline: h.resolveFailureBaseline,
-  dismissRemoteGroupFailureKeys: h.dismissFailureKeys,
-  dismissAllRemoteGroupFailures: h.dismissAllFailures,
 }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
@@ -441,6 +435,7 @@ vi.mock('@/session/ImageLightbox', () => ({
     return el('div', { 'data-testid': 'lightbox', 'data-url': url, 'data-count': String(images.length) });
   },
 }));
+vi.mock('@/session/SvgFenceBlock', () => ({ SvgFenceBlock: () => null }));
 vi.mock('@/session/MessageRenderer', async () => {
   const { useSessionQuickSend } = await import('@/session/SessionQuickSendContext');
   const { richAnswerText } = await import('@cindy/maker-shared/rich-answer');
@@ -2616,61 +2611,6 @@ describe('group settings', () => {
     await click('botGroup.settingsButton');
     expect(byId('botGroup.settings')).not.toBeNull();
   }
-
-  it('acknowledges only visible failure content on the connected-computer route', async () => {
-    h.platform.OS = 'android';
-    const markFailureRead = vi.fn();
-    Object.assign(h.chat, { server: false, verified: true, markFailureRead });
-    const notices = [1, 2].map(epoch => message(`execution-failure:run:${epoch}`, epoch, {
-      kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT', failureSourceMessageId: 'source',
-    }));
-    const data = group({ serverBacked: true, supportsFailureNoticeRead: true, messages: notices });
-    await render(data, 'ready', undefined, 'mac', 'g1', true);
-    const scrollTo = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y },
-      contentSize: { height: 1600 }, layoutMeasurement: { height: 500 } } });
-    await act(async () => {
-      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
-      for (const [index, notice] of notices.entries()) {
-        (byId(`botGroup.row.${notice.id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 50 + index * 800, height: 60 } } });
-      }
-    });
-    expect(markFailureRead).not.toHaveBeenCalled();
-    await act(async () => scrollTo(109));
-    await render(data);
-    expect(markFailureRead).not.toHaveBeenCalled();
-    await act(async () => scrollTo(60));
-    expect(markFailureRead.mock.calls).toEqual([[notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId]]);
-    await act(async () => scrollTo(200));
-    await act(async () => scrollTo(60));
-    expect(markFailureRead).toHaveBeenCalledTimes(2);
-    expect(markFailureRead).toHaveBeenLastCalledWith(notices[0]!.id, notices[0]!.createdAt, notices[0]!.failureSourceMessageId);
-  });
-
-  it.each([
-    ['settings', 'botGroup.settingsButton', 'botGroup.settings', 'botGroup.settings.close'],
-    ['catchup', 'botGroup.mentions', 'botGroup.mention.mention', 'botGroup.mask.catchup.close'],
-    ['message-menu', 'botGroup.message.press.m2', 'botGroup.messageMenu', 'botGroup.messageMenu.backdrop'],
-  ])('acknowledges a visible failure arriving under %s only after dismissal', async (sheet, trigger, panel, close) => {
-    if (sheet === 'message-menu') h.platform.OS = 'android';
-    const markFailureRead = vi.fn();
-    Object.assign(h.chat, { server: true, verified: true, markFailureRead });
-    const data = group({ serverBacked: true, supportsPersonalMask: true });
-    h.chat.act.mockResolvedValue({ result: { hasMore: false, mentions: [{ messageId: 'mention', sequence: '1', text: 'Catch up' }] } });
-    await render(data);
-    if (sheet === 'message-menu') await longPress(trigger);
-    else await click(trigger);
-    const id = 'execution-failure:run:1';
-    const failure = message(id, 2, { kind: 'notice', authorKind: 'system', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_TIMEOUT' });
-    await render({ ...data, messages: [...data.messages, failure] });
-    await act(async () => {
-      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
-      (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 60 } } });
-    });
-    expect(byId(panel)).not.toBeNull();
-    expect(markFailureRead).not.toHaveBeenCalled();
-    await click(close);
-    expect(markFailureRead).toHaveBeenCalledWith(id, failure.createdAt, undefined);
-  });
 
   it('reads the original of an old acknowledged mention by ID from group settings', async () => {
     const data = group({ hasMoreBefore: true, serverBacked: true, supportsPersonalMask: true, supportsPersonalMentionHistory: true });
@@ -6092,9 +6032,6 @@ it('renders Scheme C inline failure note on the thread summary row for own failu
       { executionId: 'exec-own', epoch: 1, sourceMessageId: 'm-self', botId: 'my-bot', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_050 },
       { executionId: 'exec-peer', epoch: 1, sourceMessageId: 'm-peer', botId: 'peer-bot', botName: 'PeerBot', code: 'AUTH_REQUIRED', planId: null, requesterId: 'peer-user', updatedAt: 2_150 },
     ],
-    failureAlerts: [
-      { key: 'exec-own:1', executionId: 'exec-own', epoch: 1, sourceMessageId: 'm-self', threadRootId: null, botId: 'my-bot', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_050 },
-    ],
     lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy hello', createdAt: 2_000 },
   }), 'ready', undefined, '');
 
@@ -6113,10 +6050,6 @@ it('renders Scheme C inline failure note on the thread summary row for own failu
   const inlineSheet = byId('botGroup.inlineFailureSheet');
   expect(inlineSheet).not.toBeNull();
   expect(inlineSheet?.textContent).toContain('groupChat.notice.runtimeFailure.AUTH_REQUIRED.advice');
-
-  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
-  expect(pillAction?.textContent).toContain('groupChat.failureHint.one(name=Cindy)');
-  await act(async () => { pillAction!.click(); });
   expect(byId('botGroup.failureHint')).toBeNull();
 });
 
@@ -6149,7 +6082,7 @@ it('opens role-specific model recovery for same-name responders and neutral advi
   expect(notices[1]?.textContent).toContain('runtimeFailureSetupHint');
 });
 
-it('opens the multi-failure sheet from the failure locate pill and supports dismiss all', async () => {
+it('summarizes multiple inline failures under one source message without rendering any floating failure pill', async () => {
   h.chat.server = true;
   await render(group({
     serverBacked: true,
@@ -6165,239 +6098,12 @@ it('opens the multi-failure sheet from the failure locate pill and supports dism
       { executionId: 'e1', epoch: 1, sourceMessageId: 'm1', botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_010 },
       { executionId: 'e2', epoch: 1, sourceMessageId: 'm1', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED', planId: null, updatedAt: 2_020 },
     ],
-    failureAlerts: [
-      { key: 'e2:1', executionId: 'e2', epoch: 1, sourceMessageId: 'm1', threadRootId: 'root-9', botId: 'b2', botName: 'Dash', code: 'RATE_LIMITED', planId: null, updatedAt: 2_020 },
-      { key: 'e1:1', executionId: 'e1', epoch: 1, sourceMessageId: 'm1', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_010 },
-    ],
     lastMessage: { authorKind: 'user', authorName: 'Me', preview: '@Cindy @Dash check', createdAt: 2_000 },
   }), 'ready', undefined, '');
 
   const inlineButton = byId('botGroup.inlineFailure') as HTMLButtonElement | null;
   expect(inlineButton?.textContent).toContain('groupChat.failureHint.inlineMany');
-
-  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
-  expect(pillAction?.textContent).toContain('groupChat.failureHint.many');
-  await act(async () => { pillAction!.click(); });
-
-  const sheet = byId('botGroup.failureSheet');
-  expect(sheet).not.toBeNull();
-  expect(byId('botGroup.failureSheet.item.e2:1')?.textContent).toContain('groupChat.thread.title');
-  expect(byId('botGroup.failureSheet.item.e1:1')?.textContent).toContain('groupChat.title');
-
-  const dismissAll = byId('botGroup.failureSheet.dismissAll') as HTMLButtonElement | null;
-  await act(async () => { dismissAll!.click(); });
   expect(byId('botGroup.failureHint')).toBeNull();
-});
-
-it('resolves unknown threadRootId before dismissing on failure locate and keeps pill when lookup fails', async () => {
-  const resolveMessage = vi.fn()
-    .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce({ id: 'm-thread-reply', threadRootId: 'root-7', deleted: false });
-  h.chat.server = true;
-  h.chat.resolveMessage = resolveMessage;
-  await render(group({
-    serverBacked: true,
-    members: [
-      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
-      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-    ],
-    messages: [
-      message('m1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'hi', createdAt: 2_000 }),
-    ],
-    executionFailures: [],
-    failureAlerts: [
-      { key: 'e-unknown:1', executionId: 'e-unknown', epoch: 1, sourceMessageId: 'm-thread-reply', botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050 },
-    ],
-    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'hi', createdAt: 2_000 },
-  }), 'ready', undefined, '');
-
-  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
-  expect(pillAction).not.toBeNull();
-
-  await act(async () => { pillAction!.click(); await Promise.resolve(); });
-  expect(resolveMessage).toHaveBeenCalledTimes(1);
-  expect(byId('botGroup.failureHint')).not.toBeNull();
-
-  await act(async () => { (byId('botGroup.failureHint.action') as HTMLButtonElement).click(); await Promise.resolve(); });
-  expect(resolveMessage).toHaveBeenCalledTimes(2);
-  expect(byId('botGroup.failureHint')).toBeNull();
-  expect(h.push).toHaveBeenCalledWith(expect.objectContaining({
-    params: expect.objectContaining({ threadRootId: 'root-7', messageId: 'm-thread-reply' }),
-  }));
-});
-
-it('dismissing failures inside a thread clears only thread keys without advancing the group-wide watermark', async () => {
-  h.dismissFailureKeys.mockClear();
-  h.dismissAllFailures.mockClear();
-  h.chat.server = true;
-  await render(group({
-    serverBacked: true,
-    members: [
-      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
-      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-    ],
-    messages: [
-      message('root-9', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'topic root', createdAt: 1_500 }),
-      message('reply-9', 2, { authorKind: 'user', isSelf: true, authorName: 'Me', content: '@Cindy in topic', threadRootId: 'root-9', createdAt: 2_500 }),
-    ],
-    executionFailures: [],
-    failureAlerts: [
-      { key: 'thread-fail:1', executionId: 'thread-fail', epoch: 1, sourceMessageId: 'reply-9', threadRootId: 'root-9', botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_500 },
-      { key: 'main-fail:1', executionId: 'main-fail', epoch: 1, sourceMessageId: 'm-main', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'AUTH_REQUIRED', planId: null, updatedAt: 2_000 },
-    ],
-    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'topic root', createdAt: 2_000 },
-  }), 'ready', 'root-9', '');
-
-  const dismissBtn = byId('botGroup.failureHint.dismiss') as HTMLButtonElement | null;
-  expect(dismissBtn).not.toBeNull();
-  await act(async () => { dismissBtn!.click(); });
-
-  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'g1', ['thread-fail:1'], expect.any(Number));
-  expect(h.dismissAllFailures).not.toHaveBeenCalled();
-});
-
-it('auto-clears foreground-seen failure locate pill when leaving the group so it does not linger across visits', async () => {
-  h.dismissFailureKeys.mockClear();
-  h.dismissAllFailures.mockClear();
-  h.chat.server = true;
-  await render(group({
-    serverBacked: true,
-    members: [
-      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
-      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-    ],
-    messages: [
-      message('m-latest', 2, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'latest', createdAt: 2_000 }),
-    ],
-    executionFailures: [],
-    failureAlerts: [
-      { key: 'offscreen-fail:1', executionId: 'offscreen-fail', epoch: 1, sourceMessageId: 'm-older', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050 },
-    ],
-    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'latest', createdAt: 2_000 },
-  }), 'ready', undefined, '');
-
-  expect(byId('botGroup.failureHint')).not.toBeNull();
-  expect(h.dismissAllFailures).not.toHaveBeenCalled();
-
-  await act(async () => { root.unmount(); });
-  expect(h.dismissAllFailures).toHaveBeenCalledWith(
-    expect.any(String),
-    '',
-    'g1',
-    [expect.objectContaining({ key: 'offscreen-fail:1' })],
-    expect.any(Number),
-  );
-});
-
-it('waits until group data is ready before resolving first-sight failure baseline and retains alert when distant main-chat seek fails', async () => {
-  h.resolveFailureBaseline.mockClear();
-  h.dismissFailureKeys.mockClear();
-  h.chat.server = true;
-  await render(undefined, 'loading', undefined, '');
-  expect(h.resolveFailureBaseline).not.toHaveBeenCalled();
-
-  await render(group({
-    serverBacked: true,
-    hasMoreBefore: false,
-    members: [
-      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
-      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-    ],
-    messages: [
-      message('m-latest', 10, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'latest', createdAt: 3_000 }),
-    ],
-    executionFailures: [],
-    failureAlerts: [
-      { key: 'distant:1', executionId: 'distant', epoch: 1, sourceMessageId: 'm-unreachable', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 3_050 },
-    ],
-    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'latest', createdAt: 3_000 },
-  }), 'ready', undefined, '');
-  expect(h.resolveFailureBaseline).toHaveBeenCalledWith(expect.any(String), '', 'g1', 3_000);
-
-  const pillAction = byId('botGroup.failureHint.action') as HTMLButtonElement | null;
-  await act(async () => { pillAction!.click(); await Promise.resolve(); });
-  expect(byId('botGroup.failureHint')).not.toBeNull();
-  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
-});
-
-it('waits until the inline failure note itself enters the viewport before acknowledging or dismissing a tall message', async () => {
-  const markFailureRead = vi.fn();
-  h.dismissFailureKeys.mockClear();
-  Object.assign(h.chat, { server: true, verified: true, markFailureRead });
-  const data = group({
-    serverBacked: true,
-    members: [
-      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
-      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-    ],
-    messages: [
-      message('m-tall', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'very tall prompt', createdAt: 2_000 }),
-    ],
-    executionFailures: [
-      { executionId: 'tall-fail', epoch: 1, sourceMessageId: 'm-tall', botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050, requesterId: 'self-user' },
-    ],
-    failureAlerts: [
-      { key: 'tall-fail:1', executionId: 'tall-fail', epoch: 1, sourceMessageId: 'm-tall', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RUNTIME_TIMEOUT', planId: null, updatedAt: 2_050 },
-    ],
-    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'very tall prompt', createdAt: 2_000 },
-  });
-  await render(data, 'ready', undefined, '');
-  const scrollList = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 1600 }, layoutMeasurement: { height: 500 } } });
-  await act(async () => {
-    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
-    (byId('botGroup.row.m-tall') as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 1500 } } });
-    (byId('botGroup.threadFailureRow') as any).nativeLayout({ nativeEvent: { layout: { y: 4, height: 28 } } });
-    scrollList(0);
-  });
-  expect(markFailureRead).not.toHaveBeenCalled();
-  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
-
-  await act(async () => scrollList(1100));
-  expect(markFailureRead).toHaveBeenCalledWith('execution-failure:tall-fail:1', 2_050, 'm-tall');
-  expect(h.dismissFailureKeys).toHaveBeenCalledWith(expect.any(String), '', 'g1', ['tall-fail:1'], expect.any(Number));
-});
-
-it('pauses visible pill dismissal and visit-seen recording while settings cover the chat', async () => {
-  h.dismissFailureKeys.mockClear();
-  h.dismissAllFailures.mockClear();
-  h.chat.server = true;
-  const data = group({
-    serverBacked: true,
-    members: [
-      { botId: 'self-user', actorId: 'self-user', actorKind: 'human', name: 'Me', avatar: '', avatarColor: '', status: 'active', isSelf: true },
-      { botId: 'b1', name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: true },
-    ],
-    messages: [
-      message('m-1', 1, { authorKind: 'user', isSelf: true, authorName: 'Me', content: 'hi', createdAt: 2_000 }),
-    ],
-    executionFailures: [],
-    failureAlerts: [],
-    lastMessage: { authorKind: 'user', authorName: 'Me', preview: 'hi', createdAt: 2_000 },
-  });
-  await render(data, 'ready', undefined, '');
-  await click('botGroup.settingsButton');
-  expect(byId('botGroup.settings')).not.toBeNull();
-
-  await render({
-    ...data,
-    executionFailures: [
-      { executionId: 'covered-fail', epoch: 1, sourceMessageId: 'm-1', botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050, requesterId: 'self-user' },
-    ],
-    failureAlerts: [
-      { key: 'covered-fail:1', executionId: 'covered-fail', epoch: 1, sourceMessageId: 'm-1', threadRootId: null, botId: 'b1', botName: 'Cindy', code: 'RATE_LIMITED', planId: null, updatedAt: 2_050 },
-    ],
-  }, 'ready', undefined, '');
-  const scrollList = (y: number) => h.scroll.onScroll({ nativeEvent: { contentOffset: { y }, contentSize: { height: 600 }, layoutMeasurement: { height: 500 } } });
-  await act(async () => {
-    h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
-    (byId('botGroup.row.m-1') as any).nativeLayout({ nativeEvent: { layout: { y: 40, height: 80 } } });
-    (byId('botGroup.threadFailureRow') as any).nativeLayout({ nativeEvent: { layout: { y: 4, height: 28 } } });
-    scrollList(0);
-  });
-  expect(h.dismissFailureKeys).not.toHaveBeenCalled();
-
-  await act(async () => { root.unmount(); });
-  expect(h.dismissAllFailures).not.toHaveBeenCalled();
 });
 
 describe('Topic Mode interactive UI flows', () => {

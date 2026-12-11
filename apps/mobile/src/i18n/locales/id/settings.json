@@ -86,8 +86,8 @@
         "cindy-prism": "Cahaya Prisma"
       },
       "followApp": "Ikuti aplikasi",
-      "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
-      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
+      "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
+      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
     },
     "userBubble": {
       "title": "Warna balon pesanmu",
@@ -191,7 +191,7 @@
     "checking": "Memeriksa…",
     "checkingAccessibility": "Memeriksa pembaruan",
     "testFlightCheckingAccessibility": "Memeriksa pembaruan konten",
-    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight.",
+    "testFlightUpdateManaged": "Pasang build pengujian baru dari TestFlight. Aktifkan Pembaruan Otomatis di TestFlight agar pembaruan berjalan senyap di latar belakang.",
     "testFlightNoContentUpdate": "Tidak ada pembaruan konten saat ini.",
     "testFlightContentUpdateUnavailable": "Build ini tidak bisa memeriksa pembaruan konten.",
     "googlePlayUpdateManaged": "Perbarui ke versi baru dari Google Play.",
@@ -261,7 +261,7 @@
     "stopped": "Relay tidak terhubung",
     "lastSynced": "Terakhir disinkronkan {{time}}",
     "canSync": "Tugas jarak jauh bisa disinkronkan.",
-    "reconnectHint": "Sesi jarak jauh akan berlangganan ulang otomatis saat jaringan pulih.",
+    "reconnectHint": "Tugas jarak jauh akan berlangganan ulang otomatis saat jaringan pulih.",
     "resumeHint": "Koneksi pulih saat kamu kembali ke aplikasi atau masuk lagi."
   },
   "header": {
@@ -521,7 +521,7 @@
       "triggerScrollKeys": "L2 / R2 + D-pad atas/bawah",
       "triggerScroll": "Gulir konten yang terlihat",
       "sendText": "Kirim teks yang sudah diketik",
-      "taskHint": "Kombinasi tombol dan Start hanya berlaku di halaman sesi. Bila diatur sebagai tombol suara, tahan untuk bicara lebih diutamakan; setelah dilepas, teksnya tetap di kotak pesan."
+      "taskHint": "Kombinasi tombol dan Start hanya berlaku di halaman tugas. Bila diatur sebagai tombol suara, tahan untuk bicara lebih diutamakan; setelah dilepas, teksnya tetap di kotak pesan."
     }
   },
   "projectInfo": {
@@ -698,5 +698,40 @@
     "sectionTitle": "Komunitas",
     "officialGroupLabel": "Komunitas Cindy",
     "officialGroupHint": "Gabung grup obrolan resmi di Cindy untuk berbagi masukan dan tips bersama tim serta pengguna lain."
+  },
+  "autoDiagnostics": {
+    "sectionTitle": "Diagnostik & masukan",
+    "toggle": "Kirim diagnostik crash dan error",
+    "footer": "Nonaktif secara default di versi toko dan aktif secara default di build TestFlight, Beta, dan Canary. Anda dapat menonaktifkannya kapan saja. Hanya jenis error, kode error, dan jumlah yang telah dianonimkan yang dikirim—tidak pernah obrolan, lampiran, atau log debug terperinci di ponsel ini.",
+    "unconfigured": "Unggah diagnostik tidak tersedia di build ini.",
+    "status": {
+      "idle": "Tidak ada diagnostik yang menunggu",
+      "uploading": "Mengirim…",
+      "pending": "{{n}} menunggu",
+      "lastUpload": "Terakhir dikirim {{time}}",
+      "lastUploadCode": "Terakhir dikirim {{time}} · #{{code}}",
+      "waitingNetwork": "Akan dikirim ulang saat online"
+    },
+    "snapshot": "Kirim snapshot status",
+    "upload": "Unggah diagnostik",
+    "sending": "Mengirim…",
+    "enabledFeedback": "Aktif. Crash dan error akan mengirim diagnostik secara otomatis.",
+    "disabledFeedback": "Nonaktif. Diagnostik yang menunggu di ponsel ini telah dihapus.",
+    "saveFailed": "Pengaturan tidak dapat disimpan. Nilai lama mungkin kembali setelah dimulai ulang.",
+    "result": {
+      "uploaded": "Terkirim. Referensi #{{code}}",
+      "uploadedCopied": "Terkirim. Referensi #{{code}} disalin",
+      "uploadedNoCode": "Terkirim",
+      "queuedOffline": "Tidak ada koneksi. Akan dikirim saat Anda online.",
+      "queuedRetry": "Belum terkirim. Akan dicoba ulang otomatis.",
+      "offline": "Tidak ada koneksi. Coba lagi saat online.",
+      "unconfigured": "Unggah diagnostik tidak tersedia di build ini.",
+      "consentRequired": "Setujui Kebijakan Privasi sebelum mengunggah diagnostik.",
+      "consentUnknown": "Tidak dapat memastikan persetujuan privasi Anda. Coba lagi sebentar lagi.",
+      "authPending": "Masih memastikan status masuk Anda. Coba lagi sebentar lagi.",
+      "busy": "Sedang mengirim. Harap tunggu.",
+      "disabled": "Aktifkan diagnostik crash dan error terlebih dahulu.",
+      "failed": "Gagal mengirim. Coba lagi nanti."
+    }
   }
 }

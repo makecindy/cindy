@@ -78,7 +78,8 @@ import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
 import { createHibernateTaskWorktreeHost } from './hibernateTaskWorktree.js';
 import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
-import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { WorktreeManager } from '../worktree/index.js';
+import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { sessionImportCallbacks } from '../session-import/agentTools.js';
@@ -252,6 +253,8 @@ import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
 import { botLearningTracker } from '../maker-ipc/botLearningTracker.js';
 import { assertSharedGuestMemoryAllowed } from '../maker-host/sharedGuestMemoryGuard.js';
+import { guardSharedTaskDispatch, runAgentDispatchAsOwner } from './sharedTaskDispatchGuard.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getLearnController } from '../learn-host/index.js';
 import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
 import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
@@ -441,7 +444,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     targetSessionId: movedTo.deviceId === getDeviceId() ? movedTo.sessionId : `${movedTo.deviceId}::${movedTo.sessionId}`,
     ...(movedTo.deviceName ? { deviceName: movedTo.deviceName } : {}),
   });
-  type MovedDeliveryRequest = { message: string; dispatcherSessionId?: string; silent?: boolean };
+  type MovedDeliveryRequest = { message: string; delivery?: 'queue' | 'steer'; dispatcherSessionId?: string; silent?: boolean };
   const deliverLocallyAfterMove = async (
     targetSessionId: string,
     request: MovedDeliveryRequest,
@@ -450,12 +453,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     if (!svc) return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: 'orca collab service not initialized' };
     try {
       const local = await svc.sendToSession({ targetSessionId, message: request.message,
+        ...(request.delivery === 'steer' ? { delivery: 'steer' as const } : {}),
         dispatcherSessionId: request.dispatcherSessionId, ...(request.silent === true ? { silent: true } : {}) }, true);
       if (!local.ok) return local;
       if (local.wakeKind === 'created' || local.wakeKind === 'provisioning')
         return { ok: false as const, errorCode: 'DELIVERY_UNKNOWN' as const, message: 'Unexpected creation receipt for an existing task.' };
-      return { ok: true as const, agentKind: local.agentKind, wakeKind: local.wakeKind, targetTitle: local.targetTitle,
-        targetLastUserSendAt: local.targetLastUserSendAt };
+      return {
+        ok: true as const,
+        agentKind: local.agentKind,
+        wakeKind: local.wakeKind,
+        targetTitle: local.targetTitle,
+        targetLastUserSendAt: local.targetLastUserSendAt,
+        ...(local.queuedMessageId ? { queuedMessageId: local.queuedMessageId } : {}),
+        ...(local.steerFallbackReason ? { steerFallbackReason: local.steerFallbackReason } : {}),
+      };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (isIpcError(err) && err.code === 'PRECONDITION_FAILED') {
@@ -476,6 +487,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         : remoteSessionHandoff
           ? await remoteSessionHandoff({ deviceId: target.deviceId, sessionId: target.sessionId }, {
               message: request.message,
+              ...(request.delivery === 'steer' ? { delivery: 'steer' as const } : {}),
               sender: () => remoteHandoffSender(request.dispatcherSessionId),
               ...(request.silent === true ? { silent: true } : {}),
             })
@@ -714,7 +726,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         key: JSON.stringify([activeOwnerScopeKey(), getCurrentDbClientSnapshot()?.clientEpoch, input.key, input.boundary,
           lane?.channel, lane?.botId, lane?.chatId, lane?.inputClientId,
           session?.stablePermissionModeState, session?.stablePlanModeState]),
-        accountScoped: lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId),
+        accountScoped: !isSharedGuestTurnActive(sessionId) && (lane ? lane.requesterIsOwner : isActiveInputAccountScoped(sessionId)),
         current: !isAppSessionBoundaryPending() && !!tryGetDbClient() &&
           !!context.sessionInstanceId && session?.instanceId === context.sessionInstanceId &&
           input.permission?.isCurrent?.() === true,
@@ -928,8 +940,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...opts,
             awaitFullCheckout: true,
           }),
-          resolveFreshSource: resolveFreshSourceBranch,
-          resolveExplicitSource: resolveExplicitSourceRef,
+          ...handoffSourceResolvers,
         },
         discardWorktree: async (sessionId) => {
           await WorktreeManager.removeWorktreeForSession(sessionId);
@@ -1923,13 +1934,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
       ...(remoteSessionHandoff
         ? {
-            sendToRemoteSession: async ({ deviceId, sessionId, message, dispatcherSessionId, silent }) => {
+            sendToRemoteSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({ deviceId, sessionId, message, delivery, dispatcherSessionId, silent }) => {
               const first = await remoteSessionHandoff({ deviceId, sessionId }, {
-                message, sender: () => remoteHandoffSender(dispatcherSessionId),
+                message,
+                ...(delivery === 'steer' ? { delivery: 'steer' as const } : {}),
+                sender: () => remoteHandoffSender(dispatcherSessionId),
                 ...(silent === true ? { silent: true } : {}),
               });
               const result = !first.ok && first.errorCode === 'TASK_MOVED' && first.movedTo
-                ? await deliverToMovedTask(first.movedTo, { message, dispatcherSessionId, silent })
+                ? await deliverToMovedTask(first.movedTo, { message, delivery, dispatcherSessionId, silent })
                 : first;
               const { movedTo, ...settled } = 'movedTo' in result ? result : { ...result, movedTo: undefined };
               const outcome = withReplyAccessPrompt(settled, dispatcherSessionId, movedTo?.deviceId ?? deviceId);
@@ -1939,7 +1952,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               await reportGroupTaskResumed(dispatcherSessionId, movedTo ?? { deviceId, sessionId },
                 outcome.targetTitle || normalizeAutoTitle(message), silent);
               return { ...outcome, wakeKind: outcome.wakeKind, ...moved };
-            },
+            }),
           }
         : {}),
       turnNotification: {
@@ -1951,14 +1964,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return svc.setCurrentTurnNotification({ sessionId, mode });
         },
       },
-      sendToSharedTask: createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent }),
+      sendToSharedTask: runAgentDispatchAsOwner(params => params.context.sessionId,
+        createSharedTaskDelivery({ ...sharedTaskCallerAccess, invoke: deps.invokeRemote, assertActionCurrent: assertTaskActionCurrent })),
       supportsFileHandoff: true,
-      sendToSession: async ({
+      sendToSession: guardSharedTaskDispatch(params => params.dispatcherSessionId, async ({
         filePaths,
         expiresAtMs,
         device,
         targetSessionId,
         message,
+        delivery,
         dispatcherSessionId,
         title,
         useWorktree,
@@ -2057,7 +2072,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
               movedTo: movedReceipt(moved.movedTo) };
-          const delivered = await deliverToMovedTask(moved.movedTo, { message, dispatcherSessionId, silent });
+          const delivered = await deliverToMovedTask(moved.movedTo, { message, delivery, dispatcherSessionId, silent });
           const result = withReplyAccessPrompt(delivered, dispatcherSessionId, delivered.movedTo?.deviceId ?? moved.movedTo.deviceId);
           if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message,
             ...(result.movedTo ? { movedTo: movedReceipt(result.movedTo) } : {}),
@@ -2072,6 +2087,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(result.movedTo.deviceId !== getDeviceId() ? { targetDeviceId: result.movedTo.deviceId } : {}),
             agentKind: result.agentKind,
             wakeKind: result.wakeKind,
+            ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}),
+            ...(result.steerFallbackReason ? { steerFallbackReason: result.steerFallbackReason } : {}),
             targetTitle: result.targetTitle,
             targetLastUserSendAt: result.targetLastUserSendAt,
             movedTo: receipt,
@@ -2096,6 +2113,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
             targetSessionId,
             message,
+            ...(targetSessionId && delivery === 'steer' ? { delivery: 'steer' as const } : {}),
             dispatcherSessionId,
             title,
             useWorktree,
@@ -2142,7 +2160,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         } finally {
           finishCreation?.();
         }
-      },
+      }),
       botMessaging: {
         sendToUser: async (params) => {
           const svc = tryGetBotDirectMessageService();

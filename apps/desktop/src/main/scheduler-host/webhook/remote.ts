@@ -12,6 +12,8 @@ import {
 import WebSocket, { type ClientOptions } from 'ws';
 import { beginGithubConnect } from './githubConnect';
 import type { WebhookAccountOverview } from '../../../shared/webhookAccount';
+import { currentManualEndpoint, manualEndpointProblem, type RemoteEndpointProblem, type RemoteEndpointView } from './webhookEndpointCore.js';
+export type { RemoteEndpointProblem, RemoteEndpointView } from './webhookEndpointCore.js';
 
 const CLOSE_TOKEN_EXPIRED = 4401;
 const CLOSE_ACCOUNT_SUSPENDED = 4403;
@@ -21,19 +23,8 @@ const RECONCILE_RETRY_MS = 60_000;
 const RECONCILE_RETRY_MAX_MS = 15 * 60_000;
 const SOCKET_HEALTH_MS = 70_000;
 const GITHUB_OVERFLOW_COOLDOWN_MS = 5 * 60_000;
-
-export interface RemoteEndpointView {
-  id: string;
-  url: string;
-  scheduleId: string;
-  events: string[];
-  format: WebhookFormat | null;
-  hasSecret: boolean;
-  status: 'active' | 'suspended';
-  lastReceivedAt: string | null;
-  scheduleName?: string | null;
-  deviceName?: string | null;
-}
+const REFRESH_FRESH_MS = 60_000;
+const LAST_KNOWN_GOOD_MS = 10 * 60_000;
 
 interface WantedEndpoint {
   identity: string;
@@ -50,8 +41,6 @@ export interface RemoteWebhookBatch {
   events: ScheduleWebhookEvent[];
   omitted: number;
 }
-
-export type RemoteEndpointProblem = 'limit' | 'failed' | 'unsupported' | 'released';
 
 export interface RemoteWebhookQuota {
   limit: number;
@@ -85,10 +74,23 @@ class RemoteRequestError extends Error {
   constructor(
     readonly status: number,
     readonly code: string | undefined,
+    readonly retryAfterMs?: number,
   ) {
     super(`webhook-server request failed: ${status}${code ? ` ${code}` : ''}`);
   }
 }
+
+function parseRetryAfterMs(header: string | null, now: number): number | undefined {
+  if (!header?.trim()) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return seconds >= 0 ? seconds * 1000 : undefined;
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
+}
+
+const isTransientFailure = (error: unknown): boolean => error instanceof RemoteRequestError
+  ? error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504
+  : error instanceof TypeError || (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'));
 
 const sameEvents = (a: readonly string[], b: readonly string[]): boolean =>
   [...a].sort().join('\n') === [...b].sort().join('\n');
@@ -178,6 +180,14 @@ export class ScheduleWebhookRemote {
   private readonly views = new Map<string, RemoteEndpointView>();
   private readonly problems = new Map<string, RemoteEndpointProblem>();
   private loaded = false;
+  private reloadRequested = 0;
+  private reloadedThrough = 0;
+  private staleSince = 0;
+  private reloadedAt = 0;
+  private githubFailingSince = 0;
+  private rateLimitedUntil = 0;
+  private queuedRefresh: Promise<void> | null = null;
+  private activeRefresh: Promise<void> | null = null;
   private generation = 0;
   private readonly releases = new Map<string, string>();
   private running = false;
@@ -237,6 +247,7 @@ export class ScheduleWebhookRemote {
     if (
       this.running &&
       this.loaded &&
+      !this.isStale() &&
       this.pendingReconciles === 0 &&
       !this.suspended &&
       !this.replaced &&
@@ -261,6 +272,14 @@ export class ScheduleWebhookRemote {
     this.generation += 1;
     this.running = false;
     this.loaded = false;
+    this.reloadRequested = 0;
+    this.reloadedThrough = 0;
+    this.staleSince = 0;
+    this.reloadedAt = 0;
+    this.githubFailingSince = 0;
+    this.rateLimitedUntil = 0;
+    this.queuedRefresh = null;
+    this.activeRefresh = null;
     this.localSyncKey = '';
     this.suspended = false;
     this.replaced = false;
@@ -307,27 +326,59 @@ export class ScheduleWebhookRemote {
     });
   }
 
+  private currentManualEndpoint(scheduleId: string): RemoteEndpointView | undefined {
+    return currentManualEndpoint(scheduleId, {
+      wanted: this.wanted, releases: this.releases, identities: this.identities, views: this.views,
+    });
+  }
+
   canDeliver(scheduleId: string): boolean {
     if (this.githubAutomations.has(scheduleId)) return this.canDeliverGithub(scheduleId);
-    return this.running && this.loaded && this.views.has(scheduleId) && !this.releases.has(scheduleId)
-      && this.wanted.has(scheduleId) && this.identities.get(scheduleId) === this.wanted.get(scheduleId)?.identity;
+    return this.running && this.endpointsUsable() && !!this.currentManualEndpoint(scheduleId);
   }
 
   canDeliverGithub(scheduleId: string): boolean {
     const source = this.githubAutomations.get(scheduleId)?.webhookTrigger?.source;
-    return source?.preset === 'github-app' && this.running && this.loaded && !this.suspended
-      && !this.githubError && this.github.automationSubscriptions === true && !!this.github.login && !!this.github.endpointId
+    return source?.preset === 'github-app' && this.running && this.endpointsUsable() && !this.suspended
+      && this.githubUsable() && this.github.automationSubscriptions === true && !!this.github.login && !!this.github.endpointId
       && source.repositories.every(repo => this.github.repositories?.some(value => value.toLowerCase() === repo.toLowerCase())
         && !this.github.unavailable?.some(value => value.toLowerCase() === repo.toLowerCase()));
+  }
+
+  private isStale(): boolean {
+    return this.reloadRequested > this.reloadedThrough;
+  }
+
+  private endpointsUsable(): boolean {
+    return this.loaded && (!this.isStale() || Date.now() - this.staleSince < LAST_KNOWN_GOOD_MS);
+  }
+
+  private githubUsable(): boolean {
+    return !this.githubError
+      || (isTransientFailure(this.githubError) && Date.now() - this.githubFailingSince < LAST_KNOWN_GOOD_MS);
+  }
+
+  private isFresh(): boolean {
+    return this.loaded && !this.isStale() && !this.githubError && Date.now() - this.reloadedAt < REFRESH_FRESH_MS;
+  }
+
+  private markStale(): void {
+    if (!this.isStale()) this.staleSince = Date.now();
+    this.reloadRequested += 1;
   }
 
   view(scheduleId: string): RemoteEndpointView | undefined {
     return this.canDeliver(scheduleId) ? this.views.get(scheduleId) : undefined;
   }
 
-  problem(scheduleId: string): RemoteEndpointProblem | undefined {
+  problem(scheduleId: string): RemoteEndpointProblem | 'suspended' | undefined {
     if (this.githubAutomations.has(scheduleId)) return this.canDeliverGithub(scheduleId) ? undefined : 'failed';
-    return this.problems.get(scheduleId);
+    return manualEndpointProblem({
+      problem: this.problems.get(scheduleId),
+      loaded: this.loaded,
+      usable: this.endpointsUsable(),
+      endpoint: this.currentManualEndpoint(scheduleId),
+    });
   }
 
   isSuspended(): boolean {
@@ -343,12 +394,13 @@ export class ScheduleWebhookRemote {
       this.githubInstallPending = false;
       if (installation) this.githubSynced = '';
       try {
-        this.loaded = false;
+        this.markStale();
+        const reloading = this.reloadRequested;
         this.localSyncKey = '';
         await this.reconcile();
         if (generation !== this.generation) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
         if (this.githubError) throw this.githubError;
-        if (this.running && !this.loaded) throw new Error('GITHUB_CONNECTION_UNAVAILABLE');
+        if (this.running && (!this.loaded || this.reloadedThrough < reloading)) throw new Error('GITHUB_CONNECTION_UNAVAILABLE');
         if (installation && this.github.unavailable?.length) this.githubInstallPending = true;
         return this.github;
       } catch (error) {
@@ -430,7 +482,6 @@ export class ScheduleWebhookRemote {
     }
     this.github = state;
     this.githubCheckedAt = Date.now();
-    this.githubError = null;
     if (!state.available || !state.login) { this.githubSynced = ''; return; }
     const prs = [...new Set(githubPrsSnapshot.map(url => url.toLowerCase()))].sort().map(url => ({
       repository: url.split('/').slice(3, 5).join('/'), number: Number(url.split('/')[6]),
@@ -530,12 +581,31 @@ export class ScheduleWebhookRemote {
   }
 
   async refresh(options: { passive?: boolean } = {}): Promise<void> {
-    if (options.passive && this.backingOff()) return;
-    await this.enqueue(async () => {
-      this.loaded = false;
-      this.localSyncKey = '';
-      await this.reconcile();
+    if (!options.passive) return this.requestReload();
+    if (!this.backingOff()) await this.refreshIfStale();
+  }
+
+  async refreshIfStale(): Promise<void> {
+    const pending = this.queuedRefresh ?? this.activeRefresh;
+    if (pending) return pending;
+    if (this.isFresh()) return;
+    await this.requestReload();
+  }
+
+  private requestReload(): Promise<void> {
+    this.markStale();
+    this.localSyncKey = '';
+    if (Date.now() < this.rateLimitedUntil) return Promise.resolve();
+    if (this.queuedRefresh) return this.queuedRefresh;
+    const run: Promise<void> = this.enqueue(async () => {
+      if (this.queuedRefresh === run) this.queuedRefresh = null;
+      if (this.loaded && !this.isStale()) return;
+      this.activeRefresh = run;
+      try { await this.reconcile(); }
+      finally { if (this.activeRefresh === run) this.activeRefresh = null; }
     });
+    this.queuedRefresh = run;
+    return run;
   }
 
   quota(now = Date.now()): RemoteWebhookQuota | null {
@@ -605,6 +675,11 @@ export class ScheduleWebhookRemote {
   }
 
   private async reconcile(): Promise<void> {
+    if (!this.running) return;
+    if (Date.now() < this.rateLimitedUntil) {
+      this.scheduleRetry();
+      return;
+    }
     const generation = this.generation;
     const wantedSnapshot = new Map(this.wanted);
     const githubPrsSnapshot = [...this.githubPrs];
@@ -615,8 +690,9 @@ export class ScheduleWebhookRemote {
       wantedSnapshot,
     );
     try {
-      if (!this.running || !this.deps.baseUrl() || !(await this.deps.getAccessToken()) || generation !== this.generation) return;
-      if (!this.loaded) {
+      if (!this.deps.baseUrl() || !(await this.deps.getAccessToken()) || generation !== this.generation) return;
+      const reloading = !this.loaded || this.isStale() ? this.reloadRequested : null;
+      if (reloading !== null) {
         const { endpoints } = await this.request<{ endpoints: RemoteEndpointView[] }>('GET', '/endpoints');
         const result = await this.request<{ released: { scheduleId: string; releaseId: string }[] }>('GET', '/endpoints/released')
           .catch((error: unknown) => {
@@ -635,7 +711,6 @@ export class ScheduleWebhookRemote {
         if (generation !== this.generation) return;
         this.views.clear();
         for (const endpoint of endpoints) this.views.set(endpoint.scheduleId, endpoint);
-        this.loaded = true;
       }
       for (const [scheduleId, wanted] of wantedSnapshot) {
         if (generation !== this.generation) return;
@@ -669,19 +744,36 @@ export class ScheduleWebhookRemote {
       for (const scheduleId of this.identities.keys()) {
         if (!wantedSnapshot.has(scheduleId)) this.rememberIdentity(scheduleId, undefined);
       }
-      try { await this.syncGithub(githubPrsSnapshot, githubAutomationsSnapshot); }
-      catch (error) {
+      if (reloading !== null) {
+        this.loaded = true;
+        this.reloadedThrough = reloading;
+        this.reloadedAt = Date.now();
+        if (!this.isStale()) this.staleSince = 0;
+      }
+      try {
+        await this.syncGithub(githubPrsSnapshot, githubAutomationsSnapshot);
         if (generation !== this.generation) return;
+        this.githubError = null;
+        this.githubFailingSince = 0;
+      } catch (error) {
+        if (generation !== this.generation) return;
+        if (!this.githubError) this.githubFailingSince = Date.now();
         this.githubError = error;
         this.localSyncKey = '';
-        this.scheduleRetry();
       }
       if (generation !== this.generation) return;
       this.suspended = false;
-      this.reconcileFailures = 0;
-      if (!this.githubError && this.retryTimer) {
-        clearTimeout(this.retryTimer);
-        this.retryTimer = null;
+      if (this.githubError) {
+        this.reconcileFailures += 1;
+        this.noteRateLimit(this.githubError);
+        this.deps.logger.warn?.('[schedule-webhook] GitHub sync failed', { error: String(this.githubError), failures: this.reconcileFailures });
+        this.scheduleRetry();
+      } else {
+        this.reconcileFailures = 0;
+        if (this.retryTimer) {
+          clearTimeout(this.retryTimer);
+          this.retryTimer = null;
+        }
       }
       const latestKey = computeLocalSyncKey(this.githubPrs, this.githubAutomations, this.wanted);
       this.localSyncKey = this.loaded && !this.githubError && latestKey === snapshotSyncKey
@@ -689,10 +781,15 @@ export class ScheduleWebhookRemote {
         : '';
     } catch (error) {
       if (generation !== this.generation) return;
-      this.loaded = false;
+      if (this.loaded && isTransientFailure(error)) {
+        if (!this.isStale()) this.markStale();
+      } else {
+        this.loaded = false;
+      }
       this.localSyncKey = '';
       if (error instanceof RemoteRequestError && error.code === 'WEBHOOK_ACCOUNT_SUSPENDED') this.suspended = true;
       this.reconcileFailures += 1;
+      this.noteRateLimit(error);
       this.deps.logger.warn?.('[schedule-webhook] sync failed', { error: String(error), failures: this.reconcileFailures });
       this.scheduleRetry();
     }
@@ -716,7 +813,7 @@ export class ScheduleWebhookRemote {
       this.views.set(scheduleId, view);
       this.problems.delete(scheduleId);
     } catch (error) {
-      if (!(error instanceof RemoteRequestError) || error.status >= 500 || error.status === 403) throw error;
+      if (!(error instanceof RemoteRequestError) || error.status >= 500 || error.status === 403 || error.status === 429) throw error;
       this.problems.set(scheduleId, error.code === 'WEBHOOK_ENDPOINT_LIMIT' ? 'limit'
         : error.code === 'WEBHOOK_ENDPOINT_RELEASED' ? 'released'
           : error.status === 400 || error.status === 422 ? 'unsupported' : 'failed');
@@ -748,18 +845,30 @@ export class ScheduleWebhookRemote {
     if (!response.ok) {
       const parsed = (await response.json().catch(() => null)) as { error?: { code?: string } } | null;
       if (generation !== this.generation || baseUrl !== this.deps.baseUrl()) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
-      throw new RemoteRequestError(response.status, parsed?.error?.code);
+      throw new RemoteRequestError(response.status, parsed?.error?.code,
+        response.status === 429 ? parseRetryAfterMs(response.headers.get('retry-after'), Date.now()) : undefined);
     }
     const result = response.status === 204 ? undefined : await response.json();
     if (generation !== this.generation || baseUrl !== this.deps.baseUrl()) throw new Error('WEBHOOK_ACCOUNT_CHANGED');
     return result as T;
   }
 
+  private noteRateLimit(error: unknown): void {
+    if (!(error instanceof RemoteRequestError) || error.status !== 429) return;
+    const waitMs = Math.min(RECONCILE_RETRY_MAX_MS, error.retryAfterMs ?? RECONCILE_RETRY_MS);
+    this.rateLimitedUntil = Math.max(this.rateLimitedUntil, Date.now() + waitMs);
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
   private scheduleRetry(): void {
     if (this.retryTimer) return;
-    const delayMs = this.reconcileFailures > 0
+    const backoffMs = this.reconcileFailures > 0
       ? connectionBackoffDelayMs(this.reconcileFailures - 1, { baseMs: RECONCILE_RETRY_MS, maxMs: RECONCILE_RETRY_MAX_MS })
       : RECONCILE_RETRY_MS;
+    const delayMs = Math.max(backoffMs, this.rateLimitedUntil - Date.now());
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       void this.enqueueReconcile().catch(() => undefined);

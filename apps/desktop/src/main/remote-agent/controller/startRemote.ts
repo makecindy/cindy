@@ -1,3 +1,4 @@
+import { isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
@@ -105,6 +106,24 @@ export function withSharedReconnectOfferCapture<T>(
   replacement?: boolean,
 ): Promise<T> {
   return reconnectOfferCapture.run({ sessionId, evidence, replacement }, send);
+}
+
+const sharedReconnectQuotaProbe = new AsyncLocalStorage<{
+  sessionId: string;
+  rejected?: { offer?: () => void };
+  assertCurrent?: () => void;
+}>();
+
+export async function probeSharedReconnectQuota(
+  sessionId: string,
+  start: () => Promise<unknown>,
+  assertCurrent?: () => void,
+): Promise<{ offer?: () => void } | undefined> {
+  const probe: NonNullable<ReturnType<typeof sharedReconnectQuotaProbe.getStore>> = { sessionId, assertCurrent };
+  assertCurrent?.();
+  await sharedReconnectQuotaProbe.run(probe, start).catch(() => undefined);
+  assertCurrent?.();
+  return probe.rejected;
 }
 
 interface SharedReconnectHandoff {
@@ -616,12 +635,18 @@ async function prepareAndStartRemoteAgentSession(
   }); };
   signal.addEventListener('abort', cancelPreparation, { once: true });
   const vendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+  const assertQuotaProbeCurrent = () => {
+    const probe = sharedReconnectQuotaProbe.getStore();
+    if (probe && probe.sessionId === opts.sessionId) probe.assertCurrent?.();
+  };
   let mcp: PreparedRemoteMcp;
   try {
+    assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
     mcp = await startupTiming.measure('mcp-prepare', () => deps.prepareMcp({ kind: builtinKind, opts, vendorOptions }));
     preparedMcp = mcp;
+    assertQuotaProbeCurrent();
     if (signal.aborted) throw signal.reason;
     deps.assertStartupCurrent?.();
   } catch (error) {
@@ -667,6 +692,7 @@ async function prepareAndStartRemoteAgentSession(
   };
   const stateNow = (): LinkState => linkState;
   const requireOpen = () => {
+    assertQuotaProbeCurrent();
     const handoff = reconnectHandoff.getStore();
     if (handoff && handoff.sessionId === opts.sessionId) handoff.assertCurrent();
     signal.throwIfAborted();
@@ -833,6 +859,8 @@ async function prepareAndStartRemoteAgentSession(
     const captureReconnectOffer = reconnect && deps.recoverSharedReconnect && !!expectedResume
       && capture && capture.sessionId === opts.sessionId && !capture.replacement
       && payload.acceptsGroupSwitch && !payload.groupAssigned;
+    const probeScope = sharedReconnectQuotaProbe.getStore();
+    const quotaProbe = !reconnect && probeScope?.sessionId === opts.sessionId ? probeScope : undefined;
     let startupSwitchToken: string | undefined;
     let resumeLost = false;
     const isCurrent = () => active === client && linkState !== 'releasing' && linkState !== 'closed';
@@ -868,9 +896,9 @@ async function prepareAndStartRemoteAgentSession(
         const remaining = takeGroupSwitchState(incoming, token => {
           deps.log?.info('remote agent switch credential received', {
             sessionId: opts.sessionId,
-            phase: captureReconnectOffer && !opened ? 'reconnect' : 'run',
+            phase: quotaProbe || (captureReconnectOffer && !opened) ? 'reconnect' : 'run',
           });
-          if (captureReconnectOffer && !opened) startupSwitchToken = token;
+          if (quotaProbe || (captureReconnectOffer && !opened)) startupSwitchToken = token;
           else deps.groupSwitch?.offer(token);
         });
         if (!remaining) return;
@@ -1007,6 +1035,7 @@ async function prepareAndStartRemoteAgentSession(
         reconnect ? undefined : deps.onStartupOpenRequest);
       remoteStarted = true;
       if (!reconnect) requireOpen();
+      if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
       if (closedEarly) throw new Error((closedEarly as { message?: string }).message ?? '[REMOTE_AGENT_UNAVAILABLE] The agent stopped right after starting.');
       if (stateNow() === 'closed') {
         await closeStartedRun(client).catch(() => undefined);
@@ -1066,13 +1095,20 @@ async function prepareAndStartRemoteAgentSession(
       const token = startupSwitchToken;
       const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
         && error.info.name === 'AgentStartupStoppedError';
-      if (!remoteStarted && token && isCurrent()) {
+      const accountStartupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
+        && (kind === 'claude-code' ? isClaudeSubscriptionStartupRejection(error.info)
+          : startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+            || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'));
+      if (quotaProbe && accountStartupStopped && isCurrent()) {
+        quotaProbe.rejected = token && deps.groupSwitch ? { offer: () => deps.groupSwitch?.offer(token) } : {};
+      }
+      if (!quotaProbe && !remoteStarted && token && isCurrent()) {
         const pluginAccountStopped = startupStopped && pluginEngine && (
           error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
           || error.info.code === 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED'
           || error.info.message === ACP_SIGN_IN_REQUIRED_MESSAGE
         );
-        if (startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' || pluginAccountStopped)) {
+        if (accountStartupStopped || pluginAccountStopped) {
           stoppedReconnectOffers.set(error, () => {
             deps.log?.info('remote agent switch credential taken over', { sessionId: opts.sessionId, phase: 'reconnect' });
             deps.groupSwitch?.offer(token);
@@ -1198,7 +1234,7 @@ async function prepareAndStartRemoteAgentSession(
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
       ...(!reconnect && opts.requireRemoteRuntimeSelection ? { requireRuntimeSelection: true } : {}),
-      options: encodeStartOptions(startOptions),
+      options: encodeStartOptions(startOptions, kind),
       workspace: {
         workingDir: opts.workingDir,
         ...openedDirs,
@@ -1256,6 +1292,9 @@ async function prepareAndStartRemoteAgentSession(
       }
       if (pluginEngine && caps.pluginEngines !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer that has this plugin engine to use it from another computer.');
+      }
+      if (pluginEngine && isolatedBotProfile(opts.botRuntimeProfile) && caps.pluginEngineHostedSkills && !caps.pluginEngineSkillPolicy) {
+        throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the execution computer to run this isolated teammate with a plugin engine.');
       }
       if (applicationClient && caps.localApplication !== true) {
         throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] Update Cindy on the computer providing this supplier to use it from an external application.');

@@ -18,11 +18,12 @@ import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuthUser: () => null,
-  useOptionalAuthDeviceId: () => null,
+  useOptionalAuthDeviceId: () => reads.deviceId,
   useOptionalDataOwnerGeneration: () => reads.ownerGeneration,
 }));
 
 const reads = vi.hoisted(() => ({
+  deviceId: null as string | null,
   ownerGeneration: 0,
   pendingLabel: '',
   allowanceLocale: 'en',
@@ -60,12 +61,13 @@ vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: rea
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { resolvedLanguage: reads.allowanceLocale },
-    t: (key: string, args?: { percent?: number; time?: string; remaining?: string; total?: string }) =>
+    t: (key: string, args?: { percent?: number; time?: string; remaining?: string; total?: string; balance?: string }) =>
       ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.unit.minute': '分钟',
         'todaySpend.unit.second': '秒',
+        'providerAccountUsage.deepSeek.chipBalance': `Balance ${args?.balance}`,
         'providerAccountUsage.mimo.creditsLine': `${args?.remaining} / ${args?.total} credits`,
         'menubar.detail.allowanceCredits': (reads.allowanceLocale === 'zh-CN' ? zhCN : en).menubar.detail.allowanceCredits
           .replace('{{remaining}}', args?.remaining ?? '').replace('{{total}}', args?.total ?? ''),
@@ -145,6 +147,241 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('reads official balances by local runtime and hides stale or rejected snapshots without percentages', async () => {
+    const connection: ProviderView = {
+      ...provider('deepseek-with-relay'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://relay.example/v1', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const changes = new Set<() => void>();
+    let phase: 'ready' | 'stale' | 'auth' = 'ready';
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent: string }) => phase === 'auth'
+      ? { status: 'unavailable', error: 'auth', usageKind: 'deepseek-balance' }
+      : { status: 'ready', stale: phase === 'stale', snapshot: {
+          kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+          balances: [{ currency: 'USD', totalBalance: agent === 'pi' ? '42.0123' : '7.00', grantedBalance: '0', toppedUpBalance: '0' }],
+        } });
+    vi.stubGlobal('electronAPI', { maker: {
+      fetchProviderAccountUsage,
+      onProvidersChanged: (callback: () => void) => {
+        changes.add(callback);
+        return () => { changes.delete(callback); };
+      },
+    } });
+    function Rows({ scope }: { scope: { deviceId: string | null } }) {
+      return (
+        <ModelSourceUsageProvider providers={[connection]} scope={scope}>
+          <ModelSourceDetails providerId={connection.id} label="Official Claude" modelId="one" agent="claude-code" />
+          <ModelSourceDetails providerId={connection.id} label="Official Pi" modelId="two" agent="pi" />
+          <ModelSourceDetails providerId={connection.id} label="Another Pi model" modelId="three" agent="pi" />
+          <ModelSourceDetails providerId={connection.id} label="Relay" modelId="four" agent="codex" />
+        </ModelSourceUsageProvider>
+      );
+    }
+    try {
+      const view = render(<Rows scope={local} />);
+      await act(async () => {});
+      const rows = [...view.container.querySelectorAll('[data-model-source-details]')];
+      expect(rows.map(row => row.textContent)).toEqual([
+        'Official Claude · Balance $7.00', 'Official Pi · Balance $42.0123', 'Another Pi model · Balance $42.0123', 'Relay',
+      ]);
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent)).toEqual(['claude-code', 'pi']);
+      expect(view.container.textContent).not.toContain('%');
+      for (const next of ['stale', 'auth'] as const) {
+        phase = next;
+        await act(async () => { for (const callback of [...changes]) callback(); });
+        expect(view.container.textContent).not.toContain('Balance');
+      }
+      fetchProviderAccountUsage.mockClear();
+      view.rerender(<Rows scope={{ deviceId: 'remote-device' }} />);
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      expect(view.container.textContent).not.toContain('Balance');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('pauses official balance reads while the picker window is hidden and resumes once shown', async () => {
+    const connection: ProviderView = {
+      ...provider('deepseek'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' } },
+    };
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    let setNativeHidden: ((hidden: boolean) => void) | undefined;
+    let providerChanged: (() => void) | undefined;
+    const unsubscribe = vi.fn();
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+        balances: [{ currency: 'USD', totalBalance: '7.00', grantedBalance: '0', toppedUpBalance: '7.00' }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
+        setNativeHidden = callback;
+        return unsubscribe;
+      },
+      maker: {
+        fetchProviderAccountUsage,
+        onProvidersChanged: (callback: () => void) => {
+          providerChanged = callback;
+          return () => { providerChanged = undefined; };
+        },
+      },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[connection]} scope={local}>
+          <ModelSourceDetails providerId={connection.id} label="DeepSeek" modelId="deepseek" agent="pi" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      await act(async () => {
+        visibility.mockReturnValue('visible');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'deepseek', agent: 'pi', forceRefresh: false,
+      });
+      await act(async () => { setNativeHidden?.(true); });
+      expect(document.visibilityState).toBe('visible');
+      await act(async () => { providerChanged?.(); await vi.advanceTimersByTimeAsync(120_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toBe('DeepSeek');
+      await act(async () => { setNativeHidden?.(false); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      expect(view.container.textContent).toBe('DeepSeek · Balance $7.00');
+      await act(async () => {
+        visibility.mockReturnValue('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => { setNativeHidden?.(false); await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      view.unmount();
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      expect(providerChanged).toBeUndefined();
+    } finally {
+      cleanup();
+      visibility.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shares balance reads for isolated local favorites without lending them to the remote device', async () => {
+    reads.deviceId = 'controller';
+    const connection: ProviderView = {
+      ...provider('deepseek'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' } },
+    };
+    const controller = { deviceId: 'controller' };
+    const remote = { deviceId: 'remote-executor' };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+        balances: [{ currency: 'USD', totalBalance: '7.00', grantedBalance: '0', toppedUpBalance: '7.00' }],
+      },
+    }));
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn(() => unsubscribe);
+    vi.stubGlobal('electronAPI', {
+      onWindowHiddenChange: subscribe,
+      maker: { fetchProviderAccountUsage, onProvidersChanged: vi.fn(() => () => {}) },
+    });
+    function Picker({ showFavorites }: { showFavorites: boolean }) {
+      return (
+        <ModelSourceUsageProvider providers={[connection]} scope={remote}
+          favoriteBalanceSources={showFavorites ? [{ provider: connection, deviceId: controller.deviceId }, { provider: connection, deviceId: controller.deviceId }] : []}>
+          <input aria-label="Search models" />
+          {showFavorites && <>
+            <ModelSourceUsageProvider isolated providers={[connection]} scope={controller}>
+              <ModelSourceDetails providerId={connection.id} label="Local A" modelId="a" agent="pi" />
+            </ModelSourceUsageProvider>
+            <ModelSourceUsageProvider isolated providers={[connection]} scope={controller}>
+              <ModelSourceDetails providerId={connection.id} label="Local B" modelId="b" agent="pi" />
+            </ModelSourceUsageProvider>
+          </>}
+          <ModelSourceUsageProvider isolated providers={[connection]} scope={remote}>
+            <ModelSourceDetails providerId={connection.id} label="Remote" modelId="a" agent="pi" />
+          </ModelSourceUsageProvider>
+        </ModelSourceUsageProvider>
+      );
+    }
+    try {
+      const view = render(<Picker showFavorites />);
+      await act(async () => {});
+      expect([...view.container.querySelectorAll('[data-model-source-details]')].map(row => row.textContent)).toEqual([
+        'Local A · Balance $7.00', 'Local B · Balance $7.00', 'Remote',
+      ]);
+      expect(fetchProviderAccountUsage).toHaveBeenCalledExactlyOnceWith({
+        providerId: 'deepseek', agent: 'pi', forceRefresh: false,
+      });
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      const search = screen.getByRole('textbox', { name: 'Search models' });
+      search.focus();
+      expect(document.activeElement).toBe(search);
+      view.rerender(<Picker showFavorites={false} />);
+      expect(document.activeElement).toBe(search);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(2);
+      view.rerender(<Picker showFavorites />);
+      await act(async () => {});
+      expect(document.activeElement).toBe(search);
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(3);
+    } finally {
+      cleanup();
+      reads.deviceId = null;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([true, false])('never shows another runtime’s Step Plan quota on the DeepSeek source (balance ready: %s)', async ready => {
+    const mixed: ProviderView = {
+      ...provider('mixed-deepseek-step'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.deepseek.com/v1', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => agent === 'pi'
+      ? ready ? {
+          status: 'ready', stale: false, snapshot: {
+            kind: 'deepseek-balance', fetchedAt: now, isAvailable: true,
+            balances: [{ currency: 'USD', totalBalance: '7.00', grantedBalance: '0', toppedUpBalance: '7.00' }],
+          },
+        } : { status: 'unavailable', error: 'auth', usageKind: 'deepseek-balance' }
+      : { status: 'ready', stale: false, snapshot: {
+          kind: 'stepfun-plan-quota', fetchedAt: now,
+          buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+        } });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mixed]} scope={local}>
+          <ModelSourceDetails providerId={mixed.id} label="DeepSeek" modelId="deepseek" agent="pi" />
+          <ModelSourceDetails providerId={mixed.id} label="Step" modelId="step" agent="claude-code" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      const [deepSeek, step] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(deepSeek.textContent).toBe(ready ? 'DeepSeek · Balance $7.00' : 'DeepSeek');
+      expect(step.textContent).toContain('61%');
+      expect(step.textContent).not.toContain('Balance');
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent)).toEqual([undefined, 'pi']);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([true, false])('keeps the GLM row independent of Step Plan (GLM ready: %s)', async glmReady => {
     const mixed: ProviderView = {
       ...provider('mixed-step-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },
@@ -217,7 +454,7 @@ describe('model source second line', () => {
         </ModelSourceUsageProvider>,
       );
       await act(async () => {});
-      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual(['codex', 'pi']);
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual(['codex', 'pi', 'claude-code']);
       const [pi, codex] = view.container.querySelectorAll('[data-model-source-details]');
       expect(pi.textContent).toContain('PRO');
       expect(pi.textContent).toContain('75%');
@@ -374,7 +611,7 @@ describe('model source second line', () => {
       expect(rows[1].textContent).toContain('PRO');
       expect(rows[1].textContent).toContain('40%');
       expect(rows[2].textContent).toBe('Codex model');
-      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent).sort()).toEqual(['claude-code', 'pi']);
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent).sort()).toEqual(['claude-code', 'codex', 'pi']);
     } finally {
       cleanup();
       vi.unstubAllGlobals();

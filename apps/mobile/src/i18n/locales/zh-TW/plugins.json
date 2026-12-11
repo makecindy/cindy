@@ -426,11 +426,11 @@
     "draft": "草稿"
   },
   "taskArchive": {
-    "now": "立即封存",
-    "pending": "離開此任務後將自動封存",
+    "now": "立即歸檔",
+    "pending": "離開此任務後將自動歸檔",
     "cancel": "取消",
-    "cancelled": "本次不會自動封存",
-    "archived": "已封存「{{title}}」",
+    "cancelled": "本次不會自動歸檔",
+    "archived": "已歸檔「{{title}}」",
     "undo": "撤銷"
   },
   "market": {

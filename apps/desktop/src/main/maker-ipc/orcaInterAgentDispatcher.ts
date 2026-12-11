@@ -1,3 +1,4 @@
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import type { DirectInputRecoveryReceipt } from './agent-input-coordinator.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
@@ -108,6 +109,7 @@ export interface OrcaInterAgentSessionRowSnapshot {
   status: string | null;
   userSendAt: string | number | Date | null;
   remoteHostId?: string | null;
+  agentDeviceId?: string | null;
 }
 
 export type OrcaInterAgentSendToSessionInternalResult =
@@ -115,7 +117,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
       ok: true;
       targetSessionId: string;
       agentKind: EngineKind;
-      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'provisioning';
+      wakeKind: 'resumed' | 'already-active' | 'created' | 'queued' | 'provisioning' | 'steered';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
       worktreePath?: string | null;
@@ -136,6 +138,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
         | 'DELIVERY_UNKNOWN'
+        | 'PERMISSION_DENIED'
         | 'INTERNAL';
       message: string;
     };
@@ -629,9 +632,10 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       || deps.shouldQueueNewTurn(params.targetSessionId, params.source === 'worker')
       || deps.hasSendToSessionLock(params.targetSessionId)
       || deps.getLiveSession(params.targetSessionId)?.isTurnRunning?.() === true;
-    if (shouldQueue) {
-      return enqueueQueuedMessage('orca inter-agent message queued');
-    }
+    if (shouldQueue) return enqueueQueuedMessage('orca inter-agent message queued');
+    const sharedClaude = !dbRow.remoteHostId && isProviderShareAgentDeviceId(dbRow.agentDeviceId)
+      && liveTurn?.agentKind === 'claude-code';
+    if (sharedClaude) return enqueueQueuedMessage('orca shared Claude input queued');
 
     try {
       const sendToInternal = async (): Promise<DispatchOrcaInterAgentMessageResult> => {

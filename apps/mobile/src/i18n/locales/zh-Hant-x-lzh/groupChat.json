@@ -334,7 +334,7 @@
     "speakingMode": "發言之序",
     "speakingModeAuto": "自動",
     "speakingModeSequential": "一律輪言",
-    "speakingModeAutoNote": "未 @ 人或 @所有夥伴時，首輪同時思之，而後輪言；@ 同伴則依提及之序輪言。",
+    "speakingModeAutoNote": "未 @ 人或 @所有同伴時，首輪同時思之，而後輪言；@ 同伴則依提及之序輪言。",
     "speakingModeSequentialNote": "每次唯一位同伴發言，後言者得見前者之答。",
     "speakingModeSaveFailed": "發言之序未能存之，請再試",
     "setOrganizer": "立為主事",
@@ -714,7 +714,7 @@
     "removeTitle": "將 {{name}} 移出此群乎？",
     "removeHint": "該成員將不能再觀或遣訊；其同伴亦將退出。",
     "removeOwn": "移出群聊",
-    "removeOwnScope": "惟此群受之，夥伴仍存於君之帳號。",
+    "removeOwnScope": "惟此群受之，同伴仍存於君之帳號。",
     "removeOwnHint": "{{name}} 將不復收「{{group}}」之訊息。舊訊仍存，他群與私聊不受影響。",
     "removeOwnActiveHint": "移出將止其於此群之請求。另啟之任務仍行。",
     "stopAndRemove": "停止並移出",
@@ -803,10 +803,7 @@
     "title": "復語未遂",
     "one": "{{name}} 未克作復",
     "oneAnonymous": "一語未復",
-    "many_one": "{{count}} 語未復",
-    "many_other": "{{count}} 語未復",
-    "inlineMany": "{{names}} 等 {{count}} 伴未克作復",
-    "dismissAll": "盡釋"
+    "inlineMany": "{{names}} 等 {{count}} 同伴未克作復"
   },
   "topicCard": {
     "replyTopic": "續議此題",

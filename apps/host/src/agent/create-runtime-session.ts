@@ -1,11 +1,15 @@
+import { enforceReviewCreateOptions } from '../../../desktop/src/main/reviewer/reviewSessionPolicy.js';
 import path from 'node:path';
-import type { Maker } from '@cindy/maker-core';
+import fs from 'node:fs';
+import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { resolveBusinessSessionId } from '../../../desktop/src/main/sessionIds.js';
+import type { CreateSessionOptions, Maker, Session } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
-import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
+import { buildDialogueWorkspaceDir, ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import type { LocalRouteAdmissionOpts } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
-import { isSafeSessionPathSegment } from '../../../desktop/src/main/sessionIds.js';
 import { readHostCreateSessionOpts } from '../create-session-request.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostTaskExecutionFacts } from './send-preflight.js';
 import { storedSessionOptions } from './input-queue.mjs';
 
 const sameDir = (a?: string | null, b?: string | null) => (a ? path.resolve(a) : '') === (b ? path.resolve(b) : '');
@@ -21,18 +25,29 @@ export interface StoredTaskRow {
   fastMode: boolean | 'ultrafast' | null;
   planModeEnabled: boolean | null;
   sdkSessionId: string | null;
+  extraDirs?: string[];
+  writableDirs?: string[];
+  source?: string | null;
+  remoteHostId?: string | null;
+  agentDeviceId?: string | null;
+  workspaceKind?: string | null;
+  orcaRole?: string | null;
+  parentSessionId?: string | null;
   orcaRemoteLead?: string | null;
 }
 
 export interface HostRuntimeSessionCreatePorts {
-  serverDeps: { createSession(input: Record<string, unknown>): Promise<{ id: string }> };
+  serverDeps: { createSession(input: Record<string, unknown>, guard?: {
+    assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
+  }): Promise<{ id: string; workingDir?: string | null }> };
   getAgentGraph(): {
-    maker: Pick<Maker, 'createSession'> & { listAvailableAgents?: Maker['listAvailableAgents'] };
+    maker: Pick<Maker, 'createSession'> & Partial<Pick<Maker, 'closeSessionIfCurrent'>> & { listAvailableAgents?: Maker['listAvailableAgents'] };
     hasEngine?(kind: 'claude-code' | 'codex' | 'pi' | 'acp'): boolean;
   } | null;
   isPiSelectionInvalid(): boolean;
   assertProviderExecutionSupported(id: string, providerId?: string | null, nativeId?: string | null): void;
   admitLocalRoute(opts: LocalRouteAdmissionOpts): Promise<void>;
+  isDirectoryUnclaimed?(id: string, path: string): Promise<boolean>;
   readStoredSession(id: string): Promise<StoredTaskRow | null>;
 }
 
@@ -49,50 +64,156 @@ export function assertHostSshTaskUnsupported(input: unknown): void {
   }
 }
 
-export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown) {
-  assertHostSshTaskUnsupported(input);
-  const { serverDeps, getAgentGraph, assertProviderExecutionSupported, admitLocalRoute, readStoredSession } = ports;
-  const initialGraph = getAgentGraph();
-  if (!initialGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
-  const hasAnyEngine = typeof initialGraph.hasEngine === 'function'
-    ? (initialGraph.maker.listAvailableAgents?.().length ?? 0) > 0 || initialGraph.hasEngine('acp')
-    : (initialGraph.maker.listAvailableAgents?.().length ?? 1) > 0;
-  if (!hasAnyEngine) throwHostEngineUnavailable(ports.isPiSelectionInvalid());
-  const scope = activeOwnerScopeKey();
-  const raw = input as { id?: unknown; workspaceKind?: unknown; workingDir?: unknown } | null;
-  if (raw?.workspaceKind === 'dialogue' && (typeof raw.workingDir !== 'string' || !raw.workingDir.trim()) &&
-      typeof raw.id === 'string' && isSafeSessionPathSegment(raw.id)) {
-    const prior = await readStoredSession(raw.id);
-    if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
-    if (prior?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
+const privateReviewerStart = Symbol('privateReviewerStart');
+type ReviewerStartGrant = { childId: string; parentId: string; consumed: boolean };
+
+export function consumeHostReviewerStart(id: string, opts: CreateSessionOptions & { [privateReviewerStart]?: ReviewerStartGrant },
+  row: (HostTaskExecutionFacts & { status: string; parentSessionId: string | null }) | null | undefined): boolean {
+  const grant = opts[privateReviewerStart];
+  if (!grant && !opts.reviewMode) return false;
+  if (!grant || grant.consumed || opts.reviewMode !== true || grant.childId !== id || !grant.parentId ||
+      grant.parentId !== opts.parentSessionId || row?.parentSessionId !== grant.parentId || row.source !== 'review' ||
+      row.status !== 'active' || row.botId || row.remoteHostId || row.agentDeviceId || row.orcaRole || row.orcaRemoteLead ||
+      opts.remoteHostId || opts.agentDeviceId || opts.botRuntimeProfile || ('orcaRole' in opts && opts.orcaRole))
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'Reviewer startup requires its private local creation');
+  grant.consumed = true;
+  return true;
+}
+
+type RowState = 'absent' | 'existing' | 'inserted' | 'unknown';
+type CreateSignal = { assertCurrent(): void; assertReply?(): void; assertCleanup?(): void; signal?: AbortSignal };
+
+export class HostSessionCreationFailure extends Error {
+  constructor(readonly sessionId: string, readonly row: RowState, cause: unknown) {
+    super('Host session creation failed', { cause });
   }
-  const opts = readHostCreateSessionOpts(input, ensureDialogueWorkspaceDir);
-  if (opts.remoteHostId || opts.agentDeviceId || opts.orcaRole)
-    throw new Error('[NOT_SUPPORTED] This execution route is not assembled in the Host yet');
-  assertProviderExecutionSupported(opts.id ?? '', opts.providerId);
-  await admitLocalRoute(opts);
-  if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throw new Error('Host account changed');
-  const stored = opts.id ? await readStoredSession(opts.id) : null;
-  if (stored?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
-  if (stored && (stored.status !== 'active' || sameDir(stored.workingDir, opts.workingDir) === false)) {
-    throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
-  }
-  if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
-  assertProviderExecutionSupported(opts.id ?? '', stored ? stored.providerId : opts.providerId, stored?.sdkSessionId);
-  const row = stored
-    ? { id: opts.id as string }
-    : await serverDeps.createSession({
-      id: opts.id, agentKind: opts.agentKind, workingDir: opts.workingDir,
-      workspaceKind: opts.workspaceKind, model: opts.model,
-      permissionMode: opts.permissionMode, effort: opts.effort, providerId: opts.providerId,
-      fastMode: opts.fastMode, planModeEnabled: opts.planMode,
-      extraDirs: opts.extraDirs, writableDirs: opts.writableDirs,
+}
+
+export async function queryHostSessionUnderLock(ports: HostRuntimeSessionCreatePorts, id: string, guard: CreateSignal) {
+  guard.assertCurrent();
+  const row = await ports.readStoredSession(id);
+  guard.assertCurrent();
+  return row;
+}
+
+export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreatePorts, input: Record<string, unknown>,
+  id: string, guard: CreateSignal, review?: { parentId: string; readPaths: readonly string[] }) {
+  let rowState: RowState = 'unknown';
+  let createdDirectory: { path: string; identity: fs.BigIntStats } | undefined;
+  try {
+    const assertCurrent = guard.assertCurrent;
+    assertCurrent();
+    assertHostSshTaskUnsupported(input);
+    const graph = ports.getAgentGraph();
+    if (!graph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
+    const hasAnyEngine = typeof graph.hasEngine === 'function'
+      ? (graph.maker.listAvailableAgents?.().length ?? 0) > 0 || graph.hasEngine('acp')
+      : (graph.maker.listAvailableAgents?.().length ?? 1) > 0;
+    if (!hasAnyEngine) throwHostEngineUnavailable(ports.isPiSelectionInvalid());
+    const stored = await queryHostSessionUnderLock(ports, id, guard);
+    rowState = stored ? 'existing' : 'absent';
+    if (review && stored) {
+      if (stored.status !== 'active' || stored.source !== 'review' || stored.parentSessionId !== review.parentId ||
+          stored.remoteHostId || stored.agentDeviceId || stored.orcaRole || stored.orcaRemoteLead)
+        throwIpcError('PRECONDITION_FAILED', 'Reviewer ID already in use');
+      return { row: rowState, runtime: undefined, createdRuntime: undefined, result: { sessionId: id } };
+    }
+    if (stored?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
+    if (stored && (stored.status !== 'active' || stored.remoteHostId || stored.agentDeviceId ||
+        (stored.source && stored.source !== 'desktop'))) {
+      throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
+    }
+    let allocateAt: number | undefined;
+    const opts = readHostCreateSessionOpts({ ...input, id }, (sid, now) => {
+      if (stored?.workingDir) return stored.workingDir;
+      allocateAt = typeof input.intentStartedAt === 'number' && Number.isFinite(new Date(input.intentStartedAt).getTime())
+        ? input.intentStartedAt : now;
+      return buildDialogueWorkspaceDir(sid, allocateAt);
     });
-  const agentGraph = getAgentGraph();
-  if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending() || !agentGraph) throw new Error('Host account changed');
-  const startOpts = stored ? { ...opts, ...storedSessionOptions(stored), id: row.id } : { ...opts, id: row.id };
-  const session = await agentGraph.maker.createSession(startOpts);
-  if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throw new Error('Host account changed');
-  return { sessionId: session.id, agentKind: session.agentKind, workDir: session.workDir,
-    capabilities: session.capabilities, usedProjectContext: false };
+    if (review) {
+      enforceReviewCreateOptions(opts);
+      opts.reviewReadPaths = [...review.readPaths];
+      opts.parentSessionId = review.parentId;
+      opts.deferRuntimeStart = false;
+      opts.writableDirs = [];
+    }
+    if (opts.remoteHostId || opts.agentDeviceId || opts.orcaRole)
+      throw new Error('[NOT_SUPPORTED] This execution route is not assembled in the Host yet');
+    if (stored && (!sameDir(stored.workingDir, opts.workingDir) || stored.orcaRole || stored.parentSessionId ||
+        (stored.workspaceKind && opts.workspaceKind && stored.workspaceKind !== opts.workspaceKind) ||
+        (stored.agentKind === 'cc' ? 'claude-code' : stored.agentKind) !== opts.agentKind))
+      throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
+    ports.assertProviderExecutionSupported(id, stored ? stored.providerId : opts.providerId, stored?.sdkSessionId);
+    const startOpts = stored ? {
+      ...opts, ...storedSessionOptions(stored), extraDirs: stored.extraDirs, writableDirs: stored.writableDirs, id,
+      workspaceKind: stored.workspaceKind === 'dialogue' ? 'dialogue' as const : opts.workspaceKind ?? 'project' as const,
+    } : opts;
+    await ports.admitLocalRoute(startOpts);
+    assertCurrent();
+    ports.assertProviderExecutionSupported(id, startOpts.providerId, stored?.sdkSessionId);
+    if (allocateAt !== undefined) {
+      ensureDialogueWorkspaceDir(id, allocateAt, (path, identity) => { createdDirectory = { path, identity }; });
+    }
+    const row = stored ? { id } : await ports.serverDeps.createSession({
+      id, title: opts.title, agentKind: opts.agentKind, workingDir: opts.workingDir, workspaceKind: opts.workspaceKind,
+      model: opts.model, permissionMode: opts.permissionMode, effort: opts.effort, providerId: opts.providerId,
+      fastMode: opts.fastMode, planModeEnabled: opts.planMode, extraDirs: opts.extraDirs, writableDirs: opts.writableDirs,
+    }, {
+      assertCurrent, expectedWorkspaceKind: input.intentStartedAt !== undefined ? opts.workspaceKind : undefined,
+      beforeInsert() { assertCurrent(); rowState = 'unknown'; },
+      didInsert() { rowState = 'inserted'; },
+    });
+
+    if (!stored && opts.deferRuntimeStart === true && opts.workspaceKind === 'dialogue' &&
+        !opts.resumeSessionId && opts.agentKind !== 'acp') {
+      (guard.assertReply ?? assertCurrent)();
+      return { row: rowState, runtime: undefined, result: { sessionId: id, agentKind: opts.agentKind,
+        workDir: opts.workingDir, session: { ...row, turnElapsedMs: null, imAttached: false } } };
+    }
+    assertCurrent();
+    const agentGraph = ports.getAgentGraph();
+    if (!agentGraph) throwIpcError('OWNER_CHANGED', 'Host account changed');
+    let createdRuntime: Session | undefined;
+    const launch = review ? { ...startOpts, [privateReviewerStart]: { childId: id, parentId: review.parentId, consumed: false } } : startOpts;
+    const runtime = await agentGraph.maker.createSession(launch, guard.signal, { assertStartCurrent: assertCurrent,
+      onCreated(session) { createdRuntime = session; } });
+    try { (guard.assertReply ?? assertCurrent)(); }
+    catch (cause) {
+      if (createdRuntime === runtime) await agentGraph.maker.closeSessionIfCurrent?.(runtime, 'runtime-refresh', { onlyIfIdle: true });
+      throw cause;
+    }
+    return { row: rowState as RowState, runtime, createdRuntime, result: { sessionId: runtime.id, agentKind: runtime.agentKind,
+      workDir: runtime.workDir, capabilities: runtime.capabilities, usedProjectContext: false } };
+  } catch (cause) {
+    if (createdDirectory && rowState === 'absent' && ports.isDirectoryUnclaimed) {
+      const dir = createdDirectory;
+      try {
+        const check = guard.assertCleanup ?? guard.assertCurrent;
+        check();
+        const unclaimed = await ports.isDirectoryUnclaimed(id, dir.path);
+        check();
+        const current = fs.lstatSync(dir.path, { bigint: true });
+        if (unclaimed && current.dev === dir.identity.dev && current.ino === dir.identity.ino && current.ino !== 0n) fs.rmdirSync(dir.path);
+      } catch (cleanupError) {
+        if ((cleanupError as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          throw new HostSessionCreationFailure(id, rowState, cause);
+        }
+      }
+    }
+    throw new HostSessionCreationFailure(id, rowState, cause);
+  }
+}
+
+export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePorts, input: unknown,
+  guard?: CreateSignal, locked = false) {
+  assertHostSshTaskUnsupported(input);
+  const raw = input as Record<string, unknown>;
+  const id = resolveBusinessSessionId(raw?.id);
+  const scope = activeOwnerScopeKey();
+  const admission: CreateSignal = guard ?? { assertCurrent() {
+    if (activeOwnerScopeKey() !== scope || isAppSessionBoundaryPending()) throwIpcError('OWNER_CHANGED', 'Host account changed');
+  } };
+  const create = () => createHostSessionUnderLock(ports, raw, id, admission);
+  try { return (await (locked ? create() : withSendToSessionLock(id, create, undefined, admission.signal))).result; }
+  catch (error) { throw error instanceof HostSessionCreationFailure ? error.cause : error; }
 }
