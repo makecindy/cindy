@@ -85,5 +85,6 @@ allowBuilds:
   sharp: true
   "@google/genai": false
   cpu-features: false
+  koffi: false
   protobufjs: false
   ssh2: false

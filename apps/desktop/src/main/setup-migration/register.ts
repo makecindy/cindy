@@ -26,7 +26,6 @@ import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { PROVIDER_SECRET_IDS, type ProviderSecretId } from '../../shared/providerSecrets.js';
 import {
   SETUP_MIGRATION_IPC,
-  type SetupMigrationApplyRequest,
   type SetupMigrationChecklistItem,
   type SetupMigrationDismissRequest,
   type SetupMigrationReloadResume,
@@ -920,10 +919,9 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.APPLY, (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const request = parseApplyRequest(raw);
     const sender = event.sender;
-    return service.apply(
-      request,
+    return service.applyWindowRequest(
+      raw,
       sender.id,
       createWindowGhostInstallConsentPrompt(sender),
       (progress) => {
@@ -964,26 +962,6 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         : undefined;
     return service.firstRunGuide(options?.recheck || options?.pendingOnly ? options : undefined);
   });
-}
-
-function stringList(value: unknown, max: number): string[] {
-  if (!Array.isArray(value)) throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
-  return value
-    .filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 600)
-    .slice(0, max);
-}
-
-export function parseApplyRequest(raw: unknown): SetupMigrationApplyRequest {
-  if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
-  const value = raw as Record<string, unknown>;
-  if (typeof value.planId !== 'string' || value.planId.length === 0 || value.planId.length > 64) {
-    throwIpcError('INVALID_PARAMS', 'Invalid setup selection');
-  }
-  return {
-    planId: value.planId,
-    keys: stringList(value.keys, 2000),
-    approvedPluginKeys: stringList(value.approvedPluginKeys, 400),
-  };
 }
 
 export function parseDismissRequest(raw: unknown): SetupMigrationDismissRequest {

@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/67b312ae728da0fa8c83bbd17ec61837ddc406ebb104e068cdc25199bebe59da",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/169144ba3612353a806a793d5ce9784067ff8323ecd6b939491eb3fd04b23a59",
   "creationInfo": {
     "created": "2026-12-11T00:09:25Z",
     "creators": [
@@ -1879,6 +1879,40 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/%40japont/unicode-range@1.0.0"
+        }
+      ]
+    },
+    {
+      "name": "@koromix/koffi-darwin-arm64",
+      "SPDXID": "SPDXRef-Package-17708ba50e489872",
+      "versionInfo": "3.5.0",
+      "downloadLocation": "https://github.com/Koromix/koffi",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40koromix/koffi-darwin-arm64@3.5.0"
+        }
+      ]
+    },
+    {
+      "name": "@koromix/koffi-darwin-x64",
+      "SPDXID": "SPDXRef-Package-410b22a7d296edff",
+      "versionInfo": "3.5.0",
+      "downloadLocation": "https://github.com/Koromix/koffi",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40koromix/koffi-darwin-x64@3.5.0"
         }
       ]
     },
@@ -10264,6 +10298,23 @@
       ]
     },
     {
+      "name": "koffi",
+      "SPDXID": "SPDXRef-Package-5af1470f83fc2805",
+      "versionInfo": "3.5.0",
+      "downloadLocation": "https://github.com/Koromix/koffi",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/koffi@3.5.0"
+        }
+      ]
+    },
+    {
       "name": "layout-base",
       "SPDXID": "SPDXRef-Package-effcbf26318db2fd",
       "versionInfo": "1.0.2",
@@ -16947,6 +16998,16 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-17708ba50e489872"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-410b22a7d296edff"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-7e3fcafc5e51c0ff"
     },
     {
@@ -19408,6 +19469,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-5748c198a2b75765"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-5af1470f83fc2805"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

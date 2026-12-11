@@ -181,6 +181,7 @@ export async function applySetupPlan(
         }
         return deps.windowPrompt(request);
       };
+      deps.assertCurrent();
       const installed = await deps.installPlugin(
         item.pluginId,
         {
@@ -190,6 +191,7 @@ export async function applySetupPlan(
         prompt,
       );
       if (!item.enabledOnSource && installed.enabled) {
+        deps.assertCurrent();
         await deps.setPluginEnabled(installed, false);
       }
       return 'done';
@@ -198,7 +200,7 @@ export async function applySetupPlan(
 
   let nextSkill = 0;
   const skillResults = new Array<SetupMigrationResult>(skills.length);
-  await Promise.all(
+  const workers = await Promise.allSettled(
     Array.from({ length: Math.min(SKILL_INSTALL_CONCURRENCY, skills.length) }, async () => {
       while (nextSkill < skills.length) {
         const idx = nextSkill++;
@@ -207,12 +209,14 @@ export async function applySetupPlan(
           item.key,
           async () => {
             const local = await deps.findSkill(item.name);
+            deps.assertCurrent();
             if (local) {
               if (local.enabled === item.enabledOnSource) return 'skipped';
               await deps.setSkillEnabled(local.absolutePath, item.enabledOnSource);
               return 'done';
             }
             const installed = await deps.installSkill(item.name, item.catalogScope);
+            deps.assertCurrent();
             if (!item.enabledOnSource) await deps.setSkillEnabled(installed.absolutePath, false);
             return 'done';
           },
@@ -221,6 +225,9 @@ export async function applySetupPlan(
       }
     }),
   );
+  for (const worker of workers) {
+    if (worker.status === 'rejected') throw worker.reason;
+  }
   results.push(...skillResults);
 
   for (const item of settings) {

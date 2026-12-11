@@ -263,6 +263,26 @@ function readMarker(filePath: string): string {
 }
 
 describe('runDbSlimmingMaintenance', () => {
+  it.each(['unchanged', 'replaced', 'redirected'])('binds a selected backup directory through restart (%s)', async mode => {
+    createCleanupFixture();
+    const directory = path.join(tmpDir, 'selected');
+    const other = path.join(tmpDir, 'another');
+    fs.mkdirSync(directory);
+    fs.mkdirSync(other);
+    const stat = fs.statSync(directory, { bigint: true });
+    const pending = request({ backupEnabled: true, backupDirectory: directory, backupDirectoryIdentity: stat.dev + ':' + stat.ino });
+    if (mode !== 'unchanged') {
+      fs.renameSync(directory, directory + '-original');
+      if (mode === 'redirected') fs.symlinkSync(other, directory, 'junction');
+      else fs.mkdirSync(directory);
+    }
+    const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+    expect(outcome.result.status).toBe(mode === 'unchanged' ? 'completed' : 'failed');
+    expect(fs.readdirSync(other)).toEqual([]);
+    if (mode === 'replaced') expect(fs.readdirSync(directory)).toEqual([]);
+    if (mode === 'unchanged') expect(fs.existsSync(path.join(directory, path.basename(dbFilePath) + '.slimming-backup'))).toBe(true);
+  });
+
   it('cleans only messages and their derived indexes in the frozen inactive-task scope', async () => {
     createCleanupFixture();
     const beforeBytes = estimateDbFilesBytes(dbFilePath);
@@ -1058,6 +1078,49 @@ describe('runDbSlimmingMaintenance', () => {
       },
     });
     expect(readMarker(dbFilePath)).toBe('compacted-replacement');
+  });
+
+  it.each(['offline', 'legacy'] as const)('recovers a committed database with an unavailable custom backup (%s)', async mode => {
+    createMarkerDatabase(dbFilePath, 'kept');
+    const directory = path.join(tmpDir, 'backup');
+    fs.mkdirSync(directory);
+    const { dev, ino } = fs.statSync(directory, { bigint: true });
+    const pending = request({
+      phase: 'committed',
+      backupEnabled: true,
+      backupDirectory: directory,
+      backupDirectoryIdentity: mode === 'legacy' ? undefined : dev + ':' + ino,
+    });
+    if (mode === 'offline') fs.rmdirSync(directory);
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    createMarkerDatabase(rollback, 'old');
+    writeDbSlimmingRequest(tmpDir, pending);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir, dbFilePath, request: readDbSlimmingRequest(tmpDir)!, log,
+    });
+
+    expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
+    expect(readMarker(dbFilePath)).toBe('kept');
+    expect(fs.existsSync(rollback)).toBe(false);
+    if (mode === 'legacy') expect(fs.readdirSync(directory)).toEqual([]);
+    else expect(fs.existsSync(directory)).toBe(false);
+  });
+
+  it('rolls back an installed replacement locally when the backup volume is offline', async () => {
+    createMarkerDatabase(dbFilePath, 'replacement');
+    const pending = request({
+      phase: 'replacement-installed', backupEnabled: true,
+      backupDirectory: path.join(tmpDir, 'offline'), backupDirectoryIdentity: '1:1',
+    });
+    const rollback = dbFilePath + '.slimming-' + pending.id + '.rollback';
+    createMarkerDatabase(rollback, 'original');
+    writeDbSlimmingRequest(tmpDir, pending);
+    const outcome = await runDbSlimmingMaintenance({ userDataDir: tmpDir, dbFilePath, request: pending, log });
+    expect(outcome).toMatchObject({ originalDatabaseReady: true, result: { reason: 'backup-failed' } });
+    expect(readMarker(dbFilePath)).toBe('original');
+    expect(readDbSlimmingRequest(tmpDir)).toBeNull();
   });
 
   it('rebuilds a missing result after the commit marker is durable', async () => {

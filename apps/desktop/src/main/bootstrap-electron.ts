@@ -594,7 +594,7 @@ import { registerHostSettingsIpc } from './host-settings/ipc.js';
 import { markCloudLoginWindow } from './cloud-settings-client/login-window-registry.js';
 import { cloudInstancesEnabled, cloudWindowArguments } from './cloud-settings-client/enabled.js';
 import { cloudLoginWindowLifecycle, registerCloudSettingsClientIpc } from './cloud-settings-client/runtime.js';
-import { createLocalDbMaintenanceIpcHandlers } from './localDb/ipc/maintenance';
+import { createDbMaintenanceCommands } from './localDb/ipc/maintenance';
 import {
   createDialogueWorkspaceHandlers,
   checkDialogueDirectoryWritable,
@@ -612,7 +612,6 @@ import {
 } from './buddy-workspace-settings.js';
 import { writeDbSlimmingDevRelaunchSignal } from './localDb/devDbSlimmingRelaunch';
 import {
-  cancelDbSlimmingStartupProgress,
   getDbSlimmingStartupProgress,
   subscribeDbSlimmingStartupProgress,
 } from './localDb/dbSlimmingStartupState';
@@ -623,9 +622,8 @@ import {
 import { DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMaintenance';
 import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/localDbMigration';
 import { WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL } from '../shared/workspaceMigration';
-import { createWorkspaceMigrationIpcHandlers } from './workspace-migration/ipc';
+import { createWorkspaceMigrationCommands } from './workspace-migration/ipc';
 import {
-  getWorkspaceMigrationStartupProgress,
   subscribeWorkspaceMigrationStartupProgress,
 } from './workspace-migration/startupState';
 import { companionHomes, isCompanionShadowed } from './companion-cloud/homes';
@@ -9801,7 +9799,7 @@ const registerIpcHandlers = () => {
       });
     }
 
-    const localDbMaintenanceHandlers = createLocalDbMaintenanceIpcHandlers({
+    const localDbMaintenanceHandlers = createDbMaintenanceCommands({
       captureOwner: () => {
         const ownerId = getActiveAppSession().dataOwnerId;
         if (!ownerId || isAppSessionBoundaryPending()) return null;
@@ -9938,7 +9936,7 @@ const registerIpcHandlers = () => {
     });
     ipcMain.handle('local-db:maintenance:cancel-startup', (event) => {
       assertTrustedAppRendererEvent(event);
-      return { cancelled: cancelDbSlimmingStartupProgress() };
+      return localDbMaintenanceHandlers.cancelStartup();
     });
     subscribeDbSlimmingStartupProgress((progress) => {
       const target = mainWindowRef;
@@ -9960,7 +9958,7 @@ const registerIpcHandlers = () => {
       target.webContents.send(DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
     });
 
-    const workspaceMigrationHandlers = createWorkspaceMigrationIpcHandlers({
+    const workspaceMigrationHandlers = createWorkspaceMigrationCommands({
       captureOwner: () => {
         const ownerId = getActiveAppSession().dataOwnerId;
         if (!ownerId || isAppSessionBoundaryPending()) return null;
@@ -10063,12 +10061,12 @@ const registerIpcHandlers = () => {
     });
     ipcMain.handle('local-db:bots:workspace-migration:startup-progress', (event) => {
       assertTrustedAppRendererEvent(event);
-      return getWorkspaceMigrationStartupProgress();
+      return workspaceMigrationHandlers.startupProgress();
     });
-    subscribeWorkspaceMigrationStartupProgress((progress) => {
+    subscribeWorkspaceMigrationStartupProgress(() => {
       const target = mainWindowRef;
       if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-      target.webContents.send(WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
+      target.webContents.send(WORKSPACE_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL, workspaceMigrationHandlers.startupProgress());
     });
   }
 
