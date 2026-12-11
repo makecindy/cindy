@@ -199,6 +199,43 @@ describe('composerDraftSyncBridge', () => {
     expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual(['host-a', 'local-b']);
   });
 
+  it('drops a host-confirmed attachment removed remotely after switching owners and back', async () => {
+    const sessionKey = 'owner-switch-removed-attachment';
+    const hostAttachment = {
+      id: 'host-a', name: 'a.pdf', stagedPath: '/tmp/a.pdf', ext: '.pdf', size: 8,
+      category: 'pdf' as const, mimeType: 'application/pdf', addedAt: 1,
+    };
+    activeText.set(sessionKey, plainTextToComposerDocument('base'));
+    activeAttachments.set(sessionKey, [
+      { id: 'host-a', name: 'a.pdf', path: '/tmp/a.pdf', ext: '.pdf', size: 8, category: 'pdf', mimeType: 'application/pdf' },
+    ]);
+    localList.mockResolvedValueOnce({
+      drafts: [{ sessionKey, text: 'base', attachments: [hostAttachment], revision: 2, updatedAt: 100 }],
+      revision: 2,
+      clearedBySessionKey: {},
+    });
+
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual(['host-a']);
+
+    ownerId = 'user-2';
+    bridge.resetOwnerState();
+    ownerId = 'user-1';
+    bridge.resetOwnerState();
+    appliedCalls = [];
+    localList.mockResolvedValueOnce({
+      drafts: [{ sessionKey, text: 'base', attachments: [], revision: 3, updatedAt: 200 }],
+      revision: 3,
+      clearedBySessionKey: {},
+    });
+
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+    expect(appliedCalls.at(-1)?.update.attachments?.map((item) => item.id)).toEqual([]);
+    expect(activeAttachments.get(sessionKey)).toEqual([]);
+  });
+
   it('defers incoming remote events during IME composition and applies them on composition end', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, ownerPrefix);

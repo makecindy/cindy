@@ -1905,7 +1905,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     ownerGeneration += 1;
     lastRevisionByKey.clear();
     syncedTextByHostKey.clear();
-    syncedAttachmentIdsByKey.clear();
     pendingRemoteClearsByKey.clear();
     dirtyRemoteTextByKey.clear();
     pendingRemoteRemovedByKey.clear();
@@ -1934,6 +1933,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function resetForTest(): void {
     resetOwnerState();
+    syncedAttachmentIdsByKey.clear();
     remoteNewSessionClearedListeners.clear();
     localPushUnsub?.();
     localPushUnsub = null;
